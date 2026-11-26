@@ -5307,9 +5307,9 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 	}
 	if result.RootCauseRank != nil {
 		b.WriteString("## Root cause rank\n")
-		rankRows := make([]tracequery.RootCauseRankItem, 0, len(result.RootCauseRank.Items)+len(result.RootCauseRank.AbsorbedItems))
-		rankRows = append(rankRows, result.RootCauseRank.Items...)
-		rankRows = append(rankRows, result.RootCauseRank.AbsorbedItems...)
+		// The rows in their record order (tracequery.RootCauseRankRecordOrder):
+		// the summary fallback reader keys a record's identity on it.
+		rankRows, _ := tracequery.RootCauseRankRecordOrder(result.RootCauseRank.Items, result.RootCauseRank.AbsorbedItems)
 		for _, item := range rankRows {
 			occurrenceWindows := traceQueryOccurrenceWindowsCompact(item.OccurrenceWindows, 4)
 			// QH2-A 件2 站② (§29.55 观察③ 族裁延伸, 2026-07-14): a
@@ -9741,9 +9741,11 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 		publishedItems := append([]tracequery.RootCauseRankItem(nil), result.RootCauseRank.Items...)
 		target := result.RootCauseRank.Target
 		targetCoordinate := types.TraceThreadCoordinate{TID: target.PID, TGID: target.TGID, Comm: target.Comm}
-		rankRows := make([]tracequery.RootCauseRankItem, 0, len(result.RootCauseRank.Items)+len(result.RootCauseRank.AbsorbedItems))
-		rankRows = append(rankRows, publishedItems...)
-		rankRows = append(rankRows, result.RootCauseRank.AbsorbedItems...)
+		// Rows that yielded their seat take the last record positions, behind
+		// the absorbed rows, so every other record keeps its position and its
+		// identity and the position limit below reaches the yielded rows
+		// first.
+		rankRows, _ := tracequery.RootCauseRankRecordOrder(publishedItems, result.RootCauseRank.AbsorbedItems)
 		// HMC377 fix round 5: the board position of every seat that resolves
 		// a share claim (the record identity below keys on the same position).
 		shareHolderPositions := traceQueryShareHolderPositions(rankRows)

@@ -4278,7 +4278,13 @@ type RootCauseRankItem struct {
 	// only by the platform vocabulary. Never published; it orders the row on
 	// the board (rootCauseItemYieldsBoardSeat).
 	platformVocabularyMinted bool
-	MeasurementSources       *types.TraceSchedulerMeasurementSources `json:"measurement_sources,omitempty"`
+	// yieldedSeatDisclosure marks a row that yielded its board seat at the
+	// cap and is published on the bounded side lane of yielded rows
+	// (rootCauseRankYieldedSideCap). Never published as a field: it gives the
+	// row no ordinal (assignRootCauseRankOrdinalsAndTiers) and the last record
+	// positions (RootCauseRankRecordOrder).
+	yieldedSeatDisclosure bool
+	MeasurementSources    *types.TraceSchedulerMeasurementSources `json:"measurement_sources,omitempty"`
 	// PriorityOverlap is a current-query display witness, not an addition to
 	// the stable native rank JSON or an input to ranking.
 	PriorityOverlap *types.TraceRunnablePriorityOverlap `json:"-"`

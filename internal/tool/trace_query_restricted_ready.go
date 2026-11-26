@@ -181,15 +181,13 @@ func traceQueryRankRestrictedReadySeat(item tracequery.RootCauseRankItem, pos in
 }
 
 // traceQueryRankRestrictedReadyHolds is the decision on a rank board, read
-// through the records the transport publishes (Items then AbsorbedItems, the
-// record positions).
+// through the records the transport publishes, at their record positions
+// (tracequery.RootCauseRankRecordOrder).
 func traceQueryRankRestrictedReadyHolds(rank *tracequery.RootCauseRankResult) []TraceRestrictedReadyHold {
 	if rank == nil {
 		return nil
 	}
-	rows := make([]tracequery.RootCauseRankItem, 0, len(rank.Items)+len(rank.AbsorbedItems))
-	rows = append(rows, rank.Items...)
-	rows = append(rows, rank.AbsorbedItems...)
+	rows, _ := tracequery.RootCauseRankRecordOrder(rank.Items, rank.AbsorbedItems)
 	positions := traceQueryShareHolderPositions(rows)
 	var seats []types.TraceCausalProjectionNode
 	for i, item := range rows {
@@ -250,11 +248,14 @@ func traceQueryRankRestrictedReadyFields(rank *tracequery.RootCauseRankResult, v
 	if len(holds) == 0 {
 		return nil
 	}
+	// The holds name rows by record position; a preview row is the row of
+	// rank.Items at that position.
+	rows, itemPositions := tracequery.RootCauseRankRecordOrder(rank.Items, rank.AbsorbedItems)
 	rowOf := map[string]int{}
 	familyRow := map[string]int{}
 	for i, item := range rank.Items {
 		if i < visible {
-			rowOf[traceQueryRankRecordID(traceQueryRankRestrictedReadyScope, i+1)] = i
+			rowOf[traceQueryRankRecordID(traceQueryRankRestrictedReadyScope, itemPositions[i])] = i
 		}
 		key := strings.TrimSpace(item.RankFamilyKey)
 		if _, seen := familyRow[key]; !seen {
@@ -301,9 +302,6 @@ func traceQueryRankRestrictedReadyFields(rank *tracequery.RootCauseRankResult, v
 			got.two = true
 		}
 	}
-	rows := make([]tracequery.RootCauseRankItem, 0, len(rank.Items)+len(rank.AbsorbedItems))
-	rows = append(rows, rank.Items...)
-	rows = append(rows, rank.AbsorbedItems...)
 	seatItem := map[string]tracequery.RootCauseRankItem{}
 	for i, item := range rows {
 		seatItem[traceQueryRankRecordID(traceQueryRankRestrictedReadyScope, i+1)] = item

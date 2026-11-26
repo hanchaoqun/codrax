@@ -42,6 +42,18 @@ const rootCauseRankDemotedSideCap = rootCauseRankRemainderSideCap
 // data-gap disclosures from their older shared cap.
 const rootCauseRankRelationSemanticSideCap = 8
 
+// rootCauseRankYieldedSideCap bounds the side lane of rows that yielded their
+// seat. An off-chain row of work that only the platform vocabulary classifies
+// yields its board seat at the cap (rootCauseItemYieldsBoardSeat), so that no
+// row published without the vocabulary loses its seat to it. The row it
+// yields is still published, on this lane: after every candidate and every
+// other side row, with rank 0 and no ordinal on any channel, consuming no
+// candidate seat — the board then shows what the reader's stanzas already
+// draw. Rows beyond the cap have no wire form and stay counted among the rows
+// that did not enter the board (rootCauseRankCapDeathValueClause), never
+// dropped silently.
+const rootCauseRankYieldedSideCap = 8
+
 // The ELIM-SELF-FIX 件2 selfSide sub-lane (formerly bounded by rootCauseRankSelfSideCap)
 // (§29.93.1 Form-2 + §29.93.3 全族收编, 2026-07-15): in a degenerate window
 // (no cross-thread chain) the sort is channel-blind and the candidate cap
@@ -437,7 +449,18 @@ func truncateRootCauseRankCandidatesAndSideRows(items []RootCauseRankItem, limit
 	relationSemanticSide := make([]RootCauseRankItem, 0, rootCauseRankRelationSemanticSideCap)
 	remainderSide := make([]RootCauseRankItem, 0, rootCauseRankRemainderSideCap)
 	demotedSide := make([]RootCauseRankItem, 0, rootCauseRankDemotedSideCap)
+	// yieldedSide: rows published because they yielded their seat (board
+	// order). A row that yielded at an earlier cap of this board — the build
+	// cap; the enrichment pass truncates the same board again — stays the
+	// disclosure it was published as: it does not compete again for the seat
+	// it yielded, so a later cap with room cannot seat it between rows that
+	// were published without it. It still counts among the candidates.
+	var yieldedSide []RootCauseRankItem
 	for _, item := range items {
+		if item.yieldedSeatDisclosure {
+			yieldedSide = append(yieldedSide, item)
+			continue
+		}
 		if item.ChainAnchorRemainderSeat && !rspaRemainderKeepsDemotedLane(item) {
 			// RSPA ◇ remainder seats: complement halves of on-board anchored
 			// accounts — side lane, never a candidate seat (see cap comment).
@@ -477,7 +500,7 @@ func truncateRootCauseRankCandidatesAndSideRows(items []RootCauseRankItem, limit
 		}
 		candidates = append(candidates, item)
 	}
-	candidateTotal = len(candidates)
+	candidateTotal = len(candidates) + len(yieldedSide)
 	// ELIM-SELF-FIX 件2 selfSide (§29.93.1 修向② + §29.93.3 全族收编): the
 	// analysis target's own on-chain seats that die at the candidate cap are
 	// preserved on a bounded side lane instead of vanishing (零静默消失的自身
@@ -500,6 +523,17 @@ func truncateRootCauseRankCandidatesAndSideRows(items []RootCauseRankItem, limit
 				// promise; see the retired cap's EVOLUTION RECORD).
 				sideTotal++
 				selfSide = append(selfSide, item)
+				continue
+			}
+			if rootCauseItemYieldsBoardSeat(item) && len(yieldedSide) < rootCauseRankYieldedSideCap {
+				// The row yielded its seat: published on its bounded lane,
+				// without an ordinal. A row beyond the lane cap has no wire
+				// form and stays in the count of rows that did not enter.
+				// The compaction sentence counts the published ones
+				// (rootCauseRankYieldedSideNote); the side-row sentence keeps
+				// its six classes.
+				item.yieldedSeatDisclosure = true
+				yieldedSide = append(yieldedSide, item)
 				continue
 			}
 			silent = append(silent, item)
@@ -555,10 +589,59 @@ func truncateRootCauseRankCandidatesAndSideRows(items []RootCauseRankItem, limit
 	// selfSide holds every displaced valued self seat (sorted order).
 	side = append(side, selfSide...)
 	sideEmitted = len(side)
-	out = make([]RootCauseRankItem, 0, candidateEmitted+sideEmitted)
+	// Yielded rows last: no other row's position, ordinal or background
+	// position moves, and the record positions keep them last as well
+	// (RootCauseRankRecordOrder).
+	side = append(side, yieldedSide...)
+	out = make([]RootCauseRankItem, 0, candidateEmitted+len(side))
 	out = append(out, candidates...)
 	out = append(out, side...)
 	return out, capDead, len(selfSide), candidateTotal, candidateEmitted, sideTotal, sideEmitted
+}
+
+// RootCauseRankRecordOrder is the order in which the rows of a rank board take
+// their record positions, read by every face that names a row by its position:
+// the board's own rows, then the absorbed (lossless detail) rows, then the rows
+// that yielded their seat and are published without an ordinal. The yielded
+// rows stand last, so publishing them moves no other row's position nor a
+// record identity keyed on it, and a position limit downstream reaches them
+// first. itemPositions[i] is the 1-based record position of items[i]. Without
+// a yielded row the order is items then absorbed.
+func RootCauseRankRecordOrder(items, absorbed []RootCauseRankItem) (rows []RootCauseRankItem, itemPositions []int) {
+	rows = make([]RootCauseRankItem, 0, len(items)+len(absorbed))
+	itemPositions = make([]int, len(items))
+	var yielded []int
+	for i := range items {
+		if items[i].yieldedSeatDisclosure {
+			yielded = append(yielded, i)
+			continue
+		}
+		rows = append(rows, items[i])
+		itemPositions[i] = len(rows)
+	}
+	rows = append(rows, absorbed...)
+	for _, i := range yielded {
+		rows = append(rows, items[i])
+		itemPositions[i] = len(rows)
+	}
+	return rows, itemPositions
+}
+
+// rootCauseRankYieldedSideNote keeps the compaction sentence arithmetically
+// explainable: the rows that yielded their seat and are published without an
+// ordinal are counted beside the rows that did not enter the board (the
+// candidate total counts both). Empty when no row yielded.
+func rootCauseRankYieldedSideNote(published []RootCauseRankItem) string {
+	yielded := 0
+	for i := range published {
+		if published[i].yieldedSeatDisclosure {
+			yielded++
+		}
+	}
+	if yielded == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; %d off-chain semantic row(s) below the cap are published as disclosure rows without an ordinal (另 %d 行链外语义行以无序数披露行发布)", yielded, yielded)
 }
 
 // rspaRemainderKeepsDemotedLane — HMC377 round 11 (R-377-11 ②): the plain

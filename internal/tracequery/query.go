@@ -17400,7 +17400,7 @@ func buildRootCauseRankFromWithCache(idx *Index, q Query, chain ChainResult, sta
 		// carries the residual cap-death value+subject disclosure with honest
 		// per-lane counts (word-face single point in
 		// rootCauseRankCapDeathValueClause).
-		res.Caveats = append(res.Caveats, fmt.Sprintf("root_cause_rank compacted from %d to %d competing candidate(s); rank-0 diagnostics do not consume candidate seats%s", candidateTotal, candidateEmitted, rootCauseRankCapDeathValueClause(capDead, capDeadSelfPublished)))
+		res.Caveats = append(res.Caveats, fmt.Sprintf("root_cause_rank compacted from %d to %d competing candidate(s); rank-0 diagnostics do not consume candidate seats%s%s", candidateTotal, candidateEmitted, rootCauseRankCapDeathValueClause(capDead, capDeadSelfPublished), rootCauseRankYieldedSideNote(items)))
 	}
 	if sideTotal > sideEmitted {
 		// RSPA-HYG 件⑥ (§29.77 立案⑥) + RNB-1 D1 修复轮 (2026-07-14) +
@@ -18297,7 +18297,12 @@ func enrichRootCauseRankWithScheduler(q Query, rank RootCauseRankResult, latency
 	var capDeadSelfPublished, candidateTotal, candidateEmitted, sideTotal, sideEmitted int
 	rank.Items, capDead, capDeadSelfPublished, candidateTotal, candidateEmitted, sideTotal, sideEmitted = truncateRootCauseRankCandidatesAndSideRows(rank.Items, limit)
 	if candidateTotal > candidateEmitted {
-		last := rank.Items[candidateEmitted-1]
+		// candidateEmitted is 0 when every candidate of this cap is a
+		// disclosure carried from the build cap (rootCauseRankYieldedSideCap).
+		var last RootCauseRankItem
+		if candidateEmitted > 0 {
+			last = rank.Items[candidateEmitted-1]
+		}
 		rank.Compactions = append(rank.Compactions, ViewCompaction{
 			View:            "root_cause_rank",
 			Dimension:       CompactionDimensionCandidates,
@@ -18308,7 +18313,7 @@ func enrichRootCauseRankWithScheduler(q Query, rank RootCauseRankResult, latency
 		})
 		// CAPFIX-1 件2: same value+subject residual cap-death disclosure on the
 		// enrich re-truncation lane (shared word-face single point).
-		rank.Caveats = append(rank.Caveats, fmt.Sprintf("root_cause_rank compacted after scheduler/compute enrichment from %d to %d competing candidate(s); rank-0 diagnostics do not consume candidate seats%s", candidateTotal, candidateEmitted, rootCauseRankCapDeathValueClause(capDead, capDeadSelfPublished)))
+		rank.Caveats = append(rank.Caveats, fmt.Sprintf("root_cause_rank compacted after scheduler/compute enrichment from %d to %d competing candidate(s); rank-0 diagnostics do not consume candidate seats%s%s", candidateTotal, candidateEmitted, rootCauseRankCapDeathValueClause(capDead, capDeadSelfPublished), rootCauseRankYieldedSideNote(rank.Items)))
 	}
 	if sideTotal > sideEmitted {
 		// RSPA-HYG 件⑥ (§29.77 立案⑥): six-class enumeration — see the build
@@ -21847,6 +21852,15 @@ func assignRootCauseRankOrdinalsAndTiers(items []RootCauseRankItem) {
 			// a competing cause. Keep the row visible on the bounded rank-0 side
 			// lane without consuming an ordinal or election position.
 			items[i].Tier = RootCauseTierContextOnly
+			continue
+		}
+		if items[i].yieldedSeatDisclosure {
+			// A row that yielded its board seat (rootCauseRankYieldedSideCap)
+			// is published as a disclosure: it wears the supporting tier every
+			// off-chain semantic row wears and takes no ordinal on any channel
+			// — an adjacent row would otherwise take an adjacent ordinal in
+			// the semantic arm below.
+			items[i].Tier = "tertiary"
 			continue
 		}
 		if rootCauseItemIsSemanticSpanWork(items[i]) && !rootCauseItemIsOnChain(items[i]) {
@@ -28575,9 +28589,10 @@ func evidenceFromSpans(spans []TraceSpanSummary) []EvidenceFact {
 
 func evidenceFromRootCauseRank(rank RootCauseRankResult) []EvidenceFact {
 	var out []EvidenceFact
-	rows := make([]RootCauseRankItem, 0, len(rank.Items)+len(rank.AbsorbedItems))
-	rows = append(rows, rank.Items...)
-	rows = append(rows, rank.AbsorbedItems...)
+	// The record order (RootCauseRankRecordOrder): a row that yielded its seat
+	// comes after the lossless detail rows, so the fact limit below reaches it
+	// first and no fact published without it is displaced.
+	rows, _ := RootCauseRankRecordOrder(rank.Items, rank.AbsorbedItems)
 	for _, item := range rows {
 		summary := item.Summary
 		if perf := rootCausePerfSummary(item.PerfContext); perf != "" {

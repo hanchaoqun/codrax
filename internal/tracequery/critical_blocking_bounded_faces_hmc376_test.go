@@ -119,27 +119,37 @@ func TestHMC376OperatorClassifiedVocabularySpanKeepsItsBoardRow(t *testing.T) {
 	for i := 0; i < 15; i++ {
 		spans = append(spans, hmc376FaceSpan{fmt.Sprintf("ver%d", i), 1300 + i, fmt.Sprintf("VerifyClass com.example.Lock%d", i), 40000 - i*500})
 	}
-	onBoard := func() bool {
+	// seated: the row holds a candidate seat on the board; ordinal: its rank.
+	board := func() (present, seated bool, ordinal int) {
 		res := Run(hmc376FaceIndex(t, spans), Query{View: "root_cause_rank", TimeStart: 50, TimeEnd: 53})
 		if res.RootCauseRank == nil {
 			t.Fatal("the view must publish its board")
 		}
-		for _, item := range res.RootCauseRank.Items {
+		seats := len(res.RootCauseRank.Items)
+		if n := len(res.RootCauseRank.Compactions); n > 0 {
+			seats = res.RootCauseRank.Compactions[n-1].Emitted
+		}
+		for i, item := range res.RootCauseRank.Items {
 			if item.Thread.PID == 1100 {
-				return true
+				return true, i < seats, item.Rank
 			}
 		}
-		return false
+		return false, false, 0
 	}
-	if !semanticSpanMintedByPlatformVocabulary(wait) || onBoard() {
-		t.Fatal("control: without a pattern the off-chain vocabulary row yields its board seat")
+	// RE-BASED (HMC378 R1, user ruling U-378-1 / R-378-5 §B): a row that
+	// yields its seat is published without an ordinal behind the candidate
+	// seats, so the control no longer asks for its absence. The meaning is
+	// kept: without a pattern the row yields — it holds no ordinal and no
+	// candidate seat.
+	if _, seated, ordinal := board(); !semanticSpanMintedByPlatformVocabulary(wait) || seated || ordinal != 0 {
+		t.Fatal("control: without a pattern the off-chain vocabulary row yields its board seat (no ordinal, no candidate seat)")
 	}
 	SetSemanticSpanPatterns([]SemanticSpanPattern{{SemanticClass: "gc_pause", Contains: []string{"wait for completion"}}})
 	t.Cleanup(func() { SetSemanticSpanPatterns(nil) })
 	if semanticSpanMintedByPlatformVocabulary(wait) {
 		t.Fatal("a name an operator pattern classifies is not classified by the vocabulary alone")
 	}
-	if !onBoard() {
+	if present, seated, _ := board(); !present || !seated {
 		t.Fatal("the operator-classified row must keep its board row")
 	}
 }
