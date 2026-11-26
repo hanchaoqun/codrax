@@ -65,6 +65,8 @@ func dynamicContextPressuredWindow(roomy dynamicContextDispatch) int {
 type dynamicContextDispatch struct {
 	sent        int
 	err         error
+	messages    []llm.Message
+	tools       []llm.ToolSchema
 	request     []byte
 	requestSize int
 	dynamic     string
@@ -104,6 +106,7 @@ func dispatchFinalizer(t *testing.T, ctx *types.AgentContext, sk *skill.Config, 
 		if err != nil {
 			t.Fatal(err)
 		}
+		run.messages, run.tools = capture.messages, capture.tools
 		run.request, run.requestSize = body, llm.EstimateRequestBytes(capture.messages, capture.tools)
 		run.dynamic = hmc326DynamicRequestMessage(t, capture)
 	}

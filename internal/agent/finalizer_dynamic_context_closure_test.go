@@ -1,0 +1,203 @@
+package agent
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// A unit the dispatch may leave unpublished is optional, and the only thing
+// that leaves it unpublished is the byte decision. The request must then be
+// closed without it: the producer's own not-published form stands where the
+// unit would have been, no entry of the unit appears anywhere else in the
+// request, and nothing later in the request counts the unit as shown. The
+// one optional unit is the native event preview of the ledger.
+
+const (
+	optionalPreviewHeading             = "### Trace Event Search Inventories\n"
+	optionalPreviewNotPublishedHeading = "### Native event preview dependency group not published\n"
+	optionalPreviewQueryNavigation     = "- original_query_navigation="
+)
+
+// optionalPreviewEntries are the identifiers a published preview defines for
+// the rest of the request: one reference per listed member, the selector id
+// aligned with each reference, and the id of each display row.
+type optionalPreviewEntries struct {
+	queries        int
+	rowRefs        []string
+	selectorRowIDs []string
+	displayRowIDs  []string
+}
+
+// publishedPreviewEntries reads the entries out of a request that publishes
+// the preview.
+func publishedPreviewEntries(t *testing.T, dynamic string) optionalPreviewEntries {
+	t.Helper()
+	var entries optionalPreviewEntries
+	for _, line := range strings.Split(dynamic, "\n") {
+		raw, ok := strings.CutPrefix(line, "- ")
+		if !ok || !strings.HasPrefix(raw, "{") {
+			continue
+		}
+		var object struct {
+			Inventory *struct {
+				RowRefs        []string `json:"row_refs"`
+				SelectorRowIDs []string `json:"selector_row_ids"`
+			} `json:"inventory"`
+			DisplayRows []struct {
+				ID string `json:"id"`
+			} `json:"display_rows"`
+		}
+		if err := json.Unmarshal([]byte(raw), &object); err != nil {
+			continue
+		}
+		if object.Inventory != nil {
+			entries.queries++
+			entries.rowRefs = append(entries.rowRefs, object.Inventory.RowRefs...)
+			entries.selectorRowIDs = append(entries.selectorRowIDs, object.Inventory.SelectorRowIDs...)
+		}
+		for _, row := range object.DisplayRows {
+			entries.displayRowIDs = append(entries.displayRowIDs, row.ID)
+		}
+	}
+	return entries
+}
+
+// requestTexts returns everything the adapter was handed, as the text of all
+// messages and as the compiled tool schemas.
+func requestTexts(t *testing.T, run dynamicContextDispatch) (messages, schema string) {
+	t.Helper()
+	var text strings.Builder
+	for _, message := range run.messages {
+		text.WriteString(message.Content)
+		text.WriteByte('\n')
+	}
+	compiled, err := json.Marshal(run.tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text.String(), string(compiled)
+}
+
+// assertClosedWithoutOptionalPreview checks one request that reached the
+// adapter with the preview not published. entries are those the preview
+// defines when the same state publishes it.
+func assertClosedWithoutOptionalPreview(t *testing.T, name string, entries optionalPreviewEntries, run dynamicContextDispatch) {
+	t.Helper()
+	messages, schema := requestTexts(t, run)
+
+	// The producer's not-published form stands in for the preview, once, with
+	// one navigation receipt per query of the preview.
+	if got := strings.Count(messages, optionalPreviewNotPublishedHeading); got != 1 {
+		t.Errorf("%s: the not-published form appears %d times, want once", name, got)
+	}
+	if strings.Contains(messages, optionalPreviewHeading) {
+		t.Errorf("%s: the preview is published beside its not-published form", name)
+	}
+	if got := strings.Count(messages, optionalPreviewQueryNavigation); got != entries.queries {
+		t.Errorf("%s: the not-published form keeps %d query receipts, want %d", name, got, entries.queries)
+	}
+
+	// No entry of the preview is left anywhere: neither one of its lists nor a
+	// single reference or display row out of them, in the messages or in the
+	// schema.
+	for part, text := range map[string]string{"messages": messages, "schema": schema} {
+		for _, list := range []string{`"row_refs":[`, `"selector_row_ids":[`, `"display_rows":[`, "row_refs=[", "selector_row_ids="} {
+			if strings.Contains(text, list) {
+				t.Errorf("%s: the %s keep a list of the unpublished preview: %s", name, part, list)
+			}
+		}
+		for _, id := range append(append([]string(nil), entries.rowRefs...), entries.displayRowIDs...) {
+			if strings.Contains(text, `"`+id+`"`) {
+				t.Errorf("%s: the %s keep %q, a row of the unpublished preview", name, part, id)
+			}
+		}
+	}
+	// The selector ids the preview aligns with its rows are not repeated in
+	// any message either. The schema is compiled from the measurement
+	// contract before the byte decision and is not examined for them here.
+	for _, id := range entries.selectorRowIDs {
+		if strings.Contains(messages, `"`+id+`"`) {
+			t.Errorf("%s: the messages keep %q, a selector id only the unpublished preview explains", name, id)
+		}
+	}
+
+	// The receipt records the decision and commits nothing of the preview.
+	receipt := run.eval.promptBudget
+	if receipt == nil || receipt.NativeLedgerPlan == nil {
+		t.Errorf("%s: the dispatch has no receipt of its byte decision", name)
+		return
+	}
+	plan := receipt.NativeLedgerPlan
+	if plan.InventoryPublished || plan.PublishedLedgerBytes != plan.WithoutInventoryBytes || plan.WithoutInventoryBytes <= 0 {
+		t.Errorf("%s: the receipt does not record the ledger without its preview: %+v", name, *plan)
+	}
+	if receipt.PreviewOmittedGroups != 1 || receipt.PreviewOmittedBytes <= 0 {
+		t.Errorf("%s: the receipt does not account for the unpublished preview: groups=%d bytes=%d", name, receipt.PreviewOmittedGroups, receipt.PreviewOmittedBytes)
+	}
+	// What the dispatch committed is what the units after the ledger read. A
+	// published preview presents the facts the current synthesis restates, so
+	// the narrative unit leaves the synthesis out; an unpublished preview
+	// presents nothing, and the synthesis stays.
+	if got := strings.Count(messages, dynamicContextRuleSynthesis); got != 1 {
+		t.Errorf("%s: the current synthesis appears %d times, want once: a later unit counted the unpublished preview as shown", name, got)
+	}
+	if got := strings.Count(messages, dynamicContextRuleNote); got != 1 {
+		t.Errorf("%s: the independent note appears %d times, want once", name, got)
+	}
+}
+
+func TestFinalizerRequestIsClosedWhenItsOptionalPreviewIsNotPublished(t *testing.T) {
+	ctx := dynamicContextRuleState(t)
+	sk := traceTeachingSkill(t, "answer-document-skill")
+
+	// The same state with room for the preview shows what the preview defines
+	// and what its publication changes later in the request.
+	published := dispatchFinalizer(t, ctx, sk, dynamicContextRoomyWindow, nil)
+	if published.sent != 1 || !errors.Is(published.err, errDynamicContextRequestCaptured) {
+		t.Fatalf("fixture: the request with room for the preview was not captured: sent=%d err=%v", published.sent, published.err)
+	}
+	publishedMessages, _ := requestTexts(t, published)
+	entries := publishedPreviewEntries(t, published.dynamic)
+	if !strings.Contains(publishedMessages, optionalPreviewHeading) || strings.Contains(publishedMessages, optionalPreviewNotPublishedHeading) ||
+		entries.queries != 1 || len(entries.rowRefs) == 0 || len(entries.selectorRowIDs) != len(entries.rowRefs) || len(entries.displayRowIDs) == 0 {
+		t.Fatalf("fixture: the roomy request must publish one preview with aligned row references and selector ids: %+v", entries)
+	}
+	if plan := published.eval.promptBudget.NativeLedgerPlan; plan == nil || !plan.InventoryPublished || plan.WithoutInventoryBytes >= plan.WithInventoryBytes {
+		t.Fatalf("fixture: the preview must be the larger of the two ledger plans and be published with room: %+v", plan)
+	}
+	if strings.Contains(publishedMessages, dynamicContextRuleSynthesis) || strings.Count(publishedMessages, dynamicContextRuleNote) != 1 {
+		t.Fatal("fixture: a published preview must replace the current synthesis and keep the independent note")
+	}
+
+	// The byte decision: the allocation still holds the request, too tightly
+	// to prefer the preview.
+	window := dynamicContextPressuredWindow(published)
+	complete := dispatchFinalizer(t, ctx, sk, window, nil)
+	if complete.sent != 1 || !errors.Is(complete.err, errDynamicContextRequestCaptured) {
+		t.Fatalf("the request without the preview was not captured: sent=%d err=%v", complete.sent, complete.err)
+	}
+	assertClosedWithoutOptionalPreview(t, "clock never reports any time", entries, complete)
+	assertSentComplete(t, "clock never reports any time", complete)
+
+	// The closure does not depend on how long the host took: with the clock
+	// past the threshold from any checkpoint on, the same closed request is
+	// sent with the same receipt.
+	for n := range complete.checkpoints {
+		at := complete.checkpoints[n]
+		name := fmt.Sprintf("clock passes the threshold at checkpoint %d (%s, second pass %v)", n, at.Unit, at.Deferred)
+		run := dispatchFinalizer(t, ctx, sk, window, expiredFrom(n))
+		if run.sent != 1 || !errors.Is(run.err, errDynamicContextRequestCaptured) {
+			t.Errorf("%s: the request did not reach the adapter: sent=%d err=%v", name, run.sent, run.err)
+			continue
+		}
+		assertClosedWithoutOptionalPreview(t, name, entries, run)
+		assertSentComplete(t, name, run)
+		if !bytes.Equal(run.request, complete.request) {
+			t.Errorf("%s: the closed request changed: %d bytes instead of %d", name, run.requestSize, complete.requestSize)
+		}
+	}
+}
