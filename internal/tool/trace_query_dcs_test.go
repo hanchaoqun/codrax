@@ -134,7 +134,9 @@ func TestDCSTraceQueryDescriptionSpeaksOnChainElectionAndOffChainBackground(t *t
 		// priced by the one quoted wakeup rule, same rule as every state family.
 		"is priced by the wakeup-dependency rule of the root-cause matrix",
 		"as on-chain effective attribution under the same rule as every state family",
-		"Every semantic row remains a deterministic optimization point to mention",
+		// RE-BASED (HMC378 04.7): the mandate stays for every semantic row
+		// that records work; a recorded wait is reported as a wait.
+		"Every semantic row other than a recorded wait remains a deterministic optimization point to mention",
 		"only rows without on-chain overlap stay background candidates",
 		"explicit GC pauses",
 	} {

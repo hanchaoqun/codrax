@@ -410,8 +410,10 @@ func TestHMC378EveryMergeSiteDecidesTheMergedStance(t *testing.T) {
 // Whether a row records a wait has one decision function, one field that only
 // that function reads and only merges write, and a closed list of consumers:
 // two display lanes of the reader (the occupancy table's group and the running
-// breakdown's pointer), the repeated-row merge key, and the merges themselves.
-// None is a gate, a completion path or a score. A new consumer is added here
+// breakdown's pointer), the repeated-row merge key, the merges themselves, and
+// the model face (the finalizer handoff's inventory lanes, the bounded fact
+// inventory's stance field and the reader mechanism scope of a row). None is a
+// gate, a completion path or a score. A new consumer is added here
 // on purpose, with what it does with the answer.
 func TestHMC378RowStanceConsumersPinned(t *testing.T) {
 	symbols := map[string]bool{
@@ -444,6 +446,12 @@ func TestHMC378RowStanceConsumersPinned(t *testing.T) {
 		"tool/answer_document_mutation_runtime_tree.go:runtimeTraceProjSemanticRowRecordsWait":   "TraceCausalProjectionNodeRecordsWait",
 		"tool/answer_document_mutation_runtime.go:runtimeTraceOccupancySemanticCandidates":       "runtimeTraceProjSemanticRowRecordsWait",
 		"tool/answer_document_mutation_runtime_tree.go:runtimeTraceProjFourStateSemanticPointer": "runtimeTraceProjSemanticRowRecordsWait",
+		// The model face: the handoff's two inventory lanes, the bounded fact
+		// inventory's stance field, and the reader mechanism scope of a row.
+		"agent/answer_document_trace_decision_handoff.go:traceDecisionSplitRecordedSemanticWaits": "TraceCausalProjectionNodeRecordsWait",
+		"agent/answer_document_semantic_fact_context.go:renderAnswerDocBoundedSemanticFacts":      "TraceCausalProjectionNodeRecordsWait",
+		"agent/answer_document_final_decision_boundary.go:traceFinalReaderRecordedWaitScope":      "TraceCausalProjectionNodeRecordsWait",
+		"agent/answer_document_final_decision_boundary.go:traceFinalReaderTokenStanceRows":        "TraceCausalProjectionNodeRecordsWait",
 	}
 	got := map[string]string{}
 	fset := token.NewFileSet()

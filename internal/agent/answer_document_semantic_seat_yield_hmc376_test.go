@@ -55,6 +55,37 @@ func TestHMC376DecisionInventoriesKeepPreviouslyListedRows(t *testing.T) {
 	if got := hmc376Subjects(traceDecisionSemanticOptimizationSpans(projection, 0)); got != all {
 		t.Fatalf("unbounded inventory %q, want %q", got, all)
 	}
+	// RE-BASED (HMC378 04.7): the unbounded inventory is handed over in two
+	// lanes by row stance. Kept: every row listed above is still in the
+	// request, once; the wait sibling moves to the recorded-wait lane and the
+	// executed collection stays in the work lane.
+	var b strings.Builder
+	traceDecisionWriteSemanticInventoryLanes(&b, projection)
+	lanes := map[string]string{}
+	header := ""
+	for _, line := range strings.Split(b.String(), "\n") {
+		switch {
+		case strings.HasPrefix(line, "- "):
+			header = strings.SplitN(line, " (", 2)[0]
+		case strings.HasPrefix(line, "  - subject=`"):
+			subject := strings.SplitN(strings.TrimPrefix(line, "  - subject=`"), "`", 2)[0]
+			if previous, listed := lanes[subject]; listed {
+				t.Fatalf("%s is listed in %s and in %s", subject, previous, header)
+			}
+			lanes[subject] = header
+		}
+	}
+	for subject, lane := range map[string]string{
+		"sibling": "- recorded_semantic_waits", "target": "- deterministic_semantic_spans",
+		"builtin-0": "- deterministic_semantic_spans", "builtin-1": "- deterministic_semantic_spans", "builtin-2": "- deterministic_semantic_spans",
+	} {
+		if lanes[subject] != lane {
+			t.Errorf("%s is in lane %q, want %q", subject, lanes[subject], lane)
+		}
+	}
+	if len(lanes) != 5 {
+		t.Errorf("the two lanes list %d rows, want the 5 of the unbounded inventory: %v", len(lanes), lanes)
+	}
 }
 
 // Eight families already fill the bounded fact inventory; three longer sibling

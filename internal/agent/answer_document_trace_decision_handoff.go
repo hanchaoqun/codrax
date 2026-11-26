@@ -182,25 +182,7 @@ func renderAnswerDocTraceDecisionHandoffSetWithAggregateFacts(set types.TraceCau
 					span.StartLine, maxInt(span.StartLine, span.EndLine), span.Basis)
 			}
 		}
-		semanticSpans := traceDecisionSemanticOptimizationSpans(projection, 0)
-		if len(semanticSpans) > 0 {
-			b.WriteString("- deterministic_semantic_spans (typed in-window work inventory; not automatically target-thread work, causal, or eliminable):\n")
-			for _, node := range semanticSpans {
-				fmt.Fprintf(&b, "  - subject=`%s`; semantic_class=`%s`; span=`%s`; total=%.3fms",
-					strings.TrimSpace(node.Subject), strings.TrimSpace(node.SemanticClass), strings.TrimSpace(node.SpanName), node.ImpactMS)
-				if count, maxMS := traceDecisionNodeMultiplicity(node); count > 1 {
-					fmt.Fprintf(&b, "; occurrences=%d; member_max=%.3fms", count, maxMS)
-				}
-				if node.LineStart > 0 {
-					fmt.Fprintf(&b, "; lines=%d..%d", node.LineStart, maxInt(node.LineStart, node.LineEnd))
-				}
-				fmt.Fprintf(&b, "; source_lane=`%s`", traceDecisionNodeSourceLane(node))
-				traceDecisionWriteNodeIdentity(&b, node)
-				b.WriteString("\n")
-				traceDecisionWriteSemanticMembers(&b, node, 8)
-			}
-			b.WriteString("  This inventory is a dedicated visibility lane: state separately whether a span ran on the selected target, another on-chain thread, or only a process/window peer. Its presence neither proves an effect on the target nor proves no effect; the relationship stays unresolved without a typed relation. Scheduler-state rows such as runnable, running, sleep, D-state, and IO wait remain scheduler-state occupancy even when they are on-chain; do not rename one as deterministic semantic work. A deterministic semantic-work statement must name the corresponding typed span row from this inventory and preserve its own duration and relationship boundary. Its absence must not be inferred from a target-thread-only keyword search when this typed inventory is non-empty. Every member row is a distinct typed span: copy that member's own span name, duration, and line range instead of reusing the family representative's name.\n")
-		}
+		traceDecisionWriteSemanticInventoryLanes(&b, projection)
 
 		seats := traceDecisionEliminableSeats(projection, 8)
 		if len(seats) > 0 {
@@ -1193,6 +1175,70 @@ func traceDecisionCollapseMeasuredFacts(publications []types.TraceCausalProjecti
 		out = out[:limit]
 	}
 	return out
+}
+
+// The semantic inventory is handed over in two lanes decided by the stance of
+// each row: work the listed thread executed, and waits the listed thread
+// recorded while other work ran. The rows are selected once and only then
+// partitioned, so every selected row is in exactly one lane with the same
+// fields; each lane is written only when it holds a row.
+const (
+	traceDecisionSemanticWorkHeader     = "- deterministic_semantic_spans (typed in-window work inventory; not automatically target-thread work, causal, or eliminable):"
+	traceDecisionRecordedWaitsHeader    = "- recorded_semantic_waits (typed in-window spans whose marker records the listed thread waiting for work another thread performs; waiting time of that thread, not work it executed; not automatically causal or eliminable):"
+	traceDecisionSemanticMemberTeaching = "Every member row is a distinct typed span: copy that member's own span name, duration, and line range instead of reusing the family representative's name."
+	traceDecisionSemanticWorkTeaching   = "This inventory is a dedicated visibility lane: state separately whether a span ran on the selected target, another on-chain thread, or only a process/window peer. Its presence neither proves an effect on the target nor proves no effect; the relationship stays unresolved without a typed relation. Scheduler-state rows such as runnable, running, sleep, D-state, and IO wait remain scheduler-state occupancy even when they are on-chain; do not rename one as deterministic semantic work. A deterministic semantic-work statement must name the corresponding typed span row from this inventory and preserve its own duration and relationship boundary. Its absence must not be inferred from a target-thread-only keyword search when this typed inventory is non-empty. " + traceDecisionSemanticMemberTeaching
+	traceDecisionRecordedWaitsTeaching  = "Each row is a wait its thread recorded: state it as waiting time with its own duration and line range, never as running time or as deterministic work of that thread. The awaited work belongs to another thread; name that thread or work only from a typed row that carries it (a wakeup edge that ended the wait, or that thread's own span row), and say it is not identified when no such row exists. A recorded wait on a thread other than the selected target proves no wait of the target. " + traceDecisionSemanticMemberTeaching
+)
+
+func traceDecisionWriteSemanticInventoryLanes(b *strings.Builder, projection types.TraceCausalProjection) {
+	work, waits := traceDecisionSplitRecordedSemanticWaits(traceDecisionSemanticOptimizationSpans(projection, 0))
+	for _, lane := range []struct {
+		header, teaching string
+		rows             []types.TraceCausalProjectionNode
+	}{
+		{traceDecisionSemanticWorkHeader, traceDecisionSemanticWorkTeaching, work},
+		{traceDecisionRecordedWaitsHeader, traceDecisionRecordedWaitsTeaching, waits},
+	} {
+		if len(lane.rows) == 0 {
+			continue
+		}
+		b.WriteString(lane.header + "\n")
+		for _, node := range lane.rows {
+			traceDecisionWriteSemanticInventoryRow(b, node)
+		}
+		b.WriteString("  " + lane.teaching + "\n")
+	}
+}
+
+// traceDecisionSplitRecordedSemanticWaits partitions selected rows by the one
+// stance decision of the projection package; both lanes keep the order of the
+// selection.
+func traceDecisionSplitRecordedSemanticWaits(nodes []types.TraceCausalProjectionNode) (work, waits []types.TraceCausalProjectionNode) {
+	for _, node := range nodes {
+		if types.TraceCausalProjectionNodeRecordsWait(node) {
+			waits = append(waits, node)
+		} else {
+			work = append(work, node)
+		}
+	}
+	return work, waits
+}
+
+// traceDecisionWriteSemanticInventoryRow is the one row grammar of both
+// semantic inventory lanes.
+func traceDecisionWriteSemanticInventoryRow(b *strings.Builder, node types.TraceCausalProjectionNode) {
+	fmt.Fprintf(b, "  - subject=`%s`; semantic_class=`%s`; span=`%s`; total=%.3fms",
+		strings.TrimSpace(node.Subject), strings.TrimSpace(node.SemanticClass), strings.TrimSpace(node.SpanName), node.ImpactMS)
+	if count, maxMS := traceDecisionNodeMultiplicity(node); count > 1 {
+		fmt.Fprintf(b, "; occurrences=%d; member_max=%.3fms", count, maxMS)
+	}
+	if node.LineStart > 0 {
+		fmt.Fprintf(b, "; lines=%d..%d", node.LineStart, maxInt(node.LineStart, node.LineEnd))
+	}
+	fmt.Fprintf(b, "; source_lane=`%s`", traceDecisionNodeSourceLane(node))
+	traceDecisionWriteNodeIdentity(b, node)
+	b.WriteString("\n")
+	traceDecisionWriteSemanticMembers(b, node, 8)
 }
 
 // traceDecisionSemanticOptimizationSpans keeps typed deterministic semantic

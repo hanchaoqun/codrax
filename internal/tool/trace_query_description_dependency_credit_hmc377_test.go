@@ -54,6 +54,8 @@ func reverseTraceQueryDependencyCreditEvolution(description string) (string, boo
 
 func traceQueryDescriptionBeforeDependencyCreditEvolution(t *testing.T, description string) string {
 	t.Helper()
+	// HMC378 04.7 (recorded waits) is the newer evolution: reverse it first.
+	description = traceQueryDescriptionBeforeRecordedWaitEvolution(t, description)
 	prior, ok := reverseTraceQueryDependencyCreditEvolution(description)
 	if !ok {
 		t.Fatal("dependency-credit teaching is not the unique approved replacement of its three slots")
@@ -62,8 +64,11 @@ func traceQueryDescriptionBeforeDependencyCreditEvolution(t *testing.T, descript
 }
 
 func TestHMC377TraceQueryDependencyCreditDescriptionOnlyEvolution(t *testing.T) {
-	description := (&TraceQuery{}).Description()
-	prior := traceQueryDescriptionBeforeDependencyCreditEvolution(t, description)
+	description := traceQueryDescriptionBeforeRecordedWaitEvolution(t, (&TraceQuery{}).Description())
+	prior, ok := reverseTraceQueryDependencyCreditEvolution(description)
+	if !ok {
+		t.Fatal("dependency-credit teaching is not the unique approved replacement of its three slots")
+	}
 	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(prior))); got != traceDescriptionBeforeDependencyCreditSHA {
 		t.Fatalf("Description changed outside the exact approved dependency-credit replacement: %s", got)
 	}

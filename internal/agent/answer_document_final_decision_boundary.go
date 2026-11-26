@@ -272,21 +272,13 @@ func renderTraceFinalReaderFacingLanguageHandoff(set types.TraceCausalProjection
 	seen := make(map[string]bool)
 	// HMC377 D2-R7: the mechanism scope belongs to the typed token, so it is
 	// printed once per token even when one token speaks several labels (the
-	// blocking words).
+	// blocking words). A semantic token has a second scope for its rows that
+	// record a wait, and its one label line carries the scope of every stance
+	// its rows have, so the rows of each stance are found first.
 	scopeSeen := make(map[string]bool)
+	stanceRows := traceFinalReaderTokenStanceRows(set)
 	for _, projection := range set.Projections {
-		pools := [][]types.TraceCausalProjectionNode{
-			projection.PrimaryRootCauses,
-			projection.RankedSeats,
-			projection.OnChainCauses,
-			projection.AdjacentCauses,
-			projection.BackgroundCauses,
-			projection.SemanticSpans,
-			// HMC377 round 16 (R-377-17 ④): the CPU-restriction seats whose
-			// time the rank section states speak their reader label there.
-			traceRankRestrictedReadyStatedSeats(types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{projection}}),
-		}
-		for _, pool := range pools {
+		for _, pool := range traceFinalReaderLabelPools(projection) {
 			for _, node := range pool {
 				for _, raw := range []string{node.TypeToken, node.SemanticClass, node.Object, node.StateKind} {
 					token := strings.TrimSpace(raw)
@@ -311,15 +303,80 @@ func renderTraceFinalReaderFacingLanguageHandoff(set types.TraceCausalProjection
 					}
 					seen[key] = true
 					fmt.Fprintf(&b, "  - permitted_reader_cause_label=%q; raw_parenthetical_forbidden=true. Use only this reader label in model-authored prose; the wire identity stays in typed/audit fields and is intentionally omitted from this reader-facing handoff.\n", label)
-					if permitted, unproved := traceFinalReaderMechanismScope(token, zh); (permitted != "" || unproved != "") && !scopeSeen[strings.ToLower(token)] {
-						scopeSeen[strings.ToLower(token)] = true
-						fmt.Fprintf(&b, "    permitted_reader_mechanism_scope=%q; not_proven_reader_mechanisms=%q. These are evidence boundaries for this exact typed cause family, not a system-authored diagnosis.\n", permitted, unproved)
+					for _, row := range stanceRows[strings.ToLower(token)] {
+						permitted, unproved := traceFinalReaderMechanismScopeForNode(row, token, zh)
+						scopeKey := strings.ToLower(token)
+						if traceFinalReaderRecordedWaitScope(row, token) {
+							scopeKey += "\x00wait"
+						}
+						if (permitted != "" || unproved != "") && !scopeSeen[scopeKey] {
+							scopeSeen[scopeKey] = true
+							fmt.Fprintf(&b, "    permitted_reader_mechanism_scope=%q; not_proven_reader_mechanisms=%q. These are evidence boundaries for this exact typed cause family, not a system-authored diagnosis.\n", permitted, unproved)
+						}
 					}
 				}
 			}
 		}
 	}
 	return b.String()
+}
+
+// traceFinalReaderLabelPools are the rows whose typed tokens speak a reader
+// label in the reader-facing handoff.
+func traceFinalReaderLabelPools(projection types.TraceCausalProjection) [][]types.TraceCausalProjectionNode {
+	return [][]types.TraceCausalProjectionNode{
+		projection.PrimaryRootCauses,
+		projection.RankedSeats,
+		projection.OnChainCauses,
+		projection.AdjacentCauses,
+		projection.BackgroundCauses,
+		projection.SemanticSpans,
+		// HMC377 round 16 (R-377-17 ④): the CPU-restriction seats whose
+		// time the rank section states speak their reader label there.
+		traceRankRestrictedReadyStatedSeats(types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{projection}}),
+	}
+}
+
+// traceFinalReaderTokenStanceRows returns, for every typed token of the label
+// pools, its first row that executes and its first row that records a wait,
+// in that order (one of them when its rows have one stance).
+func traceFinalReaderTokenStanceRows(set types.TraceCausalProjectionSet) map[string][]types.TraceCausalProjectionNode {
+	first := map[string]*[2]*types.TraceCausalProjectionNode{}
+	var order []string
+	for _, projection := range set.Projections {
+		for _, pool := range traceFinalReaderLabelPools(projection) {
+			for i := range pool {
+				for _, raw := range []string{pool[i].TypeToken, pool[i].SemanticClass, pool[i].Object, pool[i].StateKind} {
+					token := strings.ToLower(strings.TrimSpace(raw))
+					if token == "" {
+						continue
+					}
+					rows, ok := first[token]
+					if !ok {
+						rows = &[2]*types.TraceCausalProjectionNode{}
+						first[token] = rows
+						order = append(order, token)
+					}
+					stance := 0
+					if types.TraceCausalProjectionNodeRecordsWait(pool[i]) {
+						stance = 1
+					}
+					if rows[stance] == nil {
+						rows[stance] = &pool[i]
+					}
+				}
+			}
+		}
+	}
+	out := make(map[string][]types.TraceCausalProjectionNode, len(first))
+	for _, token := range order {
+		for _, row := range first[token] {
+			if row != nil {
+				out[token] = append(out[token], *row)
+			}
+		}
+	}
+	return out
 }
 
 // traceFinalReaderCausalScopeOptions is the single natural-language mapping
@@ -527,7 +584,7 @@ func renderTraceFinalReaderDecisionCards(set types.TraceCausalProjectionSet, con
 					} else {
 						b.WriteString(".\n")
 					}
-					if permitted, unproved := traceFinalReaderMechanismScope(traceDecisionEliminableSeatKind(node), zh); permitted != "" || unproved != "" {
+					if permitted, unproved := traceFinalReaderMechanismScopeForNode(node, traceDecisionEliminableSeatKind(node), zh); permitted != "" || unproved != "" {
 						if zh {
 							fmt.Fprintf(&b, "    证据允许的表述：%s；尚未证明：%s。\n", permitted, unproved)
 						} else {
@@ -884,6 +941,34 @@ func traceStateLaneWord(lane string, zh bool) string {
 	return word
 }
 
+// traceFinalReaderMechanismScopeForNode is the mechanism scope of one row: a
+// semantic family's row whose marker records a wait has the scope of a
+// recorded wait; every other row has the scope of its typed token.
+func traceFinalReaderMechanismScopeForNode(node types.TraceCausalProjectionNode, token string, zh bool) (permitted, unproved string) {
+	if traceFinalReaderRecordedWaitScope(node, token) {
+		if zh {
+			return "陈述该线程在 trace 中记录的这段等待及其已测时长，并说明它等待的是其他线程执行的工作；只有另有结构化记录给出时，才点名执行该工作的线程或工作本身", "这段时间不是该线程自己执行的工作；记录本身不证明它等的是谁、对方何时完成，也不自动证明掉帧、截止期或同步阻塞因果"
+		}
+		return "state this recorded wait and its measured duration, and that its thread was waiting for work another thread performs; name that thread or work only from a separate structured record that carries it", "this time is not work the waiting thread executed; the record alone does not prove whom it awaited or when that work completed, nor dropped-frame/deadline causality or synchronous blocking"
+	}
+	return traceFinalReaderMechanismScope(token, zh)
+}
+
+// traceFinalReaderRecordedWaitScope reports a row of a semantic token that
+// records a wait (the projection package's one stance decision).
+func traceFinalReaderRecordedWaitScope(node types.TraceCausalProjectionNode, token string) bool {
+	return traceFinalReaderSemanticScopeToken(token) && types.TraceCausalProjectionNodeRecordsWait(node)
+}
+
+// traceFinalReaderSemanticScopeToken lists the tokens of the semantic scope.
+func traceFinalReaderSemanticScopeToken(token string) bool {
+	switch strings.ToLower(strings.TrimSpace(token)) {
+	case "jit_compile", "class_verification", "shader_compile", "runtime_compile", "texture_upload", "gc_pause", "trace_span":
+		return true
+	}
+	return false
+}
+
 // traceFinalReaderMechanismScope keeps the final reader-facing cause label and
 // its mechanism ceiling adjacent. The switch consumes exact typed tokens only:
 // it never classifies request/answer prose, chooses a cause, or rewrites the
@@ -892,6 +977,12 @@ func traceStateLaneWord(lane string, zh bool) string {
 // the category or its first occurrence. Unmapped families retain the existing
 // generic typed relation boundary.
 func traceFinalReaderMechanismScope(token string, zh bool) (permitted, unproved string) {
+	if traceFinalReaderSemanticScopeToken(token) {
+		if zh {
+			return "陈述 trace 中已观测到的语义工作及其已测占用，并据业务含义提出验证或优化方向；按每条记录的链路位置和依赖凭证区分链上工作、邻近线索与背景", "语义标签或时间邻近本身不赋予链上或根因资格，不证明该工作完成后才唤醒下游，也不自动证明掉帧、截止期或同步阻塞因果"
+		}
+		return "state the observed semantic work and its measured occupancy, then use its business meaning to propose a validation or optimization direction; distinguish on-chain work, adjacent clues, and background from each row's declared chain position and dependency evidence", "the semantic label or temporal proximity alone does not grant on-chain or root-cause status, nor prove downstream wakeup on completion, dropped-frame/deadline causality, or synchronous blocking"
+	}
 	switch strings.ToLower(strings.TrimSpace(token)) {
 	case "priority_inversion_candidate", "priority_inversion_runnable_wait":
 		if zh {
@@ -918,11 +1009,6 @@ func traceFinalReaderMechanismScope(token string, zh bool) (permitted, unproved 
 			return "陈述已测 sleep 区间及精确唤醒记录明确给出的前后关系", "sleep 本身不证明等待谁、等待工作完成、属于正常协作，或构成根因；必须另有结构化依赖证据"
 		}
 		return "state the measured sleep interval and only the before/after relation provided by an exact structured wakeup edge", "sleep alone does not prove whom the thread awaited, work completion, normal coordination, or root-cause status; that requires separate structured dependency evidence"
-	case "jit_compile", "class_verification", "shader_compile", "runtime_compile", "texture_upload", "gc_pause", "trace_span":
-		if zh {
-			return "陈述 trace 中已观测到的语义工作及其已测占用，并据业务含义提出验证或优化方向；按每条记录的链路位置和依赖凭证区分链上工作、邻近线索与背景", "语义标签或时间邻近本身不赋予链上或根因资格，不证明该工作完成后才唤醒下游，也不自动证明掉帧、截止期或同步阻塞因果"
-		}
-		return "state the observed semantic work and its measured occupancy, then use its business meaning to propose a validation or optimization direction; distinguish on-chain work, adjacent clues, and background from each row's declared chain position and dependency evidence", "the semantic label or temporal proximity alone does not grant on-chain or root-cause status, nor prove downstream wakeup on completion, dropped-frame/deadline causality, or synchronous blocking"
 	case "binder_wait", "blocking_span":
 		if zh {
 			return "只陈述结构化证据中实际存在的阻塞、对端、持有者/等待者或请求语义", "类别标签本身不补齐缺失的对端、锁、持有者/等待者、同步性、回复或直接因果"
