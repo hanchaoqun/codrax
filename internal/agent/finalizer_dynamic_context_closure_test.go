@@ -10,11 +10,25 @@ import (
 )
 
 // A unit the dispatch may leave unpublished is optional, and the only thing
-// that leaves it unpublished is the byte decision. The request must then be
-// closed without it: the producer's own not-published form stands where the
-// unit would have been, no entry of the unit appears anywhere else in the
-// request, and nothing later in the request counts the unit as shown. The
-// one optional unit is the native event preview of the ledger.
+// that leaves it unpublished is the byte decision, never the clock. The one
+// optional unit is the native event preview of the ledger. With it not
+// published, these tests pin, whatever the clock reads: the producer's own
+// not-published form stands where the unit would have been; none of the
+// unit's lists, row references or display rows appears anywhere else in the
+// request, messages or schema; none of the selector ids it aligns with its
+// rows appears in a message; the receipt commits nothing of the unit; and the
+// unit that reads the unit's receipt, the narrative, does not count it as
+// shown.
+//
+// That is not yet the closure of the whole request, and the tests do not
+// claim it. Two references into the unpublished preview remain, and neither
+// is decided by the clock: the answer tool's schema still offers the native
+// table's row ids as event selectors, because it is compiled from the
+// measurement contract before the byte decision; and the measurement tables'
+// selector sentence, written after the not-published form, still points at
+// the preview's section and its lists. Both belong to the whole-request plan,
+// which decides the publication and the schema together and extends these
+// tests to them.
 
 const (
 	optionalPreviewHeading             = "### Trace Event Search Inventories\n"
@@ -82,10 +96,10 @@ func requestTexts(t *testing.T, run dynamicContextDispatch) (messages, schema st
 	return text.String(), string(compiled)
 }
 
-// assertClosedWithoutOptionalPreview checks one request that reached the
-// adapter with the preview not published. entries are those the preview
-// defines when the same state publishes it.
-func assertClosedWithoutOptionalPreview(t *testing.T, name string, entries optionalPreviewEntries, run dynamicContextDispatch) {
+// assertLeavesOutOptionalPreview checks one request that reached the adapter
+// with the preview not published. entries are those the preview defines when
+// the same state publishes it.
+func assertLeavesOutOptionalPreview(t *testing.T, name string, entries optionalPreviewEntries, run dynamicContextDispatch) {
 	t.Helper()
 	messages, schema := requestTexts(t, run)
 
@@ -101,9 +115,8 @@ func assertClosedWithoutOptionalPreview(t *testing.T, name string, entries optio
 		t.Errorf("%s: the not-published form keeps %d query receipts, want %d", name, got, entries.queries)
 	}
 
-	// No entry of the preview is left anywhere: neither one of its lists nor a
-	// single reference or display row out of them, in the messages or in the
-	// schema.
+	// Neither one of the preview's lists nor a single reference or display
+	// row out of them is left, in the messages or in the schema.
 	for part, text := range map[string]string{"messages": messages, "schema": schema} {
 		for _, list := range []string{`"row_refs":[`, `"selector_row_ids":[`, `"display_rows":[`, "row_refs=[", "selector_row_ids="} {
 			if strings.Contains(text, list) {
@@ -118,7 +131,8 @@ func assertClosedWithoutOptionalPreview(t *testing.T, name string, entries optio
 	}
 	// The selector ids the preview aligns with its rows are not repeated in
 	// any message either. The schema is compiled from the measurement
-	// contract before the byte decision and is not examined for them here.
+	// contract before the byte decision and still offers them; it is not
+	// examined for them here (see the top of the file).
 	for _, id := range entries.selectorRowIDs {
 		if strings.Contains(messages, `"`+id+`"`) {
 			t.Errorf("%s: the messages keep %q, a selector id only the unpublished preview explains", name, id)
@@ -143,14 +157,14 @@ func assertClosedWithoutOptionalPreview(t *testing.T, name string, entries optio
 	// the narrative unit leaves the synthesis out; an unpublished preview
 	// presents nothing, and the synthesis stays.
 	if got := strings.Count(messages, dynamicContextRuleSynthesis); got != 1 {
-		t.Errorf("%s: the current synthesis appears %d times, want once: a later unit counted the unpublished preview as shown", name, got)
+		t.Errorf("%s: the current synthesis appears %d times, want once: the narrative counted the unpublished preview as shown", name, got)
 	}
 	if got := strings.Count(messages, dynamicContextRuleNote); got != 1 {
 		t.Errorf("%s: the independent note appears %d times, want once", name, got)
 	}
 }
 
-func TestFinalizerRequestIsClosedWhenItsOptionalPreviewIsNotPublished(t *testing.T) {
+func TestFinalizerRequestLeavesOutTheRowsOfItsUnpublishedOptionalPreviewWhateverTheClockReads(t *testing.T) {
 	ctx := dynamicContextRuleState(t)
 	sk := traceTeachingSkill(t, "answer-document-skill")
 
@@ -180,12 +194,12 @@ func TestFinalizerRequestIsClosedWhenItsOptionalPreviewIsNotPublished(t *testing
 	if complete.sent != 1 || !errors.Is(complete.err, errDynamicContextRequestCaptured) {
 		t.Fatalf("the request without the preview was not captured: sent=%d err=%v", complete.sent, complete.err)
 	}
-	assertClosedWithoutOptionalPreview(t, "clock never reports any time", entries, complete)
+	assertLeavesOutOptionalPreview(t, "clock never reports any time", entries, complete)
 	assertSentComplete(t, "clock never reports any time", complete)
 
-	// The closure does not depend on how long the host took: with the clock
-	// past the threshold from any checkpoint on, the same closed request is
-	// sent with the same receipt.
+	// None of this depends on how long the host took: with the clock past the
+	// threshold from any checkpoint on, the same request is sent, byte for
+	// byte, with the same receipt.
 	for n := range complete.checkpoints {
 		at := complete.checkpoints[n]
 		name := fmt.Sprintf("clock passes the threshold at checkpoint %d (%s, second pass %v)", n, at.Unit, at.Deferred)
@@ -194,10 +208,10 @@ func TestFinalizerRequestIsClosedWhenItsOptionalPreviewIsNotPublished(t *testing
 			t.Errorf("%s: the request did not reach the adapter: sent=%d err=%v", name, run.sent, run.err)
 			continue
 		}
-		assertClosedWithoutOptionalPreview(t, name, entries, run)
+		assertLeavesOutOptionalPreview(t, name, entries, run)
 		assertSentComplete(t, name, run)
 		if !bytes.Equal(run.request, complete.request) {
-			t.Errorf("%s: the closed request changed: %d bytes instead of %d", name, run.requestSize, complete.requestSize)
+			t.Errorf("%s: the request changed: %d bytes instead of %d", name, run.requestSize, complete.requestSize)
 		}
 	}
 }
