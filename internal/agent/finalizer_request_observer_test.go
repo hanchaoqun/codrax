@@ -194,7 +194,7 @@ func TestFinalizerRequestObserverReportsTheFormAUnitIsCarriedIn(t *testing.T) {
 		var b strings.Builder
 		b.WriteString("opening note\n\n")
 		for _, name := range []string{"small", "large"} {
-			trace.appendEquivalentSection(&b, name, func(bool) finalizerTextProjection {
+			trace.appendEquivalentSection(&b, dynamicContextUnit{ID: dynamicContextUnitID(name)}, func(bool) finalizerTextProjection {
 				compact := "## " + name + " (same rows, short form)\n"
 				if name == "small" {
 					// Saves little, so the larger saving is taken first.
@@ -203,8 +203,8 @@ func TestFinalizerRequestObserverReportsTheFormAUnitIsCarriedIn(t *testing.T) {
 				return finalizerTextProjection{expanded: expanded(name), compact: compact}
 			})
 		}
-		trace.runSection("inline", func() { b.WriteString("\n\ninline text of a unit that writes for itself\n") })
-		trace.appendSection(&b, "plain", func() string { return "## plain\nrow\n" })
+		trace.runSection(dynamicContextUnit{ID: "inline"}, func() { b.WriteString("\n\ninline text of a unit that writes for itself\n") })
+		trace.appendSection(&b, dynamicContextUnit{ID: "plain"}, func() string { return "## plain\nrow\n" })
 		return trace.finishBudgeted(b.String()), trace.units
 	}
 
@@ -233,7 +233,7 @@ func TestFinalizerRequestObserverReportsTheFormAUnitIsCarriedIn(t *testing.T) {
 	// Without an observer nothing is kept.
 	trace := newAnswerDocDynamicTrace(&types.AgentContext{})
 	var b strings.Builder
-	trace.appendSection(&b, "plain", func() string { return "## plain\nrow\n" })
+	trace.appendSection(&b, dynamicContextUnit{ID: "plain"}, func() string { return "## plain\nrow\n" })
 	if trace.finishBudgeted(b.String()); len(trace.units) != 0 {
 		t.Fatalf("a dispatch nobody observes kept %d unit(s)", len(trace.units))
 	}

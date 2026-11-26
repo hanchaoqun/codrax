@@ -185,11 +185,11 @@ func TestHMC362EquivalentRangesSurviveDeferredInsertion(t *testing.T) {
 	var b strings.Builder
 	trace := newAnswerDocDynamicTrace(nil)
 	trace.promptBudget = &finalizerPromptBudget{Policy: types.FinalizerRequestByteEnforce, DynamicAllocatedBytes: len(expected)}
-	trace.appendEquivalentSection(&b, "first", func(bool) finalizerTextProjection {
+	trace.appendEquivalentSection(&b, dynamicContextUnit{ID: "first"}, func(bool) finalizerTextProjection {
 		return finalizerTextProjection{expanded: "第一组 small", compact: "第一组"}
 	})
-	trace.appendSection(&b, "observation_ledger", func() string { return "保留中间证据" })
-	trace.appendEquivalentSection(&b, "last", func(bool) finalizerTextProjection {
+	trace.appendSection(&b, dynamicUnitObservationLedger, func() string { return "保留中间证据" })
+	trace.appendEquivalentSection(&b, dynamicContextUnit{ID: "last"}, func(bool) finalizerTextProjection {
 		return finalizerTextProjection{expanded: "最后一组 substantial repeated content", compact: "最后一组"}
 	})
 	got := trace.finishBudgeted(b.String())

@@ -293,23 +293,23 @@ func (t *answerDocDynamicTrace) elapsed(unit string) time.Duration {
 // Only pure presentation renderers may register an equivalent projection.
 // Both faces must contain the same complete evidence; neither may update
 // source/publication receipts. The ordinary and roomy paths keep their bytes.
-func (t *answerDocDynamicTrace) appendEquivalentSection(b *strings.Builder, section string, render func(bool) finalizerTextProjection) bool {
+func (t *answerDocDynamicTrace) appendEquivalentSection(b *strings.Builder, unit dynamicContextUnit, render func(bool) finalizerTextProjection) bool {
 	var projection finalizerTextProjection
 	allowCompact := t != nil && t.promptBudget != nil && t.promptBudget.Policy == types.FinalizerRequestByteEnforce
-	unit := -1
+	kept := -1
 	if t != nil {
-		unit = len(t.units)
+		kept = len(t.units)
 	}
-	ok := t.appendSection(b, section, func() string {
+	ok := t.appendSection(b, unit, func() string {
 		projection = render(allowCompact)
 		return projection.expanded
 	})
 	if allowCompact && projection.compact != "" && len(projection.compact) < len(projection.expanded) {
-		if unit >= len(t.units) {
-			unit = -1
+		if kept >= len(t.units) {
+			kept = -1
 		}
 		t.equivalent = append(t.equivalent, finalizerEquivalentSection{
-			start: b.Len() - len(projection.expanded), end: b.Len(), compact: projection.compact, unit: unit,
+			start: b.Len() - len(projection.expanded), end: b.Len(), compact: projection.compact, unit: kept,
 		})
 	}
 	return ok
@@ -337,23 +337,24 @@ func newAnswerDocDynamicTrace(ctx *types.AgentContext) *answerDocDynamicTrace {
 	}
 }
 
-func (t *answerDocDynamicTrace) appendSection(b *strings.Builder, section string, fn func() string) bool {
+func (t *answerDocDynamicTrace) appendSection(b *strings.Builder, unit dynamicContextUnit, fn func() string) bool {
 	if t == nil {
 		if out := fn(); out != "" {
 			appendAnswerDocDynamicSectionOutput(b, out)
 		}
 		return true
 	}
+	section := string(unit.ID)
 	if t.out == nil {
 		t.out = b
 	}
 	if t.shouldStop(b, section) {
 		return false
 	}
-	if t.promptBudget != nil && (section == "observation_ledger" || section == "investigation_narrative_handoff") {
+	if t.promptBudget != nil && unit.SecondPass {
 		// Listed where it will stand; the second pass fills in what it renders.
-		unit := t.recordUnit(DynamicContextUnit{Unit: section, Deferred: true, NotBuilt: true})
-		t.deferred = append(t.deferred, answerDocDeferredSection{offset: b.Len(), name: section, render: fn, unit: unit})
+		kept := t.recordUnit(DynamicContextUnit{Unit: section, Deferred: true, NotBuilt: true})
+		t.deferred = append(t.deferred, answerDocDeferredSection{offset: b.Len(), unit: unit, render: fn, kept: kept})
 		return true
 	}
 	stop := t.startSection(section)
@@ -392,11 +393,12 @@ func appendAnswerDocDynamicSectionOutput(b *strings.Builder, out string) {
 	b.WriteString(out)
 }
 
-func (t *answerDocDynamicTrace) runSection(section string, fn func()) bool {
+func (t *answerDocDynamicTrace) runSection(unit dynamicContextUnit, fn func()) bool {
 	if t == nil {
 		fn()
 		return true
 	}
+	section := string(unit.ID)
 	if t.shouldStop(nil, section) {
 		return false
 	}
@@ -583,7 +585,7 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	// + Active Violations + Required Changes + Hard Rule at the
 	// top, anchoring the retry around prev typed-state instead
 	// of regenerating from scratch.
-	if !trace.appendSection(&b, "retry_state", func() string {
+	if !trace.appendSection(&b, dynamicUnitRetryState, func() string {
 		return renderAnswerDocRetryState(ctx)
 	}) {
 		return b.String()
@@ -597,7 +599,7 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	// NeedsOrderedPrincipalList / NeedsEnumerationSlate /
 	// AllowsAnchorSkeleton) instead of the legacy AnswerShape enum.
 	var view *types.AnswerSemanticView
-	if !trace.runSection("semantic_view", func() {
+	if !trace.runSection(dynamicUnitSemanticView, func() {
 		view = types.BuildAnswerSemanticViewForAgentContext(ctx)
 	}) {
 		return b.String()
@@ -614,37 +616,37 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 
 	// V2 block contract section carries the family-aware block
 	// requirements that drive prompt structure.
-	if !trace.appendSection(&b, "block_contract", func() string {
+	if !trace.appendSection(&b, dynamicUnitBlockContract, func() string {
 		return renderAnswerDocBlockContract(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "exclusion_policy", func() string {
+	if !trace.appendSection(&b, dynamicUnitExclusionPolicy, func() string {
 		return renderAnswerDocExclusionPolicy(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "candidate_roles", func() string {
+	if !trace.appendSection(&b, dynamicUnitCandidateRoles, func() string {
 		return renderAnswerDocRequestedCandidateRoles(view)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "mechanism_anchors", func() string {
+	if !trace.appendSection(&b, dynamicUnitMechanismAnchors, func() string {
 		return renderAnswerDocRequiredMechanismAnchors(view)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "call_chain_endpoint_boundary", func() string {
+	if !trace.appendSection(&b, dynamicUnitCallChainEndpointBoundary, func() string {
 		return renderAnswerDocCallChainEndpointBoundary(view, extractAnswerDocLang(ctx))
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "call_chain_target_discovery", func() string {
+	if !trace.appendSection(&b, dynamicUnitCallChainTargetDiscovery, func() string {
 		return renderAnswerDocCallChainTargetDiscovery(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "local_fact_order", func() string {
+	if !trace.appendSection(&b, dynamicUnitLocalFactOrder, func() string {
 		return renderAnswerDocLocalFactOrderCapsule(ctx)
 	}) {
 		return b.String()
@@ -657,19 +659,19 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	// a single pre-flight slate against which the model can write,
 	// instead of inferring valid surfaces from scattered lane
 	// entries and discovering misses post-emit.
-	if !trace.appendSection(&b, "visible_anchor_whitelist", func() string {
+	if !trace.appendSection(&b, dynamicUnitVisibleAnchorWhitelist, func() string {
 		return renderAnswerDocVisibleAnchorWhitelist(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "error_granularity", func() string {
+	if !trace.appendSection(&b, dynamicUnitErrorGranularity, func() string {
 		return renderAnswerDocErrorGranularityContract(view)
 	}) {
 		return b.String()
 	}
 
 	var dc *types.DiagramContract
-	if !trace.runSection("diagram_contract_resolve", func() {
+	if !trace.runSection(dynamicUnitDiagramContractResolve, func() {
 		dc = answerDocDiagramContract(ctx)
 	}) {
 		return b.String()
@@ -681,17 +683,17 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 			e.diagramMinimum = 1
 		}
 		e.diagramKinds = append([]types.DiagramKind(nil), dc.PreferredKinds...)
-		if !trace.appendSection(&b, "diagram_contract_prompt", func() string {
+		if !trace.appendSection(&b, dynamicUnitDiagramContractPrompt, func() string {
 			return renderAnswerDocDiagramContract(ctx, dc)
 		}) {
 			return b.String()
 		}
-		if !trace.appendSection(&b, "diagram_seeds", func() string {
+		if !trace.appendSection(&b, dynamicUnitDiagramSeeds, func() string {
 			return renderAnswerDocDiagramSeeds(ctx, dc)
 		}) {
 			return b.String()
 		}
-		if !trace.appendSection(&b, "diagram_first_pass_skeleton", func() string {
+		if !trace.appendSection(&b, dynamicUnitDiagramFirstPassSkeleton, func() string {
 			return renderAnswerDocFirstPassDiagramSkeleton(ctx)
 		}) {
 			return b.String()
@@ -701,52 +703,52 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		b.WriteString("- A diagram would normally help for this question type, but the currently grounded evidence does not yet provide a complete structural seed for a hard-required diagram.\n")
 		b.WriteString("- Prefer a grounded prose answer over an invented fence. Only draw a fenced diagram if every node / label can be copied from the existing citations, validated seeds, or Log Triage frames.\n\n")
 	}
-	if !trace.appendSection(&b, "config_trace_role_coverage", func() string {
+	if !trace.appendSection(&b, dynamicUnitConfigTraceRoleCoverage, func() string {
 		return renderAnswerDocConfigTraceRoleCoverage(ctx, nil)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "capability_surface", func() string {
+	if !trace.appendSection(&b, dynamicUnitCapabilitySurface, func() string {
 		return renderAnswerDocCapabilitySurface(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "facet_coverage", func() string {
+	if !trace.appendSection(&b, dynamicUnitFacetCoverage, func() string {
 		return renderAnswerDocFacetCoverage(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "exact_resolution", func() string {
+	if !trace.appendSection(&b, dynamicUnitExactResolution, func() string {
 		return renderAnswerDocExactResolutionContract(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "answer_intent_contract", func() string {
+	if !trace.appendSection(&b, dynamicUnitAnswerIntentContract, func() string {
 		return renderAnswerDocUnifiedIntentContract(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "requested_answer_dimensions", func() string {
+	if !trace.appendSection(&b, dynamicUnitRequestedAnswerDimensions, func() string {
 		return renderAnswerDocRequestedAnswerDimensions(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "requested_dimension_evidence_ownership", func() string {
+	if !trace.appendSection(&b, dynamicUnitRequestedDimensionEvidenceOwnership, func() string {
 		return renderAnswerDocRequestedDimensionEvidenceOwnership(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "current_run_stage_lane_authority", func() string {
+	if !trace.appendSection(&b, dynamicUnitCurrentRunStageLaneAuthority, func() string {
 		return renderAnswerDocCurrentRunStageLaneAuthority(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "current_source_explanation_profile", func() string {
+	if !trace.appendSection(&b, dynamicUnitCurrentSourceExplanationProfile, func() string {
 		return renderAnswerDocCurrentSourceExplanationProfile(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "claim_bindings", func() string {
+	if !trace.appendSection(&b, dynamicUnitClaimBindings, func() string {
 		return renderAnswerDocClaimBindings(ctx)
 	}) {
 		return b.String()
@@ -756,57 +758,57 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	// decision inputs to the finalizer before the larger ledger view so the
 	// model can synthesize the conclusion itself. This section is prompt-only;
 	// persistence must never replace or rewrite model reasoning from it.
-	if !trace.appendEquivalentSection(&b, "runtime_trace_decision_handoff", func(allowCompact bool) finalizerTextProjection {
+	if !trace.appendEquivalentSection(&b, dynamicUnitRuntimeTraceDecisionHandoff, func(allowCompact bool) finalizerTextProjection {
 		return renderAnswerDocTraceDecisionHandoffProjection(ctx, allowCompact)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "runtime_enumeration_authority", func() string {
+	if !trace.appendSection(&b, dynamicUnitRuntimeEnumerationAuthority, func() string {
 		return renderAnswerDocRuntimeEnumerationAuthority(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "observation_ledger", func() string {
+	if !trace.appendSection(&b, dynamicUnitObservationLedger, func() string {
 		return renderAnswerDocNativeFactRetentionBoundary(ctx) + renderAnswerDocObservationLedgerWithPublication(ctx, &nativePresentation)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "command_measurement_evidence_path", func() string {
+	if !trace.appendSection(&b, dynamicUnitCommandMeasurementEvidencePath, func() string {
 		return renderAnswerDocCommandMeasurementEvidencePathAuthority(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "perf_threshold_provenance", func() string {
+	if !trace.appendSection(&b, dynamicUnitPerfThresholdProvenance, func() string {
 		return renderAnswerDocPerfThresholdProvenanceAuthority(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "target_wait_occurrence_authority", func() string {
+	if !trace.appendSection(&b, dynamicUnitTargetWaitOccurrenceAuthority, func() string {
 		return renderAnswerDocTargetWaitOccurrenceAuthority(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "source_inventory_handoff", func() string {
+	if !trace.appendSection(&b, dynamicUnitSourceInventoryHandoff, func() string {
 		return renderAnswerDocSourceInventoryHandoff(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "accepted_closure", func() string {
+	if !trace.appendSection(&b, dynamicUnitAcceptedClosure, func() string {
 		return renderAnswerDocAcceptedClosure(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "typed_tool_handoff", func() string {
+	if !trace.appendSection(&b, dynamicUnitTypedToolHandoff, func() string {
 		return renderAnswerDocToolHandoffCarriers(ctx) + renderAnswerExportDeliveryContext(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "investigation_narrative_handoff", func() string {
+	if !trace.appendSection(&b, dynamicUnitInvestigationNarrativeHandoff, func() string {
 		return renderAnswerDocInvestigationNarrativeHandoffWithPublication(ctx, &nativePresentation)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "aggregate_facts", func() string {
+	if !trace.appendSection(&b, dynamicUnitAggregateFacts, func() string {
 		return renderAnswerDocAggregateFacts(ctx)
 	}) {
 		return b.String()
@@ -821,22 +823,22 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	// burn an extra finalize iter on the resulting reject. Mirrors the
 	// T1 (visible_anchor_whitelist) "oracle-reject → prompt positive
 	// whitelist" pattern on the member_set axis.
-	if !trace.appendSection(&b, "principal_member_set_contract", func() string {
+	if !trace.appendSection(&b, dynamicUnitPrincipalMemberSetContract, func() string {
 		return renderAnswerDocPrincipalMemberSetContract(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "typed_relation_source_roles", func() string {
+	if !trace.appendSection(&b, dynamicUnitTypedRelationSourceRoles, func() string {
 		return renderAnswerDocTypedRelationSourceRoleHandoff(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "relation_surface_handoff", func() string {
+	if !trace.appendSection(&b, dynamicUnitRelationSurfaceHandoff, func() string {
 		return renderAnswerDocRelationSurfaceHandoff(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "mechanism_relation_authority", func() string {
+	if !trace.appendSection(&b, dynamicUnitMechanismRelationAuthority, func() string {
 		authority := renderAnswerDocMechanismRelationAuthority(ctx)
 		if ctx != nil && ctx.Mutable != nil {
 			ctx.Mutable.SetFinalizerTypedRelationRecipeAvailable(
@@ -846,34 +848,34 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "runtime_grounding_disposition", func() string {
+	if !trace.appendSection(&b, dynamicUnitRuntimeGroundingDisposition, func() string {
 		return renderAnswerDocRuntimeGroundingDisposition(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "referenced_artifact_lines", func() string {
+	if !trace.appendSection(&b, dynamicUnitReferencedArtifactLines, func() string {
 		return renderAnswerDocReferencedArtifactLines(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "runtime_trace_answer_guidance", func() string {
+	if !trace.appendSection(&b, dynamicUnitRuntimeTraceAnswerGuidance, func() string {
 		return renderAnswerDocRuntimeTraceAnswerGuidance(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "current_status_diagnostic", func() string {
+	if !trace.appendSection(&b, dynamicUnitCurrentStatusDiagnostic, func() string {
 		return renderAnswerDocCurrentStatusDiagnostic(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "inactive_scope_disclosure", func() string {
+	if !trace.appendSection(&b, dynamicUnitInactiveScopeDisclosure, func() string {
 		return renderAnswerDocInactiveScopeDisclosure(ctx)
 	}) {
 		return b.String()
 	}
 	renderedTypedSupport := false
 	var support string
-	if !trace.runSection("support_plan", func() {
+	if !trace.runSection(dynamicUnitSupportPlan, func() {
 		support = renderAnswerDocSupportPlan(ctx)
 	}) {
 		return b.String()
@@ -882,50 +884,50 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		renderedTypedSupport = true
 		b.WriteString(support)
 	}
-	if !trace.appendSection(&b, "log_source_drift", func() string {
+	if !trace.appendSection(&b, dynamicUnitLogSourceDrift, func() string {
 		return renderAnswerDocLogSourceDrift(ctx)
 	}) {
 		return b.String()
 	}
 	if !renderedTypedSupport {
-		if !trace.appendSection(&b, "external_observation_seeds", func() string {
+		if !trace.appendSection(&b, dynamicUnitExternalObservationSeeds, func() string {
 			return renderAnswerDocExternalObservationSeeds(ctx)
 		}) {
 			return b.String()
 		}
 	}
-	if !trace.appendSection(&b, "typed_exploration_enrichment", func() string {
+	if !trace.appendSection(&b, dynamicUnitTypedExplorationEnrichment, func() string {
 		return renderAnswerDocTypedExplorationEnrichment(ctx, renderedTypedSupport)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "principal_answer_boundary", func() string {
+	if !trace.appendSection(&b, dynamicUnitPrincipalAnswerBoundary, func() string {
 		return renderAnswerDocPrincipalAnswerBoundary(ctx, view, renderedTypedSupport)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "runtime_trace_principal_value_authority", func() string {
+	if !trace.appendSection(&b, dynamicUnitRuntimeTracePrincipalValueAuthority, func() string {
 		return renderAnswerDocTracePrincipalValueAuthority(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "submission_checklist", func() string {
+	if !trace.appendSection(&b, dynamicUnitSubmissionChecklist, func() string {
 		return renderAnswerDocSubmissionChecklist(ctx, view, e.diagramRequired)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "step_backbone", func() string {
+	if !trace.appendSection(&b, dynamicUnitStepBackbone, func() string {
 		return renderAnswerDocStepBackbone(ctx, view)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "enumeration_boundary", func() string {
+	if !trace.appendSection(&b, dynamicUnitEnumerationBoundary, func() string {
 		return renderAnswerDocEnumerationBoundary(ctx, view)
 	}) {
 		return b.String()
 	}
 	if ctx != nil && ctx.AnalysisIR != nil && types.IsScalarSourceLiteralLookup(ctx.AnalysisIR.RequestModel) {
-		if !trace.runSection("scalar_lookup_discipline", func() {
+		if !trace.runSection(dynamicUnitScalarLookupDiscipline, func() {
 			b.WriteString("## Scalar Lookup Discipline\n\n")
 			b.WriteString("- This dispatch asks for one named source-code literal, not for a walkthrough of the surrounding pipeline.\n")
 			b.WriteString("- Keep the `summary` block's text narrow: identify the literal, give its grounded file:line location, and add only the minimal role sentence needed to justify why it is the answer.\n")
@@ -944,7 +946,7 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	}
 
 	if view.NeedsEnumerationSlate() {
-		if !trace.runSection("enumeration_slate", func() {
+		if !trace.runSection(dynamicUnitEnumerationSlate, func() {
 			mustTerms := []types.ContractTerm(nil)
 			principalTerms := []types.ContractTerm(nil)
 			attributeBearingEnumeration := false
@@ -1010,7 +1012,7 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		}
 	}
 
-	if !trace.appendSection(&b, "source_header_contexts", func() string {
+	if !trace.appendSection(&b, dynamicUnitSourceHeaderContexts, func() string {
 		return renderAnswerDocSourceHeaderContextsFromEvidence(ctx, loadHeaderEvidence())
 	}) {
 		return b.String()
@@ -1018,7 +1020,7 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 
 	// Multi-topic: guide the finalizer to address each sub-topic.
 	if answerDocAllowSubTopicStructure(ctx, view) {
-		if !trace.runSection("multi_topic_structure", func() {
+		if !trace.runSection(dynamicUnitMultiTopicStructure, func() {
 			b.WriteString("## Answer Structure (multi-topic)\n\n")
 			b.WriteString("The user asked about multiple topics. " +
 				"Your principal blocks MUST address each one with a clearly labeled section (use `section` blocks per topic OR a single `summary` block whose text carries one labeled section per topic):\n\n")
@@ -1060,7 +1062,7 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		}) {
 			return b.String()
 		}
-		if !trace.appendSection(&b, "multi_topic_evidence_ownership", func() string {
+		if !trace.appendSection(&b, dynamicUnitMultiTopicEvidenceOwnership, func() string {
 			return renderAnswerDocMultiTopicEvidenceOwnership(ctx)
 		}) {
 			return b.String()
@@ -1070,7 +1072,7 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	// tail so a later directed-relation boundary cannot accidentally flatten a
 	// proved carrier/component structure into unrelated peer nodes. This is a
 	// typed prompt handoff only; it emits no diagram or answer prose.
-	if !trace.appendSection(&b, "diagram_structural_composition_handoff", func() string {
+	if !trace.appendSection(&b, dynamicUnitDiagramStructuralCompositionHandoff, func() string {
 		return renderAnswerDocDiagramStructuralCompositionHandoff(ctx)
 	}) {
 		return b.String()
@@ -1081,32 +1083,32 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	// decision boundary at the tail so later generic guidance cannot become more
 	// salient than the evidence caliber. These are soft, typed-input prompts:
 	// neither helper inspects model prose nor creates/replaces answer blocks.
-	if !trace.appendSection(&b, "call_chain_final_evidence_boundary", func() string {
+	if !trace.appendSection(&b, dynamicUnitCallChainFinalEvidenceBoundary, func() string {
 		return renderAnswerDocCallChainFinalEvidenceBoundary(ctx, view)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "runtime_perf_sample_statistical_boundary", func() string {
+	if !trace.appendSection(&b, dynamicUnitRuntimePerfSampleStatisticalBoundary, func() string {
 		return renderAnswerDocPerfSampleStatisticalBoundary(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "runtime_target_cpu_identity_boundary", func() string {
+	if !trace.appendSection(&b, dynamicUnitRuntimeTargetCPUIdentityBoundary, func() string {
 		return renderAnswerDocTargetCPUIdentityBoundary(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "runtime_trace_final_decision_boundary", func() string {
+	if !trace.appendSection(&b, dynamicUnitRuntimeTraceFinalDecisionBoundary, func() string {
 		return renderAnswerDocTraceFinalDecisionBoundary(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "runtime_bounded_fact_final_reader_handoff", func() string {
+	if !trace.appendSection(&b, dynamicUnitRuntimeBoundedFactFinalReaderHandoff, func() string {
 		return renderAnswerDocBoundedRuntimeFinalReaderHandoff(ctx)
 	}) {
 		return b.String()
 	}
-	if !trace.appendSection(&b, "runtime_log_peer_final_decision_boundary", func() string {
+	if !trace.appendSection(&b, dynamicUnitRuntimeLogPeerFinalDecisionBoundary, func() string {
 		return renderAnswerDocLogPeerFinalDecisionBoundary(ctx)
 	}) {
 		return b.String()

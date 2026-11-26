@@ -270,11 +270,11 @@ func (t *finalizerRepairTeaching) project(ctx *types.AgentContext, eval Evaluato
 
 type answerDocDeferredSection struct {
 	offset int
-	name   string
+	unit   dynamicContextUnit
 	render func() string
-	// unit is the section's position among the units kept for a request
+	// kept is the section's position among the units kept for a request
 	// observer, -1 when none are kept.
-	unit int
+	kept int
 }
 
 type finalizerTextProjection struct {
@@ -374,17 +374,18 @@ func (t *answerDocDynamicTrace) finishBudgeted(base string) string {
 	t.deferredPass = true
 	for _, section := range t.deferred {
 		copyBase(section.offset)
-		if t.shouldStop(&out, section.name) {
+		name := string(section.unit.ID)
+		if t.shouldStop(&out, name) {
 			p.DynamicUnexecutedGroups++
 			continue
 		}
-		stop := t.startSection(section.name)
+		stop := t.startSection(name)
 		text := section.render()
 		stop()
 		appendAnswerDocDynamicSectionOutput(&out, text)
 		out.WriteString("\n\n")
-		if section.unit >= 0 {
-			t.units[section.unit].Text, t.units[section.unit].NotBuilt = text, false
+		if section.kept >= 0 {
+			t.units[section.kept].Text, t.units[section.kept].NotBuilt = text, false
 		}
 	}
 	copyBase(len(base))

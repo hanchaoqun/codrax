@@ -231,7 +231,7 @@ func TestHMC326DeferredNativeGroupsHonorOriginalStopBoundary(t *testing.T) {
 		calls := 0
 		var builder strings.Builder
 		builder.WriteString("protected-before\n")
-		if !trace.appendSection(&builder, "observation_ledger", func() string { calls++; return "must-not-publish" }) {
+		if !trace.appendSection(&builder, dynamicUnitObservationLedger, func() string { calls++; return "must-not-publish" }) {
 			t.Fatal("fixture stopped before deferral")
 		}
 		builder.WriteString("protected-after\n")

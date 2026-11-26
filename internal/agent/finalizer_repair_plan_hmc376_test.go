@@ -81,8 +81,8 @@ func TestHMC376PlannedRepairFrameReceipt(t *testing.T) {
 		var b strings.Builder
 		trace := newAnswerDocDynamicTrace(nil)
 		trace.promptBudget = &finalizerPromptBudget{Policy: enforce, DynamicAllocatedBytes: 1 << 30}
-		trace.appendSection(&b, "required", func() string { return required })
-		trace.appendEquivalentSection(&b, "equivalent", func(bool) finalizerTextProjection {
+		trace.appendSection(&b, dynamicContextUnit{ID: "required"}, func() string { return required })
+		trace.appendEquivalentSection(&b, dynamicContextUnit{ID: "equivalent"}, func(bool) finalizerTextProjection {
 			return finalizerTextProjection{expanded: expanded, compact: compact}
 		})
 		trace.promptBudget.DynamicAllocatedBytes, trace.promptBudget.RepairFrameReserveBytes = allocation(b.Len()), reserve

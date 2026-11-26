@@ -2053,10 +2053,10 @@ func TestAnswerDocumentEvaluator_BuildInitialInstruction_RendersRequiredMechanis
 func TestAnswerDocDynamicTrace_AppendSectionPreservesMarkdownBoundary(t *testing.T) {
 	var b strings.Builder
 	trace := newAnswerDocDynamicTrace(&types.AgentContext{Stage: types.StageFinalize})
-	if !trace.appendSection(&b, "first", func() string { return "candidate-only guidance." }) {
+	if !trace.appendSection(&b, dynamicContextUnit{ID: "first"}, func() string { return "candidate-only guidance." }) {
 		t.Fatal("first section unexpectedly stopped")
 	}
-	if !trace.appendSection(&b, "second", func() string { return "## Preferred Visible Anchors" }) {
+	if !trace.appendSection(&b, dynamicContextUnit{ID: "second"}, func() string { return "## Preferred Visible Anchors" }) {
 		t.Fatal("second section unexpectedly stopped")
 	}
 	if got, want := b.String(), "candidate-only guidance.\n\n## Preferred Visible Anchors"; got != want {
@@ -2065,7 +2065,7 @@ func TestAnswerDocDynamicTrace_AppendSectionPreservesMarkdownBoundary(t *testing
 
 	var existingBoundary strings.Builder
 	existingBoundary.WriteString("first\n")
-	(*answerDocDynamicTrace)(nil).appendSection(&existingBoundary, "second", func() string {
+	(*answerDocDynamicTrace)(nil).appendSection(&existingBoundary, dynamicContextUnit{ID: "second"}, func() string {
 		return "\n## Second"
 	})
 	if got, want := existingBoundary.String(), "first\n\n## Second"; got != want {
