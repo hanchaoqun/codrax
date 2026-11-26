@@ -30,6 +30,10 @@ import (
 // (agent.degradationLaneSelfDisclosedInDoc) — never from run state.
 const DegradedSectionCitationQuoteBackfill = "citation_quote_backfill"
 
+// DegradedSectionRecordedWaits is the section token of the table of recorded
+// waits. Exported so the agent layer names the section from the same token.
+const DegradedSectionRecordedWaits = "recorded_waits"
+
 // MaterializeDeterministicAnswerSectionsForDegradedDoc runs the persist
 // chokepoint's deterministic section materializers plus the deterministic
 // citation-quote backfill (引用回填) and the runtime-artifact citation
@@ -61,7 +65,14 @@ func MaterializeDeterministicAnswerSectionsForDegradedDoc(ctx *types.BusContext,
 		}
 	}
 	record("causal_projection", materializeRuntimeTraceCausalProjectionBlock(doc, ctx))
-	record("semantic_optimization", materializeRuntimeTraceSemanticOptimizationBlock(doc, ctx))
+	// The two tables of classified markers are separate sections: the
+	// disclosure never calls the table of recorded waits the optimization
+	// table. Each is named when this pass placed it.
+	hadWorkTable, hadWaitTable := runtimeTraceSemanticSpanTablesPlaced(doc)
+	materializeRuntimeTraceSemanticOptimizationBlock(doc, ctx)
+	workTable, waitTable := runtimeTraceSemanticSpanTablesPlaced(doc)
+	record("semantic_optimization", workTable && !hadWorkTable)
+	record(DegradedSectionRecordedWaits, waitTable && !hadWaitTable)
 	record("metric_snapshot", materializeRuntimeTraceMetricSnapshotBlock(doc, ctx))
 	record("next_steps", materializeRuntimeTraceNextStepsBlock(doc, ctx))
 	record("perf_quality", materializeRuntimeTracePerfQualityBlock(doc, ctx))

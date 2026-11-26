@@ -1100,7 +1100,8 @@ func RuntimeTraceSystemBlockID(id string) bool {
 	}
 	switch id {
 	case "runtime_trace_facts",
-		"runtime_trace_semantic_optimizations",
+		runtimeTraceSemanticOptimizationsBlockID,
+		runtimeTraceRecordedWaitsBlockID,
 		"runtime_trace_metric_snapshot",
 		"runtime_trace_perf_quality",
 		runtimeTraceFrequencyAuthorityBlockID,
@@ -1286,8 +1287,12 @@ func runtimeTraceCriticalFollowupHeadroom(doc *types.AnswerDocumentV2, ctx *type
 		return 0
 	}
 	headroom := 0
-	if !answerDocumentHasRuntimeTraceSystemBlockID(doc, "runtime_trace_semantic_optimizations") &&
-		runtimeTraceSemanticOptimizationAvailable(ctx) {
+	// One slot per table of classified markers that has rows to list.
+	workRows, waitRows := runtimeTraceSemanticSpanTablesAvailable(ctx)
+	if workRows && !answerDocumentHasRuntimeTraceSystemBlockID(doc, runtimeTraceSemanticSpanTableBlockID(false)) {
+		headroom++
+	}
+	if waitRows && !answerDocumentHasRuntimeTraceSystemBlockID(doc, runtimeTraceSemanticSpanTableBlockID(true)) {
 		headroom++
 	}
 	if !answerDocumentHasRuntimeTraceSystemBlockID(doc, "runtime_trace_metric_snapshot") &&
@@ -1300,18 +1305,25 @@ func runtimeTraceCriticalFollowupHeadroom(doc *types.AnswerDocumentV2, ctx *type
 	return headroom
 }
 
-func runtimeTraceSemanticOptimizationAvailable(ctx *types.BusContext) bool {
+// runtimeTraceSemanticSpanTablesAvailable reports which of the two sibling
+// tables of classified markers has rows: the markers a thread executes and the
+// markers that record a wait.
+func runtimeTraceSemanticSpanTablesAvailable(ctx *types.BusContext) (workRows, waitRows bool) {
 	if ctx == nil {
-		return false
+		return false, false
 	}
 	ledger := types.CompileObservationLedger(types.ObservationLedgerInputFromBusContext(ctx, types.ObservationExtractLedgerEvidenceLimit))
 	set := types.CompileTraceCausalProjectionSet(ledger)
 	for _, projection := range set.Projections {
-		if len(projection.SemanticSpans) > 0 {
-			return true
+		for _, span := range projection.SemanticSpans {
+			if runtimeTraceProjSemanticRowRecordsWait(span) {
+				waitRows = true
+			} else {
+				workRows = true
+			}
 		}
 	}
-	return false
+	return workRows, waitRows
 }
 
 func answerDocumentHasRuntimeTraceSystemBlockID(doc *types.AnswerDocumentV2, id string) bool {
@@ -2520,7 +2532,7 @@ func runtimeTraceOccupancySemanticCandidates(
 			group = "recorded_wait"
 			caliber = "所记录等待的原始窗内墙钟；这段时间线程在等待，不属于确定性工作"
 			if !zh {
-				caliber = "raw in-window wall clock of a recorded wait; the thread was waiting, so this is not deterministic work"
+				caliber = "raw in-window wall clock of a " + tracefence.RecordedWaitEN + "; the thread was waiting, so this is not deterministic work"
 			}
 		}
 		out = append(out, runtimeTraceOccupancyCandidate{
@@ -2732,7 +2744,7 @@ func runtimeTraceOccupancyGroupLabel(group string, zh bool) string {
 		case "semantic":
 			return "确定性工作 span（墙钟）"
 		case "recorded_wait":
-			return "已记录的等待（墙钟）"
+			return tracefence.RecordedWaitZH + "（墙钟）"
 		case "business":
 			return "业务 span 族（墙钟）"
 		case "cpu":
@@ -2745,7 +2757,7 @@ func runtimeTraceOccupancyGroupLabel(group string, zh bool) string {
 	case "semantic":
 		return "Deterministic work spans (wall clock)"
 	case "recorded_wait":
-		return "Recorded waits (wall clock)"
+		return tracefence.RecordedWaitsHeadEN + " (wall clock)"
 	case "business":
 		return "Business span families (wall clock)"
 	case "cpu":
@@ -3098,12 +3110,21 @@ func runtimeTraceProjCompareOverviewBlocks(projections []types.TraceCausalProjec
 	// shared LEAD-SEM selector). The column renders only when at least one
 	// artifact actually carries a data-bearing semantic span — an all-"—"
 	// column would widen every non-compile comparison for nothing.
+	// A marker that records a wait is no optimization point of its thread:
+	// each side's largest recorded wait has a sibling column of its own, shown
+	// under the same condition.
 	optimizationCells := make([]string, len(projections))
-	hasOptimization := false
+	recordedWaitCells := make([]string, len(projections))
+	hasOptimization, hasRecordedWait := false, false
 	for i, projection := range projections {
-		optimizationCells[i] = runtimeTraceProjCompareOptimizationCell(buildRuntimeTraceProjTreeModel(projection, nil, zh), zh)
+		model := buildRuntimeTraceProjTreeModel(projection, nil, zh)
+		optimizationCells[i] = runtimeTraceProjCompareOptimizationCell(model, zh)
 		if optimizationCells[i] != "—" {
 			hasOptimization = true
+		}
+		recordedWaitCells[i] = runtimeTraceProjCompareRecordedWaitCell(model, zh)
+		if recordedWaitCells[i] != "—" {
+			hasRecordedWait = true
 		}
 	}
 	// PTV8-RCR-B (UXA 域D #3, 2026-07-08). EVOLUTION RECORD: 工件→trace 文件
@@ -3126,6 +3147,13 @@ func runtimeTraceProjCompareOverviewBlocks(projections []types.TraceCausalProjec
 			columns = append(columns, "确定性优化点")
 		} else {
 			columns = append(columns, "Deterministic optimization")
+		}
+	}
+	if hasRecordedWait {
+		if zh {
+			columns = append(columns, tracefence.RecordedWaitZH)
+		} else {
+			columns = append(columns, tracefence.RecordedWaitHeadEN)
 		}
 	}
 	if supplyCells != nil {
@@ -3223,6 +3251,9 @@ func runtimeTraceProjCompareOverviewBlocks(projections []types.TraceCausalProjec
 		}
 		if hasOptimization {
 			cells = append(cells, runtimeTraceCausalProjectionMarkdownSafe(optimizationCells[i]))
+		}
+		if hasRecordedWait {
+			cells = append(cells, runtimeTraceCausalProjectionMarkdownSafe(recordedWaitCells[i]))
 		}
 		if supplyCells != nil {
 			cells = append(cells, runtimeTraceCausalProjectionMarkdownSafe(supplyCells[i]))
@@ -3874,7 +3905,21 @@ func runtimeTraceProjComparePrimaryCell(projection types.TraceCausalProjection, 
 // allow one, its window share. Typed SemanticSpans data only; "—" when the
 // artifact carries no data-bearing semantic span.
 func runtimeTraceProjCompareOptimizationCell(model runtimeTraceProjTreeModel, zh bool) string {
-	node, ms, ok := runtimeTraceProjSemanticTopSpan(model)
+	return runtimeTraceProjCompareSemanticStanceCell(model, false, zh)
+}
+
+// runtimeTraceProjCompareRecordedWaitCell renders one artifact's cell of the
+// recorded-wait column: its largest classified marker that records a wait,
+// worded and measured exactly as the optimization column words the largest
+// marker a thread executes.
+func runtimeTraceProjCompareRecordedWaitCell(model runtimeTraceProjTreeModel, zh bool) string {
+	return runtimeTraceProjCompareSemanticStanceCell(model, true, zh)
+}
+
+// runtimeTraceProjCompareSemanticStanceCell is the one cell builder of the
+// two sibling columns: the top classified marker of the given stance.
+func runtimeTraceProjCompareSemanticStanceCell(model runtimeTraceProjTreeModel, waits, zh bool) string {
+	node, ms, ok := runtimeTraceProjSemanticTopSpanOfStance(model, waits)
 	if !ok {
 		return "—"
 	}
@@ -3910,16 +3955,28 @@ func runtimeTraceProjCompareOptimizationPresenceNote(model runtimeTraceProjTreeM
 	// 确定性优化点 column cell (one helper, never a drifting copy).
 	name, valueCell := runtimeTraceProjSemanticCellParts(*node, ms, zh)
 	share := runtimeTraceProjSemanticSpanShareText(*node, ms, model, zh)
+	// The note names the marker by its stance and points at the column that
+	// holds it.
+	kind, column := "确定性优化点", "优化点列"
+	if !zh {
+		kind, column = "deterministic optimization point", "optimization column"
+	}
+	if runtimeTraceProjSemanticRowRecordsWait(*node) {
+		kind, column = tracefence.RecordedWaitZH, tracefence.RecordedWaitZH+"列"
+		if !zh {
+			kind, column = tracefence.RecordedWaitEN, tracefence.RecordedWaitChipEN+" column"
+		}
+	}
 	if zh {
 		if share != "" {
-			return fmt.Sprintf("(存在确定性优化点: %s %s %s,见优化点列)", name, valueCell, share)
+			return fmt.Sprintf("(存在%s: %s %s %s,见%s)", kind, name, valueCell, share, column)
 		}
-		return fmt.Sprintf("(存在确定性优化点: %s %s,见优化点列)", name, valueCell)
+		return fmt.Sprintf("(存在%s: %s %s,见%s)", kind, name, valueCell, column)
 	}
 	if share != "" {
-		return fmt.Sprintf(" (deterministic optimization point present: %s %s, %s; see the optimization column)", name, valueCell, share)
+		return fmt.Sprintf(" (%s present: %s %s, %s; see the %s)", kind, name, valueCell, share, column)
 	}
-	return fmt.Sprintf(" (deterministic optimization point present: %s %s; see the optimization column)", name, valueCell)
+	return fmt.Sprintf(" (%s present: %s %s; see the %s)", kind, name, valueCell, column)
 }
 
 // runtimeTraceProjPeriodicCompareCellSuffix renders a periodic primary's
@@ -5890,6 +5947,15 @@ func runtimeTraceCausalProjectionLayerCell(node types.TraceCausalProjectionNode,
 	if node.IsContextOnlyRow() {
 		return runtimeTraceCausalProjectionContextLayerCell(node, zh)
 	}
+	if node.Role == types.TraceCausalRoleSemanticSpan || strings.TrimSpace(node.Predicate) == "trace_semantic_span" ||
+		strings.TrimSpace(node.Tier) == "deterministic_optimization" || strings.TrimSpace(node.SemanticClass) != "" {
+		// A classified marker that records a wait is no optimization point of
+		// its thread: the layer names it as the wait it is, on the span lane
+		// and on the ranking lane alike.
+		if runtimeTraceProjSemanticRowRecordsWait(node) {
+			return runtimeTraceProjRecordedWaitWord(zh)
+		}
+	}
 	if node.Role == types.TraceCausalRoleSemanticSpan || strings.TrimSpace(node.Predicate) == "trace_semantic_span" {
 		if zh {
 			return "确定性优化点"
@@ -6026,6 +6092,12 @@ func runtimeTraceCausalProjectionActionCellWithFamily(node types.TraceCausalProj
 		return runtimeTraceCausalProjectionStateActionWord("running", zh), "running"
 	}
 	if node.Role == types.TraceCausalRoleSemanticSpan || strings.TrimSpace(node.Predicate) == "trace_semantic_span" {
+		// A recorded wait has no optimization action; the cell names the row
+		// for what it is. The tree drops this tag where the shape tag beside
+		// it already says so.
+		if runtimeTraceProjSemanticRowRecordsWait(node) {
+			return runtimeTraceProjRecordedWaitWord(zh), ""
+		}
 		class := strings.TrimSpace(node.SemanticClass)
 		if zh {
 			if class != "" {
@@ -6211,10 +6283,7 @@ func runtimeTraceCausalProjectionImpactShapeCellTyped(node types.TraceCausalProj
 		return "IO-blocking candidate", false
 	}
 	if node.Role == types.TraceCausalRoleSemanticSpan || strings.TrimSpace(node.Predicate) == "trace_semantic_span" {
-		label := "语义优化span"
-		if !zh {
-			label = "semantic optimization span"
-		}
+		label := runtimeTraceProjSemanticSpanShapeWord(node, zh)
 		// §7.30.2 C4: the typed semantic class (class_verification / jit_compile
 		// / shader_compile / …) rides the shape cell so the deterministic class
 		// survives on the lossless table AND as the tree row's leading tag even
@@ -7294,6 +7363,12 @@ func runtimeTraceCausalProjectionPathTail(path string, components int) string {
 // effective cost / E# evidence — the system never ghost-writes prose
 // recommendations (v3 system-block pattern, same family as the metric
 // snapshot / next-steps blocks). No spans → no block.
+//
+// The classified markers are listed in two sibling tables built by one
+// builder: the markers a thread executes under the optimization heading, the
+// markers that record a wait under their own. A wait is not work its thread
+// can optimize away, so it is never listed as an optimization point. The
+// result reports that this pass placed either table.
 func materializeRuntimeTraceSemanticOptimizationBlock(doc *types.AnswerDocumentV2, ctx *types.BusContext) bool {
 	if doc == nil || ctx == nil || ctx.Mutable == nil {
 		return false
@@ -7306,7 +7381,39 @@ func materializeRuntimeTraceSemanticOptimizationBlock(doc *types.AnswerDocumentV
 	// an inserted table, after the doc dropped below the cap, or after a
 	// zh↔en language flip (the skip arm below re-appends when still true).
 	runtimeTraceSemanticOptimizationSkipCaveatReconcile(doc)
-	if answerDocumentHasRuntimeTraceSystemBlockID(doc, "runtime_trace_semantic_optimizations") {
+	work := materializeRuntimeTraceSemanticSpanTableBlock(doc, ctx, false)
+	waits := materializeRuntimeTraceSemanticSpanTableBlock(doc, ctx, true)
+	return work || waits
+}
+
+// runtimeTraceSemanticSpanTablesPlaced reports which of the two tables the
+// document holds, for a caller that names each section a pass placed.
+func runtimeTraceSemanticSpanTablesPlaced(doc *types.AnswerDocumentV2) (work, waits bool) {
+	return answerDocumentHasRuntimeTraceSystemBlockID(doc, runtimeTraceSemanticOptimizationsBlockID),
+		answerDocumentHasRuntimeTraceSystemBlockID(doc, runtimeTraceRecordedWaitsBlockID)
+}
+
+// runtimeTraceSemanticOptimizationsBlockID and runtimeTraceRecordedWaitsBlockID
+// are the reserved block IDs of the two sibling tables of classified markers.
+const (
+	runtimeTraceSemanticOptimizationsBlockID = "runtime_trace_semantic_optimizations"
+	runtimeTraceRecordedWaitsBlockID         = "runtime_trace_recorded_waits"
+)
+
+func runtimeTraceSemanticSpanTableBlockID(waits bool) string {
+	if waits {
+		return runtimeTraceRecordedWaitsBlockID
+	}
+	return runtimeTraceSemanticOptimizationsBlockID
+}
+
+// materializeRuntimeTraceSemanticSpanTableBlock places one of the two tables:
+// waits=false lists the markers a thread executes, waits=true the markers that
+// record a wait. The caller owns the entry guards and the skip-disclosure
+// reconcile.
+func materializeRuntimeTraceSemanticSpanTableBlock(doc *types.AnswerDocumentV2, ctx *types.BusContext, waits bool) bool {
+	blockID := runtimeTraceSemanticSpanTableBlockID(waits)
+	if answerDocumentHasRuntimeTraceSystemBlockID(doc, blockID) {
 		return false
 	}
 	input := types.ObservationLedgerInputFromBusContext(ctx, types.ObservationExtractLedgerEvidenceLimit)
@@ -7328,7 +7435,7 @@ func materializeRuntimeTraceSemanticOptimizationBlock(doc *types.AnswerDocumentV
 			}
 			evidence := newRuntimeTraceCausalProjectionEvidenceIndex()
 			model := buildRuntimeTraceProjTreeModel(projection, evidence, zh)
-			cols, sectionRows := runtimeTraceSemanticOptimizationParts(projection, evidence, model.WindowMS, zh)
+			cols, sectionRows := runtimeTraceSemanticSpanTableParts(projection, evidence, model.WindowMS, zh, waits)
 			columns = cols
 			label := strings.TrimSpace(projection.ArtifactLabel)
 			for _, row := range sectionRows {
@@ -7351,7 +7458,7 @@ func materializeRuntimeTraceSemanticOptimizationBlock(doc *types.AnswerDocumentV
 		// same compile, same model walk — pure and deterministic).
 		evidence := newRuntimeTraceCausalProjectionEvidenceIndex()
 		model := buildRuntimeTraceProjTreeModel(projection, evidence, zh)
-		columns, rows = runtimeTraceSemanticOptimizationParts(projection, evidence, model.WindowMS, zh)
+		columns, rows = runtimeTraceSemanticSpanTableParts(projection, evidence, model.WindowMS, zh, waits)
 	}
 	if len(rows) == 0 {
 		return false
@@ -7359,8 +7466,9 @@ func materializeRuntimeTraceSemanticOptimizationBlock(doc *types.AnswerDocumentV
 	if !reserveRuntimeTraceSemanticOptimizationBlockSlot(doc) {
 		// 审计 #58: never evict model content — skip the system table and
 		// disclose the skip on the document caveat lane (typed, idempotent).
-		runtimeTraceSemanticOptimizationSkipCaveat(doc, zh)
-		logging.Warning("[answer_document] runtime trace semantic optimization block skipped: no replaceable slot at the %d-block cap", maxBlocksPerDoc)
+		// Each table discloses its own skip under its own name.
+		runtimeTraceSemanticSpanTableSkipCaveat(doc, zh, waits)
+		logging.Warning("[answer_document] runtime trace table %q skipped: no replaceable slot at the %d-block cap", blockID, maxBlocksPerDoc)
 		return false
 	}
 	// PTV6-C ruling C (#73): the grounding clause points at the report's own
@@ -7370,13 +7478,26 @@ func materializeRuntimeTraceSemanticOptimizationBlock(doc *types.AnswerDocumentV
 	// C8PROSE-1 (§29.164 残余清单收账, 2026-07-20): prose intro — the depth-0
 	// semicolon goes full-width; the parenthetical span-class roster keeps its
 	// half-width interior comma.
-	text := "trace 中的确定性语义优化阶段(类校验/JIT编译/着色器编译/运行时编译/纹理上传/GC暂停等):每行分别列出原始窗内墙钟与" + tracefence.OptimizationPotentialZH + "；后者仅在存在精确链上归因时发布。时长与 E# 证据均可经证据索引定位到 trace 行号区间。"
+	// The two tables share the sentence that explains their columns; only the
+	// opening, which says what the rows are, differs.
+	text := "trace 中的确定性语义优化阶段(类校验/JIT编译/着色器编译/运行时编译/纹理上传/GC暂停等)"
+	columnsText := ":每行分别列出原始窗内墙钟与" + tracefence.OptimizationPotentialZH + "；后者仅在存在精确链上归因时发布。时长与 E# 证据均可经证据索引定位到 trace 行号区间。"
 	if !zh {
 		title = tracefence.SectionOptimizationEN
-		text = "Deterministic semantic optimization stages found in the trace (class verification, JIT, shader or runtime compilation, texture upload, and explicit GC pauses): each row separates raw in-window wall time from " + tracefence.OptimizationPotentialEN + "; the latter is published only when precise on-chain attribution is available. Durations and E# tags resolve to trace line spans via the evidence index."
+		text = "Deterministic semantic optimization stages found in the trace (class verification, JIT, shader or runtime compilation, texture upload, and explicit GC pauses)"
+		columnsText = ": each row separates raw in-window wall time from " + tracefence.OptimizationPotentialEN + "; the latter is published only when precise on-chain attribution is available. Durations and E# tags resolve to trace line spans via the evidence index."
 	}
+	if waits {
+		title = tracefence.SectionRecordedWaitZH
+		text = "trace 中" + tracefence.RecordedWaitZH + "(" + runtimeTraceRecordedWaitMeaningZH + "，这段时间不属于确定性工作)"
+		if !zh {
+			title = tracefence.SectionRecordedWaitEN
+			text = tracefence.RecordedWaitsHeadEN + " found in the trace (" + runtimeTraceRecordedWaitMeaningEN + "; this time is not deterministic work)"
+		}
+	}
+	text += columnsText
 	block := types.AnswerBlock{
-		ID:      "runtime_trace_semantic_optimizations",
+		ID:      blockID,
 		Kind:    types.BlockTable,
 		Title:   title,
 		Text:    text,
@@ -7439,13 +7560,29 @@ func reserveRuntimeTraceSemanticOptimizationBlockSlot(doc *types.AnswerDocumentV
 // of the at-cap skip disclosure (both language forms; exact strings double as
 // the reconcile identity below).
 func runtimeTraceSemanticOptimizationSkipCaveatText(zh bool) string {
+	return runtimeTraceSemanticSpanTableSkipCaveatText(zh, false)
+}
+
+// runtimeTraceSemanticSpanTableSkipCaveatText words the at-cap skip of either
+// sibling table: one sentence, the table's own name and rows.
+func runtimeTraceSemanticSpanTableSkipCaveatText(zh, waits bool) string {
 	// C8PROSE-1 (§29.164 残余清单收账, 2026-07-20): caveat prose — depth-0
 	// semicolon full-width. Mint and reconcile share THIS single wording
 	// source, so the identity key evolves atomically on both sides.
-	if zh {
-		return fmt.Sprintf("文档已达 %d 块上限且无可让位的系统明细块:确定性优化点汇总表未插入；语义优化 span(类校验/JIT/着色器编译/Texture upload/GC暂停等)仍完整保留在 trace 因果投影区块中。", maxBlocksPerDoc)
+	table, rows := "确定性优化点", "语义优化 span(类校验/JIT/着色器编译/Texture upload/GC暂停等)"
+	if !zh {
+		table, rows = "Deterministic Optimization Points", "semantic optimization spans"
 	}
-	return fmt.Sprintf("The document is at the %d-block cap with no replaceable system detail block: the Deterministic Optimization Points summary table was not inserted; the semantic optimization spans remain fully available inside the trace causal projection sections.", maxBlocksPerDoc)
+	if waits {
+		table, rows = tracefence.SectionRecordedWaitZH, "这些等待行"
+		if !zh {
+			table, rows = tracefence.SectionRecordedWaitEN, tracefence.RecordedWaitChipEN+" rows"
+		}
+	}
+	if zh {
+		return fmt.Sprintf("文档已达 %d 块上限且无可让位的系统明细块:%s汇总表未插入；%s仍完整保留在 trace 因果投影区块中。", maxBlocksPerDoc, table, rows)
+	}
+	return fmt.Sprintf("The document is at the %d-block cap with no replaceable system detail block: the %s summary table was not inserted; the %s remain fully available inside the trace causal projection sections.", maxBlocksPerDoc, table, rows)
 }
 
 // runtimeTraceSemanticOptimizationSkipCaveatReconcile removes every existing
@@ -7461,10 +7598,18 @@ func runtimeTraceSemanticOptimizationSkipCaveatReconcile(doc *types.AnswerDocume
 	if doc == nil || len(doc.Caveats) == 0 {
 		return
 	}
+	for _, waits := range []bool{false, true} {
+		runtimeTraceSemanticSpanTableSkipCaveatRemove(doc, waits)
+	}
+}
+
+// runtimeTraceSemanticSpanTableSkipCaveatRemove removes one table's skip
+// disclosure in both language forms.
+func runtimeTraceSemanticSpanTableSkipCaveatRemove(doc *types.AnswerDocumentV2, waits bool) {
 	kept := doc.Caveats[:0]
 	for _, caveat := range doc.Caveats {
-		if caveat == runtimeTraceSemanticOptimizationSkipCaveatText(true) ||
-			caveat == runtimeTraceSemanticOptimizationSkipCaveatText(false) {
+		if caveat == runtimeTraceSemanticSpanTableSkipCaveatText(true, waits) ||
+			caveat == runtimeTraceSemanticSpanTableSkipCaveatText(false, waits) {
 			continue
 		}
 		kept = append(kept, caveat)
@@ -7478,11 +7623,17 @@ func runtimeTraceSemanticOptimizationSkipCaveatReconcile(doc *types.AnswerDocume
 // projection cluster, which still carries every semantic span losslessly; the
 // system never deletes model panel content to make room (审计 #58).
 func runtimeTraceSemanticOptimizationSkipCaveat(doc *types.AnswerDocumentV2, zh bool) {
+	runtimeTraceSemanticSpanTableSkipCaveat(doc, zh, false)
+}
+
+// runtimeTraceSemanticSpanTableSkipCaveat upserts one table's skip disclosure
+// and leaves its sibling's alone.
+func runtimeTraceSemanticSpanTableSkipCaveat(doc *types.AnswerDocumentV2, zh, waits bool) {
 	if doc == nil {
 		return
 	}
-	runtimeTraceSemanticOptimizationSkipCaveatReconcile(doc)
-	doc.Caveats = append(doc.Caveats, runtimeTraceSemanticOptimizationSkipCaveatText(zh))
+	runtimeTraceSemanticSpanTableSkipCaveatRemove(doc, waits)
+	doc.Caveats = append(doc.Caveats, runtimeTraceSemanticSpanTableSkipCaveatText(zh, waits))
 }
 
 // --- SUPP-CORE (DISPATCH-IND 批1, 2026-07-14) supplement disclosure --------
@@ -7846,6 +7997,15 @@ func runtimeTraceSemanticSpanInlineLocator(span types.TraceCausalProjectionNode,
 }
 
 func runtimeTraceSemanticOptimizationParts(projection types.TraceCausalProjection, evidence *runtimeTraceCausalProjectionEvidenceIndex, windowMS float64, zh bool) ([]string, []types.AnswerBlockItem) {
+	return runtimeTraceSemanticSpanTableParts(projection, evidence, windowMS, zh, false)
+}
+
+// runtimeTraceSemanticSpanTableParts builds the columns and rows of one of the
+// two sibling tables of classified markers: waits=false keeps the markers a
+// thread executes, waits=true the markers that record a wait. The value
+// columns and every cell are the same in both; the first column head names
+// what the rows are.
+func runtimeTraceSemanticSpanTableParts(projection types.TraceCausalProjection, evidence *runtimeTraceCausalProjectionEvidenceIndex, windowMS float64, zh, waits bool) ([]string, []types.AnswerBlockItem) {
 	// 可消占窗% (RANK-U Stage 2 rider, §29.61 d, caliber ruling ⑤
 	// 2026-07-13; EVAL-B22-SEMAXIS1 split 2026-08-01): basis = THE SAME typed
 	// rule-eliminable value the preceding cell prints, divided by the analysis
@@ -7862,6 +8022,12 @@ func runtimeTraceSemanticOptimizationParts(projection types.TraceCausalProjectio
 	if !zh {
 		columns = []string{"Optimization point", "Class", "Host thread", "In-window span wall time", tracefence.OptimizationPotentialEN, "Potential % of window", "Evidence"}
 	}
+	if waits {
+		columns[0] = tracefence.RecordedWaitZH
+		if !zh {
+			columns[0] = tracefence.RecordedWaitHeadEN
+		}
+	}
 	dash := "—"
 	windowShare := func(span types.TraceCausalProjectionNode, eliminable float64, known bool) string {
 		if strings.TrimSpace(span.SemanticClass) == "" || windowMS <= 0 || !known || eliminable < 0 ||
@@ -7872,6 +8038,9 @@ func runtimeTraceSemanticOptimizationParts(projection types.TraceCausalProjectio
 	}
 	var rows []types.AnswerBlockItem
 	for _, span := range projection.SemanticSpans {
+		if runtimeTraceProjSemanticRowRecordsWait(span) != waits {
+			continue
+		}
 		name := strings.TrimSpace(span.SpanName)
 		if name == "" {
 			name = strings.TrimSpace(span.Object)
@@ -10251,7 +10420,7 @@ func runtimeTraceReportHierarchyTier(block types.AnswerBlock) int {
 			// tier — the stable sort preserves the builder's paired
 			// lead,_detail,lead,_detail order inside the tier.
 			return 1
-		case id == "runtime_trace_semantic_optimizations":
+		case id == runtimeTraceSemanticOptimizationsBlockID || id == runtimeTraceRecordedWaitsBlockID:
 			return 2
 		case answerDocumentBlockIDIsNextSteps(id):
 			return 3

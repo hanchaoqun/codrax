@@ -642,8 +642,12 @@ var uxg1ToolAuthorityLiteralAllowlist = map[string]map[string]int{
 		// the action-word noun; the typed table header remains authoritative.
 		// −1 zh/en (2026-10-12, HMC-232): evidence-index rank wording now
 		// comes from the shared typed RootCauseRankDisplayChannel owner.
-		"根因排序": 3, "root-cause rank": 0, "优化点": 2, "optimization point": 3,
-		"确定性优化点": 7, "Deterministic Optimization Points": 1, "证据索引": 2,
+		// −1 for 优化点, optimization point and 确定性优化点: the comparison
+		// view's presence note states its kind and its column once per
+		// language, shared by the two value forms of the note and by the note
+		// for a recorded wait (which composes the tracefence phrase).
+		"根因排序": 3, "root-cause rank": 0, "优化点": 1, "optimization point": 2,
+		"确定性优化点": 6, "Deterministic Optimization Points": 1, "证据索引": 2,
 	},
 	"answer_document_mutation_runtime_rcm.go": {
 		// SPANVIS-1 (2026-07-19): the file joined the display-authority list

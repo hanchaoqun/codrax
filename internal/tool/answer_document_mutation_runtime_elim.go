@@ -1196,11 +1196,10 @@ func runtimeTraceProjElimQualifier(row runtimeTraceProjTreeRow, channel string, 
 	// target-exclusive — a foreign-subject row (another step's legitimate
 	// self seat fused into this tree) never wears them on the ◎ face either
 	// (same canonical subject==tree-target gate as the Row2 site).
+	// The suffix follows the row's stance, as on the tree face: the target's
+	// own marker that records a wait is a recorded wait on this face too.
 	if strings.TrimSpace(row.Node.OnChainBasis) == "self_deterministic_span" && !row.SelfQualifierForeignSubject {
-		if zh {
-			return family(tracefence.CredentialTierTargetSelfZH + "·确定性优化")
-		}
-		return family(tracefence.CredentialTierTargetSelfEN + "·deterministic-optimization")
+		return family(runtimeTraceProjSelfSemanticCredentialWord(runtimeTraceProjSemanticRowRecordsWait(row.Node), zh))
 	}
 	// SELF-ALL (§29.61.2, 2026-07-13): the wall-clock self basis wears its own
 	// qualifier — same single-field fork, no 候选 word (the seat is a proven
@@ -1340,12 +1339,31 @@ func runtimeTraceProjElimQualifier(row runtimeTraceProjTreeRow, channel string, 
 		return family(tracefence.CredentialTierIntervalProvenEN)
 	}
 	if channel == runtimeTraceProjOrdinalChannelAdjacent && strings.TrimSpace(row.Node.SemanticClass) != "" {
+		// A marker that records a wait is neither deterministic work nor a
+		// candidate for optimizing the thread that records it.
+		if runtimeTraceProjSemanticRowRecordsWait(row.Node) {
+			return runtimeTraceProjRecordedWaitChipWord(zh)
+		}
 		if zh {
 			return "确定性优化·候选"
 		}
 		return "deterministic-optimization·candidate"
 	}
 	return ""
+}
+
+// runtimeTraceProjElimSemanticCensusLabel names one census row of seatless
+// classified markers: the markers threads execute, or the recorded waits.
+func runtimeTraceProjElimSemanticCensusLabel(waits, zh bool) string {
+	switch {
+	case waits && zh:
+		return tracefence.RecordedWaitZH
+	case waits:
+		return tracefence.RecordedWaitsEN
+	case zh:
+		return "语义优化"
+	}
+	return "semantic leads"
 }
 
 // runtimeTraceProjElimSubject resolves the row's subject display name through
@@ -2571,7 +2589,13 @@ func runtimeTraceProjElimAuxAccountRows(model runtimeTraceProjTreeModel, board [
 		maxValue float64
 		maxTag   string
 	}
-	semCensus := map[string]*elimSemanticCensus{}
+	// Recorded waits are counted on their own row per channel: a wait is
+	// never inside the count the 语义优化 label names.
+	type elimSemanticCensusLane struct {
+		channel string
+		waits   bool
+	}
+	semCensus := map[elimSemanticCensusLane]*elimSemanticCensus{}
 	semScan := func(rowsIn []runtimeTraceProjTreeRow) {
 		for i := range rowsIn {
 			row := rowsIn[i]
@@ -2586,11 +2610,11 @@ func runtimeTraceProjElimAuxAccountRows(model runtimeTraceProjTreeModel, board [
 				continue
 			}
 			value := runtimeTraceProjNodeDisplayImpact(row.Node)
-			channel := runtimeTraceProjRowOrdinalChannel(row)
-			census := semCensus[channel]
+			lane := elimSemanticCensusLane{runtimeTraceProjRowOrdinalChannel(row), runtimeTraceProjSemanticRowRecordsWait(row.Node)}
+			census := semCensus[lane]
 			if census == nil {
 				census = &elimSemanticCensus{perClass: map[string]int{}}
-				semCensus[channel] = census
+				semCensus[lane] = census
 			}
 			census.count++
 			classWord := runtimeTraceProjFamilySemanticClassWord(row.Node, zh)
@@ -2690,15 +2714,15 @@ func runtimeTraceProjElimAuxAccountRows(model runtimeTraceProjTreeModel, board [
 	// 件4 W4-a/E30: one counted semantic-census row per channel (◇ then ⛓ —
 	// the ◇ witness family is the filed case; the ⛓ form is its symmetric
 	// twin for on-chain seatless semantic rows).
-	semLabel := "语义优化"
-	if !zh {
-		semLabel = "semantic leads"
-	}
-	for _, channel := range []string{runtimeTraceProjOrdinalChannelAdjacent, runtimeTraceProjOrdinalChannelChain} {
-		census := semCensus[channel]
+	for _, lane := range []elimSemanticCensusLane{
+		{runtimeTraceProjOrdinalChannelAdjacent, false}, {runtimeTraceProjOrdinalChannelAdjacent, true},
+		{runtimeTraceProjOrdinalChannelChain, false}, {runtimeTraceProjOrdinalChannelChain, true},
+	} {
+		census := semCensus[lane]
 		if census == nil || census.count == 0 {
 			continue
 		}
+		channel, semLabel := lane.channel, runtimeTraceProjElimSemanticCensusLabel(lane.waits, zh)
 		var classes []string
 		for _, word := range census.order {
 			if zh {

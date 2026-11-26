@@ -1743,6 +1743,14 @@ const (
 	// ◇ remainder's anchored share, a satellite's own account).
 	runtimeTraceProjMarkShareCountedHere
 
+	// A classified marker that records a wait wears the mention-obligation
+	// word and the own-basis credential under the phrase of a recorded wait
+	// (the two words say "optimization" only for a marker its thread
+	// executes). Each form has its own reading note, shown exactly when its
+	// word is printed.
+	runtimeTraceProjMarkRecordedWaitMentionFloor
+	runtimeTraceProjMarkSelfRecordedWaitBasis
+
 	runtimeTraceProjMarkCount
 )
 
@@ -2352,8 +2360,13 @@ func runtimeTraceProjLegendCatalog() []runtimeTraceProjLegendEntry {
 		// mention-obligation seat — the SEM-LEAD 提及地板 as an explicit
 		// channel member (no silent-disappearance path).
 		{runtimeTraceProjMarkSemanticMentionFloor, runtimeTraceProjLegendGroupCaliber,
-			"- `优化点·未入根因排序前N` = 链上语义工作(编译/校验/纹理等确定性可优化点)未进根因排序前N,仍按提及义务列示;其量值不参与排序。",
-			"- `optimization point · below the top-N root-cause board` = on-chain semantic work (deterministic optimizable work such as compile/verify/texture) outside the top-N root-cause board, listed under the mention obligation; its magnitude never joins the ordering."},
+			"- `优化点·未入根因排序前N` = 链上语义工作(编译/校验/纹理等确定性可优化点)" + runtimeTraceProjMentionFloorCatalogTailZH,
+			"- `optimization point · below the top-N root-cause board` = on-chain semantic work (deterministic optimizable work such as compile/verify/texture)" + runtimeTraceProjMentionFloorCatalogTailEN},
+		// The same obligation for a marker that records a wait: its own head
+		// word, the same rule.
+		{runtimeTraceProjMarkRecordedWaitMentionFloor, runtimeTraceProjLegendGroupCaliber,
+			"- `" + runtimeTraceProjMentionFloorLegendToken(true, true) + "` = 链上" + tracefence.RecordedWaitZH + "(" + runtimeTraceRecordedWaitMeaningZH + ")" + runtimeTraceProjMentionFloorCatalogTailZH,
+			"- `" + runtimeTraceProjMentionFloorLegendToken(true, false) + "` = an on-chain " + tracefence.RecordedWaitEN + " (" + runtimeTraceRecordedWaitMeaningEN + ")" + runtimeTraceProjMentionFloorCatalogTailEN},
 		// PTV5 PTS (#68 用户裁定 2026-07-05): on-chain overflow beyond the bucket
 		// cap folds with a count — never a silent drop.
 		// EVOLUTION RECORD (P2a rider 件1, §29.55.3 处置更新 + §29.58.2 F2,
@@ -2719,8 +2732,13 @@ func runtimeTraceProjLegendCatalog() []runtimeTraceProjLegendEntry {
 		// self-basis qualifier's teaching seat — renders exactly when the
 		// qualifier renders (typed node.OnChainBasis single field).
 		{runtimeTraceProjMarkSelfDeterministicBasis, runtimeTraceProjLegendGroupCaliber,
-			"- `" + tracefence.CredentialTierTargetSelfZH + "·确定性优化` = 目标线程自身确定性语义片段的墙钟(类校验/JIT/着色器编译等):在查询窗内即按链上通道参与根因排序,数值为窗内投影并集(自身语义墙钟,有链上依据的" + tracefence.OptimizationPotentialZH + ");不是目标全部运行时间或仅 CPU 执行时间;该行不含任何唤醒边、不宣称跨线程唤醒关系。",
-			"- `" + tracefence.CredentialTierTargetSelfEN + "·deterministic-optimization` = the target thread's own semantic-span wall clock (class verification / JIT / shader compile …): in-window it competes on the on-chain root-cause channel with its window-projection union value (the target's semantic wall clock, an on-chain " + tracefence.OptimizationPotentialEN + "); it is neither the target's total running time nor CPU execution time alone; the row carries NO wakeup edge and claims no cross-thread wakeup relation."},
+			"- `" + runtimeTraceProjSelfSemanticCredentialWord(false, true) + "` = 目标线程自身确定性语义片段的墙钟(类校验/JIT/着色器编译等)" + runtimeTraceProjSelfSemanticBasisCatalogTailZH,
+			"- `" + runtimeTraceProjSelfSemanticCredentialWord(false, false) + "` = the target thread's own semantic-span wall clock (class verification / JIT / shader compile …)" + runtimeTraceProjSelfSemanticBasisCatalogTailEN},
+		// The same seat for a marker in which the target records a wait: its
+		// own credential word, the same caliber.
+		{runtimeTraceProjMarkSelfRecordedWaitBasis, runtimeTraceProjLegendGroupCaliber,
+			"- `" + runtimeTraceProjSelfSemanticCredentialWord(true, true) + "` = 目标线程自身记录的等待标记的墙钟(" + runtimeTraceRecordedWaitMeaningZH + ")" + runtimeTraceProjSelfSemanticBasisCatalogTailZH,
+			"- `" + runtimeTraceProjSelfSemanticCredentialWord(true, false) + "` = the wall clock of a wait marker the target thread itself records (" + runtimeTraceRecordedWaitMeaningEN + ")" + runtimeTraceProjSelfSemanticBasisCatalogTailEN},
 		// SELF-ALL (§29.61.2/§29.61.2a user rulings, 2026-07-13): the wall-clock
 		// self-basis qualifier's teaching seat — renders exactly when the
 		// qualifier renders (typed node.OnChainBasis single field).
@@ -3105,18 +3123,27 @@ func runtimeTraceProjReaderLegendLines(marks *runtimeTraceProjMarkSet, zh, frame
 			lines = append(lines, "- Semantic-span wall clock belongs to its host thread and recorded range; it is not interchangeable with target running time or separately stated on-chain attribution or "+tracefence.OptimizationPotentialEN+", and does not create a wakeup edge without separate relationship evidence.")
 		}
 	}
-	if marks.has(runtimeTraceProjMarkSelfDeterministicBasis) {
+	// The own-basis credential and the mention obligation each have one
+	// reading note per stance word: the note names the word the face printed,
+	// and the rule it states is the same for both.
+	for _, waits := range []bool{false, true} {
+		if !marks.has(runtimeTraceProjSelfSemanticBasisMark(waits)) {
+			continue
+		}
 		if zh {
-			lines = append(lines, "- 仅带`"+tracefence.CredentialTierTargetSelfZH+"·确定性优化`凭证的项目按目标自身语义片段墙钟的窗内投影并集计量；这不是目标全部运行时间或仅 CPU 执行时间，不扩展到其他线程，也不新增唤醒关系。")
+			lines = append(lines, "- 仅带`"+runtimeTraceProjSelfSemanticCredentialWord(waits, zh)+"`凭证的项目按目标自身语义片段墙钟的窗内投影并集计量；这不是目标全部运行时间或仅 CPU 执行时间，不扩展到其他线程，也不新增唤醒关系。")
 		} else {
-			lines = append(lines, "- Only rows marked `"+tracefence.CredentialTierTargetSelfEN+"·deterministic-optimization` use the in-window projection union of the target's own semantic-span wall clock; this is neither total target running time nor CPU execution time alone, does not extend to other threads, and adds no wakeup relationship.")
+			lines = append(lines, "- Only rows marked `"+runtimeTraceProjSelfSemanticCredentialWord(waits, zh)+"` use the in-window projection union of the target's own semantic-span wall clock; this is neither total target running time nor CPU execution time alone, does not extend to other threads, and adds no wakeup relationship.")
 		}
 	}
-	if marks.has(runtimeTraceProjMarkSemanticMentionFloor) {
+	for _, waits := range []bool{false, true} {
+		if !marks.has(runtimeTraceProjMentionFloorStanceMark(waits)) {
+			continue
+		}
 		if zh {
-			lines = append(lines, "- `"+tracefence.ActionWordZH+"·未入"+tracefence.SeatChannelChainZH+"前N`保留链上语义线索及该行已发布的时长和计量范围；这一展示标记不授予目标自身运行时间口径或根因榜位。")
+			lines = append(lines, "- `"+runtimeTraceProjMentionFloorLegendToken(waits, zh)+"`保留链上语义线索及该行已发布的时长和计量范围；这一展示标记不授予目标自身运行时间口径或根因榜位。")
 		} else {
-			lines = append(lines, "- `"+tracefence.ActionWordEN+" · below the top-N root-cause board` preserves on-chain semantic clues and the row's published duration and measurement scope; this display marker does not grant target-self running-time caliber or a ranking position.")
+			lines = append(lines, "- `"+runtimeTraceProjMentionFloorLegendToken(waits, zh)+"` preserves on-chain semantic clues and the row's published duration and measurement scope; this display marker does not grant target-self running-time caliber or a ranking position.")
 		}
 	}
 	if hasAny(runtimeTraceProjMarkPeriodicSource, runtimeTraceProjMarkPeriodicIdle, runtimeTraceProjMarkPacingIdle, runtimeTraceProjMarkIconPacing) {
@@ -6298,6 +6325,13 @@ func runtimeTraceProjDetailPositionMerged(node types.TraceCausalProjectionNode, 
 			return layer + "(不参与根因排序)"
 		case "主根因":
 			return runtimeTraceProjCrownWords(true, false).DetailPosition
+		case tracefence.RecordedWaitZH:
+			// The same two positions as an optimization point, without the
+			// optimization word: a wait is no item its thread can optimize.
+			if runtimeTraceProjSemanticParticipatesInRootCauseRanking(node) {
+				return layer + "(链上参与" + tracefence.SeatChannelChainZH + ")"
+			}
+			return layer + "(非根因)"
 		case "确定性优化点":
 			if runtimeTraceProjSemanticParticipatesInRootCauseRanking(node) {
 				return "确定性优化点(链上参与根因排序)"
@@ -6319,9 +6353,12 @@ func runtimeTraceProjDetailPositionMerged(node types.TraceCausalProjectionNode, 
 		return layer + " (not ranked)"
 	case "primary":
 		return runtimeTraceProjCrownWords(false, false).DetailPosition
-	case "deterministic optimization", "semantic":
+	case "deterministic optimization", "semantic", tracefence.RecordedWaitEN:
 		if runtimeTraceProjSemanticParticipatesInRootCauseRanking(node) {
 			return layer + " (on-chain root-cause ranking participant)"
+		}
+		if layer == tracefence.RecordedWaitEN {
+			return layer + " (not a root cause)"
 		}
 		return layer + " (optimization item, not a root cause)"
 	case "on-chain":
@@ -15568,7 +15605,7 @@ func runtimeTraceProjRowMetricParts(row runtimeTraceProjTreeRow, denom float64, 
 		// UXR-1 §29.36.3 (通道4): a seat-less on-chain semantic row without
 		// the cause grammar still names its mention obligation (the cause-row
 		// form carries it inside 行2 — one word source, two seats).
-		row.marks.mark(runtimeTraceProjMarkSemanticMentionFloor)
+		row.marks.mark(runtimeTraceProjMentionFloorMark(row))
 		tags = append(tags, runtimeTraceProjTag{Text: word, Seg: 10})
 	}
 	// 裁定4: every bar row states WHAT the duration was (typed StateKind label;
@@ -15860,6 +15897,11 @@ func runtimeTraceProjRowMetricParts(row runtimeTraceProjTreeRow, denom float64, 
 			// renders only when the upstream is NOT a row of this tree.
 			suppress = true
 		case runtimeTraceCausalProjectionInversionRow(node):
+			suppress = true
+		case shapeCellUsed && runtimeTraceCausalProjectionSemanticSpanRow(node) &&
+			runtimeTraceProjSemanticRowRecordsWait(node):
+			// The shape tag on this row already reads as the recorded wait;
+			// the action cell would print the same phrase a second time.
 			suppress = true
 		case actionFamily == "":
 			suppress = false
@@ -17493,6 +17535,12 @@ func runtimeTraceProjLeadSelect(projection types.TraceCausalProjection, model ru
 // arithmetic cross-window heuristic); a 0-value best returns nil rather than
 // publishing a 0ms "largest span". Ties keep the earlier render-order row.
 func runtimeTraceProjLeadSemanticFallback(model runtimeTraceProjTreeModel) *types.TraceCausalProjectionNode {
+	return runtimeTraceProjLeadSemanticFallbackAmong(model, nil)
+}
+
+// runtimeTraceProjLeadSemanticFallbackAmong is the same selection restricted
+// to the rows admit accepts (nil = every classified marker).
+func runtimeTraceProjLeadSemanticFallbackAmong(model runtimeTraceProjTreeModel, admit func(types.TraceCausalProjectionNode) bool) *types.TraceCausalProjectionNode {
 	var best, bestInWindow *types.TraceCausalProjectionNode
 	bestValue, bestInWindowValue := 0.0, 0.0
 	groups := [][]runtimeTraceProjTreeRow{model.TreeRows, model.Adjacent, model.Background}
@@ -17504,6 +17552,9 @@ func runtimeTraceProjLeadSemanticFallback(model runtimeTraceProjTreeModel) *type
 				continue
 			}
 			if row.Node.IsContextOnlyRow() {
+				continue
+			}
+			if admit != nil && !admit(row.Node) {
 				continue
 			}
 			v := runtimeTraceProjLeadSelectionValue(row.Node)
@@ -17538,6 +17589,9 @@ func runtimeTraceProjSemanticLeadText(node types.TraceCausalProjectionNode, mode
 	// qualifies the magnitude with the family stem — a same-thread total must
 	// not read as one span's duration. Non-family nodes stay byte-identical.
 	name, valueCell := runtimeTraceProjSemanticCellParts(node, ms, zh)
+	// The sentence names the marker for what it is: a span its thread
+	// executes, or a recorded wait.
+	shape := runtimeTraceProjSemanticSpanShapeWord(node, zh)
 	share := ""
 	if text := runtimeTraceProjSemanticSpanShareText(node, ms, model, zh); text != "" {
 		if zh {
@@ -17559,9 +17613,9 @@ func runtimeTraceProjSemanticLeadText(node types.TraceCausalProjectionNode, mode
 		// full-width (the caller appends 。); parenthetical interiors keep
 		// their half-width bytes (shared word-face level, see the window-line
 		// regime note).
-		return fmt.Sprintf("未定位到链上主根因；窗口内最大语义优化span: %s %s(%s语义优化span·无唤醒链%s)", name, valueCell, share, pointer)
+		return fmt.Sprintf("未定位到链上主根因；窗口内最大%s: %s %s(%s%s·无唤醒链%s)", shape, name, valueCell, share, shape, pointer)
 	}
-	return fmt.Sprintf("no on-chain primary root cause located; largest in-window semantic optimization span: %s %s (%ssemantic optimization span · no wakeup chain%s)", name, valueCell, share, pointer)
+	return fmt.Sprintf("no on-chain primary root cause located; largest in-window %s: %s %s (%s%s · no wakeup chain%s)", shape, name, valueCell, share, shape, pointer)
 }
 
 // runtimeTraceProjSemanticSpanShareText is the SINGLE share-wording source for
@@ -17623,7 +17677,21 @@ func runtimeTraceProjSemanticSpanShareText(node types.TraceCausalProjectionNode,
 // one selector, three consumers (conclusion fallback, F3b column, zero-chain
 // primary-cell presence note), so they can never name different spans.
 func runtimeTraceProjSemanticTopSpan(model runtimeTraceProjTreeModel) (*types.TraceCausalProjectionNode, float64, bool) {
-	node := runtimeTraceProjLeadSemanticFallback(model)
+	return runtimeTraceProjSemanticTopSpanAmong(model, nil)
+}
+
+// runtimeTraceProjSemanticTopSpanOfStance resolves the top classified marker
+// of one stance — the markers a thread executes, or the markers that record a
+// wait — by the same selection. The comparison view's two sibling columns read
+// it, so the overall top span is always the top span of its own column.
+func runtimeTraceProjSemanticTopSpanOfStance(model runtimeTraceProjTreeModel, waits bool) (*types.TraceCausalProjectionNode, float64, bool) {
+	return runtimeTraceProjSemanticTopSpanAmong(model, func(node types.TraceCausalProjectionNode) bool {
+		return runtimeTraceProjSemanticRowRecordsWait(node) == waits
+	})
+}
+
+func runtimeTraceProjSemanticTopSpanAmong(model runtimeTraceProjTreeModel, admit func(types.TraceCausalProjectionNode) bool) (*types.TraceCausalProjectionNode, float64, bool) {
+	node := runtimeTraceProjLeadSemanticFallbackAmong(model, admit)
 	if node == nil {
 		return nil, 0, false
 	}
@@ -18384,6 +18452,123 @@ func runtimeTraceProjProsePointer(badge int, evidenceTag string) string {
 // keeps no second description of marker names.
 func runtimeTraceProjSemanticRowRecordsWait(node types.TraceCausalProjectionNode) bool {
 	return types.TraceCausalProjectionNodeRecordsWait(node)
+}
+
+// runtimeTraceProjRecordedWaitWord is the reader's phrase for a row that
+// records a wait. Every cell that prints an optimization word for a marker its
+// thread executes prints this phrase for a marker that records a wait, so a
+// face never calls the same row a wait in one place and an optimization point
+// in another.
+func runtimeTraceProjRecordedWaitWord(zh bool) string {
+	if zh {
+		return tracefence.RecordedWaitZH
+	}
+	return tracefence.RecordedWaitEN
+}
+
+// runtimeTraceProjRecordedWaitChipWord is the same phrase as one compound, for
+// a chip that joins it to other words with "·".
+func runtimeTraceProjRecordedWaitChipWord(zh bool) string {
+	if zh {
+		return tracefence.RecordedWaitZH
+	}
+	return tracefence.RecordedWaitChipEN
+}
+
+// runtimeTraceProjSemanticSpanShapeWord names what a classified marker's row
+// is: an optimization span of the thread that executes it, or a recorded wait.
+// One source for the shape cell and for the conclusion that names the window's
+// largest marker.
+func runtimeTraceProjSemanticSpanShapeWord(node types.TraceCausalProjectionNode, zh bool) string {
+	if runtimeTraceProjSemanticRowRecordsWait(node) {
+		return runtimeTraceProjRecordedWaitWord(zh)
+	}
+	if zh {
+		return "语义优化span"
+	}
+	return "semantic optimization span"
+}
+
+// One clause says what a recorded wait is, wherever a reading note or a table
+// introduction explains the phrase.
+const (
+	runtimeTraceRecordedWaitMeaningZH = "线程停在该标记内等待其他工作完成"
+	runtimeTraceRecordedWaitMeaningEN = "the thread is parked inside the marker until other work finishes"
+)
+
+// The rule a mention-obligation note states is the same whichever head word
+// the row wears.
+const (
+	runtimeTraceProjMentionFloorCatalogTailZH = "未进根因排序前N,仍按提及义务列示;其量值不参与排序。"
+	runtimeTraceProjMentionFloorCatalogTailEN = " outside the top-N root-cause board, listed under the mention obligation; its magnitude never joins the ordering."
+)
+
+// The caliber of the target's own classified marker is the same whether the
+// target executes the marker or records a wait in it.
+const (
+	runtimeTraceProjSelfSemanticBasisCatalogTailZH = ":在查询窗内即按链上通道参与根因排序,数值为窗内投影并集(自身语义墙钟,有链上依据的" + tracefence.OptimizationPotentialZH + ");不是目标全部运行时间或仅 CPU 执行时间;该行不含任何唤醒边、不宣称跨线程唤醒关系。"
+	runtimeTraceProjSelfSemanticBasisCatalogTailEN = ": in-window it competes on the on-chain root-cause channel with its window-projection union value (the target's semantic wall clock, an on-chain " + tracefence.OptimizationPotentialEN + "); it is neither the target's total running time nor CPU execution time alone; the row carries NO wakeup edge and claims no cross-thread wakeup relation."
+)
+
+// runtimeTraceProjMentionFloorHeadWord is the head word of the mention
+// obligation: an optimization point for a marker its thread executes, a
+// recorded wait for a marker that records a wait.
+func runtimeTraceProjMentionFloorHeadWord(waits, zh bool) string {
+	if waits {
+		return runtimeTraceProjRecordedWaitWord(zh)
+	}
+	if zh {
+		return tracefence.ActionWordZH
+	}
+	return tracefence.ActionWordEN
+}
+
+// runtimeTraceProjMentionFloorLegendToken is the form of the mention word the
+// reading notes quote.
+func runtimeTraceProjMentionFloorLegendToken(waits, zh bool) string {
+	if zh {
+		return runtimeTraceProjMentionFloorHeadWord(waits, zh) + "·未入" + tracefence.SeatChannelChainZH + "前N"
+	}
+	return runtimeTraceProjMentionFloorHeadWord(waits, zh) + " · below the top-N root-cause board"
+}
+
+// runtimeTraceProjMentionFloorStanceMark is the reading-note mark of the
+// mention word for one stance.
+func runtimeTraceProjMentionFloorStanceMark(waits bool) runtimeTraceProjMark {
+	if waits {
+		return runtimeTraceProjMarkRecordedWaitMentionFloor
+	}
+	return runtimeTraceProjMarkSemanticMentionFloor
+}
+
+// runtimeTraceProjMentionFloorMark is the reading-note mark of the mention
+// word a row wears.
+func runtimeTraceProjMentionFloorMark(row runtimeTraceProjTreeRow) runtimeTraceProjMark {
+	return runtimeTraceProjMentionFloorStanceMark(runtimeTraceProjSemanticRowRecordsWait(row.Node))
+}
+
+// runtimeTraceProjSelfSemanticCredentialWord is the credential of the target's
+// own classified marker: a deterministic optimization when the target executes
+// the marker, a recorded wait when the marker records a wait.
+func runtimeTraceProjSelfSemanticCredentialWord(waits, zh bool) string {
+	switch {
+	case waits && zh:
+		return tracefence.CredentialTierTargetSelfZH + "·" + runtimeTraceProjRecordedWaitChipWord(zh)
+	case waits:
+		return tracefence.CredentialTierTargetSelfEN + "·" + runtimeTraceProjRecordedWaitChipWord(zh)
+	case zh:
+		return tracefence.CredentialTierTargetSelfZH + "·确定性优化"
+	}
+	return tracefence.CredentialTierTargetSelfEN + "·deterministic-optimization"
+}
+
+// runtimeTraceProjSelfSemanticBasisMark is the reading-note mark of that
+// credential for one stance.
+func runtimeTraceProjSelfSemanticBasisMark(waits bool) runtimeTraceProjMark {
+	if waits {
+		return runtimeTraceProjMarkSelfRecordedWaitBasis
+	}
+	return runtimeTraceProjMarkSelfDeterministicBasis
 }
 
 // runtimeTraceProjFourStateSupplyPointer resolves the 供给折算影响 pointer:

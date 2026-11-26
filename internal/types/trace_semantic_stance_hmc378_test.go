@@ -409,8 +409,9 @@ func TestHMC378EveryMergeSiteDecidesTheMergedStance(t *testing.T) {
 
 // Whether a row records a wait has one decision function, one field that only
 // that function reads and only merges write, and a closed list of consumers:
-// two display lanes of the reader (the occupancy table's group and the running
-// breakdown's pointer), the repeated-row merge key, the merges themselves, and
+// the reader's display lanes (the occupancy table's group, the running
+// breakdown's pointer, and the cells, tables and counted rows that word a
+// classified marker), the repeated-row merge key, the merges themselves, and
 // the model face (the finalizer handoff's inventory lanes, the bounded fact
 // inventory's stance field and the reader mechanism scope of a row). None is a
 // gate, a completion path or a score. A new consumer is added here
@@ -452,6 +453,25 @@ func TestHMC378RowStanceConsumersPinned(t *testing.T) {
 		"agent/answer_document_semantic_fact_context.go:renderAnswerDocBoundedSemanticFacts":      "TraceCausalProjectionNodeRecordsWait",
 		"agent/answer_document_final_decision_boundary.go:traceFinalReaderRecordedWaitScope":      "TraceCausalProjectionNodeRecordsWait",
 		"agent/answer_document_final_decision_boundary.go:traceFinalReaderTokenStanceRows":        "TraceCausalProjectionNodeRecordsWait",
+		// The reader's words: a row that records a wait is worded a recorded
+		// wait in every cell that would otherwise call it an optimization.
+		// Each consumer chooses a word, a reading-note mark, or which of two
+		// sibling tables, columns or counted rows the row is listed in.
+		"tool/answer_document_mutation_runtime.go:runtimeTraceCausalProjectionLayerCell":            "runtimeTraceProjSemanticRowRecordsWait", // layer and causal-position word
+		"tool/answer_document_mutation_runtime.go:runtimeTraceCausalProjectionActionCellWithFamily": "runtimeTraceProjSemanticRowRecordsWait", // action word
+		"tool/answer_document_mutation_runtime_tree.go:runtimeTraceProjSemanticSpanShapeWord":       "runtimeTraceProjSemanticRowRecordsWait", // shape word, also in the conclusion naming the largest marker
+		"tool/answer_document_mutation_runtime_tree.go:runtimeTraceProjRowMetricParts":              "runtimeTraceProjSemanticRowRecordsWait", // no action word repeated beside the shape word
+		"tool/answer_document_mutation_runtime_rcr.go:runtimeTraceProjCauseCategoryWord":            "runtimeTraceProjSemanticRowRecordsWait", // category chip
+		"tool/answer_document_mutation_runtime_rcr.go:runtimeTraceProjImpactFormFamilyWord":         "runtimeTraceProjSemanticRowRecordsWait", // family word of a node detail
+		"tool/answer_document_mutation_runtime_rcr.go:runtimeTraceProjMentionFloorWord":             "runtimeTraceProjSemanticRowRecordsWait", // head of the mention-obligation word
+		"tool/answer_document_mutation_runtime_tree.go:runtimeTraceProjMentionFloorMark":            "runtimeTraceProjSemanticRowRecordsWait", // reading note of that word
+		"tool/answer_document_mutation_runtime_rcr.go:runtimeTraceProjCauseStructuredParts":         "runtimeTraceProjSemanticRowRecordsWait", // own-basis credential and its reading note
+		"tool/answer_document_mutation_runtime_elim.go:runtimeTraceProjElimQualifier":               "runtimeTraceProjSemanticRowRecordsWait", // overview qualifier (own basis, adjacent)
+		"tool/answer_document_mutation_runtime_elim.go:runtimeTraceProjElimAuxAccountRows":          "runtimeTraceProjSemanticRowRecordsWait", // which counted row of seatless markers
+		"tool/answer_document_mutation_runtime.go:runtimeTraceSemanticSpanTableParts":               "runtimeTraceProjSemanticRowRecordsWait", // which of the two tables lists the row
+		"tool/answer_document_mutation_runtime.go:runtimeTraceSemanticSpanTablesAvailable":          "runtimeTraceProjSemanticRowRecordsWait", // which of the two tables has rows
+		"tool/answer_document_mutation_runtime_tree.go:runtimeTraceProjSemanticTopSpanOfStance":     "runtimeTraceProjSemanticRowRecordsWait", // which comparison column names the marker
+		"tool/answer_document_mutation_runtime.go:runtimeTraceProjCompareOptimizationPresenceNote":  "runtimeTraceProjSemanticRowRecordsWait", // wording of the presence note
 	}
 	got := map[string]string{}
 	fset := token.NewFileSet()

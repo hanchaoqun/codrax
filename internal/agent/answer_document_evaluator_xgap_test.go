@@ -173,7 +173,7 @@ func TestDegradedDeterministicSectionsCaveat_UserReadableSections(t *testing.T) 
 	// Every token the degraded export can actually produce is mapped — a
 	// materializer rename must consciously visit the display table.
 	for _, token := range []string{
-		"causal_projection", "semantic_optimization", "metric_snapshot",
+		"causal_projection", "semantic_optimization", "recorded_waits", "metric_snapshot",
 		"next_steps", "perf_quality", "observation_board",
 		"supplement_disclosure", "report_hierarchy",
 		"citation_quote_backfill", "artifact_quote_check",

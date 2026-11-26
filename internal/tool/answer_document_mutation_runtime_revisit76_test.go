@@ -683,6 +683,9 @@ func revisit76LegendProbes() map[runtimeTraceProjMark]revisit76LegendProbe {
 		// UXR-1 §29.36.3 (通道4 提及义务): the mention-obligation word head is
 		// unique to the ✦ obligation seat.
 		runtimeTraceProjMarkSemanticMentionFloor: {"优化点·未入根因排序", "optimization point · "},
+		// The same obligation on a marker that records a wait wears the head
+		// word of a recorded wait.
+		runtimeTraceProjMarkRecordedWaitMentionFloor: {"已记录的等待·未入根因排序", "recorded wait · below the top-"},
 		// UXR-1 §29.36②: the off-chain D-state/IO glyph (glyph IS the probe).
 		runtimeTraceProjMarkIconDStateOffChain: {"⧗", "⧗"},
 		// P9 arm c (§29.42 案1, 2026-07-12): the frame-pacing idle row's type
@@ -703,6 +706,9 @@ func revisit76LegendProbes() map[runtimeTraceProjMark]revisit76LegendProbe {
 		// SELF-SEM (§29.61.1, RANK-U Stage 1, 2026-07-13): the Row2 self-basis
 		// qualifier (word IS the probe; zh-en 同词).
 		runtimeTraceProjMarkSelfDeterministicBasis: {"目标自身·确定性优化", "target-self·deterministic-optimization"},
+		// The target's own marker that records a wait wears the credential of
+		// a recorded wait (word IS the probe).
+		runtimeTraceProjMarkSelfRecordedWaitBasis: {"目标自身·已记录的等待", "target-self·recorded-wait"},
 		// SELF-ALL (§29.61.2/§29.61.2a, 2026-07-13): the wall-clock self-basis
 		// qualifier (word IS the probe; zh-en 同词).
 		runtimeTraceProjMarkSelfWallClockBasis: {"目标自身·墙钟席", "target-self·wall-clock-seat"},
@@ -2039,6 +2045,11 @@ func TestTraceProjectionLegendBidirectionalAcrossRepresentativeShapes(t *testing
 		// 链上等待以外 word beside the wait part's 链上计入 (fixture home:
 		// trace_query_own_work_account_hmc377_test.go).
 		{"hmc377_r11_own_work_account", hmc377R11OwnWorkAccountProjection()},
+		// A marker that records a wait under the mention obligation and on
+		// the target's own basis: the two words of a recorded wait and their
+		// reading notes (fixture home: this file, beside the executed forms).
+		{"recorded_wait_mention_floor", revisit76RecordedWaitMentionFloorProjection()},
+		{"recorded_wait_self_basis", revisit76RecordedWaitSelfBasisProjection()},
 	}
 	union := map[runtimeTraceProjMark]bool{}
 	for _, fixture := range fixtures {
@@ -2058,6 +2069,29 @@ func TestTraceProjectionLegendBidirectionalAcrossRepresentativeShapes(t *testing
 			t.Fatalf("no representative fixture exercises mark %d — extend the fixture set", m)
 		}
 	}
+}
+
+// revisit76RecordedWaitMentionFloorProjection is the mention-obligation shape
+// whose seatless on-chain marker records a wait: the row wears the head word
+// of a recorded wait, never the optimization-point word.
+func revisit76RecordedWaitMentionFloorProjection() types.TraceCausalProjection {
+	projection := revisit76UXR1MentionFloorProjection()
+	span := &projection.SemanticSpans[0]
+	span.EvidenceID, span.Object, span.SemanticClass = "wait-sem", "gc_pause", "gc_pause"
+	span.SpanName = "GC: Wait For Completion Alloc"
+	return projection
+}
+
+// revisit76RecordedWaitSelfBasisProjection is the own-basis shape whose marker
+// records a wait: the target's row wears the credential of a recorded wait.
+func revisit76RecordedWaitSelfBasisProjection() types.TraceCausalProjection {
+	projection := revisit76SelfSemBasisProjection()
+	span := &projection.SemanticSpans[0]
+	span.EvidenceID, span.Object, span.SemanticClass = "wait-self", "gc_pause", "gc_pause"
+	span.SpanName = "GC: Wait For Completion Alloc"
+	span.FamilyMemberCount, span.FamilyMemberMaxMS, span.FamilyMemberMinMS = 0, 0, 0
+	span.FamilyFoldCaliber, span.FamilyMemberSumMS, span.FamilyMemberRoster = "", 0, nil
+	return projection
 }
 
 // --- NEW-9: evidence-index capacity-truncation disclosure ----------------------

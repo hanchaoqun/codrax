@@ -183,6 +183,52 @@ func ActionTokens() []string {
 	return []string{ActionWordZH, ActionWordEN}
 }
 
+// --- Table ②b the recorded-wait phrase ------------------------------------------
+//
+// A classified marker says one of two things about the thread that records
+// it: the thread performs the work, or it is parked until other work ends. A
+// row of the second kind is not an optimization point of that thread, so every
+// reader cell that prints an optimization word for executed work prints this
+// phrase for it instead — the same phrase in the occupancy table's group, the
+// tree, the node details, the evidence index, the table section and its
+// heading. One phrase per language, spelled once: every other English form
+// below is derived from RecordedWaitEN, so a change of the phrase changes
+// every form with it. It is not an action token: the preview emphasis set
+// above does not admit it.
+const (
+	RecordedWaitZH = "已记录的等待"
+	RecordedWaitEN = "recorded wait"
+	// RecordedWaitsEN counts rows.
+	RecordedWaitsEN = RecordedWaitEN + "s"
+)
+
+// The English phrase at the head of a cell or a sentence (RecordedWaitHeadEN,
+// RecordedWaitsHeadEN), as the compound a chip joins to other words by "·"
+// (RecordedWaitChipEN), and as a table title (SectionRecordedWaitEN).
+var (
+	RecordedWaitHeadEN    = englishSentenceHead(RecordedWaitEN)
+	RecordedWaitsHeadEN   = englishSentenceHead(RecordedWaitsEN)
+	RecordedWaitChipEN    = strings.ReplaceAll(RecordedWaitEN, " ", "-")
+	SectionRecordedWaitEN = englishTitle(RecordedWaitsEN)
+)
+
+// englishSentenceHead capitalizes the first letter of an ASCII phrase.
+func englishSentenceHead(phrase string) string {
+	if phrase == "" {
+		return phrase
+	}
+	return strings.ToUpper(phrase[:1]) + phrase[1:]
+}
+
+// englishTitle capitalizes the first letter of every word of an ASCII phrase.
+func englishTitle(phrase string) string {
+	words := strings.Fields(phrase)
+	for i, word := range words {
+		words[i] = englishSentenceHead(word)
+	}
+	return strings.Join(words, " ")
+}
+
 // --- Table ③ seat-channel phrases + rank badges (§29.36.2 / §29.27.1) ---------
 //
 // The channel-worded ordinal chip phrases (chip = word+#N zh, word+" #N" en;
@@ -411,6 +457,10 @@ func SidecarImpactCaliberPhrase(caliber string) (phrase, suffix string, ok bool)
 const (
 	SectionOptimizationZH = "确定性优化点"
 	SectionOptimizationEN = "Deterministic Optimization Points"
+	// SectionRecordedWaitZH (and SectionRecordedWaitEN, derived beside the
+	// table ②b phrase) head the sibling table of the optimization table: the
+	// classified markers that record a wait.
+	SectionRecordedWaitZH = RecordedWaitZH
 	SectionDetailZH       = "因果投影明细(逐节点完整属性)"
 	SectionDetailEN       = "Causal Projection Detail (full attributes per node)"
 	SectionEvidenceZH     = "证据索引"
@@ -427,9 +477,11 @@ const (
 )
 
 // SectionOptimizationTitles / SectionDetailTitles / SectionEvidenceTitles
-// return the zh/en closed heading sets.
+// return the zh/en closed heading sets. The optimization set holds both
+// sibling tables of classified markers — executed work and recorded waits —
+// which share one presentation.
 func SectionOptimizationTitles() []string {
-	return []string{SectionOptimizationZH, SectionOptimizationEN}
+	return []string{SectionOptimizationZH, SectionOptimizationEN, SectionRecordedWaitZH, SectionRecordedWaitEN}
 }
 
 func SectionDetailTitles() []string {

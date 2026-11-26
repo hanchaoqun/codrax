@@ -22369,17 +22369,18 @@ func retryStateRecoveredAnswerDocumentCaveat(lang string) string {
 // this table fails open to the generic degradedSectionGeneric{ZH,EN} word —
 // never invent a specific name for an unknown section.
 var degradedSectionDisplayNames = map[string][2]string{ // token → {zh, en}
-	"native_facts":            {"原始观测事实", "Native recorded facts"},
-	"causal_projection":       {"Trace 因果投影", "trace causal projection"},
-	"semantic_optimization":   {"确定性优化点", "deterministic optimization points"},
-	"metric_snapshot":         {"Trace 指标快照", "trace metric snapshot"},
-	"next_steps":              {"后续步骤", "next steps"},
-	"perf_quality":            {"Perf 证据质量", "perf evidence quality"},
-	"observation_board":       {"运行时观测板", "runtime observation board"},
-	"supplement_disclosure":   {"补充采集披露", "supplement collection disclosure"},
-	"report_hierarchy":        {"报告层级整理", "report hierarchy cleanup"},
-	"citation_quote_backfill": {"引用摘录回填", "citation quote backfill"},
-	"artifact_quote_check":    {"引用核对", "citation quote check"},
+	"native_facts":                    {"原始观测事实", "Native recorded facts"},
+	"causal_projection":               {"Trace 因果投影", "trace causal projection"},
+	"semantic_optimization":           {"确定性优化点", "deterministic optimization points"},
+	tool.DegradedSectionRecordedWaits: {tracefence.RecordedWaitZH, tracefence.RecordedWaitsEN},
+	"metric_snapshot":                 {"Trace 指标快照", "trace metric snapshot"},
+	"next_steps":                      {"后续步骤", "next steps"},
+	"perf_quality":                    {"Perf 证据质量", "perf evidence quality"},
+	"observation_board":               {"运行时观测板", "runtime observation board"},
+	"supplement_disclosure":           {"补充采集披露", "supplement collection disclosure"},
+	"report_hierarchy":                {"报告层级整理", "report hierarchy cleanup"},
+	"citation_quote_backfill":         {"引用摘录回填", "citation quote backfill"},
+	"artifact_quote_check":            {"引用核对", "citation quote check"},
 }
 
 const (

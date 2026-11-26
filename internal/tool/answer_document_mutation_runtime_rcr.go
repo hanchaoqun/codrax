@@ -481,6 +481,11 @@ func runtimeTraceProjImpactFormFamilyWord(node types.TraceCausalProjectionNode, 
 				return word
 			}
 		}
+		// A marker that records a wait is not a candidate for optimizing the
+		// thread that records it: the family word follows the row's stance.
+		if form == runtimeTraceProjImpactFormDeterministicOpt && runtimeTraceProjSemanticRowRecordsWait(node) {
+			return runtimeTraceProjRecordedWaitWord(zh)
+		}
 		if spec, ok := runtimeTraceProjImpactFormSpecFor(form); ok && spec.CategoryZH != "" {
 			if zh {
 				return spec.CategoryZH
@@ -675,6 +680,11 @@ func runtimeTraceProjCauseCategoryWord(node types.TraceCausalProjectionNode, kin
 		// never relocates into the identity line. Rank-lane deterministic rows
 		// already resolved here through the generic fallthrough below —
 		// byte-identical for them (same table row).
+		// A marker that records a wait speaks the phrase of a recorded wait
+		// in this seat; the candidate word belongs to work a thread executes.
+		if runtimeTraceProjSemanticRowRecordsWait(node) {
+			return runtimeTraceProjRecordedWaitWord(zh), false
+		}
 		if spec, ok := runtimeTraceProjImpactFormSpecFor(form); ok {
 			if zh {
 				return spec.CategoryZH, false
@@ -859,17 +869,19 @@ func runtimeTraceProjMentionFloorWord(row runtimeTraceProjTreeRow, zh bool) stri
 	}
 	// UXG-1 M1 (2026-07-12): the action-word head composes from the
 	// tracefence single source (byte-identical) — the preview action-token
-	// classifier emphasizes exactly this head.
+	// classifier emphasizes exactly this head. The head follows the row's
+	// stance: a marker that records a wait is named a recorded wait here too.
+	head := runtimeTraceProjMentionFloorHeadWord(runtimeTraceProjSemanticRowRecordsWait(row.Node), zh)
 	if row.MentionFloorTopN > 0 {
 		if zh {
-			return fmt.Sprintf("%s·未入%s前%d", tracefence.ActionWordZH, tracefence.SeatChannelChainZH, row.MentionFloorTopN)
+			return fmt.Sprintf("%s·未入%s前%d", head, tracefence.SeatChannelChainZH, row.MentionFloorTopN)
 		}
-		return fmt.Sprintf("%s · below the top-%d root-cause board", tracefence.ActionWordEN, row.MentionFloorTopN)
+		return fmt.Sprintf("%s · below the top-%d root-cause board", head, row.MentionFloorTopN)
 	}
 	if zh {
-		return tracefence.ActionWordZH + "·未入" + tracefence.SeatChannelChainZH
+		return head + "·未入" + tracefence.SeatChannelChainZH
 	}
-	return tracefence.ActionWordEN + " · not on the root-cause board"
+	return head + " · not on the root-cause board"
 }
 
 // runtimeTraceProjCauseRankConfidence resolves the 行2 榜位/置信 pair: the
@@ -1342,13 +1354,13 @@ func runtimeTraceProjCauseStructuredParts(row runtimeTraceProjTreeRow, zh bool) 
 	// this tree) never wears either 自身· word (E29/E32 witness); the wearing
 	// gate adds the canonical subject==tree-target check, upstream mint
 	// untouched.
+	// The suffix follows the row's stance: the target's own marker is a
+	// deterministic optimization when the target executes it and a recorded
+	// wait when the marker records a wait (same seat, same caliber).
 	if strings.TrimSpace(node.OnChainBasis) == "self_deterministic_span" && !row.SelfQualifierForeignSubject {
-		if zh {
-			identity = append(identity, tracefence.CredentialTierTargetSelfZH+"·确定性优化")
-		} else {
-			identity = append(identity, tracefence.CredentialTierTargetSelfEN+"·deterministic-optimization")
-		}
-		row.marks.mark(runtimeTraceProjMarkSelfDeterministicBasis)
+		waits := runtimeTraceProjSemanticRowRecordsWait(node)
+		identity = append(identity, runtimeTraceProjSelfSemanticCredentialWord(waits, zh))
+		row.marks.mark(runtimeTraceProjSelfSemanticBasisMark(waits))
 	}
 	// SELF-ALL (§29.61.2/§29.61.2a, 2026-07-13): the wall-clock self basis
 	// wears its own qualifier the same way — ONE typed field, honest on-chain
@@ -1437,7 +1449,7 @@ func runtimeTraceProjCauseStructuredParts(row runtimeTraceProjTreeRow, zh bool) 
 		// UXR-1 §29.36.3 (通道4): the seat-less on-chain semantic row names
 		// its mention obligation where a seat chip would sit.
 		identity = append(identity, word)
-		row.marks.mark(runtimeTraceProjMarkSemanticMentionFloor)
+		row.marks.mark(runtimeTraceProjMentionFloorMark(row))
 	}
 	if tier := runtimeTraceProjConfidenceTier(confidence, zh); tier != "" {
 		if zh {
