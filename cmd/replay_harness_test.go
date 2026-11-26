@@ -174,8 +174,11 @@ type replayTurnPolicy struct {
 }
 
 // replayDynamicContextCut is the position at which the recorded finalizer
-// dispatch ran out of its dynamic-context budget. Evidence says how the
-// position is known from the sealed log.
+// dispatch passed the slow-construction threshold. A run recorded while the
+// threshold still decided content omitted every unit it had not built by
+// that position; since then nothing is omitted there, and the position only
+// says where the operator line was written. Evidence says how the position is
+// known from the sealed log.
 type replayDynamicContextCut struct {
 	Unit     string `json:"unit"`
 	Deferred bool   `json:"deferred"`
@@ -748,10 +751,14 @@ type replayOutcome struct {
 }
 
 // replayClock is the dispatch-owned clock of a replay. A recorded dispatch
-// that stayed within its budget is replayed with a clock that never passes
-// it, so the load of the replaying host decides nothing; a recorded dispatch
-// that ran out is replayed with a clock that passes the budget at the
-// recorded unit and stays past it.
+// that never passed the slow-construction threshold is replayed with a clock
+// that never passes it; one that passed it is replayed with a clock that
+// passes it at the recorded unit and stays past it. The clock decides nothing
+// the replayed request contains, since every unit is built whatever it reads;
+// it only puts the replayed dispatch's operator line where the recording has
+// it, whatever the load of the replaying host. A recording made while the
+// threshold still decided content also lacks every unit the dispatch had not
+// built by the recorded one, and its replay does not reproduce that omission.
 func replayClock(cut *replayDynamicContextCut) agent.DynamicContextClock {
 	if cut == nil {
 		return func(agent.DynamicContextCheckpoint) time.Duration { return 0 }

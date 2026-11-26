@@ -495,11 +495,11 @@ func TestReplayLayoutKeepsTheRecordedPathLengthsAndNames(t *testing.T) {
 	}
 }
 
-func TestReplayClockPassesTheBudgetAtTheRecordedUnitAndStaysPastIt(t *testing.T) {
+func TestReplayClockPassesTheSlowConstructionThresholdAtTheRecordedUnitAndStaysPastIt(t *testing.T) {
 	never := replayClock(nil)
 	for _, at := range []agent.DynamicContextCheckpoint{{Unit: "a"}, {Unit: "b", Deferred: true}} {
 		if got := never(at); got != 0 {
-			t.Fatalf("a dispatch recorded within its budget must be replayed with a clock at zero, got %v at %+v", got, at)
+			t.Fatalf("a dispatch recorded below the slow-construction threshold must be replayed with a clock at zero, got %v at %+v", got, at)
 		}
 	}
 
@@ -518,7 +518,7 @@ func TestReplayClockPassesTheBudgetAtTheRecordedUnitAndStaysPastIt(t *testing.T)
 	for i, step := range steps {
 		got := clock(step.at)
 		if past := got > time.Hour; past != step.past {
-			t.Fatalf("step %d at %+v: elapsed %v, want past the budget = %v", i, step.at, got, step.past)
+			t.Fatalf("step %d at %+v: elapsed %v, want past the threshold = %v", i, step.at, got, step.past)
 		}
 	}
 }

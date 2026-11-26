@@ -315,10 +315,11 @@ func TestComposedPipelineAsksTheResolvedAdapterAndObservesCancellation(t *testin
 	}
 }
 
-// The finalizer the composition registers reads its dynamic-context budget
-// through the clock the composition was given, so a reproduction decides at
-// which unit the budget passes; a composition without one asks the wall clock.
-func TestComposedFinalizerReadsItsDynamicContextBudgetFromTheInjectedClock(t *testing.T) {
+// The finalizer the composition registers reads the clock the composition was
+// given while it builds its dynamic context; a composition without one asks
+// the wall clock. The reading decides nothing the request contains; it lets a
+// reproduction write the slow-construction line where its recording has it.
+func TestComposedFinalizerReadsTheInjectedClockWhileBuildingItsDynamicContext(t *testing.T) {
 	dispatch := func(clock agent.DynamicContextClock) (requests int) {
 		t.Helper()
 		onChat := func(name types.AgentName, _ []llm.Message, _ []llm.ToolSchema) (llm.Response, error) {
