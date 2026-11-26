@@ -43,7 +43,9 @@ import (
 // plus, per state, the variable its script names for the pinned capture.
 // Once the states directory is given nothing is skipped: a state that cannot
 // be loaded, a capture or sealed log that is missing or is not the pinned
-// one, fails the test.
+// one, fails the test. Scripted states are not recordings: found in the
+// directory they are named in the log and left to the first-request gate,
+// asked for by name they fail the test.
 
 const (
 	replayStatesEnv    = "CODRAX_REPLAY_STATES"
@@ -153,6 +155,44 @@ type replayRefusal struct {
 	AllocatedBytes int `json:"allocated_bytes"`
 }
 
+// replayFidelityStates returns the states whose replay is compared with a
+// recording: the named ones, or every recorded state of the directory. A
+// scripted state was derived from a recording and has none of its own, so
+// one found in the directory is returned apart, and one asked for by name is
+// an error. A directory entry that does not load is an error as well.
+func replayFidelityStates(statesDir string, only []string) (recorded, scripted []string, err error) {
+	names := only
+	if len(names) == 0 {
+		entries, err := os.ReadDir(statesDir)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				names = append(names, entry.Name())
+			}
+		}
+	}
+	for _, name := range names {
+		state, err := loadReplayState(filepath.Join(statesDir, name))
+		if err != nil {
+			return nil, nil, err
+		}
+		if state.Label != replayStateScripted {
+			recorded = append(recorded, name)
+			continue
+		}
+		if len(only) > 0 {
+			return nil, nil, fmt.Errorf("state %s is scripted: it was derived from %s and has no recording of its own to be compared with", name, state.Scripted.Donor)
+		}
+		scripted = append(scripted, name)
+	}
+	if len(recorded) == 0 {
+		return nil, nil, fmt.Errorf("%s holds no recorded state", statesDir)
+	}
+	return recorded, scripted, nil
+}
+
 func TestReplayReproducesRecordedFirstRequests(t *testing.T) {
 	statesDir := os.Getenv(replayStatesEnv)
 	if statesDir == "" {
@@ -162,20 +202,12 @@ func TestReplayReproducesRecordedFirstRequests(t *testing.T) {
 	if workBase == "" {
 		t.Fatalf("%s is not set: a replay needs a short directory to create its run directory in", replayWorkBaseEnv)
 	}
-	names := replayCommaList(os.Getenv(replayOnlyEnv))
-	if len(names) == 0 {
-		entries, err := os.ReadDir(statesDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, entry := range entries {
-			if entry.IsDir() {
-				names = append(names, entry.Name())
-			}
-		}
+	names, scripted, err := replayFidelityStates(statesDir, replayCommaList(os.Getenv(replayOnlyEnv)))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(names) == 0 {
-		t.Fatalf("%s=%s holds no state", replayStatesEnv, statesDir)
+	if len(scripted) > 0 {
+		t.Logf("scripted states have no recording of their own to be compared with and are not replayed here: %s", strings.Join(scripted, ", "))
 	}
 	required := replayCommaList(os.Getenv(replayAgentsEnv))
 	if len(required) == 0 {
@@ -202,16 +234,9 @@ func TestReplayReproducesRecordedFirstRequests(t *testing.T) {
 			if got := sha256Hex(sealed); got != state.Recorded.Log.SHA256 {
 				t.Fatalf("sealed log %s is not the one the script was built from (sha256 %s, script %s)", state.Recorded.Log.Path, got, state.Recorded.Log.SHA256)
 			}
-			capture := os.Getenv(state.Capture.Env)
-			if capture == "" {
-				t.Fatalf("%s is not set: it names the capture state %s pins", state.Capture.Env, name)
-			}
-			sum, size, err := sha256File(capture)
+			capture, err := replayPinnedCapture(state)
 			if err != nil {
 				t.Fatal(err)
-			}
-			if sum != state.Capture.SHA256 || size != state.Capture.Bytes {
-				t.Fatalf("capture %s=%s is not the pinned one (sha256 %s, %d bytes; script pins %s, %d bytes)", state.Capture.Env, capture, sum, size, state.Capture.SHA256, state.Capture.Bytes)
 			}
 
 			layout, err := newReplayLayout(workBase, state, os.Getenv(replayRunDirEnv))

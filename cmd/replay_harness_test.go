@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,12 +47,23 @@ import (
 // replayDivergence naming the agent, the turn and the expected tool. A script
 // is rebuilt from its sealed log, never edited.
 
-const replayStateSchema = "codrax-replay-state/v1"
+const replayStateSchema = "codrax-replay-state/v2"
+
+// A state is real when its script is the recording of one run, and scripted
+// when it was derived from a real one for another window. A scripted state
+// says so in its label and carries the derivation; every report line of a
+// scripted state repeats the label.
+const (
+	replayStateReal     = "real"
+	replayStateScripted = "scripted"
+)
 
 type replayState struct {
-	Schema   string `json:"schema"`
-	Name     string `json:"name"`
-	Label    string `json:"label"`
+	Schema string `json:"schema"`
+	Name   string `json:"name"`
+	Label  string `json:"label"`
+	// Scripted is the derivation of a scripted state and nil for a real one.
+	Scripted *replayScriptedDerivation `json:"scripted"`
 	Recorded struct {
 		Build string `json:"build"`
 		Log   struct {
@@ -78,16 +91,19 @@ type replayState struct {
 		Bytes  int64  `json:"bytes"`
 	} `json:"capture"`
 	Run struct {
-		Language            string                                `json:"language"`
-		Branch              string                                `json:"branch"`
-		MaxSteps            int                                   `json:"max_steps"`
-		RepoFixture         string                                `json:"repo_fixture"`
-		Model               string                                `json:"model"`
-		ContextWindowTokens int                                   `json:"context_window_tokens"`
-		MaxOutputTokens     int                                   `json:"max_output_tokens"`
-		ThinkAloud          map[types.AgentName]bool              `json:"think_aloud"`
-		ToolParamCompat     map[types.AgentName]replayParamCompat `json:"tool_param_compat"`
-		TurnPolicy          replayTurnPolicy                      `json:"turn_policy"`
+		Language            string `json:"language"`
+		Branch              string `json:"branch"`
+		MaxSteps            int    `json:"max_steps"`
+		RepoFixture         string `json:"repo_fixture"`
+		Model               string `json:"model"`
+		ContextWindowTokens int    `json:"context_window_tokens"`
+		MaxOutputTokens     int    `json:"max_output_tokens"`
+		// Stream says whether the recorded run asked its provider to stream,
+		// which is part of the body a request has on the wire.
+		Stream          bool                                  `json:"stream"`
+		ThinkAloud      map[types.AgentName]bool              `json:"think_aloud"`
+		ToolParamCompat map[types.AgentName]replayParamCompat `json:"tool_param_compat"`
+		TurnPolicy      replayTurnPolicy                      `json:"turn_policy"`
 		// UnrecordedInputs lists what the run was given that its log does not
 		// print, with the value the script assumes and what that rests on.
 		UnrecordedInputs []struct {
@@ -99,8 +115,35 @@ type replayState struct {
 	DynamicContextCut    *replayDynamicContextCut `json:"dynamic_context_cut"`
 	RecordedFirstRequest struct {
 		Receipt map[string]any `json:"receipt"`
+		// WireBodyBytes is the size of the body the recorded run sent for the
+		// finalizer's first request, zero when it sent none.
+		WireBodyBytes int `json:"wire_body_bytes"`
 	} `json:"recorded_first_request"`
 	Script map[types.AgentName][]replayTurn `json:"script"`
+}
+
+// replayScriptedDerivation says how a scripted state was made from a real
+// one: which state, by which rule, every substitution applied, and what of
+// the recording was left out.
+type replayScriptedDerivation struct {
+	Donor            string   `json:"donor"`
+	DonorStateSHA256 string   `json:"donor_state_sha256"`
+	Rule             string   `json:"rule"`
+	Views            []string `json:"views"`
+	Adapted          []struct {
+		Where       string `json:"where"`
+		What        string `json:"what"`
+		From        string `json:"from"`
+		To          string `json:"to"`
+		Occurrences int    `json:"occurrences"`
+	} `json:"adapted"`
+	LeftOut struct {
+		AnalyzerTurns   int      `json:"analyzer_turns_before_the_accepted_one"`
+		ModelTextBytes  int      `json:"model_text_bytes"`
+		Calls           []string `json:"calls"`
+		CompletionFacts int      `json:"completion_facts"`
+	} `json:"left_out"`
+	CompletionParamsSHA256 string `json:"completion_params_sha256"`
 }
 
 type replayParamCompat struct {
@@ -214,6 +257,16 @@ func loadReplayState(dir string) (*replayState, error) {
 	if strings.TrimSpace(state.Question) == "" || state.Capture.Env == "" || state.Run.ContextWindowTokens <= 0 {
 		return nil, fmt.Errorf("replay state %s: question, capture variable and recorded context window are required", dir)
 	}
+	// The label and the derivation say the same thing or the script is not
+	// loaded: a derivation under another label would let a scripted state be
+	// reported as a recording, and the scripted label without one would hide
+	// what was adapted.
+	switch scripted := state.Label == replayStateScripted; {
+	case !scripted && state.Scripted != nil:
+		return nil, fmt.Errorf("replay state %s: label %q carries a derivation, which only a %s state has", dir, state.Label, replayStateScripted)
+	case scripted && (state.Scripted == nil || state.Scripted.Donor == "" || state.Scripted.DonorStateSHA256 == "" || state.Scripted.Rule == ""):
+		return nil, fmt.Errorf("replay state %s: a %s state must name the state it was derived from, pinned by its digest, and the rule of the derivation", dir, replayStateScripted)
+	}
 	for name, turns := range state.Script {
 		for i, turn := range turns {
 			if len(turn.Content) != turn.ContentBytesRecorded || turn.ContentBytesRecorded > turn.ContentBytesLive {
@@ -227,6 +280,24 @@ func loadReplayState(dir string) (*replayState, error) {
 		}
 	}
 	return &state, nil
+}
+
+// replayPinnedCapture returns the path of the capture a state pins, read from
+// the variable its script names. A capture that is not the pinned one is an
+// error: a replay over other bytes measures another state.
+func replayPinnedCapture(state *replayState) (string, error) {
+	capture := os.Getenv(state.Capture.Env)
+	if capture == "" {
+		return "", fmt.Errorf("%s is not set: it names the capture state %s pins", state.Capture.Env, state.Name)
+	}
+	sum, size, err := sha256File(capture)
+	if err != nil {
+		return "", err
+	}
+	if sum != state.Capture.SHA256 || size != state.Capture.Bytes {
+		return "", fmt.Errorf("capture %s=%s is not the pinned one (sha256 %s, %d bytes; script pins %s, %d bytes)", state.Capture.Env, capture, sum, size, state.Capture.SHA256, state.Capture.Bytes)
+	}
+	return capture, nil
 }
 
 // replayDivergence reports that the code under test left the recording.
@@ -281,12 +352,20 @@ type replayRun struct {
 	cancel     func(reason string)
 	ended      bool
 	cutTexts   []replayCutText
+	// finalizerOutputCap, when positive, is the output cap the finalizer's
+	// adapter declares in place of the recorded one.
+	finalizerOutputCap int
 
 	finalizerDispatches   int
 	finalizerRequestBytes int
 	finalizerToolBytes    int
+	finalizerToolChoice   string
 	finalizerRefusal      *agent.AnswerContextByteBudgetError
 	finalizerErr          error
+	// finalizerRequest is the first request the finalizer's byte guard
+	// measured, and finalizerBuild how long its dispatch took to reach it.
+	finalizerRequest *agent.FinalizerRequest
+	finalizerBuild   time.Duration
 }
 
 func newReplayRun(state *replayState, endAt types.AgentName) *replayRun {
@@ -324,13 +403,18 @@ type replayAdapter struct {
 	agent types.AgentName
 }
 
-func (a *replayAdapter) ModelID() string               { return a.run.state.Run.Model }
-func (a *replayAdapter) MaxContextTokens() int         { return a.run.state.Run.ContextWindowTokens }
-func (a *replayAdapter) MaxOutputTokens() int          { return a.run.state.Run.MaxOutputTokens }
+func (a *replayAdapter) ModelID() string       { return a.run.state.Run.Model }
+func (a *replayAdapter) MaxContextTokens() int { return a.run.state.Run.ContextWindowTokens }
+func (a *replayAdapter) MaxOutputTokens() int {
+	if a.agent == types.AgentFinalizer && a.run.finalizerOutputCap > 0 {
+		return a.run.finalizerOutputCap
+	}
+	return a.run.state.Run.MaxOutputTokens
+}
 func (a *replayAdapter) RequestTimeout() time.Duration { return 10 * time.Minute }
 func (a *replayAdapter) RetryMaxAttempts() int         { return 1 }
 
-func (a *replayAdapter) Chat(_ context.Context, messages []llm.Message, tools []llm.ToolSchema, _ llm.ChatOptions) (llm.Response, error) {
+func (a *replayAdapter) Chat(_ context.Context, messages []llm.Message, tools []llm.ToolSchema, opts llm.ChatOptions) (llm.Response, error) {
 	run := a.run
 	if a.agent == types.AgentFinalizer {
 		// The replay is about the request, not the answer: size it and stop.
@@ -338,6 +422,7 @@ func (a *replayAdapter) Chat(_ context.Context, messages []llm.Message, tools []
 		if run.finalizerRequestBytes == 0 {
 			run.finalizerRequestBytes = llm.EstimateRequestBytes(messages, tools)
 			run.finalizerToolBytes = llm.EstimateRequestBytes(nil, tools)
+			run.finalizerToolChoice = opts.ToolChoice
 		}
 		run.mu.Unlock()
 		return llm.Response{}, run.end()
@@ -471,11 +556,13 @@ type replayFirstFinalizerDispatch struct {
 func (w *replayFirstFinalizerDispatch) Name() types.AgentName { return w.inner.Name() }
 
 func (w *replayFirstFinalizerDispatch) Execute(ctx *types.AgentContext, sk *skill.Config) (*agent.StageOutput, error) {
+	began := time.Now()
 	out, err := w.inner.Execute(ctx, sk)
 	run := w.run
 	run.mu.Lock()
 	run.finalizerDispatches++
 	if run.finalizerDispatches == 1 {
+		run.finalizerBuild = time.Since(began)
 		run.finalizerErr = err
 		var refusal *agent.AnswerContextByteBudgetError
 		if errors.As(err, &refusal) {
@@ -618,6 +705,15 @@ type replayInputs struct {
 	// EndAt ends the replay at this agent's first request; empty means the
 	// finalizer.
 	EndAt types.AgentName
+	// EveryGroupBuilt replays the finalizer's dispatch with a clock that never
+	// passes its budget, whatever the recorded dispatch lost to it: the
+	// request as it is when time skips nothing.
+	EveryGroupBuilt bool
+	// FinalizerOutputCapTokens, when positive, replaces the recorded output
+	// cap in what the finalizer's adapter declares. The other agents keep the
+	// recorded sizing, so the exploration that leads to the finalizer is the
+	// recorded one.
+	FinalizerOutputCapTokens int
 }
 
 type replayOutcome struct {
@@ -642,6 +738,13 @@ type replayOutcome struct {
 	FinalizerToolBytes    int
 	FinalizerRefusal      *agent.AnswerContextByteBudgetError
 	FinalizerErr          error
+	// FinalizerRequest is the first request the finalizer's byte guard
+	// measured, sent or refused; FinalizerToolChoice is the tool choice a sent
+	// request carried, and FinalizerBuild how long the dispatch took to
+	// reach its first request.
+	FinalizerRequest    *agent.FinalizerRequest
+	FinalizerToolChoice string
+	FinalizerBuild      time.Duration
 }
 
 // replayClock is the dispatch-owned clock of a replay. A recorded dispatch
@@ -668,6 +771,27 @@ func replayClock(cut *replayDynamicContextCut) agent.DynamicContextClock {
 	}
 }
 
+// replayEffectiveCut is where the dispatch-owned clock of a replay passes its
+// budget: where the recorded dispatch ran out, or nowhere when the replay is
+// asked for the request with every group built.
+func replayEffectiveCut(state *replayState, in replayInputs) *replayDynamicContextCut {
+	if in.EveryGroupBuilt {
+		return nil
+	}
+	return state.DynamicContextCut
+}
+
+// observeFinalizerRequest keeps the first request the finalizer's byte guard
+// measured. A refused first request can be followed by another dispatch, and
+// the replay is about the first.
+func (r *replayRun) observeFinalizerRequest(request agent.FinalizerRequest) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.finalizerRequest == nil {
+		r.finalizerRequest = &request
+	}
+}
+
 // runReplay builds the pipeline through the composition start-up uses and
 // runs the question of the state through it.
 //
@@ -679,12 +803,14 @@ func replayClock(cut *replayDynamicContextCut) agent.DynamicContextClock {
 // Built by hand here, because start-up derives them from the providers file,
 // from a model call or from the process: the adapters and their sizing, the
 // parameter compatibility table, the think-aloud table, the turn policy, the
-// language, branch and step limit, the directories, and the dispatch-owned
-// clock.
+// language, branch and step limit, the directories, the dispatch-owned
+// clock, and the observer of the finalizer's guarded requests.
 func runReplay(t *testing.T, state *replayState, in replayInputs) replayOutcome {
 	t.Helper()
 	run := newReplayRun(state, in.EndAt)
 	run.recordedRoot, run.replayRoot = in.Layout.RecordedRoot, in.Layout.Root
+	run.finalizerOutputCap = in.FinalizerOutputCapTokens
+	cut := replayEffectiveCut(state, in)
 
 	// Process-wide state a command-line run sets from its flags.
 	previousLogger := logging.Default
@@ -733,7 +859,8 @@ func runReplay(t *testing.T, state *replayState, in replayInputs) replayOutcome 
 		Language:                     state.Run.Language,
 		BlobSessionDir:               in.Layout.SessionDir,
 		RuntimeAnchor:                in.Layout.Anchor,
-		FinalizerDynamicContextClock: replayClock(state.DynamicContextCut),
+		FinalizerDynamicContextClock: replayClock(cut),
+		FinalizerRequestObserver:     run.observeFinalizerRequest,
 	})
 	orch := composed.Orchestrator
 	run.mu.Lock()
@@ -810,6 +937,9 @@ func runReplay(t *testing.T, state *replayState, in replayInputs) replayOutcome 
 	out.FinalizerToolBytes = run.finalizerToolBytes
 	out.FinalizerRefusal = run.finalizerRefusal
 	out.FinalizerErr = run.finalizerErr
+	out.FinalizerRequest = run.finalizerRequest
+	out.FinalizerToolChoice = run.finalizerToolChoice
+	out.FinalizerBuild = run.finalizerBuild
 	run.mu.Unlock()
 
 	if out.Divergence == nil && out.Ended {
@@ -845,6 +975,56 @@ func replayUnusedTurns(state *replayState, used map[types.AgentName]int, endAt t
 		}
 	}
 	return nil
+}
+
+// replayFinalizerFirstToolChoice is the tool choice the first request of a
+// finalizer dispatch carries. A refused request never reaches an adapter, so
+// its wire body is written by this rule; every request that is sent checks
+// the rule against what the dispatch passed.
+const replayFinalizerFirstToolChoice = "required"
+
+// replayWireRequest is what decides the body of one request besides its
+// messages and tools.
+type replayWireRequest struct {
+	Model           string
+	Stream          bool
+	OutputCapTokens int
+	ToolChoice      string
+}
+
+// replayWireBody returns the body the product's own chat adapter writes for
+// one request, by handing the request to that adapter and reading what
+// arrives at a local server that answers with a refusal.
+//
+// Two things of a recorded run's body are not in its log and are left out:
+// provider-specific request fields and a provider thinking switch, both of
+// which only the providers file holds. Where a recording states the size of
+// its body, the difference to this one is what they took.
+func replayWireBody(wire replayWireRequest, messages []llm.Message, tools []llm.ToolSchema) ([]byte, error) {
+	var mu sync.Mutex
+	var bodies [][]byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, body)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"message":"the replay measures the request and sends it nowhere"}}`)
+	}))
+	defer server.Close()
+	adapter, err := llm.NewOpenAIAdapterWithError("replay", wire.Model, server.URL, llm.AdapterOptions{
+		Stream: wire.Stream, MaxOutputTokens: wire.OutputCapTokens, RequestTimeout: time.Minute, RetryMaxAttempts: 1})
+	if err != nil {
+		return nil, err
+	}
+	_, chatErr := adapter.Chat(context.Background(), messages, tools, llm.ChatOptions{ToolChoice: wire.ToolChoice})
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 1 {
+		return nil, fmt.Errorf("the adapter wrote %d request bodies, want one: %v", len(bodies), chatErr)
+	}
+	return bodies[0], nil
 }
 
 // firstRequestMessage is one message of the first request of one dispatch, as
