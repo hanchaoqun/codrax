@@ -13,12 +13,34 @@ func runtimeEventChoicesAvailable(view *types.AnswerSemanticView) bool {
 		return false
 	}
 	for _, table := range view.RuntimeMeasurementContract.Choices() {
-		ref := &types.AnswerRuntimeMeasurementReceipt{ObservationID: table.ObservationID, View: table.View, EventSelection: &types.RuntimeEventSelection{}}
-		if types.BindRuntimeMeasurementReceipt(ref, view.RuntimeMeasurementContract) {
+		if runtimeEventSelectable(table, view.RuntimeMeasurementContract) {
 			return true
 		}
 	}
 	return false
+}
+
+// runtimeEventSelectable is the one predicate for "the answer schema admits
+// this choice in its event_selection form": the selector with an empty
+// selection binds. A binding selection implies the bound choice carries
+// event data (BindRuntimeMeasurementReceipt refuses a selection on any other
+// table); the event-data test states it for the schema's own use.
+func runtimeEventSelectable(table types.RuntimeMeasurementTable, contract *types.RuntimeMeasurementContract) bool {
+	ref := &types.AnswerRuntimeMeasurementReceipt{ObservationID: table.ObservationID, View: table.View, EventSelection: &types.RuntimeEventSelection{}}
+	return types.BindRuntimeMeasurementReceipt(ref, contract) && table.EventData != nil
+}
+
+// runtimeEventSelectableTables lists, in choice order, the choices
+// runtimeEventSelectable admits. The block property and the conditions over
+// it read this one list.
+func runtimeEventSelectableTables(choices []types.RuntimeMeasurementTable, contract *types.RuntimeMeasurementContract) []types.RuntimeMeasurementTable {
+	var out []types.RuntimeMeasurementTable
+	for _, table := range choices {
+		if runtimeEventSelectable(table, contract) {
+			out = append(out, table)
+		}
+	}
+	return out
 }
 
 func runtimeEventSelectorSurface(kind types.AnswerBlockKind, ref *types.AnswerRuntimeMeasurementReceipt) bool {
@@ -38,14 +60,11 @@ func runtimeEventSelectorRequiredSchema() map[string]any {
 // publishes it shows, per table, the IDs of the rows the preview lists, so a
 // table offers only those and takes the closed empty form when it lists
 // none; a selector then uses every retained row or group_by.
-func runtimeEventSelectorSchema(base map[string]any, choices []types.RuntimeMeasurementTable, contract *types.RuntimeMeasurementContract) map[string]any {
+// eventTables are the choices runtimeEventSelectableTables admits.
+func runtimeEventSelectorSchema(base map[string]any, eventTables []types.RuntimeMeasurementTable, contract *types.RuntimeMeasurementContract) map[string]any {
 	var eventIDs []string
 	var conditions []any
-	for _, table := range choices {
-		ref := &types.AnswerRuntimeMeasurementReceipt{ObservationID: table.ObservationID, View: table.View, EventSelection: &types.RuntimeEventSelection{}}
-		if !types.BindRuntimeMeasurementReceipt(ref, contract) || table.EventData == nil {
-			continue
-		}
+	for _, table := range eventTables {
 		var rowIDs, fieldKeys []string
 		for _, row := range table.EventData.Rows {
 			if contract.EventRowListed(table.ObservationID, row.ID) {

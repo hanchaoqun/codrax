@@ -13,7 +13,10 @@ func projectRuntimeMeasurementField(blockItems, blockProps map[string]any, view 
 	delete(blockProps, "requested_dimension_indices")
 	choices := view.RuntimeMeasurementContract.Choices()
 	allowed := allowedKindSet(view)
-	events := runtimeEventChoicesAvailable(view)
+	// The event-selection choices are found once; the property and the title
+	// rule over it read the same list.
+	eventTables := runtimeEventSelectableTables(choices, view.RuntimeMeasurementContract)
+	events := len(eventTables) > 0
 	sampling := runtimeFixedFactPairs(choices)
 	factSurfaces := events || len(sampling) > 0
 	if len(choices) == 0 || (len(allowed) > 0 && !allowed[string(types.BlockTable)] && !(factSurfaces && (allowed[string(types.BlockSummary)] || allowed[string(types.BlockDiagram)]))) {
@@ -32,7 +35,7 @@ func projectRuntimeMeasurementField(blockItems, blockProps map[string]any, view 
 		"required":   []string{"observation_id", "view"}, "additionalProperties": false,
 	}
 	if events {
-		blockProps["runtime_measurement"] = runtimeEventSelectorSchema(blockProps["runtime_measurement"].(map[string]any), choices, view.RuntimeMeasurementContract)
+		blockProps["runtime_measurement"] = runtimeEventSelectorSchema(blockProps["runtime_measurement"].(map[string]any), eventTables, view.RuntimeMeasurementContract)
 	}
 	if len(sampling) > 0 {
 		property := blockProps["runtime_measurement"].(map[string]any)
@@ -64,7 +67,7 @@ func projectRuntimeMeasurementField(blockItems, blockProps map[string]any, view 
 		}
 	}
 	conditions := schemaAllOfEntries(blockItems)
-	conditions = appendRuntimeMeasurementSourceTitleSchema(conditions, blockProps, choices)
+	conditions = appendRuntimeMeasurementSourceTitleSchema(conditions, blockProps, runtimeSelectorUniverseOf(choices, eventTables))
 	if indices := view.RuntimeMeasurementContract.NativeDisplayDimensionChoices(); len(indices) > 0 {
 		var eligible []any
 		for _, table := range choices {
