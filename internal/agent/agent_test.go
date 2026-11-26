@@ -2235,14 +2235,12 @@ func TestBaseAgent_EmitsToolBatchBeforeExecutingMixedContentToolResponse(t *test
 	registry := tool.NewRegistry()
 	registry.Register(traceTool{})
 
-	var events []render.Event
+	emitted := &eventLog{}
 	b := NewBaseAgent(types.AgentExplorer, &Dependencies{
 		LLM:           mixedContentToolLLM{},
 		Tools:         registry,
 		MaxIterations: 1,
-		Emit: func(ev render.Event) {
-			events = append(events, ev)
-		},
+		Emit:          emitted.emit,
 	}, &stubEvaluator{})
 
 	out, err := b.Execute(&types.AgentContext{
@@ -2257,6 +2255,7 @@ func TestBaseAgent_EmitsToolBatchBeforeExecutingMixedContentToolResponse(t *test
 	}
 
 	reasoningIdx, batchIdx, startIdx := -1, -1, -1
+	events := emitted.all()
 	for i, ev := range events {
 		switch ev.Kind {
 		case render.EventAgentReasoning:
@@ -2481,14 +2480,12 @@ func TestBaseAgent_PersistsReasoningContentAfterStreamingPreview(t *testing.T) {
 	registry := tool.NewRegistry()
 	registry.Register(traceTool{})
 
-	var events []render.Event
+	emitted := &eventLog{}
 	b := NewBaseAgent(types.AgentExplorer, &Dependencies{
 		LLM:           reasoningContentToolLLM{},
 		Tools:         registry,
 		MaxIterations: 1,
-		Emit: func(ev render.Event) {
-			events = append(events, ev)
-		},
+		Emit:          emitted.emit,
 	}, &stubEvaluator{})
 
 	out, err := b.Execute(&types.AgentContext{
@@ -2502,6 +2499,7 @@ func TestBaseAgent_PersistsReasoningContentAfterStreamingPreview(t *testing.T) {
 		t.Fatalf("tool did not execute cleanly, output=%+v", out)
 	}
 	var sawLivePreview, sawPermanent bool
+	events := emitted.all()
 	for _, ev := range events {
 		switch ev.Kind {
 		case render.EventAgentContent:
@@ -2565,14 +2563,12 @@ func TestBaseAgent_DoesNotExecuteRegisteredToolOutsideCurrentSchema(t *testing.T
 	called := false
 	registry.Register(registeredButHiddenTool{called: &called})
 
-	var events []render.Event
+	emitted := &eventLog{}
 	b := NewBaseAgent(types.AgentFinalizer, &Dependencies{
 		LLM:           unavailableToolLLM{},
 		Tools:         registry,
 		MaxIterations: 1,
-		Emit: func(ev render.Event) {
-			events = append(events, ev)
-		},
+		Emit:          emitted.emit,
 	}, &stubEvaluator{})
 
 	out, err := b.Execute(&types.AgentContext{
@@ -2589,6 +2585,7 @@ func TestBaseAgent_DoesNotExecuteRegisteredToolOutsideCurrentSchema(t *testing.T
 		t.Fatalf("unavailable tool should produce one failed ToolResult, output=%+v", out)
 	}
 	sawUnavailableBatch := false
+	events := emitted.all()
 	for _, ev := range events {
 		if ev.Kind == render.EventAgentToolCallBatch {
 			sawUnavailableBatch = ev.ToolUnavailable &&
@@ -2814,13 +2811,11 @@ func TestProtocolStagesRouteNoToolProseThroughLoopControllerBeforeShouldStop(t *
 func TestRequiredToolStageRoutesEmptyNoToolThroughLoopController(t *testing.T) {
 	llmStub := &protocolEmptyFirstLLM{}
 	eval := &protocolSoftStopEvaluator{}
-	var events []render.Event
+	emitted := &eventLog{}
 	b := NewBaseAgent(types.AgentFinalizer, &Dependencies{
 		LLM:           llmStub,
 		MaxIterations: 2,
-		Emit: func(ev render.Event) {
-			events = append(events, ev)
-		},
+		Emit:          emitted.emit,
 	}, eval)
 	out, err := b.Execute(&types.AgentContext{
 		Stage:   types.StageFinalize,
@@ -2838,6 +2833,7 @@ func TestRequiredToolStageRoutesEmptyNoToolThroughLoopController(t *testing.T) {
 	if llmStub.calls != 2 {
 		t.Fatalf("controller hint should trigger one continuation after empty response, calls=%d", llmStub.calls)
 	}
+	events := emitted.all()
 	if countNoticeKind(events, render.NoticeNoToolCall) != 1 {
 		t.Fatalf("empty required-tool repair should surface one retry notice, events=%+v", events)
 	}
@@ -2938,14 +2934,12 @@ func TestBaseAgent_RendersRawEmbeddedToolCallTextWhenNotRecovered(t *testing.T) 
 	registry := tool.NewRegistry()
 	registry.Register(traceTool{})
 
-	var events []render.Event
+	emitted := &eventLog{}
 	b := NewBaseAgent(types.AgentExplorer, &Dependencies{
 		LLM:           &embeddedToolTextLLM{},
 		Tools:         registry,
 		MaxIterations: 2,
-		Emit: func(ev render.Event) {
-			events = append(events, ev)
-		},
+		Emit:          emitted.emit,
 	}, &stubEvaluator{})
 
 	out, err := b.Execute(&types.AgentContext{
@@ -2960,6 +2954,7 @@ func TestBaseAgent_RendersRawEmbeddedToolCallTextWhenNotRecovered(t *testing.T) 
 		t.Fatalf("tool did not execute after protocol correction, output=%+v", out)
 	}
 	var sawRawToolCall bool
+	events := emitted.all()
 	for _, ev := range events {
 		if ev.Kind != render.EventAgentReasoning {
 			continue
@@ -3113,13 +3108,11 @@ func (e *protocolSoftStopAcceptEvaluator) Observe(_ *types.AgentContext, obs Loo
 func TestProtocolStagesAcceptedNoToolSoftStopDoesNotShowRetryNotice(t *testing.T) {
 	llmStub := &protocolSoftStopLLM{}
 	eval := &protocolSoftStopAcceptEvaluator{}
-	var events []render.Event
+	emitted := &eventLog{}
 	b := NewBaseAgent(types.AgentExtractor, &Dependencies{
 		LLM:           llmStub,
 		MaxIterations: 2,
-		Emit: func(ev render.Event) {
-			events = append(events, ev)
-		},
+		Emit:          emitted.emit,
 	}, eval)
 	out, err := b.Execute(&types.AgentContext{
 		Stage:   types.StageExtract,
@@ -3137,6 +3130,7 @@ func TestProtocolStagesAcceptedNoToolSoftStopDoesNotShowRetryNotice(t *testing.T
 	if eval.observeCalls != 1 {
 		t.Fatalf("soft-stop controller should observe once, got %d", eval.observeCalls)
 	}
+	events := emitted.all()
 	if countNoticeKind(events, render.NoticeNoToolCall) != 0 {
 		t.Fatalf("accepted soft-stop must not claim retry, events=%+v", events)
 	}

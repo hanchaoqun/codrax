@@ -155,6 +155,27 @@ func (r *Renderer) handleEvent(ev Event) {
 			ev.WaitElapsed, ev.ModelID, r.lang, r.activityTraceUnitLabelLocked(ev), ev.WaitDeadline,
 			llmWaitActivityDisplay{transportSeen: ev.WaitTransportSeen, protocolSeen: ev.WaitProtocolSeen, semanticSeen: ev.WaitSemanticSeen, lastKind: ev.WaitActivityKind}))
 		return
+	case EventLocalWorkProgress:
+		// A stretch of local work (an agent building its first request,
+		// which can take a minute or two, or reading the model's answer)
+		// is still running. The dock follows every tick, but only while it
+		// still shows local work: a tick never replaces a model request, a
+		// tool call or a cancelled run on row 1. Durable lines follow the
+		// model-wait heartbeat's power-of-two rule; this is the single gate
+		// site for the terminal and the non-terminal branch.
+		if r.activity.kind == activityWaitingNode {
+			r.activity = activityState{kind: activityWaitingNode, localWorkElapsed: ev.WaitElapsed}
+		}
+		if !llmWaitHeartbeatDurable(ev.WaitTick) {
+			r.paintDockLocked()
+			return
+		}
+		if !r.dockEnabled && r.dock == nil {
+			r.handleEventNonTTY(ev)
+			return
+		}
+		r.commitLineLocked(formatLocalWorkProgressLine(string(ev.Agent), ev.Stage, ev.WaitElapsed, r.lang, r.activityTraceUnitLabelLocked(ev)))
+		return
 	case EventOrchestratorNotice:
 		// Distinct from EventAgentReasoning: no thinking glyph,
 		// no stage-round trace label — the user must be able to tell at a
@@ -2689,6 +2710,11 @@ func (r *Renderer) handleEventNonTTY(ev Event) {
 		r.emitNonTTYLine(stripAnsiEscapes(formatLLMWaitHeartbeatLine(string(ev.Agent), ev.Stage, ev.Iteration,
 			ev.WaitElapsed, ev.ModelID, r.lang, r.activityTraceUnitLabelLocked(ev), ev.WaitDeadline,
 			llmWaitActivityDisplay{transportSeen: ev.WaitTransportSeen, protocolSeen: ev.WaitProtocolSeen, semanticSeen: ev.WaitSemanticSeen, lastKind: ev.WaitActivityKind})))
+	case EventLocalWorkProgress:
+		// Without a dock these lines are the only sign that a long stretch
+		// of local work is alive; the power-of-two gate already ran in
+		// handleEvent.
+		r.emitNonTTYLine(stripAnsiEscapes(formatLocalWorkProgressLine(string(ev.Agent), ev.Stage, ev.WaitElapsed, r.lang, r.activityTraceUnitLabelLocked(ev))))
 	case EventAdapterRetry:
 		// Non-TTY mode (CI / piped stdout) — same user-facing
 		// language as the dock activity row + permanent commit so

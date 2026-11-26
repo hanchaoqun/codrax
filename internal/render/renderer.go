@@ -1582,8 +1582,39 @@ func capDisplayText(text, lang string) string {
 // instead of one per 30s. Precise integer signal (single power-of-two
 // test on a typed counter) per the hard-gate red line — no
 // elapsed-duration heuristics.
+//
+// EventLocalWorkProgress is gated by the same rule: its ticks arrive
+// after 5s and then every 10s, so its durable lines fall at 5s, 15s,
+// 35s, 1m15s, 2m35s ….
 func llmWaitHeartbeatDurable(tick int) bool {
 	return tick >= 1 && tick&(tick-1) == 0
+}
+
+// localWorkProgressPhrase is the reader's words for a stretch of local
+// work that is still running, with the time it has taken so far. It is
+// the one source of those words per language: the dock shows it on
+// every tick and the durable line ends with it. The elapsed time is
+// written as the model-wait heartbeat writes its own, rounded to
+// seconds.
+func localWorkProgressPhrase(elapsed time.Duration, lang string) string {
+	rounded := elapsed.Round(time.Second)
+	if isZh(lang) {
+		return fmt.Sprintf("正在整理分析材料（已用 %s）", rounded)
+	}
+	return fmt.Sprintf("Preparing the analysis material (%s)", rounded)
+}
+
+// formatLocalWorkProgressLine renders the durable line of a local-work
+// progress tick: the same quiet "›" status shape as the model-wait
+// heartbeat, led by the stage (and, inside a parallel or focused
+// dispatch, the unit) it belongs to. Local work is not a model round,
+// so the line carries no round number.
+func formatLocalWorkProgressLine(agent string, stage types.PipelineStage, elapsed time.Duration, lang, parallelUnitLabel string) string {
+	label := activityDisplayLabel(agent, stage, lang)
+	if unit := strings.TrimSpace(parallelUnitLabel); unit != "" {
+		label += " · " + unit
+	}
+	return "  " + statusMeta.Sprint("› "+label+" · "+localWorkProgressPhrase(elapsed, lang))
 }
 
 // formatLLMWaitHeartbeatLine renders the low-key "still waiting for

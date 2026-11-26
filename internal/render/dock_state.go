@@ -67,6 +67,10 @@ type activityState struct {
 	retryDelaySec        int
 	retryRemainingSec    int
 	retryCountdownActive bool
+	// localWorkElapsed is set only on activityWaitingNode, by the last
+	// EventLocalWorkProgress tick of the local work the dock shows; zero
+	// (any other event that enters the state) keeps the plain phrase.
+	localWorkElapsed time.Duration
 }
 
 // activityPhrase produces the localized row-1 status word for the
@@ -86,6 +90,9 @@ func activityPhrase(s activityState, lang string) string {
 		}
 		return "Queued"
 	case activityWaitingNode:
+		if s.localWorkElapsed > 0 {
+			return localWorkProgressPhrase(s.localWorkElapsed, lang)
+		}
 		if zh {
 			return "整理上下文中"
 		}

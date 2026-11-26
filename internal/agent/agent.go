@@ -260,6 +260,10 @@ type BaseAgent struct {
 	name                   types.AgentName
 	deps                   *Dependencies
 	eval                   Evaluator
+	// preflightClock paces the preflight watchdog and measures what it
+	// reports. nil is the wall clock, the production path; a test sets it
+	// to tick the watchdog without waiting for real time.
+	preflightClock preflightWatchdogClock
 }
 
 // Evaluator allows concrete agents to customize the ReAct loop behavior.
@@ -4720,18 +4724,21 @@ func (b *BaseAgent) buildInitialMessages(ctx *types.AgentContext, sk *skill.Conf
 
 func (b *BaseAgent) buildInitialMessagesAndRepairTeaching(ctx *types.AgentContext, sk *skill.Config) ([]llm.Message, *finalizerRepairTeaching) {
 	promptSkill := b.skillForPrompt(ctx, sk)
+	// The three phases below run inside Execute's initial_messages phase,
+	// which shows the reader the progress of the whole construction; each
+	// keeps its own operator lines.
 	// 1. Assemble the structured PromptContext from ctx + skill.
-	stopPreflight := b.startPreflightWatchdog(ctx, "prompt_assemble")
+	stopPreflight := b.startNestedPreflightWatchdog(ctx, "prompt_assemble")
 	pc := b.deps.PromptAssembler.AssembleContext(ctx, promptSkill)
 	stopPreflight()
 	// 2. Render the PromptContext as the llm.Message slice.
-	stopPreflight = b.startPreflightWatchdog(ctx, "prompt_render")
+	stopPreflight = b.startNestedPreflightWatchdog(ctx, "prompt_render")
 	messages := b.deps.PromptAssembler.RenderMessages(pc)
 	messages = b.appendMCPExternalGuidance(messages, ctx)
 	stopPreflight()
 	// 3. Append evaluator instruction (evaluator's dynamic supplement,
 	//    when non-empty; never restates the skill static contract).
-	stopPreflight = b.startPreflightWatchdog(ctx, "prompt_dynamic_instruction")
+	stopPreflight = b.startNestedPreflightWatchdog(ctx, "prompt_dynamic_instruction")
 	// The lane-matched repair teaching depends only on the assembled prompt
 	// context. Resolving it before the dynamic instruction lets the planner
 	// record its exact saving. Every enforced finalizer dispatch keeps the
@@ -4781,7 +4788,52 @@ const (
 	agentLLMRequestSlowEvery = 30 * time.Second
 )
 
+// preflightWatchdogClock is the time source of the preflight watchdog: the
+// timer that paces its ticks and the clock its elapsed times are read from.
+type preflightWatchdogClock interface {
+	Now() time.Time
+	NewTimer(d time.Duration) preflightWatchdogTimer
+}
+
+// preflightWatchdogTimer is the one timer of one watched phase.
+type preflightWatchdogTimer interface {
+	C() <-chan time.Time
+	Reset(d time.Duration)
+	Stop()
+}
+
+type wallPreflightWatchdogClock struct{}
+
+func (wallPreflightWatchdogClock) Now() time.Time { return time.Now() }
+
+func (wallPreflightWatchdogClock) NewTimer(d time.Duration) preflightWatchdogTimer {
+	return wallPreflightWatchdogTimer{time.NewTimer(d)}
+}
+
+type wallPreflightWatchdogTimer struct{ timer *time.Timer }
+
+func (w wallPreflightWatchdogTimer) C() <-chan time.Time   { return w.timer.C }
+func (w wallPreflightWatchdogTimer) Reset(d time.Duration) { w.timer.Reset(d) }
+func (w wallPreflightWatchdogTimer) Stop()                 { w.timer.Stop() }
+
+// startPreflightWatchdog watches one phase of the agent's local work. While
+// the phase runs it writes an operator line after 5s and then every 10s, and
+// beside each line tells the reader, through a render event, how long the work
+// has been running. The reading decides nothing: no request, answer or stored
+// result depends on it.
 func (b *BaseAgent) startPreflightWatchdog(ctx *types.AgentContext, phase string) func() {
+	return b.startLocalWorkWatchdog(ctx, phase, true)
+}
+
+// startNestedPreflightWatchdog watches a phase that runs inside another
+// watched phase. It writes the same operator lines and shows the reader no
+// progress of its own: the enclosing phase shows the progress of the whole
+// stretch, so one stretch of local work is never shown twice.
+func (b *BaseAgent) startNestedPreflightWatchdog(ctx *types.AgentContext, phase string) func() {
+	return b.startLocalWorkWatchdog(ctx, phase, false)
+}
+
+func (b *BaseAgent) startLocalWorkWatchdog(ctx *types.AgentContext, phase string, showProgress bool) func() {
 	agentName := b.name
 	stage := ""
 	if ctx != nil {
@@ -4795,21 +4847,58 @@ func (b *BaseAgent) startPreflightWatchdog(ctx *types.AgentContext, phase string
 			Stage:     ctx.Stage,
 		})
 	}
-	start := time.Now()
+	clock := b.preflightClock
+	if clock == nil {
+		clock = wallPreflightWatchdogClock{}
+	}
+	// What the progress names is read here, before the work starts, so the
+	// watchdog's goroutine never reads the dispatch's context while the
+	// work changes it.
+	var progress *render.Event
+	var dispatch context.Context
+	if showProgress && b.deps.Emit != nil && ctx != nil {
+		progress = &render.Event{
+			Kind:            render.EventLocalWorkProgress,
+			Agent:           agentName,
+			Stage:           ctx.Stage,
+			ParallelGroupID: ctx.ParallelGroupID,
+			ParallelUnitID:  ctx.ExploreDispatchKey,
+			DispatchKind:    string(ctx.ExploreDispatchKind),
+		}
+		dispatch = ctx.Context()
+	}
+	start := clock.Now()
 	logging.Debug("[diag %s] phase=%s stage=%s start", agentName, phase, stage)
 
 	done := make(chan struct{})
 	var once sync.Once
+	timer := clock.NewTimer(agentPreflightSlowAfter)
 	go func() {
-		timer := time.NewTimer(agentPreflightSlowAfter)
 		defer timer.Stop()
+		tick := 0
 		for {
 			select {
 			case <-done:
 				return
-			case <-timer.C:
+			case <-timer.C():
+				select {
+				case <-done:
+					// The phase ended as its timer ran out: it is over.
+					return
+				default:
+				}
+				tick++
+				elapsed := clock.Now().Sub(start)
 				logging.Warning("[diag %s] phase=%s stage=%s still running elapsed=%s",
-					agentName, phase, stage, time.Since(start).Round(time.Second))
+					agentName, phase, stage, elapsed.Round(time.Second))
+				// A cancelled dispatch is unwinding, not making progress.
+				if progress != nil && dispatch.Err() == nil {
+					ev := *progress
+					ev.Timestamp = clock.Now()
+					ev.WaitTick = tick
+					ev.WaitElapsed = elapsed
+					b.deps.Emit(ev)
+				}
 				timer.Reset(agentPreflightSlowEvery)
 			}
 		}
@@ -4819,7 +4908,7 @@ func (b *BaseAgent) startPreflightWatchdog(ctx *types.AgentContext, phase string
 		once.Do(func() {
 			close(done)
 			logging.Debug("[diag %s] phase=%s stage=%s done elapsed=%s",
-				agentName, phase, stage, time.Since(start).Round(time.Millisecond))
+				agentName, phase, stage, clock.Now().Sub(start).Round(time.Millisecond))
 		})
 	}
 }

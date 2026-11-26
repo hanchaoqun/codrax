@@ -235,6 +235,31 @@ const (
 	// the end of the enum so pre-existing EventKind values keep
 	// their positions.
 	EventAgentLLMWaiting
+
+	// Local-work progress. Emitted by BaseAgent's preflight watchdog on
+	// every tick while one stretch of an agent's local work is still
+	// running (building its tool list or its first request, reading the
+	// model's answer): first after 5s, then every 10s, next to the
+	// watchdog's operator log line. EventLocalWorkStart only switches the
+	// dock to local work and writes nothing, so before this event a 40-120s
+	// construction left a terminal user without a durable trace and a
+	// piped or evaluated run without any line at all.
+	//
+	// WaitTick / WaitElapsed carry the 1-based tick and the time since the
+	// work began; Agent / Stage and the Parallel* / DispatchKind fields say
+	// whose work it is. The renderer treats it as it treats
+	// EventAgentLLMWaiting: the dock follows every tick while it still
+	// shows local work, and a durable line is written on power-of-two
+	// ticks only (llmWaitHeartbeatDurable), on the terminal and on the
+	// non-terminal surface alike. A phase nested inside another watched
+	// phase emits none (its enclosing phase owns the progress), and a
+	// cancelled dispatch emits no further tick.
+	//
+	// Display only: nothing reads this event to decide what a model
+	// request, an answer, a stored result or a side file contains.
+	// Appended at the end of the enum so earlier EventKind values keep
+	// their positions.
+	EventLocalWorkProgress
 )
 
 // PhaseInfo is the renderable per-phase projection carried on
@@ -554,6 +579,13 @@ type Event struct {
 	//                 line renders without the ceiling segment.
 	// Agent / Stage / Iteration / ModelID reuse the shared fields
 	// above to identify the in-flight request.
+	//
+	// EventLocalWorkProgress reuses WaitTick and WaitElapsed with the
+	// same meaning for a stretch of local work: the 1-based tick of the
+	// preflight watchdog (first after 5s, then every 10s), gated by the
+	// same power-of-two rule, and the time since the work began
+	// (display-only). WaitDeadline and the Wait* activity fields are
+	// not set on it.
 	WaitTick     int
 	WaitElapsed  time.Duration
 	WaitDeadline time.Duration
