@@ -273,10 +273,12 @@ func rootCauseCategory(decision types.TraceCauseDecision) (types.TraceRootCauseC
 	case "d_state_or_io_wait", "fragmented_d_state_or_io_wait":
 		// The combined family does not establish that all its waiting is IO.
 		// Keep the existing broad thread-blocking category unless the typed
-		// split proves a pure IO amount; never relabel non-IO D as IO.
+		// split proves a pure IO amount; never relabel non-IO D as IO. A
+		// merged row's split that covers only some of its members proves
+		// nothing about the rest of the row.
 		if decision.Magnitude != nil && decision.Magnitude.Components != nil {
 			parts := decision.Magnitude.Components
-			if !parts.DStateRefinedNonIO && parts.DStateMS == 0 && parts.IOWaitMS > 0 {
+			if !parts.DStateRefinedNonIO && parts.DStateMS == 0 && parts.IOWaitMS > 0 && parts.StateSplitBasis == "" {
 				return types.TraceRootCauseIOBlocking, true
 			}
 		}
@@ -437,11 +439,24 @@ func rootCauseNonGatedValueDescription(decision types.TraceCauseDecision, zh boo
 				}
 				return "D 状态等待，已有非 I/O 证据"
 			}
-			if parts.DStateMS > 0 || parts.IOWaitMS > 0 {
+			if parts.StateSplitBasis == types.TraceMergedStateSplitNotDerivable {
 				if !zh {
-					return fmt.Sprintf("wait composition: %s %.3f ms, I/O wait %.3f ms; not a promise of directly eliminable time", tracefence.StateNonIODStateWord(false), parts.DStateMS, parts.IOWaitMS)
+					return "wait composition: the merged value is not a sum of its members; no breakdown is given"
 				}
-				return fmt.Sprintf("等待组成：%s %.3f ms，I/O 等待 %.3f ms；不是可直接消除的承诺", tracefence.StateNonIODStateWord(true), parts.DStateMS, parts.IOWaitMS)
+				return "等待组成：合并行的取值不是成员之和，未给出分项"
+			}
+			if parts.DStateMS > 0 || parts.IOWaitMS > 0 {
+				scope := ""
+				if parts.StateSplitBasis == types.TraceMergedStateSplitMemberSumPartial {
+					scope = fmt.Sprintf("（合并的 %d 行中 %d 行给出分项）", parts.StateSplitMergedRows, parts.StateSplitMembers)
+					if !zh {
+						scope = fmt.Sprintf(" (%d of the %d merged rows publish a breakdown)", parts.StateSplitMembers, parts.StateSplitMergedRows)
+					}
+				}
+				if !zh {
+					return fmt.Sprintf("wait composition: %s %.3f ms, I/O wait %.3f ms%s; not a promise of directly eliminable time", tracefence.StateNonIODStateWord(false), parts.DStateMS, parts.IOWaitMS, scope)
+				}
+				return fmt.Sprintf("等待组成：%s %.3f ms，I/O 等待 %.3f ms%s；不是可直接消除的承诺", tracefence.StateNonIODStateWord(true), parts.DStateMS, parts.IOWaitMS, scope)
 			}
 		}
 		if !zh {

@@ -2341,6 +2341,9 @@ func traceCausalProjectionMergeSameKindMemberValues(nodes []TraceCausalProjectio
 		aggregate.MergedMaxWindowStartTs = union.maxMemberWindowStart
 		aggregate.MergedMaxWindowEndTs = union.maxMemberWindowEnd
 	}
+	// The row's D-state / IO-wait split follows the value just decided, from
+	// the members — never the seed's own split under the members' value.
+	traceCausalProjectionMergedStateSplit(&aggregate, nodes, members, covered)
 	// F2 (adversarial review 2026-07-03): the ×N row carries a SUM, so the
 	// DuplicatePublications contract ("dup>0 ⇒ the value is ONE republished
 	// measurement") can never hold on it — a dup count inherited from the

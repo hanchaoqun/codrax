@@ -1891,8 +1891,26 @@ type TraceCausalProjectionNode struct {
 	// same thread's d_state trunk aggregate Y where |X−(D+IO)|≤tie ∧ Y≈D
 	// proves Y ⊂ X (31693 E4/E11: 17.819 = 17.442 + 0.377). Display wording
 	// input only; 0 when the source row did not expose the split.
+	//
+	// On a ×N merged row the split is the merge's own decision, read from
+	// its members (traceCausalProjectionMergedStateSplit), never the first
+	// member's: the complete census's own split when one member covers the
+	// rest, the members' Σ when the row's value is their Σ, and nothing when
+	// the value is not a member sum.
 	DStateSplitMS float64 `json:"d_state_split_ms,omitempty"`
 	IOWaitSplitMS float64 `json:"io_wait_split_ms,omitempty"`
+	// MergedStateSplitBasis qualifies a ×N merged row's split when it is not
+	// the plain breakdown of the row's value. Empty on every unmerged row and
+	// on a merged row whose split is the cover's own or the Σ of members that
+	// each break down their own value. TraceMergedStateSplitMemberSumPartial:
+	// the split is the members' Σ, but only MergedStateSplitMembers of the
+	// MergedCount members published one and the rest of the value has no
+	// D-state / IO-wait breakdown. TraceMergedStateSplitNotDerivable: the
+	// row's value is not a member sum (cross-window union, same-segment
+	// mirror or cross-window maximum) while its members published splits, so
+	// no split is given and the row says so instead of going silent.
+	MergedStateSplitBasis   string `json:"merged_state_split_basis,omitempty"`
+	MergedStateSplitMembers int    `json:"merged_state_split_members,omitempty"`
 	// FullWindowStateMS / FullWindowStateSource carry the RN-12 (§7.9,
 	// cust_runnable 2026-07-04) full-window coverage cross-reference: the SAME
 	// ledger published a full-window per-state total for this node's exact

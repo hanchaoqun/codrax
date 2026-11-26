@@ -882,7 +882,7 @@ func traceDecisionHasAccountOrRoleRelations(set types.TraceCausalProjectionSet) 
 		} {
 			for _, node := range lane {
 				if len(node.CrossDirectionOverlaps) > 0 || node.DStateSplitMS > 0 ||
-					node.IOWaitSplitMS > 0 || node.ResourceCompletionClosure ||
+					node.IOWaitSplitMS > 0 || node.MergedStateSplitBasis != "" || node.ResourceCompletionClosure ||
 					node.HasBlockedReasonCause() ||
 					strings.TrimSpace(node.BlockingKind) != "" {
 					return true
@@ -909,15 +909,27 @@ func traceDecisionWriteNodeRelations(b *strings.Builder, node types.TraceCausalP
 	if b == nil {
 		return
 	}
-	if node.DStateSplitMS > 0 || node.IOWaitSplitMS > 0 {
+	switch {
+	case node.MergedStateSplitBasis == types.TraceMergedStateSplitNotDerivable:
+		// A merged row whose value is not its members' sum: no member split
+		// adds up to it, and the request says so instead of dropping the
+		// breakdown the members published.
+		b.WriteString("; row_state_breakdown=`not_derivable`; state_breakdown_scope=`merged_value_is_not_a_member_sum`; cross_row_relation_authority=`not_provided_by_state_breakdown`")
+	case node.DStateSplitMS > 0 || node.IOWaitSplitMS > 0:
 		// DStateSplitMS/IOWaitSplitMS are row-local state-accounting fields.
 		// They become a cross-row containment pointer only after the projection
 		// renderer's exact pair adjudication (same subject/state family, value
 		// identity, unique peer and compatible window). Do not mint that relation
 		// here from the split alone: doing so gives the answer model stronger
 		// authority than the deterministic user-visible projection actually has.
-		fmt.Fprintf(b, "; row_state_breakdown=`d_state:%.3fms,io_wait:%.3fms`; state_breakdown_scope=`this_observation_only`; cross_row_relation_authority=`not_provided_by_state_breakdown`",
-			node.DStateSplitMS, node.IOWaitSplitMS)
+		scope := "this_observation_only"
+		if node.MergedStateSplitBasis == types.TraceMergedStateSplitMemberSumPartial {
+			// The members' Σ covers only the merged observations that
+			// published a split; the scope names how many.
+			scope = fmt.Sprintf("%d_of_%d_merged_observations", node.MergedStateSplitMembers, node.MergedCount)
+		}
+		fmt.Fprintf(b, "; row_state_breakdown=`d_state:%.3fms,io_wait:%.3fms`; state_breakdown_scope=`%s`; cross_row_relation_authority=`not_provided_by_state_breakdown`",
+			node.DStateSplitMS, node.IOWaitSplitMS, scope)
 	}
 	for index, overlap := range node.CrossDirectionOverlaps {
 		if index >= 3 || overlap.OverlapMS <= 0 || overlap.LineStart <= 0 || overlap.LineEnd < overlap.LineStart {

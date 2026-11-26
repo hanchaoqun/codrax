@@ -204,7 +204,8 @@ func compileCandidate(projection types.TraceCausalProjection, node types.TraceCa
 	mechanismNode.TypeToken = token // the same precise producer token resolved above
 	mechanismQualifier := types.TracePriorityMechanismQualifier(mechanismNode)
 	gatedPartsPresent := mechanismQualifier != "" && (node.GatedRunnableMS > 0 || node.GatedRunningDeficitMS > 0)
-	if gatedPartsPresent || node.SupplyFoldComputed || node.DStateRefinedNonIO || node.DStateSplitMS > 0 || node.IOWaitSplitMS > 0 ||
+	splitBasis := strings.TrimSpace(node.MergedStateSplitBasis)
+	if gatedPartsPresent || node.SupplyFoldComputed || node.DStateRefinedNonIO || node.DStateSplitMS > 0 || node.IOWaitSplitMS > 0 || splitBasis != "" ||
 		(types.TraceUsesIOValueCaliber(token, node.IOValueCaliber) && types.NormalizeTraceIOValueCaliber(node.IOValueCaliber) != "") {
 		magnitude.Components = &types.TraceMagnitudeComponents{
 			GatedComponentsPresent: gatedPartsPresent, GatedRunnableMS: node.GatedRunnableMS,
@@ -213,6 +214,13 @@ func compileCandidate(projection types.TraceCausalProjection, node types.TraceCa
 			SupplyFoldIdealMS: node.SupplyFoldIdealMS, SupplyFoldKnownMS: node.SupplyFoldKnownMS,
 			SupplyFoldUnknownMS: node.SupplyFoldUnknownMS, SupplyFoldCapabilitySource: node.SupplyFoldCapabilitySource,
 			DStateRefinedNonIO: node.DStateRefinedNonIO, DStateMS: node.DStateSplitMS, IOWaitMS: node.IOWaitSplitMS,
+		}
+		// A merged row's split qualifier travels with the numbers it
+		// qualifies; a plain split carries none.
+		if splitBasis != "" {
+			magnitude.Components.StateSplitBasis = splitBasis
+			magnitude.Components.StateSplitMembers = node.MergedStateSplitMembers
+			magnitude.Components.StateSplitMergedRows = node.MergedCount
 		}
 		if types.TraceUsesIOValueCaliber(token, node.IOValueCaliber) {
 			magnitude.Components.IOValueCaliber = types.NormalizeTraceIOValueCaliber(node.IOValueCaliber)

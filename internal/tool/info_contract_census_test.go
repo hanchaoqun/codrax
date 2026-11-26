@@ -318,6 +318,12 @@ var nodeFieldContract = map[string]fieldDisposition{
 	// semantic row under the occupancy table's recorded-wait group and keeps
 	// it out of the classes the running breakdown counts.
 	"MergedRecordsWait": {Status: "displayed", Token: "TraceCausalProjectionNodeRecordsWait", Ref: "占用表分组(已记录的等待 / 确定性工作 span)+ running 分解的确定性工作类计数(runtimeTraceProjSemanticRowRecordsWait)"},
+	// A ×N merged row's split qualifier (closed enum) and the count of members
+	// that published a split: carried to the first finalizer request (the
+	// row_state_breakdown scope) and to the side file's wait-composition
+	// sentence; the reader tree prints no merged row's split.
+	"MergedStateSplitBasis":   {Status: "exempt", Ref: "W-11(RE-B6(b) 合并行分项口径:LLM 交接 row_state_breakdown 范围 + 侧文件等待组成句;不宣称 runtime_tree 消费)"},
+	"MergedStateSplitMembers": {Status: "exempt", Ref: "W-11(RE-B6(b) 给出分项的成员数:同上两面;不宣称 runtime_tree 消费)"},
 	// RNB-5B 件⑦ (§29.96.2 终判⑦, 2026-07-15): the micro anchored-cut-seat
 	// fold row marker (其余N项微额锚定席 word family, tree + ◎ board + detail).
 	"MicroAnchorFold": {Status: "displayed", Ref: "其余N项微额锚定席(RNB-5B 件⑦)"},

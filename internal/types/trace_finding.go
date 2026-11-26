@@ -103,6 +103,15 @@ type TraceMagnitudeComponents struct {
 	DStateRefinedNonIO         bool    `json:"d_state_refined_non_io,omitempty"`
 	DStateMS                   float64 `json:"d_state_ms,omitempty"`
 	IOWaitMS                   float64 `json:"io_wait_ms,omitempty"`
+	// StateSplitBasis, StateSplitMembers and StateSplitMergedRows carry a ×N
+	// merged row's split qualifier (TraceCausalProjectionNode
+	// MergedStateSplitBasis, MergedStateSplitMembers and MergedCount) to the
+	// sentence that states the composition, so a partial Σ names how many
+	// merged rows it covers and a value that is not a member sum says that no
+	// breakdown is given. Empty on every plain breakdown.
+	StateSplitBasis      string `json:"state_split_basis,omitempty"`
+	StateSplitMembers    int    `json:"state_split_members,omitempty"`
+	StateSplitMergedRows int    `json:"state_split_merged_rows,omitempty"`
 }
 
 type TraceCauseDecision struct {
