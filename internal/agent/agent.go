@@ -237,11 +237,11 @@ type Dependencies struct {
 	// or tool execution.
 	ReasoningObserver reasoninggraph.Observer
 
-	// FinalizerDynamicContextClock replaces the wall clock that bounds how
-	// long a finalizer dispatch may build its dynamic context. Optional: nil
-	// is the production path. A caller that reproduces a recorded dispatch
-	// sets it so the reproduced request omits exactly the units the recorded
-	// one omitted, whatever the load of the reproducing host.
+	// FinalizerDynamicContextClock replaces the wall clock a finalizer
+	// dispatch reads while it builds its dynamic context. Optional: nil is
+	// the production path. The reading tells the operator when a construction
+	// is slow and decides nothing the request contains, so a caller sets it
+	// only to make that report independent of the load of its host.
 	FinalizerDynamicContextClock DynamicContextClock
 
 	// FinalizerRequestObserver receives every request a finalizer dispatch
@@ -2196,6 +2196,18 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 	stopPreflight = b.startPreflightWatchdog(ctx, "initial_messages")
 	messages, repairTeaching := b.buildInitialMessagesAndRepairTeaching(ctx, sk)
 	stopPreflight()
+
+	// A dispatch cancelled while it built its dynamic context has no request:
+	// a context that stopped at a unit boundary lacks facts and boundaries,
+	// not optional guidance, and one completed after the cancellation belongs
+	// to a dispatch its caller has withdrawn. Neither is measured against the
+	// allocation or handed to the adapter.
+	if builder, ok := b.eval.(interface{ dynamicContextStopped() error }); ok {
+		if err := builder.dynamicContextStopped(); err != nil {
+			logging.Info("[diag %s] phase=initial_messages dispatch cancelled while its dynamic context was built, no request is sent: %v", b.name, err)
+			return nil, err
+		}
+	}
 
 	// DIAGNOSTIC — dump initial prompt (debug only).
 	// Full content goes to the log file (unlimited); stdout mirror gets truncated.

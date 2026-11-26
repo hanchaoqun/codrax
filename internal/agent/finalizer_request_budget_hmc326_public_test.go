@@ -223,28 +223,58 @@ func TestHMC326FinalizerPublicAtomicAccountsAndOriginalTable(t *testing.T) {
 	}
 }
 
+// A second-pass group is a required unit of the request. This pin was written
+// when the second pass was introduced, so that deferring a group could not
+// bypass the two conditions that stopped construction at the time: a cancelled
+// dispatch and a construction past its time threshold. Elapsed time is a noisy
+// signal and no longer removes a unit, so the expired arm now requires the
+// opposite of what it required then: the group is rendered exactly once, at
+// its position, and nothing is recorded as not executed. What the pin
+// protected is kept by the cancelled arm, unchanged: a group that was not
+// executed is never rendered or signed, it is counted (and now named, with
+// its reason) on the receipt, and the text around it is never repeated.
 func TestHMC326DeferredNativeGroupsHonorOriginalStopBoundary(t *testing.T) {
 	for _, expired := range []bool{false, true} {
 		ctx := &types.AgentContext{}
 		trace := newAnswerDocDynamicTrace(ctx)
 		trace.promptBudget = &finalizerPromptBudget{RequestAllocationBytes: 100000}
+		past := false
+		trace.clock = func(DynamicContextCheckpoint) time.Duration {
+			if past {
+				return answerDocDynamicSoftBudget + time.Second
+			}
+			return 0
+		}
 		calls := 0
 		var builder strings.Builder
 		builder.WriteString("protected-before\n")
-		if !trace.appendSection(&builder, dynamicUnitObservationLedger, func() string { calls++; return "must-not-publish" }) {
+		if !trace.appendSection(&builder, dynamicUnitObservationLedger, func() string { calls++; return "deferred-group-text" }) {
 			t.Fatal("fixture stopped before deferral")
 		}
 		builder.WriteString("protected-after\n")
 		if expired {
-			trace.started = time.Now().Add(-answerDocDynamicSoftBudget - time.Second)
+			past = true
 		} else {
 			cancelled, cancel := context.WithCancel(context.Background())
 			cancel()
 			ctx.Ctx = cancelled
 		}
 		got := trace.finishBudgeted(builder.String())
-		if calls != 0 || strings.Contains(got, "must-not-publish") || trace.promptBudget.DynamicUnexecutedGroups != 1 {
-			t.Fatalf("unexecuted native group was rendered/signed: calls=%d receipt=%+v", calls, trace.promptBudget)
+		receipt := trace.promptBudget
+		if expired {
+			if calls != 1 || got != "protected-before\n\ndeferred-group-text\n\nprotected-after\n" {
+				t.Fatalf("a construction past its time threshold must render the deferred group exactly once at its position: calls=%d %q", calls, got)
+			}
+			if receipt.DynamicUnexecutedGroups != 0 || len(receipt.UnitsNotExecuted) != 0 || trace.stopErr != nil {
+				t.Fatalf("a rendered group was recorded as not executed: %+v", receipt)
+			}
+		} else {
+			if calls != 0 || strings.Contains(got, "deferred-group-text") || receipt.DynamicUnexecutedGroups != 1 {
+				t.Fatalf("unexecuted native group was rendered/signed: calls=%d receipt=%+v", calls, receipt)
+			}
+			if len(receipt.UnitsNotExecuted) != 1 || receipt.UnitsNotExecuted[0] != (dynamicContextUnitNotExecuted{Unit: "observation_ledger", Reason: dynamicContextStopCancelled}) {
+				t.Fatalf("the group that was not executed is not named with its reason: %+v", receipt.UnitsNotExecuted)
+			}
 		}
 		if strings.Count(got, "protected-before") != 1 || strings.Count(got, "protected-after") != 1 {
 			t.Fatal("stopped deferred construction repeated protected sections")

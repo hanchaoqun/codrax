@@ -29,24 +29,28 @@ type budgetedInitialInstructionEvaluator interface {
 // allocation as the first request, so repair is planned inside the allocation
 // (the Repair* fields below).
 type finalizerPromptBudget struct {
-	Policy                  types.FinalizerRequestBytePolicy `json:"policy"`
-	WindowDerivedBytes      int                              `json:"window_derived_bytes"`
-	SafetyReserveBytes      int                              `json:"safety_reserve_bytes"`
-	OutputKnown             bool                             `json:"output_known"`
-	OutputReserveBytes      *int                             `json:"output_reserve_bytes"`
-	StaticBytes             int                              `json:"static_bytes"`
-	SchemaBytes             int                              `json:"schema_bytes"`
-	TailBytes               int                              `json:"tail_bytes"`
-	RequestAllocationBytes  int                              `json:"request_allocation_bytes"`
-	OptionalTargetBytes     int                              `json:"optional_target_bytes"`
-	DynamicAllocatedBytes   int                              `json:"dynamic_allocated_bytes"`
-	DynamicPublishedBytes   int                              `json:"dynamic_published_bytes"`
-	PreviewOmittedBytes     int                              `json:"preview_omitted_bytes"`
-	PreviewOmittedGroups    int                              `json:"preview_omitted_dependency_groups"`
-	DynamicUnexecutedGroups int                              `json:"dynamic_groups_not_executed"`
-	EquivalentGroups        int                              `json:"equivalent_groups_compacted,omitempty"`
-	EquivalentSavedBytes    int                              `json:"equivalent_bytes_saved,omitempty"`
-	NativeLedgerPlan        *finalizerNativeLedgerPlan       `json:"native_ledger_plan,omitempty"`
+	Policy                 types.FinalizerRequestBytePolicy `json:"policy"`
+	WindowDerivedBytes     int                              `json:"window_derived_bytes"`
+	SafetyReserveBytes     int                              `json:"safety_reserve_bytes"`
+	OutputKnown            bool                             `json:"output_known"`
+	OutputReserveBytes     *int                             `json:"output_reserve_bytes"`
+	StaticBytes            int                              `json:"static_bytes"`
+	SchemaBytes            int                              `json:"schema_bytes"`
+	TailBytes              int                              `json:"tail_bytes"`
+	RequestAllocationBytes int                              `json:"request_allocation_bytes"`
+	OptionalTargetBytes    int                              `json:"optional_target_bytes"`
+	DynamicAllocatedBytes  int                              `json:"dynamic_allocated_bytes"`
+	DynamicPublishedBytes  int                              `json:"dynamic_published_bytes"`
+	PreviewOmittedBytes    int                              `json:"preview_omitted_bytes"`
+	PreviewOmittedGroups   int                              `json:"preview_omitted_dependency_groups"`
+	// UnitsNotExecuted names every unit of the dynamic context the dispatch
+	// did not build, with the reason; DynamicUnexecutedGroups is its length.
+	// A request that reaches the adapter has none.
+	DynamicUnexecutedGroups int                             `json:"dynamic_groups_not_executed"`
+	UnitsNotExecuted        []dynamicContextUnitNotExecuted `json:"units_not_executed,omitempty"`
+	EquivalentGroups        int                             `json:"equivalent_groups_compacted,omitempty"`
+	EquivalentSavedBytes    int                             `json:"equivalent_bytes_saved,omitempty"`
+	NativeLedgerPlan        *finalizerNativeLedgerPlan      `json:"native_ledger_plan,omitempty"`
 	// Planned repair frame, enforce policy only (all zero otherwise). The
 	// envelope is what one repair round is planned to add. The dividend is the
 	// exact static teaching a lane-matched repair request no longer carries;
@@ -345,7 +349,9 @@ func selectEquivalentFinalizerSections(full string, sections []finalizerEquivale
 
 // Required outer sections are built once before allocating optional native
 // previews. Offsets are builder positions, never markers scanned from prose.
-// Deferred sections and their dependent narrative are each rendered once.
+// Deferred sections and their dependent narrative are each rendered once,
+// however long the first pass took; only a cancelled dispatch leaves one out,
+// and it is then named on the receipt and nothing is sent.
 func (t *answerDocDynamicTrace) finishBudgeted(base string) string {
 	if t == nil || t.promptBudget == nil {
 		return base
@@ -374,12 +380,11 @@ func (t *answerDocDynamicTrace) finishBudgeted(base string) string {
 	t.deferredPass = true
 	for _, section := range t.deferred {
 		copyBase(section.offset)
-		name := string(section.unit.ID)
-		if t.shouldStop(&out, name) {
-			p.DynamicUnexecutedGroups++
+		if t.cancelled(section.unit) {
+			t.notExecuted = append(t.notExecuted, section.unit)
 			continue
 		}
-		stop := t.startSection(name)
+		stop := t.startSection(string(section.unit.ID))
 		text := section.render()
 		stop()
 		appendAnswerDocDynamicSectionOutput(&out, text)
@@ -410,6 +415,8 @@ func (t *answerDocDynamicTrace) finishBudgeted(base string) string {
 	}
 	p.DynamicPublishedBytes = len(instruction)
 	p.RepairFrameShortfallBytes = min(p.RepairFrameReserveBytes, max(0, len(instruction)-planned))
+	p.UnitsNotExecuted = t.unitsNotExecuted()
+	p.DynamicUnexecutedGroups = len(p.UnitsNotExecuted)
 	receipt, _ := json.Marshal(p)
 	logging.Debug("[diag finalizer] phase=prompt_byte_budget receipt=%s", receipt)
 	return instruction

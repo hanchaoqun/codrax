@@ -19,6 +19,19 @@ type dynamicContextUnit struct {
 	SecondPass bool
 }
 
+// dynamicContextStopReason says why a unit was not built. Cancellation of the
+// dispatch is the only reason: neither elapsed time nor size removes a unit.
+type dynamicContextStopReason string
+
+const dynamicContextStopCancelled dynamicContextStopReason = "cancelled"
+
+// dynamicContextUnitNotExecuted is one row of the operator's account of a
+// construction that stopped.
+type dynamicContextUnitNotExecuted struct {
+	Unit   dynamicContextUnitID     `json:"unit"`
+	Reason dynamicContextStopReason `json:"reason"`
+}
+
 var (
 	dynamicUnitRetryState                           = dynamicContextUnit{ID: "retry_state"}
 	dynamicUnitSemanticView                         = dynamicContextUnit{ID: "semantic_view"}
@@ -158,4 +171,24 @@ var answerDocDynamicContextUnits = []dynamicContextUnit{
 	dynamicUnitRuntimeTraceFinalDecisionBoundary,
 	dynamicUnitRuntimeBoundedFactFinalReaderHandoff,
 	dynamicUnitRuntimeLogPeerFinalDecisionBoundary,
+}
+
+// dynamicContextUnitPosition is the unit's place in the registration order. A
+// unit the table does not list comes after every listed one.
+func dynamicContextUnitPosition(unit dynamicContextUnit) int {
+	for i, registered := range answerDocDynamicContextUnits {
+		if registered.ID == unit.ID {
+			return i
+		}
+	}
+	return len(answerDocDynamicContextUnits)
+}
+
+// dynamicContextUnitsRegisteredAfter lists the units the builder registers
+// after the given one.
+func dynamicContextUnitsRegisteredAfter(unit dynamicContextUnit) []dynamicContextUnit {
+	if position := dynamicContextUnitPosition(unit); position < len(answerDocDynamicContextUnits) {
+		return answerDocDynamicContextUnits[position+1:]
+	}
+	return nil
 }

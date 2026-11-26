@@ -232,16 +232,23 @@ type answerDocumentEvaluator struct {
 	observeRequests bool
 	dynamicContext  string
 	dynamicUnits    []DynamicContextUnit
+	// dynamicContextStop is the context error that stopped the last
+	// dispatch's dynamic context at a unit boundary or at the end of
+	// construction, nil when the dispatch was never cancelled while it built;
+	// dynamicUnitsNotExecuted names the units that dispatch did not build.
+	// Both are set by every construction.
+	dynamicContextStop      error
+	dynamicUnitsNotExecuted []dynamicContextUnitNotExecuted
 }
 
 const (
 	answerDocDynamicSlowAfter = 5 * time.Second
 	answerDocDynamicSlowEvery = 10 * time.Second
-	// The finalizer dynamic supplement is advisory. It should improve
-	// grounding, but it must never trap the REPL before the LLM request
-	// starts. Once this budget is exceeded, later optional sections are
-	// omitted; the tool schema and already-rendered prompt remain the
-	// authority.
+	// A construction still running after this long is reported once in the
+	// operator log. The figure decides nothing a request contains: the
+	// dynamic context carries typed facts and boundaries, and how long the
+	// host took to render them is a noisy signal. Every registered unit is
+	// built whatever the clock reads; only cancellation stops construction.
 	answerDocDynamicSoftBudget = 20 * time.Second
 
 	answerDocMaxInvestigationNarrativeNotes     = 3
@@ -260,7 +267,8 @@ type DynamicContextCheckpoint struct {
 
 // DynamicContextClock reports how long one dispatch has been building its
 // dynamic context when it reaches a checkpoint. The readings of one dispatch
-// are compared with the same budget as the wall clock they replace.
+// are compared with the same threshold as the wall clock they replace, and
+// like it they inform the operator only: no reading changes what is built.
 type DynamicContextClock func(DynamicContextCheckpoint) time.Duration
 
 type answerDocDynamicTrace struct {
@@ -281,6 +289,11 @@ type answerDocDynamicTrace struct {
 	recordUnits bool
 	units       []DynamicContextUnit
 	out         *strings.Builder
+	// stopErr is the context error that stopped construction at a unit
+	// boundary. notExecuted collects the units that were therefore not built,
+	// in the order they were given up.
+	stopErr     error
+	notExecuted []dynamicContextUnit
 }
 
 func (t *answerDocDynamicTrace) elapsed(unit string) time.Duration {
@@ -348,7 +361,8 @@ func (t *answerDocDynamicTrace) appendSection(b *strings.Builder, unit dynamicCo
 	if t.out == nil {
 		t.out = b
 	}
-	if t.shouldStop(b, section) {
+	if t.cancelled(unit) {
+		t.stopFirstPass(unit, false)
 		return false
 	}
 	if t.promptBudget != nil && unit.SecondPass {
@@ -357,14 +371,18 @@ func (t *answerDocDynamicTrace) appendSection(b *strings.Builder, unit dynamicCo
 		t.deferred = append(t.deferred, answerDocDeferredSection{offset: b.Len(), unit: unit, render: fn, kept: kept})
 		return true
 	}
-	stop := t.startSection(section)
+	stop := t.startSection(string(unit.ID))
 	out := fn()
 	stop()
 	if out != "" {
 		appendAnswerDocDynamicSectionOutput(b, out)
 	}
 	t.recordUnit(DynamicContextUnit{Unit: section, Text: out})
-	return !t.shouldStop(b, section)
+	if t.cancelled(unit) {
+		t.stopFirstPass(unit, true)
+		return false
+	}
+	return true
 }
 
 // appendAnswerDocDynamicSectionOutput keeps independently rendered prompt
@@ -398,8 +416,8 @@ func (t *answerDocDynamicTrace) runSection(unit dynamicContextUnit, fn func()) b
 		fn()
 		return true
 	}
-	section := string(unit.ID)
-	if t.shouldStop(nil, section) {
+	if t.cancelled(unit) {
+		t.stopFirstPass(unit, false)
 		return false
 	}
 	// A unit that writes for itself is listed with what it appended.
@@ -407,13 +425,17 @@ func (t *answerDocDynamicTrace) runSection(unit dynamicContextUnit, fn func()) b
 	if t.recordUnits && t.out != nil {
 		before = t.out.Len()
 	}
-	stop := t.startSection(section)
+	stop := t.startSection(string(unit.ID))
 	fn()
 	stop()
 	if before >= 0 {
-		t.recordUnit(DynamicContextUnit{Unit: section, Text: t.out.String()[before:]})
+		t.recordUnit(DynamicContextUnit{Unit: string(unit.ID), Text: t.out.String()[before:]})
 	}
-	return !t.shouldStop(nil, section)
+	if t.cancelled(unit) {
+		t.stopFirstPass(unit, true)
+		return false
+	}
+	return true
 }
 
 func (t *answerDocDynamicTrace) startSection(section string) func() {
@@ -441,31 +463,96 @@ func (t *answerDocDynamicTrace) startSection(section string) func() {
 	}
 }
 
-func (t *answerDocDynamicTrace) shouldStop(b *strings.Builder, section string) bool {
+// cancelled is asked at every unit boundary: before a unit is built and after
+// it. It reports whether the dispatch's context has been cancelled, which is
+// the only thing that stops construction; once it has, every later boundary
+// answers the same. The boundary also reads the dispatch's clock, for the
+// operator alone.
+func (t *answerDocDynamicTrace) cancelled(unit dynamicContextUnit) bool {
 	if t == nil {
 		return false
+	}
+	if t.stopErr != nil {
+		return true
 	}
 	if t.ctx != nil {
 		if err := t.ctx.Context().Err(); err != nil {
 			logging.Warning("[diag finalizer] phase=prompt_dynamic_instruction section=%s stage=%s canceled err=%v",
-				section, t.stage, err)
+				unit.ID, t.stage, err)
+			t.stopErr = err
 			return true
 		}
 	}
-	elapsed := t.elapsed(section)
-	if answerDocDynamicSoftBudget <= 0 || elapsed <= answerDocDynamicSoftBudget {
-		return false
+	t.reportSlowConstruction(unit)
+	return false
+}
+
+// reportSlowConstruction writes one operator line when construction passes
+// the threshold. Nothing is omitted because of it.
+func (t *answerDocDynamicTrace) reportSlowConstruction(unit dynamicContextUnit) {
+	elapsed := t.elapsed(string(unit.ID))
+	if t.budgetLogged || answerDocDynamicSoftBudget <= 0 || elapsed <= answerDocDynamicSoftBudget {
+		return
 	}
-	if !t.budgetLogged {
-		t.budgetLogged = true
-		logging.Warning("[diag finalizer] phase=prompt_dynamic_instruction stage=%s budget exceeded elapsed=%s; omitting remaining optional finalizer guidance",
-			t.stage, elapsed.Round(time.Second))
-		if b != nil {
-			b.WriteString("## Dynamic Prompt Budget\n\n")
-			b.WriteString("- Optional answer-writing guidance was omitted because prompt construction exceeded its runtime budget. Follow the answer-document tool schema, the required blocks already rendered above, and the Evidence Items / Findings sections in the main prompt.\n\n")
+	t.budgetLogged = true
+	logging.Warning("[diag finalizer] phase=prompt_dynamic_instruction section=%s stage=%s budget exceeded elapsed=%s; construction continues and nothing is omitted",
+		unit.ID, t.stage, elapsed.Round(time.Second))
+}
+
+// endOfConstruction is the last boundary of a dispatch, after its final unit.
+// A dispatch cancelled while that unit was being built stops here: every unit
+// was executed, and still nothing is sent. It returns what stopped the
+// construction, nil when nothing did.
+func (t *answerDocDynamicTrace) endOfConstruction() error {
+	if t == nil {
+		return nil
+	}
+	if t.stopErr == nil && t.ctx != nil {
+		if err := t.ctx.Context().Err(); err != nil {
+			logging.Warning("[diag finalizer] phase=prompt_dynamic_instruction stage=%s canceled after the last unit err=%v", t.stage, err)
+			t.stopErr = err
 		}
 	}
-	return true
+	return t.stopErr
+}
+
+// stopFirstPass records what a cancelled first pass leaves unbuilt: the unit
+// it stopped at, unless that unit had already been built, and every unit the
+// builder registers after it. Whether a later unit would have applied to this
+// request is not known, since its registration was never reached.
+func (t *answerDocDynamicTrace) stopFirstPass(at dynamicContextUnit, built bool) {
+	if !built {
+		t.notExecuted = append(t.notExecuted, at)
+	}
+	t.notExecuted = append(t.notExecuted, dynamicContextUnitsRegisteredAfter(at)...)
+}
+
+// unitsNotExecuted names, in registration order, every unit this dispatch did
+// not build. The only reason is cancellation.
+func (t *answerDocDynamicTrace) unitsNotExecuted() []dynamicContextUnitNotExecuted {
+	if t == nil || len(t.notExecuted) == 0 {
+		return nil
+	}
+	units := append([]dynamicContextUnit(nil), t.notExecuted...)
+	sort.SliceStable(units, func(i, j int) bool {
+		return dynamicContextUnitPosition(units[i]) < dynamicContextUnitPosition(units[j])
+	})
+	out := make([]dynamicContextUnitNotExecuted, 0, len(units))
+	for _, unit := range units {
+		out = append(out, dynamicContextUnitNotExecuted{Unit: unit.ID, Reason: dynamicContextStopCancelled})
+	}
+	return out
+}
+
+// dynamicContextStopped returns the context error under which this dispatch's
+// dynamic context stopped, at a unit boundary or at the end of construction,
+// nil when the dispatch was not cancelled while it built. A dispatch that was
+// cancelled while it built its context has no request to send.
+func (e *answerDocumentEvaluator) dynamicContextStopped() error {
+	if e == nil {
+		return nil
+	}
+	return e.dynamicContextStop
 }
 
 func (e *answerDocumentEvaluator) rejectHintBudget() int {
@@ -523,6 +610,7 @@ func (e *answerDocumentEvaluator) BuildInitialInstructionWithBudget(ctx *types.A
 
 func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContext, sk *skill.Config, resolve func() *finalizerPromptBudget) (instruction string) {
 	e.promptBudget = nil
+	e.dynamicContextStop, e.dynamicUnitsNotExecuted = nil, nil
 	e.dispatchAnswerAttempts = 0
 	e.retriesUsed = 0
 	e.proseFallbackRequested = false
@@ -561,6 +649,7 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	}
 	defer func() {
 		instruction = trace.finishBudgeted(instruction)
+		e.dynamicContextStop, e.dynamicUnitsNotExecuted = trace.endOfConstruction(), trace.unitsNotExecuted()
 		if e.observeRequests {
 			e.dynamicContext, e.dynamicUnits = instruction, trace.units
 		}
