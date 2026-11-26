@@ -11121,7 +11121,9 @@ func traceMarkCategoriesWithinSeats(published []TraceMarkCategory, ownMs map[str
 	return out
 }
 
-// semanticSeatFamilyKey is the retention and census key of a semantic span.
+// semanticSeatFamilyKey is the census key of a semantic span: its published
+// family. It is the retention key too unless the vocabulary changed the
+// span's class (semanticSeatRetentionKey).
 // SHADERCACHE-1: the refined subcategory joins the key — one cache-outcome
 // family can never lose its seat behind its sibling outcome undisclosed.
 func semanticSeatFamilyKey(span TraceSpanSummary) string {
@@ -11130,6 +11132,26 @@ func semanticSeatFamilyKey(span TraceSpanSummary) string {
 		class = traceSpanSemanticClass(span.Name)
 	}
 	return threadKey(span.Thread) + "\x00" + class + "\x00" + span.Subcategory
+}
+
+// semanticSeatRetentionKey is the family a seat pool keeps one representative
+// of. A pool keys on the class source it was defined over, so the vocabulary
+// only adds seats: the built-in pool existed before the platform vocabulary,
+// and a name the vocabulary owns that an operator pattern also classifies
+// joins it with the operator pattern's class (and that class's subcategory),
+// the family it had there before. The published class, which the census and
+// every face read, stays the vocabulary's. When the two classes agree the
+// published key is that family already, cache-outcome refinement included.
+func semanticSeatRetentionKey(span TraceSpanSummary) string {
+	if work, owner, ok := traceSpanSemanticWorkClassWithOwner(span.Name); ok && owner == traceSpanSemanticOwnerPlatformVocabulary {
+		lower := strings.ToLower(strings.TrimSpace(span.Name))
+		if class, operator := customTraceSpanSemanticClass(lower, traceSpanNameTokenSet(lower)); operator && class != work.SemanticClass {
+			if before, known := traceSpanSemanticWorkForClass(class); known {
+				return threadKey(span.Thread) + "\x00" + before.SemanticClass + "\x00" + before.Subcategory
+			}
+		}
+	}
+	return semanticSeatFamilyKey(span)
 }
 
 // semanticSeatPoolBound is one pool after its bound; both lists keep the
@@ -11155,7 +11177,7 @@ func boundSemanticSeatPool(pool []TraceSpanSummary, seatCap int, tierOf func(Tra
 	selected := make([]bool, len(pool))
 	lastTier := 0
 	for i, span := range pool {
-		families[i] = semanticSeatFamilyKey(span)
+		families[i] = semanticSeatRetentionKey(span)
 		if tierOf != nil {
 			tiers[i] = tierOf(span)
 			if tiers[i] > lastTier {

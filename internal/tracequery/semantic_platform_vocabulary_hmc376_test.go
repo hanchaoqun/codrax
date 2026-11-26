@@ -237,11 +237,16 @@ func consumer(n string) bool { _, ok := semanticPlatformVocabularyLookup(n); ret
 	// no consumer besides the classifier, the stance, the naming-drift
 	// signal and the exported description; every lane that asked the bar or
 	// the stance predicate before still asks the same function.
+	//
+	// RE-BASED: the built-in seat pool's retention key asks the classifier
+	// which layer owns a name, so a name the vocabulary owns keeps the
+	// operator pattern's family in that pool. Kept: a seat pool, not a gate,
+	// completion path or score, reads the owner.
 	pins := map[string][]string{
 		"semanticPlatformVocabulary":             {"semanticPlatformVocabularyLookup", "semanticPlatformVocabularyNearMiss"},
 		"semanticPlatformVocabularyLookup":       {"traceSpanSemanticWorkClassWithOwner", "traceSpanNearMissesSemanticWorkClassification", "traceSpanSemanticStance", "TraceSpanVocabulary"},
 		"semanticPlatformVocabularyNearMiss":     {"traceSpanNearMissesSemanticWorkClassification"},
-		"traceSpanSemanticWorkClassWithOwner":    {"traceSpanSemanticWorkClass", "semanticSpanMintedByPlatformVocabulary", "partitionTraceMarkSpansBySemanticOwner", "traceSpanSemanticStance"},
+		"traceSpanSemanticWorkClassWithOwner":    {"traceSpanSemanticWorkClass", "semanticSpanMintedByPlatformVocabulary", "partitionTraceMarkSpansBySemanticOwner", "traceSpanSemanticStance", "semanticSeatRetentionKey"},
 		"semanticSpanMintedByPlatformVocabulary": {"init", "semanticSpanCapLowerBoundCaveat", "semanticFamilyMintedByPlatformVocabulary", "FoldSemanticSpanFamilies", "computeBusinessSpanMentions"},
 		"semanticSpanAdmitsHostEdgeLane":         {"semanticTraceSpanProjectionForRootCause", "semanticSpanFamilyLane", "semanticSpanSeatTier", "computeBusinessSpanMentions"},
 		"semanticSpanSeatTier":                   {"tierOf"},
