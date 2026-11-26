@@ -326,6 +326,9 @@ func candidateEvidenceFacts(projection types.TraceCausalProjection, node types.T
 		// with BlockedReasonCaller.
 		BlockedReasonCallerShares: types.CloneTraceBlockedReasonCallerShares(node.BlockedReasonCallerShares),
 		BlockedReasonUnprovenMS:   node.BlockedReasonUnprovenMS,
+		// The seat's stance is the row's, from the decision every reader
+		// lane asks: the side file words a recorded wait as a wait.
+		RecordsWait: types.TraceCausalProjectionNodeRecordsWait(node),
 	}
 	if projection.TargetStateAccount != nil {
 		facts.TargetSubject = strings.TrimSpace(projection.TargetStateAccount.Subject)

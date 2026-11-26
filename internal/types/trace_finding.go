@@ -199,6 +199,15 @@ type TraceCauseEvidenceFacts struct {
 	// TraceBlockedReasonCauseText.
 	BlockedReasonCallerShares []TraceBlockedReasonCallerShare `json:"blocked_reason_caller_shares,omitempty"`
 	BlockedReasonUnprovenMS   float64                         `json:"blocked_reason_unproven_ms,omitempty"`
+	// RecordsWait is the seat's stance: the answer of the one decision
+	// (TraceCausalProjectionNodeRecordsWait) taken when the facts are
+	// snapshotted from the row. True means the seat's marker time is its
+	// thread waiting for other work, not work the thread executed. A merged
+	// seat is decided from the rows it merged, which the facts do not keep,
+	// so the side file reads the answer here and never from the span name.
+	// Like the row's own field it is derived and stays off the wire: the
+	// contract identity and every persisted form are unchanged.
+	RecordsWait bool `json:"-"`
 }
 
 // TraceCausalQualifier values — closed set, always explicit on every public

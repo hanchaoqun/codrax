@@ -576,7 +576,7 @@ func rootCauseEvidenceRelationSentence(subject string, facts *types.TraceCauseEv
 			parts = append(parts, "凭证=唤醒锚定：该线程的唤醒结束了目标线程的等待，只计入落在该等待之内的时间")
 		}
 	case types.TraceCausalOnChainBasisSemanticChainIntervalRelation:
-		parts = append(parts, "凭证=交集证明：该确定性语义工作与目标唤醒链的 typed 区间精确相交，相交份计入")
+		parts = append(parts, "凭证=交集证明：该"+rootCauseSemanticSeatNoun(facts)+"与目标唤醒链的 typed 区间精确相交，相交份计入")
 	case types.TraceCausalOnChainBasisSelfDeterministicSpan, "self_wall_clock_interval":
 		parts = append(parts, "凭证=目标自身：目标线程窗内自身的状态/工作")
 	default:
@@ -600,6 +600,19 @@ func rootCauseEvidenceRelationSentence(subject string, facts *types.TraceCauseEv
 	return "链路关系：" + strings.Join(parts, "；")
 }
 
+// rootCauseSemanticSeatNoun names what a classified marker's seat holds. A
+// marker whose thread is parked in it until other work ends is a recorded
+// wait: the time is waiting, and calling it deterministic semantic work would
+// tell the reader the thread executed it. The stance is the seat's own
+// decision, snapshotted with its facts; the phrase is the reader faces' one
+// spelling.
+func rootCauseSemanticSeatNoun(facts *types.TraceCauseEvidenceFacts) string {
+	if facts != nil && facts.RecordsWait {
+		return tracefence.RecordedWaitZH
+	}
+	return "确定性语义工作"
+}
+
 // rootCauseEvidenceMechanismSentence — 机理与边界.
 func rootCauseEvidenceMechanismSentence(decision types.TraceCauseDecision, facts *types.TraceCauseEvidenceFacts) string {
 	var parts []string
@@ -616,7 +629,7 @@ func rootCauseEvidenceMechanismSentence(decision types.TraceCauseDecision, facts
 		parts = append(parts, "状态="+facts.StateKind)
 	}
 	if facts.SemanticClass != "" && facts.SpanName != "" {
-		parts = append(parts, fmt.Sprintf("确定性语义工作 %s（%s）", facts.SpanName, facts.SemanticClass))
+		parts = append(parts, fmt.Sprintf("%s %s（%s）", rootCauseSemanticSeatNoun(facts), facts.SpanName, facts.SemanticClass))
 	}
 	// HMC377 R-377-11 ④: a ×N merged row names its causes (cause and ms,
 	// largest first) and the ms no proven cause holds, through the one

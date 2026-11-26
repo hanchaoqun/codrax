@@ -425,6 +425,7 @@ func TestHMC378RowStanceConsumersPinned(t *testing.T) {
 		"traceCausalProjectionIndexedMembersRecordWait": true,
 		"MergedRecordsWait":                             true,
 		"runtimeTraceProjSemanticRowRecordsWait":        true,
+		"RecordsWait":                                   true,
 	}
 	want := map[string]string{
 		// The registration hook, the decision and the field.
@@ -472,6 +473,12 @@ func TestHMC378RowStanceConsumersPinned(t *testing.T) {
 		"tool/answer_document_mutation_runtime.go:runtimeTraceSemanticSpanTablesAvailable":          "runtimeTraceProjSemanticRowRecordsWait", // which of the two tables has rows
 		"tool/answer_document_mutation_runtime_tree.go:runtimeTraceProjSemanticTopSpanOfStance":     "runtimeTraceProjSemanticRowRecordsWait", // which comparison column names the marker
 		"tool/answer_document_mutation_runtime.go:runtimeTraceProjCompareOptimizationPresenceNote":  "runtimeTraceProjSemanticRowRecordsWait", // wording of the presence note
+		// The side file: a seat's facts snapshot the row's stance where the
+		// facts are built, and the two sentences that name a classified
+		// marker's seat word it from there.
+		"types/trace_finding.go:<package level>":                               "RecordsWait",
+		"analysis/tracefinding/candidate_compiler.go:candidateEvidenceFacts":   "RecordsWait TraceCausalProjectionNodeRecordsWait",
+		"analysis/tracefinding/root_cause_report.go:rootCauseSemanticSeatNoun": "RecordsWait",
 	}
 	got := map[string]string{}
 	fset := token.NewFileSet()
