@@ -170,8 +170,12 @@ func composeProbePipeline(t *testing.T, onChat func(types.AgentName, []llm.Messa
 	return composeProbePipelineIn(t, onChat, clock, "")
 }
 
-func composeProbePipelineIn(t *testing.T, onChat func(types.AgentName, []llm.Message, []llm.ToolSchema) (llm.Response, error), clock agent.DynamicContextClock, blobSessionDir string) (pipelineComposition, []types.AgentName) {
+func composeProbePipelineIn(t *testing.T, onChat func(types.AgentName, []llm.Message, []llm.ToolSchema) (llm.Response, error), clock agent.DynamicContextClock, blobSessionDir string, observers ...agent.FinalizerRequestObserver) (pipelineComposition, []types.AgentName) {
 	t.Helper()
+	var observer agent.FinalizerRequestObserver
+	if len(observers) > 0 {
+		observer = observers[0]
+	}
 	var mu sync.Mutex
 	var resolved []types.AgentName
 	renderer := render.New(io.Discard, false)
@@ -194,6 +198,7 @@ func composeProbePipelineIn(t *testing.T, onChat func(types.AgentName, []llm.Mes
 		BlobSessionDir:               blobSessionDir,
 		RuntimeAnchor:                t.TempDir(),
 		FinalizerDynamicContextClock: clock,
+		FinalizerRequestObserver:     observer,
 	})
 	return composed, resolved
 }
@@ -347,5 +352,37 @@ func TestComposedFinalizerReadsItsDynamicContextBudgetFromTheInjectedClock(t *te
 	}
 	if got := dispatch(nil); got != 1 {
 		t.Fatalf("finalizer requests without an injected clock = %d, want 1", got)
+	}
+}
+
+func TestComposedFinalizerHandsEveryGuardedRequestToTheInjectedObserver(t *testing.T) {
+	var sent [][]llm.Message
+	onChat := func(name types.AgentName, messages []llm.Message, _ []llm.ToolSchema) (llm.Response, error) {
+		if name != types.AgentFinalizer {
+			t.Errorf("the finalizer's request reached the adapter of %s", name)
+		}
+		sent = append(sent, messages)
+		return llm.Response{}, errors.New("composition probe stops at the first request")
+	}
+	var observed []agent.FinalizerRequest
+	composed, _ := composeProbePipelineIn(t, onChat, nil, "", func(request agent.FinalizerRequest) { observed = append(observed, request) })
+	finalizer, err := composed.Agents.Get(types.AgentFinalizer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answerSkill, err := newPipelineSkillRegistry().Get("answer-document-skill")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = finalizer.Execute(&types.AgentContext{AgentName: types.AgentFinalizer, Stage: types.StageFinalize}, answerSkill)
+	if len(sent) != 1 || len(observed) != 1 {
+		t.Fatalf("the composed finalizer sent %d request(s) and its observer saw %d, want one each", len(sent), len(observed))
+	}
+	if observed[0].Refused || !reflect.DeepEqual(observed[0].Messages, sent[0]) {
+		t.Fatalf("the observer must see the request the adapter received: refused=%v, %d observed and %d sent messages", observed[0].Refused, len(observed[0].Messages), len(sent[0]))
+	}
+	// The probe adapter declares 200,000 tokens and no output cap.
+	if want := 200000*types.BytesPerToken - 200000*types.BytesPerToken/8; observed[0].AllocationBytes != want {
+		t.Fatalf("observed allocation %d, want %d from the resolved adapter", observed[0].AllocationBytes, want)
 	}
 }

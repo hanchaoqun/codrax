@@ -1087,6 +1087,9 @@ type pipelineCompositionInputs struct {
 	// FinalizerDynamicContextClock is nil for a live run, which reads the wall
 	// clock. See agent.Dependencies.
 	FinalizerDynamicContextClock agent.DynamicContextClock
+	// FinalizerRequestObserver is nil for a live run, which records nothing.
+	// See agent.Dependencies.
+	FinalizerRequestObserver agent.FinalizerRequestObserver
 }
 
 // pipelineComposition is what composePipeline built.
@@ -1157,6 +1160,7 @@ func composePipeline(in pipelineCompositionInputs) pipelineComposition {
 		ToolParamCompatByAgent:       toolParamCompatByAgent,
 		LoopPolicy:                   loopPolicyFromAgentSettings(agentCfg),
 		FinalizerDynamicContextClock: in.FinalizerDynamicContextClock,
+		FinalizerRequestObserver:     in.FinalizerRequestObserver,
 	}
 
 	agent.RegisterDefaultSubAgents(subAgentRegistry, deps)

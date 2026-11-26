@@ -226,6 +226,12 @@ type answerDocumentEvaluator struct {
 	// dynamicContextClock is handed to every dispatch of this agent; nil
 	// (production) leaves each dispatch on the wall clock.
 	dynamicContextClock DynamicContextClock
+	// observeRequests is set for an agent that has a request observer. Only
+	// then does a dispatch keep its dynamic context and the units it was
+	// built from, in dynamicContext and dynamicUnits, for the observation.
+	observeRequests bool
+	dynamicContext  string
+	dynamicUnits    []DynamicContextUnit
 }
 
 const (
@@ -269,6 +275,12 @@ type answerDocDynamicTrace struct {
 	clock        DynamicContextClock
 	deferredPass bool
 	budgetLogged bool
+	// recordUnits makes the dispatch keep each unit as its producer rendered
+	// it, in registration order, for a request observer. out is the builder
+	// the units are appended to, known from the first registration.
+	recordUnits bool
+	units       []DynamicContextUnit
+	out         *strings.Builder
 }
 
 func (t *answerDocDynamicTrace) elapsed(unit string) time.Duration {
@@ -284,16 +296,33 @@ func (t *answerDocDynamicTrace) elapsed(unit string) time.Duration {
 func (t *answerDocDynamicTrace) appendEquivalentSection(b *strings.Builder, section string, render func(bool) finalizerTextProjection) bool {
 	var projection finalizerTextProjection
 	allowCompact := t != nil && t.promptBudget != nil && t.promptBudget.Policy == types.FinalizerRequestByteEnforce
+	unit := -1
+	if t != nil {
+		unit = len(t.units)
+	}
 	ok := t.appendSection(b, section, func() string {
 		projection = render(allowCompact)
 		return projection.expanded
 	})
 	if allowCompact && projection.compact != "" && len(projection.compact) < len(projection.expanded) {
+		if unit >= len(t.units) {
+			unit = -1
+		}
 		t.equivalent = append(t.equivalent, finalizerEquivalentSection{
-			start: b.Len() - len(projection.expanded), end: b.Len(), compact: projection.compact,
+			start: b.Len() - len(projection.expanded), end: b.Len(), compact: projection.compact, unit: unit,
 		})
 	}
 	return ok
+}
+
+// recordUnit keeps one unit for a request observer and returns its position,
+// or -1 when nobody observes this dispatch.
+func (t *answerDocDynamicTrace) recordUnit(unit DynamicContextUnit) int {
+	if t == nil || !t.recordUnits {
+		return -1
+	}
+	t.units = append(t.units, unit)
+	return len(t.units) - 1
 }
 
 func newAnswerDocDynamicTrace(ctx *types.AgentContext) *answerDocDynamicTrace {
@@ -315,11 +344,16 @@ func (t *answerDocDynamicTrace) appendSection(b *strings.Builder, section string
 		}
 		return true
 	}
+	if t.out == nil {
+		t.out = b
+	}
 	if t.shouldStop(b, section) {
 		return false
 	}
 	if t.promptBudget != nil && (section == "observation_ledger" || section == "investigation_narrative_handoff") {
-		t.deferred = append(t.deferred, answerDocDeferredSection{offset: b.Len(), name: section, render: fn})
+		// Listed where it will stand; the second pass fills in what it renders.
+		unit := t.recordUnit(DynamicContextUnit{Unit: section, Deferred: true, NotBuilt: true})
+		t.deferred = append(t.deferred, answerDocDeferredSection{offset: b.Len(), name: section, render: fn, unit: unit})
 		return true
 	}
 	stop := t.startSection(section)
@@ -328,6 +362,7 @@ func (t *answerDocDynamicTrace) appendSection(b *strings.Builder, section string
 	if out != "" {
 		appendAnswerDocDynamicSectionOutput(b, out)
 	}
+	t.recordUnit(DynamicContextUnit{Unit: section, Text: out})
 	return !t.shouldStop(b, section)
 }
 
@@ -365,9 +400,17 @@ func (t *answerDocDynamicTrace) runSection(section string, fn func()) bool {
 	if t.shouldStop(nil, section) {
 		return false
 	}
+	// A unit that writes for itself is listed with what it appended.
+	before := -1
+	if t.recordUnits && t.out != nil {
+		before = t.out.Len()
+	}
 	stop := t.startSection(section)
 	fn()
 	stop()
+	if before >= 0 {
+		t.recordUnit(DynamicContextUnit{Unit: section, Text: t.out.String()[before:]})
+	}
 	return !t.shouldStop(nil, section)
 }
 
@@ -506,13 +549,20 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	var b strings.Builder
 	trace := newAnswerDocDynamicTrace(ctx)
 	trace.clock = e.dynamicContextClock
+	trace.recordUnits = e.observeRequests
+	e.dynamicContext, e.dynamicUnits = "", nil
 	var nativePresentation answerDocNativePresentationReceipt
 	if resolve != nil {
 		e.promptBudget = resolve()
 		trace.promptBudget = e.promptBudget
 		nativePresentation.promptBudget = e.promptBudget
 	}
-	defer func() { instruction = trace.finishBudgeted(instruction) }()
+	defer func() {
+		instruction = trace.finishBudgeted(instruction)
+		if e.observeRequests {
+			e.dynamicContext, e.dynamicUnits = instruction, trace.units
+		}
+	}()
 
 	// W3.3 (2026-05-05): one-line pointer to the schema's
 	// authoritative PRE-EMIT CONSTRAINTS section. The prompt below

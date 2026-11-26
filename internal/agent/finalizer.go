@@ -35,6 +35,7 @@ func NewFinalizerAgent(deps *Dependencies) Agent {
 		shrinkageMinProseLen: deps.AgentSettings.FinalizerShrinkageMinProseLen,
 		shrinkageRatio:       deps.AgentSettings.FinalizerShrinkageRatio,
 		dynamicContextClock:  deps.FinalizerDynamicContextClock,
+		observeRequests:      deps.FinalizerRequestObserver != nil,
 	})
 	agent.finalizerContentBudget = true
 	return agent

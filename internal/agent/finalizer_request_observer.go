@@ -1,0 +1,70 @@
+package agent
+
+import (
+	"encoding/json"
+
+	"github.com/hanchaoqun/codrax/internal/llm"
+)
+
+// DynamicContextUnit is one unit of a finalizer dispatch's dynamic context,
+// as its producer rendered it for that dispatch.
+type DynamicContextUnit struct {
+	// Unit is the name the unit is registered under.
+	Unit string
+	// Deferred is true for a unit the first pass only positions and the
+	// second pass renders.
+	Deferred bool
+	// Text is the unit as the request carries it: what its producer returned,
+	// or what a unit that writes for itself wrote. It is empty when the
+	// producer had nothing to say for this dispatch.
+	Text string
+	// Expanded is set only when the request carries the shorter of two forms
+	// holding the same evidence; it is the longer form.
+	Expanded string
+	// NotBuilt is true when the dispatch ran out of its budget before it
+	// built the unit.
+	NotBuilt bool
+}
+
+// FinalizerRequest is one request of a finalizer dispatch as its byte guard
+// measured it, whether the guard let it through or refused it.
+type FinalizerRequest struct {
+	// Messages and Tools are the request itself, shared with the dispatch:
+	// an observer reads them and changes nothing.
+	Messages []llm.Message
+	Tools    []llm.ToolSchema
+	// ContentBytes is the guard's measure of Messages and Tools, and
+	// AllocationBytes what the dispatch may spend; the latter is zero for a
+	// dispatch that plans no allocation.
+	ContentBytes    int
+	AllocationBytes int
+	// Refused is true when the guard refused the request, so no model
+	// received it.
+	Refused bool
+	// Receipt is the dispatch's byte receipt as it logs it, nil for a
+	// dispatch that plans no allocation.
+	Receipt json.RawMessage
+	// DynamicContext is the dynamic instruction this dispatch built, and
+	// DynamicUnits its units in the order they stand in it.
+	DynamicContext string
+	DynamicUnits   []DynamicContextUnit
+}
+
+// FinalizerRequestObserver receives every request a finalizer dispatch hands
+// to its byte guard, after the guard has measured it.
+type FinalizerRequestObserver func(FinalizerRequest)
+
+// finalizerRequestObservation describes one guarded request of the current
+// dispatch. guardErr is what the guard returned for it.
+func (e *answerDocumentEvaluator) finalizerRequestObservation(messages []llm.Message, tools []llm.ToolSchema, guardErr error) FinalizerRequest {
+	request := FinalizerRequest{Messages: messages, Tools: tools, ContentBytes: llm.EstimateRequestBytes(messages, tools), Refused: guardErr != nil}
+	if e == nil {
+		return request
+	}
+	request.DynamicContext, request.DynamicUnits = e.dynamicContext, e.dynamicUnits
+	if e.promptBudget != nil {
+		request.AllocationBytes = e.promptBudget.RequestAllocationBytes
+		request.Receipt, _ = json.Marshal(e.promptBudget)
+	}
+	return request
+}

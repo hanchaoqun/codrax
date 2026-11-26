@@ -272,6 +272,9 @@ type answerDocDeferredSection struct {
 	offset int
 	name   string
 	render func() string
+	// unit is the section's position among the units kept for a request
+	// observer, -1 when none are kept.
+	unit int
 }
 
 type finalizerTextProjection struct {
@@ -284,13 +287,30 @@ type finalizerTextProjection struct {
 type finalizerEquivalentSection struct {
 	start, end int
 	compact    string
+	// unit is the section's position among the units kept for a request
+	// observer, -1 when none are kept.
+	unit int
 }
 
 func (s finalizerEquivalentSection) savings() int { return s.end - s.start - len(s.compact) }
 
 func compactEquivalentFinalizerSections(full string, sections []finalizerEquivalentSection, limit int) (string, int, int) {
+	out, selected, saved := selectEquivalentFinalizerSections(full, sections, limit)
+	count := 0
+	for _, taken := range selected {
+		if taken {
+			count++
+		}
+	}
+	return out, count, saved
+}
+
+// selectEquivalentFinalizerSections is compactEquivalentFinalizerSections
+// with the choice itself: selected[i] says whether sections[i] is carried in
+// its compact form. selected is nil when nothing had to be compacted.
+func selectEquivalentFinalizerSections(full string, sections []finalizerEquivalentSection, limit int) (string, []bool, int) {
 	if len(full) <= limit || len(sections) == 0 {
-		return full, 0, 0
+		return full, nil, 0
 	}
 	order := make([]int, len(sections))
 	for i := range order {
@@ -299,11 +319,10 @@ func compactEquivalentFinalizerSections(full string, sections []finalizerEquival
 	// Prefer replacing fewer sections; ties keep their assembly order.
 	sort.SliceStable(order, func(i, j int) bool { return sections[order[i]].savings() > sections[order[j]].savings() })
 	selected := make([]bool, len(sections))
-	saved, count := 0, 0
+	saved := 0
 	for _, i := range order {
 		selected[i] = true
 		saved += sections[i].savings()
-		count++
 		if len(full)-saved <= limit {
 			break
 		}
@@ -321,7 +340,7 @@ func compactEquivalentFinalizerSections(full string, sections []finalizerEquival
 	out.WriteString(full[pos:])
 	// If even the equivalent minimum cannot fit, the unchanged dispatch
 	// guard still refuses it. No required unit is dropped to force a fit.
-	return out.String(), count, saved
+	return out.String(), selected, saved
 }
 
 // Required outer sections are built once before allocating optional native
@@ -364,6 +383,9 @@ func (t *answerDocDynamicTrace) finishBudgeted(base string) string {
 		stop()
 		appendAnswerDocDynamicSectionOutput(&out, text)
 		out.WriteString("\n\n")
+		if section.unit >= 0 {
+			t.units[section.unit].Text, t.units[section.unit].NotBuilt = text, false
+		}
 	}
 	copyBase(len(base))
 	// Local resource-policy numbers belong to this dispatch and diagnostics,
@@ -373,7 +395,18 @@ func (t *answerDocDynamicTrace) finishBudgeted(base string) string {
 	// repair reserve; what required units still occupy of it is only recorded.
 	var instruction string
 	planned := p.DynamicAllocatedBytes - p.RepairFrameReserveBytes
-	instruction, p.EquivalentGroups, p.EquivalentSavedBytes = compactEquivalentFinalizerSections(out.String(), relocated, planned)
+	var compacted []bool
+	instruction, compacted, p.EquivalentSavedBytes = selectEquivalentFinalizerSections(out.String(), relocated, planned)
+	p.EquivalentGroups = 0
+	for i, taken := range compacted {
+		if !taken {
+			continue
+		}
+		p.EquivalentGroups++
+		if unit := relocated[i].unit; unit >= 0 {
+			t.units[unit].Expanded, t.units[unit].Text = t.units[unit].Text, relocated[i].compact
+		}
+	}
 	p.DynamicPublishedBytes = len(instruction)
 	p.RepairFrameShortfallBytes = min(p.RepairFrameReserveBytes, max(0, len(instruction)-planned))
 	receipt, _ := json.Marshal(p)

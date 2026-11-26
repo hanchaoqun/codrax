@@ -243,6 +243,12 @@ type Dependencies struct {
 	// sets it so the reproduced request omits exactly the units the recorded
 	// one omitted, whatever the load of the reproducing host.
 	FinalizerDynamicContextClock DynamicContextClock
+
+	// FinalizerRequestObserver receives every request a finalizer dispatch
+	// hands to its byte guard, refused ones included. Optional: nil is the
+	// production path, on which nothing is recorded. A caller that measures
+	// requests sets it to read exactly what the guard measured.
+	FinalizerRequestObserver FinalizerRequestObserver
 }
 
 // BaseAgent provides the common ReAct loop implementation.
@@ -2424,7 +2430,15 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 		if guard, ok := b.eval.(interface {
 			finalizerRequestByteError(*types.AgentContext, []llm.Message, []llm.ToolSchema) error
 		}); ok && b.finalizerContentBudget {
-			if err := guard.finalizerRequestByteError(ctx, requestMessages, effectiveTools); err != nil {
+			guardErr := guard.finalizerRequestByteError(ctx, requestMessages, effectiveTools)
+			if observe := b.deps.FinalizerRequestObserver; observe != nil {
+				if owner, ok := b.eval.(interface {
+					finalizerRequestObservation([]llm.Message, []llm.ToolSchema, error) FinalizerRequest
+				}); ok {
+					observe(owner.finalizerRequestObservation(requestMessages, effectiveTools, guardErr))
+				}
+			}
+			if err := guardErr; err != nil {
 				if keeper, accepted := b.eval.(acceptedAnswerPressureKeeper); accepted && keeper.keepAcceptedAnswerUnderPressure(ctx) {
 					logging.Warning("[agent %s] finalizer byte allocation exhausted during optional repair; preserving accepted answer", b.name)
 					if recorder, ok := b.eval.(acceptedFollowUpRecorder); ok {
