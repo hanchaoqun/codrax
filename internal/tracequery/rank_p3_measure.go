@@ -412,8 +412,12 @@ func p3mMeasureSeat(item *RootCauseRankItem, ctx *p3MeasureContext) {
 		return
 	}
 	// ── typed support inventory (the ONE hardened resolver) ────────────────
-	support, _ := rootCauseItemDirectionSupport(item)
-	if len(support) == 0 {
+	support, basis := rootCauseItemDirectionSupport(item)
+	if len(support) == 0 || rootCauseDirectionSeatPairOnly(item, basis) {
+		// A D/IO cause-partition seat whose support resolves only through its
+		// members' disclosure instants (HMC378 L8) shares them for the
+		// cross-direction pair table and nothing else: the measurement keeps
+		// the population it had, the seat carries no typed inventory here.
 		item.P3MDisposition = p3mDispositionNoTypedInventory
 		return
 	}

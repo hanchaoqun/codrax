@@ -288,7 +288,31 @@ func rootCauseItemDirectionSupport(item *RootCauseRankItem) ([]foldInterval, str
 			return []foldInterval{{start: item.StartTs, end: item.EndTs}}, RootCauseDirectionBasisSingleSegment
 		}
 	}
+	if len(item.dioDirectionInstants) > 0 {
+		// A D/IO cause-partition seat (no whole-group segment carrier above)
+		// whose members' complete close-site segment lists reproduce its
+		// value: admitted only when their union equals the value to the µs,
+		// so a seat whose value was clipped or re-priced after the mint never
+		// enters with the instants of its former account. Last, so every seat
+		// that resolves a basis above keeps it and its bytes; a seat admitted
+		// here enters the pair table only (rootCauseDirectionSeatPairOnly).
+		unionMs, _ := foldIntervalUnionMs(item.dioDirectionInstants)
+		if diff := unionMs - item.ImpactMs; diff <= directionConservationToleranceMs && diff >= -directionConservationToleranceMs {
+			return item.dioDirectionInstants, RootCauseDirectionBasisDioSegments
+		}
+	}
 	return nil, ""
+}
+
+// rootCauseDirectionSeatPairOnly reports whether a population seat resolved
+// its support through its partition's disclosure instants (the D/IO segment
+// basis without the whole-group carrier). Such a seat declares what it shares
+// with seats of another repair direction, but it stays out of the
+// same-direction conservation audit: whether two D/IO rulers of one thread
+// bill the same instants twice is a different question from what this seat
+// shares with work of another direction, and it is not decided here.
+func rootCauseDirectionSeatPairOnly(item *RootCauseRankItem, basis string) bool {
+	return basis == RootCauseDirectionBasisDioSegments && len(item.dioSegmentIntervals) == 0
 }
 
 // foldIntervalIntersectionMs is the exact interval-intersection wall clock of
@@ -321,7 +345,10 @@ func foldIntervalIntersectionMs(a, b []foldInterval) float64 {
 func stampCrossDirectionDisclosureAndConservation(rank *RootCauseRankResult) {
 	items := rank.Items
 	type populationSeat struct {
-		idx       int
+		idx int
+		// pairOnly: the seat takes part in the 件2 pair table and is skipped
+		// by the 件3 conservation audit (rootCauseDirectionSeatPairOnly).
+		pairOnly  bool
 		union     []foldInterval
 		unionMs   float64
 		basis     string
@@ -388,7 +415,7 @@ func stampCrossDirectionDisclosureAndConservation(rank *RootCauseRankResult) {
 		items[i].directionSupportIntervals = merged
 		items[i].directionSupportBasis = basis
 		seats = append(seats, populationSeat{
-			idx: i, union: merged, unionMs: unionMs, basis: basis,
+			idx: i, pairOnly: rootCauseDirectionSeatPairOnly(&items[i], basis), union: merged, unionMs: unionMs, basis: basis,
 			direction: CausalTokenFixDirectionFor(items[i].Type),
 		})
 	}
@@ -531,6 +558,9 @@ func stampCrossDirectionDisclosureAndConservation(rank *RootCauseRankResult) {
 	groups := make(map[conservationKey][]int)
 	sums := make(map[conservationKey]float64)
 	for seatIdx, seat := range seats {
+		if seat.pairOnly {
+			continue
+		}
 		key := conservationKey{pid: items[seat.idx].Thread.PID, direction: seat.direction}
 		groups[key] = append(groups[key], seatIdx)
 		sums[key] += seat.unionMs

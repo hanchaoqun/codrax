@@ -2875,15 +2875,15 @@ type offCPUCauseSlice struct {
 	// remainder is an exact same-segment-set bipartition, never a second
 	// aggregation. 0 when no anchor windows were supplied to the sweep.
 	anchoredMs float64
-	// intervals / intervalsOverflow (HMC377 fix round 6): the slice's own
-	// clamped segments, appended at the same close site with the same
-	// endpoints durMs sums. Capped like ThreadDuration.dioIntervals (the
-	// first CriticalBlockingCredentialSegmentCap segments; the latch means
-	// the list is incomplete and never stands for the slice). Read only as
-	// the instants of the cause-partition seat's share claims — never as a
-	// value, lane or credential inventory.
-	intervals         []foldInterval
-	intervalsOverflow bool
+	// intervals: the slice's own clamped segments, complete (uncapped),
+	// appended at the same close site with the same endpoints durMs sums.
+	// Two readers, both through dioStateMemberFromSlice: the capped prefix
+	// with its overflow latch (the first CriticalBlockingCredentialSegmentCap
+	// segments; the latch means the prefix is incomplete and never stands for
+	// the slice) is the instants of the cause-partition seat's share claims;
+	// the complete list is the instants of the seat's cross-direction
+	// disclosure. Never a value, lane or credential inventory.
+	intervals []foldInterval
 }
 
 type ThreadDuration struct {
@@ -4907,6 +4907,14 @@ type RootCauseRankItem struct {
 	// claims' instants, nothing else.
 	dioCausePartition    rspaDIOCausePartition
 	dioPartitionInstants []foldInterval
+	// dioDirectionInstants (never serialized): the partition's complete
+	// segment instants for the cross-direction disclosure, minted beside
+	// dioPartitionInstants when every member's complete segment list
+	// reproduces its account (all-or-nothing). Read only by
+	// rootCauseItemDirectionSupport, and admitted there only when its union
+	// equals the seat's value to the µs; never a value, lane, credential or
+	// share-claim input. Cleared with the partition identity.
+	dioDirectionInstants []foldInterval
 	// ledgerAnchor* (unexported): mint-time stamps of the census ledger's
 	// anchored/full split for this seat (Σ over the seat's members). Working
 	// inputs for the re-anchoring pass; never serialized.

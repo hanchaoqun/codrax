@@ -356,7 +356,11 @@ func TestHMC377R6CausePartitionMintCarriesIdentityAndSliceInstants(t *testing.T)
 		}
 		split = true
 		for cause, slice := range td.causeSlices {
-			if slice.intervalsOverflow || !rspaWithinTol(rspaFoldLengthMs(slice.intervals), slice.durMs) {
+			// HMC378 L8: the slice keeps its complete segment list; the share
+			// claims read its capped view. Both reproduce the account here (no
+			// slice of this fixture passes the cap).
+			claims, latched := dioStateSliceClaimView(slice.intervals)
+			if latched || !rspaWithinTol(rspaFoldLengthMs(slice.intervals), slice.durMs) || !rspaWithinTol(rspaFoldLengthMs(claims), slice.durMs) {
 				t.Fatalf("slice %q: its own segments must reproduce its account %.3fms: %v", cause, slice.durMs, slice.intervals)
 			}
 		}

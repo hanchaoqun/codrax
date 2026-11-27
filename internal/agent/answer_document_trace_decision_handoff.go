@@ -944,8 +944,10 @@ func traceDecisionWriteNodeRelations(b *strings.Builder, node types.TraceCausalP
 		fmt.Fprintf(b, "; row_state_breakdown=`d_state:%.3fms,io_wait:%.3fms`; state_breakdown_scope=`%s`; cross_row_relation_authority=`not_provided_by_state_breakdown`",
 			node.DStateSplitMS, node.IOWaitSplitMS, scope)
 	}
+	// Every entry the row carries is printed (at most the engine's partner
+	// cap): a relation the row publishes never leaves the request.
 	for index, overlap := range node.CrossDirectionOverlaps {
-		if index >= 3 || overlap.OverlapMS <= 0 || overlap.LineStart <= 0 || overlap.LineEnd < overlap.LineStart {
+		if overlap.OverlapMS <= 0 || overlap.LineStart <= 0 || overlap.LineEnd < overlap.LineStart {
 			continue
 		}
 		fmt.Fprintf(b, "; physical_overlap_%d=`%.3fms@lines:%d..%d`; peer_fix_direction=`%s`; overlap_basis=`%s`; overlap_addition=`forbidden`",

@@ -6216,16 +6216,12 @@ func computeOffCPUStats(idx *Index, q Query, freqTimelineFor func(int) []Event, 
 			if line := firstPositive(endLine, start.line); line > slice.lineEnd {
 				slice.lineEnd = line
 			}
-			// HMC377 fix round 6: the slice keeps its own segments beside
-			// the sum — exactly the segments durMs sums above (slices are
-			// tracked on the D/IO buckets only), with the same cap and latch
-			// as the group's dioIntervals below — the instants a
-			// cause-partition seat's share claims are compared by.
-			if len(slice.intervals) < CriticalBlockingCredentialSegmentCap {
-				slice.intervals = append(slice.intervals, foldInterval{start: startTs, end: endTs, valueMs: dur})
-			} else {
-				slice.intervalsOverflow = true
-			}
+			// The slice keeps its own segments beside the sum — exactly the
+			// segments durMs sums above (slices are tracked on the D/IO
+			// buckets only), complete. The share claims read the capped
+			// prefix derived from it (dioStateMemberFromSlice); the
+			// cross-direction disclosure reads the whole list.
+			slice.intervals = append(slice.intervals, foldInterval{start: startTs, end: endTs, valueMs: dur})
 			td.causeSlices[cause] = slice
 		}
 		firstSegment := td.DurationMs <= 0
@@ -17607,28 +17603,59 @@ type dioStateFamilyMember struct {
 	// the ledger (whole group / slice accounting respectively).
 	anchoredMs float64
 	// sliceIntervals / sliceIntervalsOverflow (HMC377 fix round 6): a slice
-	// member's own segments (offCPUCauseSlice.intervals) — the share-claim
-	// instants of its partition seat only.
+	// member's own segments, the capped prefix of offCPUCauseSlice.intervals
+	// with its overflow latch — the share-claim instants of its partition
+	// seat only.
 	sliceIntervals         []foldInterval
 	sliceIntervalsOverflow bool
+	// directionInstants: the member's complete segment list — a slice
+	// member's whole offCPUCauseSlice.intervals, a whole-group member's slices
+	// together. Read only to give the partition seat its cross-direction
+	// disclosure instants (dioDirectionInstants); never a value, lane,
+	// credential or share-claim input.
+	directionInstants []foldInterval
+}
+
+// dioStateSliceClaimView is the share claims' view of a slice's complete
+// segment list: the first CriticalBlockingCredentialSegmentCap segments, and
+// the latch when more exist.
+func dioStateSliceClaimView(segments []foldInterval) ([]foldInterval, bool) {
+	if len(segments) > CriticalBlockingCredentialSegmentCap {
+		return append([]foldInterval(nil), segments[:CriticalBlockingCredentialSegmentCap]...), true
+	}
+	return append([]foldInterval(nil), segments...), false
 }
 
 // dioStateMemberFromTd builds the whole-group member (pre-§29.50.5 accounting
 // verbatim; cause = the group's single proven wait object, or "").
 func dioStateMemberFromTd(state string, td ThreadDuration, cause string) dioStateFamilyMember {
+	// The group's complete segments are its slices' segments together (every
+	// D/IO segment closes into exactly one slice); sorted cause keys keep the
+	// order stable.
+	causes := make([]string, 0, len(td.causeSlices))
+	for c := range td.causeSlices {
+		causes = append(causes, c)
+	}
+	sort.Strings(causes)
+	var direction []foldInterval
+	for _, c := range causes {
+		direction = append(direction, td.causeSlices[c].intervals...)
+	}
 	return dioStateFamilyMember{
 		state: state, td: td, cause: cause, wholeTd: true,
 		durMs: td.DurationMs, segCount: td.segCount,
 		segMinMs: td.segMinMs, segMaxMs: td.segMaxMs,
 		startTs: td.StartTs, endTs: td.EndTs,
 		lineStart: td.LineStart, lineEnd: td.LineEnd,
-		anchoredMs: td.anchoredMs,
+		anchoredMs:        td.anchoredMs,
+		directionInstants: direction,
 	}
 }
 
 // dioStateMemberFromSlice builds one proof-partition slice member of an
 // internally-split group.
 func dioStateMemberFromSlice(state string, td ThreadDuration, cause string, slice offCPUCauseSlice) dioStateFamilyMember {
+	claims, overflow := dioStateSliceClaimView(slice.intervals)
 	return dioStateFamilyMember{
 		state: state, td: td, cause: cause,
 		durMs: slice.durMs, segCount: slice.segCount,
@@ -17636,8 +17663,49 @@ func dioStateMemberFromSlice(state string, td ThreadDuration, cause string, slic
 		startTs: slice.startTs, endTs: slice.endTs,
 		lineStart: slice.lineStart, lineEnd: slice.lineEnd,
 		anchoredMs:     slice.anchoredMs,
-		sliceIntervals: append([]foldInterval(nil), slice.intervals...), sliceIntervalsOverflow: slice.intervalsOverflow,
+		sliceIntervals: claims, sliceIntervalsOverflow: overflow,
+		directionInstants: append([]foldInterval(nil), slice.intervals...),
 	}
+}
+
+// dioStateMemberDirectionInstants is one member's complete segment list for
+// the cross-direction disclosure. ok=false when the list is absent,
+// malformed, or does not reproduce the member's account within the µs
+// tolerance.
+func dioStateMemberDirectionInstants(m dioStateFamilyMember) ([]foldInterval, bool) {
+	if len(m.directionInstants) == 0 {
+		return nil, false
+	}
+	total := 0.0
+	for _, seg := range m.directionInstants {
+		if seg.start <= 0 || seg.end <= seg.start {
+			return nil, false
+		}
+		total += (seg.end - seg.start) * 1000
+	}
+	if !rspaWithinTol(total, m.durMs) {
+		return nil, false
+	}
+	return m.directionInstants, true
+}
+
+// dioStateSeatDirectionInstants is a partition seat's complete segment
+// instants for the cross-direction disclosure: every member's whole segment
+// list, all-or-nothing — one member without a complete list that reproduces
+// its account leaves the seat without disclosure instants (nil).
+func dioStateSeatDirectionInstants(members []dioStateFamilyMember) []foldInterval {
+	var direction []foldInterval
+	for _, m := range members {
+		segs, ok := dioStateMemberDirectionInstants(m)
+		if !ok {
+			return nil
+		}
+		direction = append(direction, segs...)
+	}
+	if len(direction) == 0 {
+		return nil
+	}
+	return direction
 }
 
 // dioStateMemberInstants is one member's own segment instants (HMC377 fix
@@ -18059,6 +18127,10 @@ func mintRootCauseDIOStateSeat(q Query, stats WindowStats, hasCausalChain, produ
 			if complete && len(instants) > 0 {
 				item.dioPartitionInstants = instants
 			}
+			// The same partition's complete instants, for the cross-direction
+			// disclosure only. The share claims above keep reading the capped
+			// lists, so no claim resolves that did not before.
+			item.dioDirectionInstants = dioStateSeatDirectionInstants(members)
 		}
 		return item
 	}
