@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -21,8 +22,18 @@ import (
 
 func observedFinalizerRequest(t *testing.T, window int, clock DynamicContextClock) (seen []FinalizerRequest, capture *hmc326BudgetCapture, err error) {
 	t.Helper()
+	return observedFinalizerRequestUnder(t, nil, window, clock)
+}
+
+// observedFinalizerRequestUnder is observedFinalizerRequest for a dispatch
+// that runs under the given context; nil keeps the fixture's own.
+func observedFinalizerRequestUnder(t *testing.T, dispatch context.Context, window int, clock DynamicContextClock) (seen []FinalizerRequest, capture *hmc326BudgetCapture, err error) {
+	t.Helper()
 	ctx, path := hmc320BusinessFinalizer(t)
 	hmc320BusinessQuery(t, ctx, path, map[string]any{"pid": 700})
+	if dispatch != nil {
+		ctx.Ctx = dispatch
+	}
 	capture = &hmc326BudgetCapture{traceTeachingCaptureLLM: traceTeachingCaptureLLM{stop: errors.New("captured first request")}, window: window}
 	registry := tool.NewRegistry()
 	registry.Register(&tool.EmitAnswerDocument{})
@@ -153,7 +164,13 @@ func TestFinalizerRequestObserverSeesARefusedRequestThatNoModelReceives(t *testi
 	locateDynamicUnits(t, request.DynamicContext, request.DynamicUnits)
 }
 
-func TestFinalizerRequestObserverNamesAUnitTheBudgetDidNotBuild(t *testing.T) {
+// Time removes no unit: with the dispatch's clock past the threshold from the
+// ledger's second-pass checkpoint on, the observed request lists the ledger
+// and the narrative after it as built, like every other unit, and its receipt
+// names nothing as not executed. Only cancellation leaves a unit unbuilt, and
+// a dispatch cancelled while it builds its context hands no request to its
+// guard, so the observer never sees a unit that was not built.
+func TestFinalizerRequestObserverSeesNoUnitNotBuiltWhateverTheClockReads(t *testing.T) {
 	expired := false
 	seen, _, _ := observedFinalizerRequest(t, 2000000, func(at DynamicContextCheckpoint) time.Duration {
 		if at.Unit == "observation_ledger" && at.Deferred {
@@ -167,6 +184,9 @@ func TestFinalizerRequestObserverNamesAUnitTheBudgetDidNotBuild(t *testing.T) {
 	if len(seen) != 1 {
 		t.Fatalf("observer saw %d requests", len(seen))
 	}
+	if !expired {
+		t.Fatal("fixture: the clock was never asked at the ledger's second-pass checkpoint")
+	}
 	var ledger, narrative *DynamicContextUnit
 	for i := range seen[0].DynamicUnits {
 		switch unit := &seen[0].DynamicUnits[i]; unit.Unit {
@@ -175,14 +195,44 @@ func TestFinalizerRequestObserverNamesAUnitTheBudgetDidNotBuild(t *testing.T) {
 		case "investigation_narrative_handoff":
 			narrative = unit
 		}
+		if seen[0].DynamicUnits[i].NotBuilt {
+			t.Fatalf("a clock past the threshold left unit %s listed as not built", seen[0].DynamicUnits[i].Unit)
+		}
 	}
-	if ledger == nil || !ledger.NotBuilt || ledger.Text != "" {
-		t.Fatalf("a unit skipped by the budget must be listed as not built, without text: %+v", ledger)
+	if ledger == nil || !ledger.Deferred || ledger.Text == "" {
+		t.Fatalf("the ledger must be listed as a built second-pass unit with its text whatever the clock reads: %+v", ledger)
 	}
-	if narrative == nil || !narrative.NotBuilt {
-		t.Fatalf("every unit after the budget passed must be listed as not built: %+v", narrative)
+	if narrative == nil || !narrative.Deferred {
+		t.Fatalf("the narrative after the ledger must be listed as a second-pass unit: %+v", narrative)
+	}
+	var receipt map[string]any
+	if err := json.Unmarshal(seen[0].Receipt, &receipt); err != nil {
+		t.Fatalf("observed receipt: %v", err)
+	}
+	if _, listed := receipt["units_not_executed"]; listed || receipt["dynamic_groups_not_executed"] != float64(0) {
+		t.Fatalf("the receipt of an observed request names no unit as not executed: units_not_executed %v, dynamic_groups_not_executed %v",
+			receipt["units_not_executed"], receipt["dynamic_groups_not_executed"])
 	}
 	locateDynamicUnits(t, seen[0].DynamicContext, seen[0].DynamicUnits)
+
+	// Cancelled while the ledger is rendered in the second pass: the ledger
+	// is built, the narrative after it is not, and no request reaches the guard.
+	cancelled, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fired := false
+	seen, capture, err := observedFinalizerRequestUnder(t, cancelled, 2000000, func(at DynamicContextCheckpoint) time.Duration {
+		if !fired && at.Unit == "observation_ledger" && at.Deferred {
+			fired = true
+			cancel()
+		}
+		return 0
+	})
+	if !fired || !errors.Is(err, context.Canceled) || capture.calls != 0 {
+		t.Fatalf("fixture: the dispatch cancelled at the ledger must send nothing and return the context's error: cancelled=%v calls=%d err=%v", fired, capture.calls, err)
+	}
+	if len(seen) != 0 {
+		t.Fatalf("a dispatch cancelled while it built its context handed %d request(s) to its observer", len(seen))
+	}
 }
 
 func TestFinalizerRequestObserverReportsTheFormAUnitIsCarriedIn(t *testing.T) {

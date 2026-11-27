@@ -21,8 +21,10 @@ type DynamicContextUnit struct {
 	// Expanded is set only when the request carries the shorter of two forms
 	// holding the same evidence; it is the longer form.
 	Expanded string
-	// NotBuilt is true when the dispatch ran out of its budget before it
-	// built the unit.
+	// NotBuilt is true for a second-pass unit that was given its position
+	// but never rendered. Only a cancelled dispatch leaves a unit so, and a
+	// cancelled dispatch hands no request to its guard, so no observed request
+	// lists one.
 	NotBuilt bool
 }
 
