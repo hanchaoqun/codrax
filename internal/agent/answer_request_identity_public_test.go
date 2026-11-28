@@ -810,3 +810,66 @@ func TestFinalizerRequestStatesTheRecordsOfMoreInventoriesThanTheCoverageRowList
 		})
 	}
 }
+
+// The identity table is the answer dispatch's: the same evaluator run at any
+// other stage carries none, so its request keeps every full path and locator
+// even with trace publications in its state.
+func TestAnswerRequestIdentityTableIsNilOutsideTheAnswerStage(t *testing.T) {
+	sk := traceTeachingSkill(t, "answer-document-skill")
+	for _, stage := range []types.PipelineStage{types.StageExplore, types.StagePerfTriage, types.StageLogTriage} {
+		ctx := dynamicContextRuleState(t)
+		ctx.Stage = stage
+		expanded := dispatchFinalizerIdentity(t, ctx, sk, dynamicContextRoomyWindow, true)
+		withTable := dispatchFinalizerIdentity(t, ctx, sk, dynamicContextRoomyWindow, false)
+		if ctx.AnswerRequestIdentity != nil {
+			t.Errorf("%s: the dispatch left an identity table on the context", stage)
+		}
+		if withTable.sent != 1 || strings.Contains(withTable.dynamic, types.AnswerRequestIdentityStatementHeading) || withTable.dynamic != expanded.dynamic {
+			t.Errorf("%s: a dispatch outside the answer stage states or compacts identities (sent %d)", stage, withTable.sent)
+		}
+	}
+	// The same state at the answer stage does state them.
+	ctx := dynamicContextRuleState(t)
+	if run := dispatchFinalizerIdentity(t, ctx, sk, dynamicContextRoomyWindow, false); !strings.Contains(run.dynamic, types.AnswerRequestIdentityStatementHeading) {
+		t.Fatal("fixture: the answer stage's request states no identity")
+	}
+}
+
+// The coverage row names each query it lists by its record and its trace file
+// by its file name: no stated path and no stored field of a stated record is
+// left on it.
+func TestFinalizerRequestNamesTheCoverageRowSourcesByTraceFileAndRecord(t *testing.T) {
+	sk := traceTeachingSkill(t, "answer-document-skill")
+	ctx := dynamicContextRuleState(t)
+	expanded, compacted := dispatchExpandedAndCompacted(t, ctx, sk, dynamicContextRoomyWindow)
+	statement := assertIdentityRoundTrip(t, "coverage row", expanded, compacted)
+	coverageLine := func(dynamic string) string {
+		for _, line := range strings.Split(dynamic, "\n") {
+			if strings.HasPrefix(line, "- trace_query_calls=") && strings.Contains(line, "; sources=`") {
+				return line
+			}
+		}
+		return ""
+	}
+	e, c := coverageLine(expanded.dynamic), coverageLine(compacted.dynamic)
+	if e == "" || c == "" || !strings.Contains(e, "payload_ref=") {
+		t.Fatalf("fixture: the coverage row with its sources is missing or carries no stored field:\n  expanded:  %.300s\n  compacted: %.300s", e, c)
+	}
+	_, listed, _ := strings.Cut(c, "; sources=`")
+	sources := len(strings.Split(listed, "`, `"))
+	if listed == "" || strings.Count(c, "query_record=") != sources {
+		t.Errorf("each coverage source must name its record: %d sources, %d query_record fields: %.600s", sources, strings.Count(c, "query_record="), c)
+	}
+	for name, path := range statement.files {
+		if strings.Contains(c, path) || !strings.Contains(c, "path="+name) {
+			t.Errorf("the coverage row does not name %s by its file name: %.600s", path, c)
+		}
+	}
+	for publication, fields := range statement.records {
+		for _, key := range []string{"payload_ref", "raw_ref", "query_scope"} {
+			if v := fields[key]; v != "" && strings.Contains(c, v) {
+				t.Errorf("the coverage row repeats the %s of %s", key, publication)
+			}
+		}
+	}
+}
