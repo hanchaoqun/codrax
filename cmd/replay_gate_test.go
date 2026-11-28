@@ -68,25 +68,35 @@ type replayGateFloorRule struct {
 	// AllocationPermille is the share of the allocation every state keeps
 	// free, in thousandths.
 	AllocationPermille int
-	// ScriptedGapBytes is what a scripted state keeps free on top: the bytes
-	// a live exploration of a window was measured to add over the script of
-	// the same window.
+	// AbsoluteBytes is the least any state keeps free; it takes over from
+	// the share below the allocation at which the share is smaller.
+	AbsoluteBytes int
+	// ScriptedGapBytes is what a scripted state keeps free on top. The
+	// gate's own floor holds none (R-378-7 §1): the live-over-scripted gap
+	// was measured to be the spread between runs of one state.
 	ScriptedGapBytes int
 }
 
-// replayGateFloor is the one place the gate reads its floor from. It is
-// provisional: three percent of the allocation, and for a scripted state
-// additionally the measured live-over-scripted gap. The gap written here is
-// the widest one measured so far on the window that exists both ways (the
-// entry that names GapOver): the largest request of the recorded run less the
-// smallest request of its script. What it measures is the spread between
-// runs of one state: run for run, the recorded exploration and its script
-// make the same request but for the ordinals of their calls. See
-// replayGateGapCheck for when a gate run that measures another gap fails.
-var replayGateFloor = replayGateFloorRule{AllocationPermille: 30, ScriptedGapBytes: 78}
+// replayGateFloor is the one place the gate reads its floor from (R-378-7
+// §1): three percent of the allocation for every gated state, real or
+// scripted, and never less than 16 KiB, which takes over only below an
+// allocation of about 546 KB. The floor is held by the request in its
+// smallest registered form, and the dispatch states the same figure on its
+// receipt (agent's finalizerRequestFloorBytes): every run checks that the
+// two agree.
+var replayGateFloor = replayGateFloorRule{AllocationPermille: 30, AbsoluteBytes: 16 * 1024}
+
+// replayGateGapToleranceBytes is the live-over-scripted gap the scripted rule
+// was measured to leave on the window that exists both ways (the entry that
+// names GapOver): the largest request of the recorded run less the smallest
+// request of its script, 76-78 bytes, the spread between runs of one state.
+// Run for run, the recorded exploration and its script make the same request
+// but for the ordinals of their calls. See replayGateGapCheck for when a gate
+// run that measures another gap fails.
+const replayGateGapToleranceBytes = 78
 
 func (f replayGateFloorRule) bytes(allocation int, scripted bool) int {
-	floor := (allocation*f.AllocationPermille + 999) / 1000
+	floor := max((allocation*f.AllocationPermille+999)/1000, f.AbsoluteBytes)
 	if scripted {
 		floor += f.ScriptedGapBytes
 	}
@@ -469,6 +479,32 @@ func replayExpandedRequest(request agent.FinalizerRequest) (replayRequestDump, e
 	return dump, nil
 }
 
+// replayMinimalRequest is the same request in its smallest registered form:
+// where the request carries the longer of two equivalent forms, the shorter
+// one stands in its place. It differs from the planned request in those
+// units and nowhere else.
+func replayMinimalRequest(request agent.FinalizerRequest) (replayRequestDump, error) {
+	dump := replayPlannedRequest(request)
+	dynamicAt, err := replayDynamicMessage(request)
+	if err != nil || dynamicAt < 0 {
+		return dump, err
+	}
+	spans, err := replayDynamicSpans(request)
+	if err != nil {
+		return dump, err
+	}
+	var b strings.Builder
+	for _, span := range spans {
+		if span.Unit != nil && span.Unit.Shorter != "" {
+			b.WriteString(span.Unit.Shorter)
+			continue
+		}
+		b.WriteString(span.Text)
+	}
+	dump.Messages[dynamicAt].Content = b.String()
+	return dump, nil
+}
+
 // replayProducerRows lists what one producer put into a request, row by row.
 // No producer declares typed rows yet, so a row is a line of the unit's text:
 // joined by newlines the rows are the unit, byte for byte.
@@ -534,6 +570,9 @@ type replayGateReceipt struct {
 	GuardSchemaBytes    *int `json:"guard_schema_bytes"`
 	PostPlanBytes       *int `json:"post_plan_bytes"`
 	WireBodyBytes       *int `json:"wire_body_bytes"`
+	MinimalRequestBytes *int `json:"minimal_request_bytes"`
+	FloorBytes          *int `json:"floor_bytes"`
+	HeadroomBytes       *int `json:"headroom_bytes"`
 }
 
 // replayGateRun is everything the gate measures of one replay.
@@ -558,6 +597,15 @@ type replayGateRun struct {
 	WireBodyBytes         int    `json:"wire_body_bytes"`
 	WireToolChoice        string `json:"wire_tool_choice"`
 	RecordedWireBodyBytes int    `json:"recorded_wire_body_bytes,omitempty"`
+
+	// MinimalContentBytes is the request with every unit that registered a
+	// shorter equivalent form in it, as the minimal dump measures it, and
+	// MinimalMarginBytes the allocation less that: the margin the floor is
+	// held to. ReceiptFloorBytes is the floor the dispatch stated.
+	MinimalContentBytes    int `json:"minimal_request_content_bytes"`
+	MinimalMarginBytes     int `json:"minimal_margin_bytes"`
+	ReceiptFloorBytes      int `json:"receipt_floor_bytes"`
+	UnitsWithShorterUnused int `json:"units_with_a_shorter_form_unused"`
 
 	// What the dispatch planned for its first request, and whether the
 	// guard measured that request (I1) with the tool schema the plan charged
@@ -605,8 +653,8 @@ type replayGateRun struct {
 	Receipt json.RawMessage    `json:"receipt"`
 	Table   []replayRequestRow `json:"table"`
 
-	planned, expanded replayRequestDump
-	rows              []replayProducerRows
+	planned, expanded, minimal replayRequestDump
+	rows                       []replayProducerRows
 }
 
 func replayCapText(tokens int) string {
@@ -637,9 +685,9 @@ func (r replayGateRun) line(runs int) string {
 	if r.Refused {
 		sent = "refused"
 	}
-	return fmt.Sprintf("[%s] %s run %d/%d: adapter window=%d tokens output cap=%s allocation=%d | guard content=%d (%s) wire body=%d | margin=%d floor=%d %s | to be sent: window>=%d tokens (at this window: %s); for the floor: window>=%d tokens (at this window: %s) | variant=%s masked=%s sorted=%s | built in %.1fs (replay %.1fs)",
-		r.Label, r.Entry, r.Run, runs, r.WindowTokens, outputCap, r.AllocationBytes, r.ContentBytes, sent, r.WireBodyBytes,
-		r.MarginBytes, r.FloorBytes, verdict, r.MinWindowTokensToBeSent, replayCapText(r.MaxOutputCapTokensToBeSent),
+	return fmt.Sprintf("[%s] %s run %d/%d: adapter window=%d tokens output cap=%s allocation=%d | guard content=%d (%s) wire body=%d smallest form=%d | margin=%d smallest form margin=%d floor=%d %s | to be sent: window>=%d tokens (at this window: %s); for the floor: window>=%d tokens (at this window: %s) | variant=%s masked=%s sorted=%s | built in %.1fs (replay %.1fs)",
+		r.Label, r.Entry, r.Run, runs, r.WindowTokens, outputCap, r.AllocationBytes, r.ContentBytes, sent, r.WireBodyBytes, r.MinimalContentBytes,
+		r.MarginBytes, r.MinimalMarginBytes, r.FloorBytes, verdict, r.MinWindowTokensToBeSent, replayCapText(r.MaxOutputCapTokensToBeSent),
 		r.MinWindowTokensForFloor, replayCapText(r.MaxOutputCapTokensForFloor), r.VariantKey, r.MaskedSHA256[:12], r.MaskedSortedSHA256[:12],
 		r.FinalizerBuildSeconds, r.ReplaySeconds)
 }
@@ -695,9 +743,32 @@ func replayGateMeasure(entry replayGateEntry, state *replayState, out replayOutc
 		return run, fmt.Errorf("the guard refused=%v a request of %d bytes against an allocation of %d", run.Refused, run.ContentBytes, run.AllocationBytes)
 	}
 	run.FloorBytes = floor.bytes(run.AllocationBytes, scripted)
-	run.MeetsFloor = run.MarginBytes >= run.FloorBytes
+	// The floor is held by the request in its smallest registered form.
+	minimal, err := replayMinimalRequest(request)
+	if err != nil {
+		return run, err
+	}
+	run.minimal = minimal
+	run.MinimalContentBytes = minimal.contentBytes()
+	run.MinimalMarginBytes = run.AllocationBytes - run.MinimalContentBytes
+	run.MeetsFloor = run.MinimalMarginBytes >= run.FloorBytes
+	for _, unit := range request.DynamicUnits {
+		if unit.Shorter != "" {
+			run.UnitsWithShorterUnused++
+		}
+	}
+	if receipt.MinimalRequestBytes == nil || receipt.FloorBytes == nil || receipt.HeadroomBytes == nil ||
+		*receipt.PlannedRequestBytes-*receipt.MinimalRequestBytes != run.ContentBytes-run.MinimalContentBytes ||
+		*receipt.HeadroomBytes != run.AllocationBytes-*receipt.MinimalRequestBytes {
+		return run, fmt.Errorf("the receipt (%s) does not state the smallest form the minimal dump measures (%d bytes, %d less than the request)", request.Receipt, run.MinimalContentBytes, run.ContentBytes-run.MinimalContentBytes)
+	}
+	// The dispatch states the gate's own floor: one rule, written twice.
+	run.ReceiptFloorBytes = *receipt.FloorBytes
+	if want := replayGateFloor.bytes(run.AllocationBytes, false); run.ReceiptFloorBytes != want {
+		return run, fmt.Errorf("the receipt states a floor of %d bytes and the gate's floor is %d for an allocation of %d", run.ReceiptFloorBytes, want, run.AllocationBytes)
+	}
 
-	run.NeededAllocationBytesFloor = floor.neededAllocation(run.ContentBytes, scripted)
+	run.NeededAllocationBytesFloor = floor.neededAllocation(run.MinimalContentBytes, scripted)
 	run.MinWindowTokensToBeSent = replayMinWindowTokens(run.ContentBytes, run.OutputCapTokens)
 	run.MinWindowTokensForFloor = replayMinWindowTokens(run.NeededAllocationBytesFloor, run.OutputCapTokens)
 	run.MaxOutputCapTokensToBeSent = replayMaxOutputCapTokens(run.WindowTokens, run.ContentBytes)
@@ -868,13 +939,13 @@ func replayGateEntryState(entry replayGateEntry, state *replayState) error {
 // the widest gap is reported, and the gate fails when even the narrowest one
 // is above what the floor holds, which the spread between runs of one state
 // cannot explain.
-func replayGateGapCheck(rule replayGateFloorRule, entry replayGateEntry, live, scripted []replayGateRun) (line string, failed bool) {
+func replayGateGapCheck(tolerance int, entry replayGateEntry, live, scripted []replayGateRun) (line string, failed bool) {
 	if len(live) == 0 || len(scripted) == 0 {
-		return fmt.Sprintf("live-over-scripted gap: %s and %s were not both measured in this process, so the %d bytes the floor holds for it are not checked here", entry.GapOver, entry.Name, rule.ScriptedGapBytes), false
+		return fmt.Sprintf("live-over-scripted gap: %s and %s were not both measured in this process, so the %d bytes the gap was measured at are not checked here", entry.GapOver, entry.Name, tolerance), false
 	}
 	widest, narrowest := replayGateGap(live, scripted)
-	return fmt.Sprintf("live-over-scripted gap: the largest request of %s less the smallest of %s is %d bytes, the smallest less the largest %d; the floor of a scripted state holds %d",
-		entry.GapOver, entry.Name, widest, narrowest, rule.ScriptedGapBytes), narrowest > rule.ScriptedGapBytes
+	return fmt.Sprintf("live-over-scripted gap: the largest request of %s less the smallest of %s is %d bytes, the smallest less the largest %d; the gap was measured at %d",
+		entry.GapOver, entry.Name, widest, narrowest, tolerance), narrowest > tolerance
 }
 
 // replayGateGap is the live-over-scripted gap two entries measured, at both
@@ -903,7 +974,7 @@ func replayGateGap(live, scripted []replayGateRun) (widest, narrowest int) {
 // of one state start to differ), and last the measurements, so that their
 // file is there only when the others are whole.
 func replayGateWriteRun(dir string, run replayGateRun, log []byte) error {
-	files := map[string]any{"planned": run.planned, "expanded": run.expanded, "producer_rows": run.rows, "": run}
+	files := map[string]any{"planned": run.planned, "expanded": run.expanded, "minimal": run.minimal, "producer_rows": run.rows, "": run}
 	for _, name := range []string{"planned", "expanded", "producer_rows", ""} {
 		body, err := json.Marshal(files[name])
 		if err != nil {
@@ -1184,7 +1255,7 @@ func replayGate(plan replayGatePlan) (failures []string) {
 		if entry.GapOver == "" {
 			continue
 		}
-		line, failed := replayGateGapCheck(plan.Floor, entry, byEntry[entry.GapOver], byEntry[entry.Name])
+		line, failed := replayGateGapCheck(replayGateGapToleranceBytes, entry, byEntry[entry.GapOver], byEntry[entry.Name])
 		if failed {
 			fail("%s: the floor promises less than was measured", line)
 			continue

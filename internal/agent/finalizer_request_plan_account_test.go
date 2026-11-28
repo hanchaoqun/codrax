@@ -235,3 +235,79 @@ func TestFinalizerReceiptAccountIsWrittenWithoutAnObserver(t *testing.T) {
 		t.Fatalf("the two accounts of one request differ: %s / %s", logged[0], logged[1])
 	}
 }
+
+// The receipt states the request's smallest registered form, the floor the
+// batch gate holds that form to, and the headroom it leaves: reporting only,
+// so the request the plan sends is the same with them as without.
+func TestFinalizerReceiptStatesTheSmallestFormAndTheFloorItIsHeldTo(t *testing.T) {
+	type floorReceipt struct {
+		planAccountReceipt
+		Minimal  *int `json:"minimal_request_bytes"`
+		Floor    *int `json:"floor_bytes"`
+		Headroom *int `json:"headroom_bytes"`
+	}
+	run := func(window int) (FinalizerRequest, floorReceipt, *hmc326BudgetCapture) {
+		ctx := hmc362RosterContext(t)
+		registry := tool.NewRegistry()
+		registry.Register(&tool.EmitAnswerDocument{})
+		registry.Register(&tool.EmitAnswerDocumentPatch{})
+		capture := &hmc326BudgetCapture{traceTeachingCaptureLLM: traceTeachingCaptureLLM{stop: errors.New("stop at the adapter")}, window: window}
+		var seen []FinalizerRequest
+		agent := NewFinalizerAgent(&Dependencies{LLM: capture, Tools: registry, MaxIterations: 1,
+			AgentSettings:            types.AgentSettings{FinalizerRequestBytePolicy: types.FinalizerRequestByteEnforce},
+			FinalizerRequestObserver: func(request FinalizerRequest) { seen = append(seen, request) }})
+		_, _ = agent.Execute(ctx, traceTeachingSkill(t, "answer-document-skill"))
+		if len(seen) != 1 {
+			t.Fatalf("window %d: observed %d requests", window, len(seen))
+		}
+		var receipt floorReceipt
+		if err := json.Unmarshal(seen[0].Receipt, &receipt); err != nil {
+			t.Fatal(err)
+		}
+		receipt.planAccountReceipt = checkPlanAccount(t, seen[0])
+		return seen[0], receipt, capture
+	}
+	for _, tc := range []struct {
+		name   string
+		window func(full int) int
+		taken  bool
+	}{
+		{"with room, the longer form is carried and the shorter one is its smallest form", func(int) int { return 2_000_000 }, false},
+		{"under pressure, the request already is its smallest form", func(full int) int { return (full - 1500) * 2 / 7 }, true},
+		{"refused, the floor is the absolute share", func(full int) int { return 20000 }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, wide, capture := run(2_000_000)
+			full := llm.EstimateRequestBytes(capture.messages, capture.tools)
+			if intField(t, "planned_request_bytes", wide.PlannedRequestBytes) != full {
+				t.Fatalf("fixture: planned %v, sent %d", wide.PlannedRequestBytes, full)
+			}
+			request, receipt, _ := run(tc.window(full))
+			planned := intField(t, "planned_request_bytes", receipt.PlannedRequestBytes)
+			minimal := intField(t, "minimal_request_bytes", receipt.Minimal)
+			unused := 0
+			for _, unit := range request.DynamicUnits {
+				if unit.Shorter != "" {
+					unused += len(unit.Text) - len(unit.Shorter)
+					if unit.Expanded != "" || len(unit.Shorter) >= len(unit.Text) {
+						t.Fatalf("a unit carries its longer form and names a shorter one: %s", unit.Unit)
+					}
+				}
+			}
+			if tc.taken != (receipt.EquivalentGroups == 1) || tc.taken != (unused == 0) || planned-minimal != unused {
+				t.Fatalf("planned %d less the smallest form %d must be the %d bytes the unused shorter forms save (compacted %d)", planned, minimal, unused, receipt.EquivalentGroups)
+			}
+			if !tc.taken && minimal >= planned {
+				t.Fatal("with room the roster is carried in its longer form, so the smallest form is smaller")
+			}
+			if tc.taken && minimal != planned {
+				t.Fatalf("a request already in its shorter forms is its own smallest form: %d / %d", minimal, planned)
+			}
+			allocation := receipt.AllocationBytes
+			wantFloor := max((allocation*30+999)/1000, 16384)
+			if intField(t, "floor_bytes", receipt.Floor) != wantFloor || intField(t, "headroom_bytes", receipt.Headroom) != allocation-minimal {
+				t.Fatalf("floor %v (want %d) and headroom %v (want %d) of an allocation of %d", receipt.Floor, wantFloor, receipt.Headroom, allocation-minimal, allocation)
+			}
+		})
+	}
+}

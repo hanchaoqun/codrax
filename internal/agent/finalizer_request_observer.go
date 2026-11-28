@@ -21,6 +21,10 @@ type DynamicContextUnit struct {
 	// Expanded is set only when the request carries the shorter of two forms
 	// holding the same evidence; it is the longer form.
 	Expanded string
+	// Shorter is set only when the request carries the longer of two forms
+	// holding the same evidence; it is the shorter form, the one the
+	// request's smallest form would carry.
+	Shorter string
 	// NotBuilt is true for a second-pass unit that was given its position
 	// but never rendered. Only a cancelled dispatch leaves a unit so, and a
 	// dispatch cancelled before its first request (during construction, or

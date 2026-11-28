@@ -94,7 +94,17 @@ type finalizerPromptBudget struct {
 	// WireBodyBytes is the length of the body the adapter marshals for the
 	// first request, sized by the adapter's own marshal; absent when nothing
 	// is marshalled (a refused request) or the adapter cannot size it.
-	WireBodyBytes         *int `json:"wire_body_bytes,omitempty"`
+	WireBodyBytes *int `json:"wire_body_bytes,omitempty"`
+	// MinimalRequestBytes is the planned first request with every unit that
+	// registered a shorter equivalent form in that form: the smallest form
+	// the request has. HeadroomBytes is the allocation less that form, and
+	// FloorBytes the share of the allocation the batch gate requires it to
+	// leave free. All three are reporting only: no decision of the plan, the
+	// guard or the repair ladder reads them.
+	MinimalRequestBytes   int `json:"minimal_request_bytes"`
+	FloorBytes            int `json:"floor_bytes"`
+	HeadroomBytes         int `json:"headroom_bytes"`
+	minimalSavingBytes    int
 	protectedDynamicBytes int
 	// receiptPending is set when the dispatch has planned its request and
 	// not yet written its receipt; the receipt is written once.
@@ -490,14 +500,20 @@ func (t *answerDocDynamicTrace) chooseForms(expanded string, relocated []finaliz
 	p := t.promptBudget
 	planned := p.DynamicAllocatedBytes - p.RepairFrameReserveBytes
 	instruction, compacted, saved := selectEquivalentFinalizerSections(expanded, relocated, planned)
-	p.EquivalentSavedBytes, p.EquivalentGroups = saved, 0
-	for i, taken := range compacted {
-		if !taken {
+	p.EquivalentSavedBytes, p.EquivalentGroups, p.minimalSavingBytes = saved, 0, 0
+	for i, section := range relocated {
+		if taken := i < len(compacted) && compacted[i]; !taken {
+			// The request carries this unit expanded; its registered shorter
+			// form is what the request's smallest form would carry.
+			p.minimalSavingBytes += section.savings()
+			if section.unit >= 0 {
+				t.units[section.unit].Shorter = section.compact
+			}
 			continue
 		}
 		p.EquivalentGroups++
-		if unit := relocated[i].unit; unit >= 0 {
-			t.units[unit].Expanded, t.units[unit].Text = t.units[unit].Text, relocated[i].compact
+		if section.unit >= 0 {
+			t.units[section.unit].Expanded, t.units[section.unit].Text = t.units[section.unit].Text, section.compact
 		}
 	}
 	p.RepairFrameShortfallBytes = min(p.RepairFrameReserveBytes, max(0, len(instruction)-planned))
@@ -519,11 +535,28 @@ func (t *answerDocDynamicTrace) closePlan(instruction string) {
 	// Every unit in its expanded form: the request without the forms phase 5
 	// chose.
 	p.ExpandedRequestBytes = p.PlannedRequestBytes + p.EquivalentSavedBytes
+	// Every unit in its smallest registered form, and the floor the batch
+	// gate holds that form to: reporting only, the plan's target is still
+	// the allocation less the planned repair reserve.
+	p.MinimalRequestBytes = p.PlannedRequestBytes - p.minimalSavingBytes
+	p.FloorBytes = finalizerRequestFloorBytes(p.RequestAllocationBytes)
+	p.HeadroomBytes = p.RequestAllocationBytes - p.MinimalRequestBytes
 	p.Units, p.BytesOutsideUnits = finalizerUnitAccounts(t.units), len(instruction)
 	for _, unit := range p.Units {
 		p.BytesOutsideUnits -= unit.Bytes
 	}
 	p.receiptPending = true
+}
+
+// finalizerRequestFloorBytes is the free share of an allocation the batch gate
+// requires of a first request in its smallest registered form (R-378-7 §1):
+// 3 % of the allocation, rounded up, and never less than 16 KiB, which takes
+// over below an allocation of about 546 KB. It is a gate criterion stated on
+// the receipt for the operator: never a runtime input, never a reason to
+// refuse a request.
+func finalizerRequestFloorBytes(allocation int) int {
+	const permille, absolute = 30, 16 * 1024
+	return max((max(allocation, 0)*permille+999)/1000, absolute)
 }
 
 // finalizerUnitAccount is one unit of the dynamic context on the receipt: its

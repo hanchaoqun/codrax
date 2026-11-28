@@ -175,8 +175,17 @@ func TestReplayGateFloorIsAShareOfTheAllocationAndMoreForAScript(t *testing.T) {
 	if got := rule.bytes(1001, false); got != 31 {
 		t.Fatalf("three percent of 1,001 rounds up to 31, got %d", got)
 	}
-	if rule := replayGateFloor; rule.AllocationPermille != 30 || rule.ScriptedGapBytes < 0 {
-		t.Fatalf("the gate's floor is three percent of the allocation plus a measured gap for scripted states, got %+v", rule)
+	if rule := replayGateFloor; rule.AllocationPermille != 30 || rule.AbsoluteBytes != 16384 || rule.ScriptedGapBytes != 0 {
+		t.Fatalf("the gate's floor is three percent of the allocation and at least 16 KiB, for every state alike (R-378-7 §1), got %+v", rule)
+	}
+	// The absolute term takes over only below about 546 KB, and a scripted
+	// state keeps no more free than a recorded one.
+	for allocation, want := range map[int]int{700000: 21000, 667232: 20017, 546134: 16385, 546133: 16384, 500000: 16384, 0: 16384} {
+		for _, scripted := range []bool{false, true} {
+			if got := replayGateFloor.bytes(allocation, scripted); got != want {
+				t.Fatalf("the gate's floor of an allocation of %d is %d (scripted=%v), got %d", allocation, want, scripted, got)
+			}
+		}
 	}
 
 	for _, scripted := range []bool{false, true} {
@@ -534,6 +543,35 @@ func TestReplayExpandedRequestDiffersFromThePlannedOneOnlyInUnitsCarriedShorter(
 	}
 }
 
+// The minimal request is the request in its smallest registered form: a unit
+// carried in the longer of two equivalent forms stands in its shorter one,
+// and nothing else changes.
+func TestReplayMinimalRequestDiffersFromThePlannedOneOnlyInUnitsWithAShorterForm(t *testing.T) {
+	shorterCarried := tableRequest()
+	unit := shorterCarried.DynamicUnits[2]
+	longer := tableRequest()
+	longer.DynamicContext = strings.Replace(longer.DynamicContext, unit.Text, unit.Expanded, 1)
+	longer.Messages[2].Content = longer.DynamicContext
+	longer.DynamicUnits[2].Text, longer.DynamicUnits[2].Expanded, longer.DynamicUnits[2].Shorter = unit.Expanded, "", unit.Text
+	minimal, err := replayMinimalRequest(longer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := replayPlannedRequest(shorterCarried); !reflect.DeepEqual(minimal, want) {
+		t.Fatalf("the smallest form of a request carrying the longer form is the request carrying the shorter one:\n got %q\nwant %q", minimal.Messages[2].Content, want.Messages[2].Content)
+	}
+	if planned := replayPlannedRequest(longer); planned.contentBytes()-minimal.contentBytes() != len(unit.Expanded)-len(unit.Text) || planned.Messages[2].Content != longer.DynamicContext {
+		t.Fatal("the minimal request is shorter by what the shorter form saves, and leaves the planned request alone")
+	}
+	// A request already in its shorter forms, or with one form only, is its
+	// own smallest form.
+	for _, request := range []agent.FinalizerRequest{shorterCarried, tableRequest()} {
+		if got, err := replayMinimalRequest(request); err != nil || !reflect.DeepEqual(got, replayPlannedRequest(request)) {
+			t.Fatalf("a request with no unused shorter form is its own smallest form (%v)", err)
+		}
+	}
+}
+
 func TestReplayProducerRowsAreTheUnitByteForByte(t *testing.T) {
 	request := tableRequest()
 	listing := replayProducerRowListing(request)
@@ -632,7 +670,8 @@ func gateRun(label string, gates bool, content, allocation int, rule replayGateF
 		AllocationBytes: allocation, ContentBytes: content, MarginBytes: allocation - content, Refused: content > allocation,
 		VariantKey: "0123456789abcdef", MaskedSHA256: strings.Repeat("0", 64), MaskedSortedSHA256: strings.Repeat("1", 64)}
 	run.FloorBytes = rule.bytes(allocation, label == replayStateScripted)
-	run.MeetsFloor = run.MarginBytes >= run.FloorBytes
+	run.MinimalContentBytes, run.MinimalMarginBytes = content, allocation-content
+	run.MeetsFloor = run.MinimalMarginBytes >= run.FloorBytes
 	return run
 }
 
@@ -758,20 +797,20 @@ func TestReplayGateFailsWhenTheFloorHoldsLessThanTheMeasuredGap(t *testing.T) {
 	// The widest gap, 24,418, is above what the floor holds and the
 	// narrowest, 24,000, is not: the runs of one state differ by that much
 	// among themselves, so this is no gap the floor fails to hold.
-	line, failed := replayGateGapCheck(rule, entry, live, scripted)
-	if failed || !strings.Contains(line, "is 24418 bytes") || !strings.Contains(line, "the smallest less the largest 24000") || !strings.Contains(line, "holds 24000") {
+	line, failed := replayGateGapCheck(rule.ScriptedGapBytes, entry, live, scripted)
+	if failed || !strings.Contains(line, "is 24418 bytes") || !strings.Contains(line, "the smallest less the largest 24000") || !strings.Contains(line, "measured at 24000") {
 		t.Fatalf("a floor that holds the narrowest measured gap is enough, and the line reports both ends: failed=%v %s", failed, line)
 	}
 	rule.ScriptedGapBytes--
-	if line, failed := replayGateGapCheck(rule, entry, live, scripted); !failed || !strings.Contains(line, "recording") || !strings.Contains(line, "script") {
+	if line, failed := replayGateGapCheck(rule.ScriptedGapBytes, entry, live, scripted); !failed || !strings.Contains(line, "recording") || !strings.Contains(line, "script") {
 		t.Fatalf("a floor that holds one byte less than even the narrowest gap must fail and name both entries: failed=%v %s", failed, line)
 	}
 	// Entries replayed by different processes cannot be compared here, and
 	// the line says so instead of reporting a gap nobody measured.
-	if line, failed := replayGateGapCheck(rule, entry, nil, scripted); failed || !strings.Contains(line, "not both measured") {
+	if line, failed := replayGateGapCheck(rule.ScriptedGapBytes, entry, nil, scripted); failed || !strings.Contains(line, "not both measured") {
 		t.Fatalf("a gap that was not measured is reported as such: failed=%v %s", failed, line)
 	}
-	if line, failed := replayGateGapCheck(rule, entry, live, nil); failed || !strings.Contains(line, "not both measured") {
+	if line, failed := replayGateGapCheck(rule.ScriptedGapBytes, entry, live, nil); failed || !strings.Contains(line, "not both measured") {
 		t.Fatalf("a gap that was not measured is reported as such: failed=%v %s", failed, line)
 	}
 }
@@ -925,6 +964,14 @@ func TestReplayGateMeasuresTheRequestOfTheComposedFinalizer(t *testing.T) {
 		{"a receipt without a plan", "is not closed on the request", func(f map[string]any) { delete(f, "planned_request_bytes") }},
 		{"a receipt stating another wire body", "states a wire body", bump("wire_body_bytes")},
 		{"a sent request whose receipt states no wire body", "states a wire body", func(f map[string]any) { delete(f, "wire_body_bytes") }},
+		{"a receipt that states another smallest form", "does not state the smallest form", bump("minimal_request_bytes")},
+		{"a receipt that states no smallest form", "does not state the smallest form", func(f map[string]any) { delete(f, "minimal_request_bytes") }},
+		{"a receipt that states another headroom", "does not state the smallest form", bump("headroom_bytes")},
+		{"a receipt whose smallest form and headroom agree but are not the minimal dump's", "does not state the smallest form", func(f map[string]any) {
+			f["minimal_request_bytes"] = f["minimal_request_bytes"].(float64) + 1
+			f["headroom_bytes"] = f["headroom_bytes"].(float64) - 1
+		}},
+		{"a receipt that states another floor", "the gate's floor is", bump("floor_bytes")},
 	} {
 		fails(arm.name, arm.want, func(_ *replayGateEntry, _ *replayState, o *replayOutcome) { receiptEdit(o, arm.edit) })
 	}
@@ -953,6 +1000,26 @@ func TestReplayGateMeasuresTheRequestOfTheComposedFinalizer(t *testing.T) {
 	receiptWith(&ro, 1, 5)
 	if run, err := replayGateMeasure(reported, state, ro, replayMaskSide{}, atTheFloor); err != nil || run.UnitsInShorterForm != 1 || run.ExpandedContentBytes != run.ContentBytes+5 || run.PlannedSHA256 == run.ExpandedSHA256 {
 		t.Fatalf("a shorter form the receipt reports is measured with its expanded request: %+v (%v)", run, err)
+	}
+	// The floor is held by the smallest registered form: a request whose
+	// planned margin is under the floor meets it when the shorter form one
+	// of its units registered leaves the floor free.
+	smallest, so := entry, sent
+	withShorter := *so.FinalizerRequest
+	withShorter.DynamicUnits = append([]agent.DynamicContextUnit(nil), withShorter.DynamicUnits...)
+	so.FinalizerRequest = &withShorter
+	text := withShorter.DynamicUnits[firstWithText].Text
+	withShorter.DynamicUnits[firstWithText].Shorter = text[:len(text)-5]
+	receiptEdit(&so, func(f map[string]any) {
+		f["minimal_request_bytes"] = f["minimal_request_bytes"].(float64) - 5
+		f["headroom_bytes"] = f["headroom_bytes"].(float64) + 5
+	})
+	if run, err := replayGateMeasure(smallest, state, so, replayMaskSide{}, replayGateFloorRule{ScriptedGapBytes: margin + 3}); err != nil ||
+		run.MinimalContentBytes != run.ContentBytes-5 || run.MinimalMarginBytes != margin+5 || !run.MeetsFloor || run.UnitsWithShorterUnused != 1 {
+		t.Fatalf("the floor is held by the request in its smallest form: %+v (%v)", run, err)
+	}
+	if run, err := replayGateMeasure(smallest, state, so, replayMaskSide{}, replayGateFloorRule{ScriptedGapBytes: margin + 6}); err != nil || run.MeetsFloor {
+		t.Fatalf("a smallest form one byte short of the floor does not meet it: %+v (%v)", run, err)
 	}
 	fails("a unit not built that the receipt does not report", "were not built and the receipt reports 0", func(_ *replayGateEntry, _ *replayState, o *replayOutcome) {
 		for i, unit := range o.FinalizerRequest.DynamicUnits {
