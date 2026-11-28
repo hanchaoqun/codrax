@@ -170,9 +170,10 @@ func TestFinalizerReceiptOfACancelledSecondPassNamesTheUnitNotBuilt(t *testing.T
 	if !errors.Is(err, context.Canceled) || capture.calls != 0 || len(seen) != 0 {
 		t.Fatalf("a dispatch cancelled in its second pass sends and measures nothing: err=%v calls=%d observed=%d", err, capture.calls, len(seen))
 	}
-	logged := loggedFirstRequestReceipts(logs())
-	if len(logged) != 1 {
-		t.Fatalf("one receipt, got %d", len(logged))
+	text := logs()
+	logged := loggedFirstRequestReceipts(text)
+	if len(logged) != 1 || len(loggedClosedReceipts(text)) != 0 {
+		t.Fatalf("one plan receipt and none closed, got %d and %d", len(logged), len(loggedClosedReceipts(text)))
 	}
 	receipt := decodePlanAccount(t, []byte(logged[0]))
 	var notBuilt []dynamicContextUnitID
@@ -218,9 +219,10 @@ func TestFinalizerReceiptAccountIsWrittenWithoutAnObserver(t *testing.T) {
 	if _, err := finalizer.Execute(ctx, traceTeachingSkill(t, "answer-document-skill")); plain.calls != 1 || !errors.Is(err, plain.stop) {
 		t.Fatalf("unobserved fixture: calls=%d err=%v", plain.calls, err)
 	}
-	logged := loggedFirstRequestReceipts(logs())
-	if len(logged) != 2 || logged[0] != string(seen[0].Receipt) {
-		t.Fatalf("two dispatches, two receipts, the first the observed one; logged %d", len(logged))
+	text := logs()
+	logged, closed := loggedFirstRequestReceipts(text), loggedClosedReceipts(text)
+	if len(logged) != 2 || len(closed) != 2 || closed[0] != string(seen[0].Receipt) {
+		t.Fatalf("two dispatches, two plan and two closed receipts, the first closed one the observed one; logged %d and %d", len(logged), len(closed))
 	}
 	unobserved := decodePlanAccount(t, []byte(logged[1]))
 	if len(unobserved.Units) == 0 || len(unobserved.Units) != len(observed.Units) {

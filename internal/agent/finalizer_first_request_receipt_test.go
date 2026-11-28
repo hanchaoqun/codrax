@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -44,15 +45,58 @@ type firstRequestReceipt struct {
 	PlannedSchemaBytes  *int                            `json:"planned_schema_bytes"`
 }
 
-var firstRequestReceiptLine = regexp.MustCompile(`\[diag finalizer\] phase=prompt_byte_budget receipt=(\{.*\})\n`)
+var (
+	planReceiptLine         = regexp.MustCompile(`\[diag finalizer\] phase=prompt_byte_budget receipt=(\{.*\})\n`)
+	closedFirstReceiptLine  = regexp.MustCompile(`\[diag finalizer\] phase=first_request_receipt receipt=(\{.*\})\n`)
+	firstRequestGuardFields = []string{"guard_request_bytes", "guard_schema_bytes", "post_plan_bytes", "wire_body_bytes"}
+)
 
-// loggedFirstRequestReceipts returns every byte receipt in the log, raw.
+// loggedFirstRequestReceipts returns every plan receipt in the log (written
+// where a dispatch has built its dynamic context), raw.
 func loggedFirstRequestReceipts(log string) []string {
 	var out []string
-	for _, m := range firstRequestReceiptLine.FindAllStringSubmatch(log, -1) {
+	for _, m := range planReceiptLine.FindAllStringSubmatch(log, -1) {
 		out = append(out, m[1])
 	}
 	return out
+}
+
+// loggedClosedReceipts returns every receipt closed on a first request in
+// the log, raw.
+func loggedClosedReceipts(log string) []string {
+	var out []string
+	for _, m := range closedFirstReceiptLine.FindAllStringSubmatch(log, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// assertReceiptLines holds a log of one dispatch to its two receipt lines:
+// the plan's receipt once, where the dynamic context was built, and the
+// receipt closed on the first request once, equal to what the request's
+// observer was handed; the two are one receipt but for the guard's figures.
+func assertReceiptLines(t *testing.T, log string, observed []byte) {
+	t.Helper()
+	plan, closed := loggedFirstRequestReceipts(log), loggedClosedReceipts(log)
+	if len(plan) != 1 || len(closed) != 1 || closed[0] != string(observed) {
+		t.Fatalf("one plan receipt and one closed receipt equal to the observed one; logged %d and %d", len(plan), len(closed))
+	}
+	var a, b map[string]any
+	if err := json.Unmarshal([]byte(plan[0]), &a); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(observed, &b); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range firstRequestGuardFields {
+		if _, written := a[key]; written {
+			t.Fatalf("the plan receipt states %s, a figure of the guard that had not measured anything yet", key)
+		}
+		delete(b, key)
+	}
+	if !reflect.DeepEqual(a, b) {
+		t.Fatalf("the plan receipt and the closed receipt must be one receipt but for the guard's figures:\nplan   %s\nclosed %s", plan[0], observed)
+	}
 }
 
 func decodeFirstRequestReceipt(t *testing.T, raw []byte) firstRequestReceipt {
@@ -157,10 +201,7 @@ func TestFinalizerFirstRequestReceiptClosesAtTheGuardOnThePlannedRequest(t *test
 				intField(t, "guard_schema_bytes", receipt.GuardSchemaBytes) != schema {
 				t.Fatalf("I2: charged schema %d, planned schema %v, guard schema %v, sent schema %d", receipt.SchemaBytes, receipt.PlannedSchemaBytes, receipt.GuardSchemaBytes, schema)
 			}
-			logged := loggedFirstRequestReceipts(logs())
-			if len(logged) != 1 || logged[0] != string(request.Receipt) {
-				t.Fatalf("the receipt must be written once, as the guard closed it; logged %d: %q", len(logged), logged)
-			}
+			assertReceiptLines(t, logs(), request.Receipt)
 		})
 	}
 }
@@ -182,9 +223,7 @@ func TestFinalizerFirstRequestGuardEnforcesTheAllocationOfThePlansOneSizingReadi
 	if receipt.AllocationBytes != want || seen[0].AllocationBytes != want || intField(t, "window_tokens", receipt.WindowTokens) != 2000000 {
 		t.Fatalf("the plan's one reading gives %d; receipt %d, guard %d, window %v", want, receipt.AllocationBytes, seen[0].AllocationBytes, receipt.WindowTokens)
 	}
-	if logged := loggedFirstRequestReceipts(logs()); len(logged) != 1 {
-		t.Fatalf("one dispatch writes one receipt, got %d", len(logged))
-	}
+	assertReceiptLines(t, logs(), seen[0].Receipt)
 }
 
 // A refused first request closes the receipt too. A pressure message the
@@ -217,9 +256,7 @@ func TestFinalizerRefusedFirstRequestReceiptCountsWhatWasAppendedAfterThePlan(t 
 	if guard != request.ContentBytes || guard != refused.ActualBytes || post != len(directive.Role)+len(directive.Content) || planned+post != guard {
 		t.Fatalf("planned %d + post-plan %d must be the guard's %d (refusal %d) with the appended message %d bytes", planned, post, guard, refused.ActualBytes, len(directive.Role)+len(directive.Content))
 	}
-	if logged := loggedFirstRequestReceipts(logs()); len(logged) != 1 || logged[0] != string(request.Receipt) {
-		t.Fatalf("a refused first request writes its closed receipt once; logged %d", len(logged))
-	}
+	assertReceiptLines(t, logs(), request.Receipt)
 }
 
 // A dispatch cancelled while it builds its dynamic context has no first
@@ -234,9 +271,10 @@ func TestFinalizerCancelledDispatchWritesItsReceiptWithoutGuardFigures(t *testin
 	if !errors.Is(err, context.Canceled) || capture.calls != 0 || len(seen) != 0 {
 		t.Fatalf("a cancelled dispatch sends and measures nothing: err=%v calls=%d observed=%d", err, capture.calls, len(seen))
 	}
-	logged := loggedFirstRequestReceipts(logs())
-	if len(logged) != 1 {
-		t.Fatalf("a cancelled dispatch writes one receipt, got %d", len(logged))
+	text := logs()
+	logged := loggedFirstRequestReceipts(text)
+	if len(logged) != 1 || len(loggedClosedReceipts(text)) != 0 {
+		t.Fatalf("a cancelled dispatch writes its plan receipt once and closes none, got %d and %d", len(logged), len(loggedClosedReceipts(text)))
 	}
 	receipt := decodeFirstRequestReceipt(t, []byte(logged[0]))
 	if len(receipt.NotExecuted) == 0 || receipt.GuardRequestBytes != nil || receipt.GuardSchemaBytes != nil || receipt.PostPlanBytes != nil {
@@ -279,9 +317,7 @@ func TestFinalizerRepairRequestLeavesTheFirstRequestReceiptClosed(t *testing.T) 
 		intField(t, "post_plan_bytes", repair.PostPlanBytes) != 0 {
 		t.Fatalf("both observations carry the first request's guard figures (%d bytes; repair request %d): %s / %s", adapter.size(0), adapter.size(1), seen[0].Receipt, seen[1].Receipt)
 	}
-	if logged := loggedFirstRequestReceipts(logs()); len(logged) != 1 || logged[0] != string(seen[0].Receipt) {
-		t.Fatalf("one receipt per dispatch, written at its first request; logged %d", len(logged))
-	}
+	assertReceiptLines(t, logs(), seen[0].Receipt)
 }
 
 // The receipt's wire body is the body the product's chat adapter sends for

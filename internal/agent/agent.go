@@ -2209,11 +2209,6 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 	stopPreflight = b.startPreflightWatchdog(ctx, "initial_messages")
 	messages, repairTeaching := b.buildInitialMessagesAndRepairTeaching(ctx, sk)
 	stopPreflight()
-	// A dispatch that ends before its first request reaches the byte guard
-	// (cancelled, or with no admissible tool) still writes its receipt.
-	if receipt, ok := b.eval.(finalizerFirstRequestReceipt); ok {
-		defer receipt.writePendingReceipt()
-	}
 
 	// A dispatch cancelled while it built its dynamic context has no request:
 	// a context that stopped at a unit boundary lacks facts and boundaries,
@@ -2478,8 +2473,9 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 		}); ok && b.finalizerContentBudget {
 			guardErr := guard.finalizerRequestByteError(ctx, requestMessages, effectiveTools)
 			// The first request of the dispatch closes its byte receipt: the
-			// guard's own figures go beside the plan's, and the receipt is
-			// written once, here, whether the guard admits the request or not.
+			// guard's own figures go beside the plan's, and the closed receipt
+			// is written once, here, whether the guard admits the request or
+			// not.
 			if receipt, ok := b.eval.(finalizerFirstRequestReceipt); ok && requestsSent == 0 {
 				// A request the guard admits is the body the adapter will
 				// marshal; the adapter sizes it with the function it sends

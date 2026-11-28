@@ -130,15 +130,17 @@ func replayReceiptDifferences(recorded, replayed map[string]any, staticDelta, dy
 	return out
 }
 
-// replayReceiptFieldsAddedSinceRecording are the fields the first request's
-// byte receipt has gained after the sealed recordings were made. Every field
-// a recording has keeps its name and meaning, so it is compared as before; a
-// field the recording cannot have is required in the replayed receipt and not
-// compared.
+// replayReceiptFieldsAddedSinceRecording are the fields the plan's byte
+// receipt (the line written where the dispatch has built its dynamic context,
+// the line the recordings carry) has gained after the sealed recordings were
+// made. Every field a recording has keeps its name and meaning, so it is
+// compared as before; a field the recording cannot have is required in the
+// replayed receipt and not compared. The guard's own figures are written on
+// the first request's closed receipt, a line of its own the recordings do not
+// have; the first-request gate reads that one.
 var replayReceiptFieldsAddedSinceRecording = []string{
-	"window_tokens", "output_tokens", "bytes_per_token",
-	"planned_request_bytes", "guard_request_bytes", "guard_schema_bytes", "post_plan_bytes",
-	"expanded_request_bytes", "units", "bytes_outside_units", "wire_body_bytes",
+	"window_tokens", "output_tokens", "bytes_per_token", "planned_request_bytes",
+	"expanded_request_bytes", "units", "bytes_outside_units",
 	"minimal_request_bytes", "floor_bytes", "headroom_bytes", "planned_schema_bytes",
 }
 

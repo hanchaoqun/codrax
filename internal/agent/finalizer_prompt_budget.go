@@ -111,9 +111,6 @@ type finalizerPromptBudget struct {
 	PlannedSchemaBytes        int `json:"planned_schema_bytes"`
 	measureFirstRequestSchema func() int
 	protectedDynamicBytes     int
-	// receiptPending is set when the dispatch has planned its request and
-	// not yet written its receipt; the receipt is written once.
-	receiptPending bool
 }
 
 // recordFirstRequestGuard keeps the byte guard's figures for the dispatch's
@@ -127,15 +124,22 @@ func (p *finalizerPromptBudget) recordFirstRequestGuard(messages []llm.Message, 
 	p.GuardRequestBytes, p.GuardSchemaBytes, p.PostPlanBytes = &guard, &schema, &post
 }
 
-// writeReceipt writes the dispatch's byte receipt to the operator log, once:
-// at its first request's guard, or where the dispatch ends without one.
-func (p *finalizerPromptBudget) writeReceipt() {
-	if p == nil || !p.receiptPending {
-		return
-	}
-	p.receiptPending = false
+// The dispatch's byte receipt is written twice to the operator log, each
+// time once: the plan's receipt where the dispatch has built its dynamic
+// context (the line sealed-log tooling reads before the first request's
+// messages), and the receipt closed on the first request where that
+// request's byte guard has measured it.
+func (p *finalizerPromptBudget) writePlanReceipt() {
 	receipt, _ := json.Marshal(p)
 	logging.Debug("[diag finalizer] phase=prompt_byte_budget receipt=%s", receipt)
+}
+
+func (p *finalizerPromptBudget) writeFirstRequestReceipt() {
+	if p == nil {
+		return
+	}
+	receipt, _ := json.Marshal(p)
+	logging.Debug("[diag finalizer] phase=first_request_receipt receipt=%s", receipt)
 }
 
 // planRepairFrame records the repair plan of one dispatch before its dynamic
@@ -571,7 +575,7 @@ func (t *answerDocDynamicTrace) closePlan(instruction string) {
 	for _, unit := range p.Units {
 		p.BytesOutsideUnits -= unit.Bytes
 	}
-	p.receiptPending = true
+	p.writePlanReceipt()
 }
 
 // finalizerRequestFloorBytes is the free share of an allocation the batch gate

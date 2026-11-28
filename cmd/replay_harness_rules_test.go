@@ -716,6 +716,14 @@ func TestFirstRequestComparisonAccountsTheCaptureDeviceAndInodeByLength(t *testi
 // gained fields since the recording: every field the recording has is
 // compared as before, and every field it cannot have must be present.
 func TestReplayReceiptComparisonRequiresTheFieldsAddedSinceTheRecording(t *testing.T) {
+	// The guard's figures are written on the first request's closed receipt,
+	// not on the plan's line the recordings carry and the harness compares.
+	for _, k := range replayReceiptFieldsAddedSinceRecording {
+		switch k {
+		case "guard_request_bytes", "guard_schema_bytes", "post_plan_bytes", "wire_body_bytes":
+			t.Fatalf("%s is a figure of the closed receipt, which the plan's line does not carry", k)
+		}
+	}
 	recorded := map[string]any{"static_bytes": 100.0, "dynamic_allocated_bytes": 900.0, "dynamic_published_bytes": 50.0, "schema_bytes": 30.0}
 	replayed := func(edit func(map[string]any)) map[string]any {
 		out := map[string]any{"static_bytes": 99.0, "dynamic_allocated_bytes": 901.0, "dynamic_published_bytes": 50.0, "schema_bytes": 30.0}
