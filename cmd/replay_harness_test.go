@@ -1151,7 +1151,37 @@ var (
 	replayInstancePattern     = regexp.MustCompile(`runtime_instance_([0-9a-f]{64})`)
 	replayDiagramNodePattern  = regexp.MustCompile(`\brt_(?:thread_)?([0-9a-f]{64})`)
 	replayCauseCandidateMatch = regexp.MustCompile(`candidate-([0-9a-f]{32})\b`)
+	// A query's source version is the capture file's generation token:
+	// size, modification time, mode, then the device and inode the file is
+	// reached through, then its change time. Only the device and the inode
+	// are covered: they name where the volume is mounted, not what the file
+	// holds, and a remount gives the same file another device number.
+	replaySourceVersionPattern = regexp.MustCompile(`query_source_version\\?":\\?"strong:\d+:\d+:\d+:(\d+):(\d+):\d+:\d+\\?"`)
 )
+
+// replayMaskVariableLength replaces every capture group of every match with
+// the placeholder and reports the matches and the bytes the groups took. The
+// text may change length; the caller accounts for the difference.
+func replayMaskVariableLength(text []byte, pattern *regexp.Regexp, placeholder string) ([]byte, int, int) {
+	matches := pattern.FindAllSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return text, 0, 0
+	}
+	var out []byte
+	last, covered := 0, 0
+	for _, m := range matches {
+		for g := 2; g+1 < len(m); g += 2 {
+			if m[g] < 0 {
+				continue
+			}
+			out = append(out, text[last:m[g]]...)
+			out = append(out, placeholder...)
+			covered += m[g+1] - m[g]
+			last = m[g+1]
+		}
+	}
+	return append(out, text[last:]...), len(matches), covered
+}
 
 // replayDigestMask masks the hexadecimal digits of one identifier family.
 func replayDigestMask(name, why string, pattern *regexp.Regexp) replayMask {
@@ -1204,19 +1234,15 @@ func replayMasks() []replayMask {
 			VariableLength: true,
 			Why:            "the wall-clock time a tool result was produced, printed with trailing zeros of the fraction removed, so its length varies between two runs of one build; the length difference of a message must equal the length difference of these fields exactly",
 			Apply: func(text []byte, _ replayMaskSide) ([]byte, int, int) {
-				matches := replayTimestampPattern.FindAllSubmatchIndex(text, -1)
-				if len(matches) == 0 {
-					return text, 0, 0
-				}
-				var out []byte
-				last, covered := 0, 0
-				for _, m := range matches {
-					out = append(out, text[last:m[2]]...)
-					out = append(out, "<time>"...)
-					covered += m[3] - m[2]
-					last = m[3]
-				}
-				return append(out, text[last:]...), len(matches), covered
+				return replayMaskVariableLength(text, replayTimestampPattern, "<time>")
+			},
+		},
+		{
+			Name:           "capture_file_device_inode",
+			VariableLength: true,
+			Why:            "the device and inode number through which the host reaches the pinned capture file, two decimal fields of a query's source version; a remount of the volume gives the same file another device number, of any length, while the size, modification time, mode and change time beside them stay compared; the length difference of a message must equal the length difference of these fields exactly",
+			Apply: func(text []byte, _ replayMaskSide) ([]byte, int, int) {
+				return replayMaskVariableLength(text, replaySourceVersionPattern, "<file>")
 			},
 		},
 	}

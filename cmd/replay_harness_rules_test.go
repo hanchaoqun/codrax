@@ -582,6 +582,7 @@ func TestFirstRequestComparisonForgivesTheNamedFieldsAndNothingElse(t *testing.T
 			"wake runtime_instance_" + digest + " node rt_" + digest + " lane rt_thread_" + digest + "\n" +
 			"pick candidate-" + digest[:32] + "\n" +
 			"clip trace_query-" + digest[:10] + "...[truncated 54 bytes]\n" +
+			`{"query_source_version":"strong:106896120:1792836955547716140:420:16777230:403925464:1793348036:9432418"}` + "\n" +
 			`<fact observed_at="` + stamp + `">` + tail
 		return firstRequestMessage{Agent: "finalizer", Role: "user", Body: []byte(text)}
 	}
@@ -644,5 +645,68 @@ func TestFirstRequestComparisonForgivesTheNamedFieldsAndNothingElse(t *testing.T
 	other.Role = "system"
 	if cmp, _, _ := compareFirstRequest(recorded, other, masks, side); cmp.identical() {
 		t.Fatal("the same text in another role is another message")
+	}
+}
+
+// TestFirstRequestComparisonAccountsTheCaptureDeviceAndInodeByLength pins
+// the one host fact a query's source version carries: the device and inode
+// through which the capture file is reached. A remount gives the same file
+// another device number, of any length; the comparison forgives exactly
+// those two fields, accounts their length to the byte, and still compares
+// every other field of the version and every other occurrence of the digits.
+func TestFirstRequestComparisonAccountsTheCaptureDeviceAndInodeByLength(t *testing.T) {
+	side := replayMaskSide{RecordedRoot: "/recorded/run/dir", ReplayRoot: "/replays/r0000001"}
+	version := func(size, mtime, mode, device, inode, changed string) string {
+		return `"query_source_version":"strong:` + size + ":" + mtime + ":" + mode + ":" + device + ":" + inode + ":" + changed + `"`
+	}
+	body := func(field, tail string) firstRequestMessage {
+		text := `{"source":{"path":"/captures/a.ftrace",` + field + `}}` + "\n" +
+			`records:[{\"source\":{` + strings.ReplaceAll(field, `"`, `\"`) + `}}]` + "\n" + tail
+		return firstRequestMessage{Agent: "finalizer", Role: "user", Body: []byte(text)}
+	}
+	const size, mtime, mode, changed = "106896120", "1792836955547716140", "420", "1793348036:9432418"
+	recorded := body(version(size, mtime, mode, "16777230", "403925464", changed), "device 16777230")
+	masks := replayMasks()
+
+	for name, tc := range map[string]struct {
+		replayed  firstRequestMessage
+		lengthGap int
+	}{
+		"another device of the same length":   {body(version(size, mtime, mode, "16777229", "403925464", changed), "device 16777230"), 0},
+		"another device of another length":    {body(version(size, mtime, mode, "1677722", "403925464", changed), "device 16777230"), 2},
+		"another inode of another length":     {body(version(size, mtime, mode, "16777230", "40392546400", changed), "device 16777230"), -4},
+		"another device and inode, both ways": {body(version(size, mtime, mode, "167772290", "4039254", changed), "device 16777230"), 2},
+	} {
+		cmp, _, _ := compareFirstRequest(recorded, tc.replayed, masks, side)
+		if !cmp.identical() || cmp.DiffBytes != 0 {
+			t.Fatalf("%s: the same file reached through another mount must compare identical, got %+v", name, cmp)
+		}
+		if got := cmp.RecordedBytes - cmp.ReplayedBytes; got != tc.lengthGap || cmp.VariableLengthBytes[0]-cmp.VariableLengthBytes[1] != tc.lengthGap {
+			t.Fatalf("%s: the length difference %d must be accounted to the device and inode fields exactly, got %+v", name, got, cmp)
+		}
+		if n := cmp.MaskedFields["capture_file_device_inode"]; n != [2]int{2, 2} {
+			t.Fatalf("%s: both spellings of the version must be covered on both sides, got %v", name, n)
+		}
+	}
+
+	for name, replayed := range map[string]firstRequestMessage{
+		"another size":                   body(version("106896121", mtime, mode, "16777229", "403925464", changed), "device 16777230"),
+		"another modification time":      body(version(size, "1792836955547716141", mode, "16777229", "403925464", changed), "device 16777230"),
+		"another mode":                   body(version(size, mtime, "421", "16777229", "403925464", changed), "device 16777230"),
+		"another change time, seconds":   body(version(size, mtime, mode, "16777229", "403925464", "1793348037:9432418"), "device 16777230"),
+		"another change time, fraction":  body(version(size, mtime, mode, "16777229", "403925464", "1793348036:9432419"), "device 16777230"),
+		"the digits outside the version": body(version(size, mtime, mode, "16777229", "403925464", changed), "device 16777229"),
+	} {
+		if cmp, _, _ := compareFirstRequest(recorded, replayed, masks, side); cmp.identical() {
+			t.Fatalf("%s must be a difference, got %+v", name, cmp)
+		}
+	}
+
+	// A version without a device and an inode names no mount, so nothing in
+	// it is forgiven.
+	portable := body(`"query_source_version":"portable:106896120:1792836955547716140:420"`, "")
+	other := body(`"query_source_version":"portable:106896120:1792836955547716141:420"`, "")
+	if cmp, _, _ := compareFirstRequest(portable, other, masks, side); cmp.identical() || len(cmp.MaskedFields) != 0 {
+		t.Fatalf("a portable version carries no device or inode to forgive, got %+v", cmp)
 	}
 }
