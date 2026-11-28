@@ -41,6 +41,7 @@ type firstRequestReceipt struct {
 	GuardRequestBytes   *int                            `json:"guard_request_bytes"`
 	GuardSchemaBytes    *int                            `json:"guard_schema_bytes"`
 	PostPlanBytes       *int                            `json:"post_plan_bytes"`
+	PlannedSchemaBytes  *int                            `json:"planned_schema_bytes"`
 }
 
 var firstRequestReceiptLine = regexp.MustCompile(`\[diag finalizer\] phase=prompt_byte_budget receipt=(\{.*\})\n`)
@@ -152,8 +153,9 @@ func TestFinalizerFirstRequestReceiptClosesAtTheGuardOnThePlannedRequest(t *test
 			if planned != receipt.StaticBytes+receipt.SchemaBytes+receipt.TailBytes+len("user")+receipt.PublishedBytes {
 				t.Fatalf("planned %d is not static %d + schema %d + tails %d + the dynamic message %d", planned, receipt.StaticBytes, receipt.SchemaBytes, receipt.TailBytes, receipt.PublishedBytes)
 			}
-			if schema := llm.EstimateToolSchemasBytes(capture.tools); receipt.SchemaBytes != schema || intField(t, "guard_schema_bytes", receipt.GuardSchemaBytes) != schema {
-				t.Fatalf("I2: charged schema %d, guard schema %v, sent schema %d", receipt.SchemaBytes, receipt.GuardSchemaBytes, schema)
+			if schema := llm.EstimateToolSchemasBytes(capture.tools); receipt.SchemaBytes != schema || intField(t, "planned_schema_bytes", receipt.PlannedSchemaBytes) != schema ||
+				intField(t, "guard_schema_bytes", receipt.GuardSchemaBytes) != schema {
+				t.Fatalf("I2: charged schema %d, planned schema %v, guard schema %v, sent schema %d", receipt.SchemaBytes, receipt.PlannedSchemaBytes, receipt.GuardSchemaBytes, schema)
 			}
 			logged := loggedFirstRequestReceipts(logs())
 			if len(logged) != 1 || logged[0] != string(request.Receipt) {

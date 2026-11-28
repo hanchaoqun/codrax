@@ -972,10 +972,11 @@ func TestReplayGateMeasuresTheRequestOfTheComposedFinalizer(t *testing.T) {
 			f["headroom_bytes"] = f["headroom_bytes"].(float64) - 1
 		}},
 		{"a receipt that states another floor", "the gate's floor is", bump("floor_bytes")},
+		{"a receipt that states no schema of the chosen request", "does not state the schema of the request the plan chose", func(f map[string]any) { delete(f, "planned_schema_bytes") }},
 	} {
 		fails(arm.name, arm.want, func(_ *replayGateEntry, _ *replayState, o *replayOutcome) { receiptEdit(o, arm.edit) })
 	}
-	if !run.PlannedIsGuarded || !run.ChargedSchemaIsGuarded || run.PlannedRequestBytes != run.ContentBytes || run.ReceiptSchemaBytes != run.GuardSchemaBytes {
+	if !run.PlannedIsGuarded || !run.ChargedSchemaIsGuarded || run.PlannedRequestBytes != run.ContentBytes || run.PlannedSchemaBytes != run.GuardSchemaBytes {
 		t.Fatalf("the composed finalizer's guard measures the planned request with the charged schema: %+v", run)
 	}
 	fails("a longer form of the same length the receipt does not count", "the receipt reports 0 and 0", func(_ *replayGateEntry, _ *replayState, o *replayOutcome) {

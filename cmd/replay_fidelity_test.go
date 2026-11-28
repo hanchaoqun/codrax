@@ -139,7 +139,7 @@ var replayReceiptFieldsAddedSinceRecording = []string{
 	"window_tokens", "output_tokens", "bytes_per_token",
 	"planned_request_bytes", "guard_request_bytes", "guard_schema_bytes", "post_plan_bytes",
 	"expanded_request_bytes", "units", "bytes_outside_units", "wire_body_bytes",
-	"minimal_request_bytes", "floor_bytes", "headroom_bytes",
+	"minimal_request_bytes", "floor_bytes", "headroom_bytes", "planned_schema_bytes",
 }
 
 // replayFidelityReport is what one state's check writes out.

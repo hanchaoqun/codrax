@@ -502,6 +502,10 @@ type MutableState struct {
 	// omission (retry finalizer) from missing relation evidence (re-explore).
 	// It is not graph truth and must never mint or rewrite a visible edge.
 	finalizerTypedRelationRecipeAvailable bool
+	// finalizerEventRowListing is the dispatch-scoped decision whether the
+	// answer request lists the selector row IDs of its native event tables
+	// (FinalizerEventRowListing). The answer schema reads it.
+	finalizerEventRowListing FinalizerEventRowListing
 	// finalizerTypedRelationRecipeAnchors is the dispatch-scoped exact identity
 	// receipt behind the schema-native recipes delivered to the finalizer. It
 	// may restore only a missing from_identity/to_identity pair on an already
@@ -3995,6 +3999,30 @@ func (m *MutableState) SetFinalizerTypedRelationRecipeAvailable(available bool) 
 // dispatch's producer receipt. It says only that the model had an exact
 // authoring recipe available; it does not assert that any model-authored edge
 // is valid or complete.
+// SetFinalizerEventRowListing records whether the answer request this
+// dispatch builds lists the selector row IDs of its native event tables. The
+// runtime measurement contract is compiled afresh for every answer surface,
+// cached or not, so the next schema reads the decision.
+func (m *MutableState) SetFinalizerEventRowListing(listing FinalizerEventRowListing) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.finalizerEventRowListing = listing
+}
+
+// FinalizerEventRowListing is the decision SetFinalizerEventRowListing
+// recorded for the current dispatch.
+func (m *MutableState) FinalizerEventRowListing() FinalizerEventRowListing {
+	if m == nil {
+		return FinalizerEventRowsUndecided
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.finalizerEventRowListing
+}
+
 func (m *MutableState) FinalizerTypedRelationRecipeAvailable() bool {
 	if m == nil {
 		return false

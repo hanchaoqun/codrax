@@ -11,8 +11,46 @@ import (
 // The selector roster comes from the same fresh contract as emit/patch. A
 // bounded preview guides analysis, but never changes the selected output rows.
 // Summaries get a fair share before details: an earlier measurement family
-// must not consume every numeric preview of a later family.
+// must not consume every numeric preview of a later family. This is the form
+// for a request that lists the selector row IDs of its native event tables.
 func renderAnswerDocRuntimeMeasurementChoices(ctx *types.AgentContext, publications ...*answerDocNativePresentationReceipt) string {
+	return renderAnswerDocRuntimeMeasurementChoiceForms(ctx, publications...).listed
+}
+
+// answerDocMeasurementChoiceForms are the two forms the measurement tables
+// unit owns: for a request that lists the selector row IDs of its native
+// event tables (with the event inventory preview), and for one that does
+// not. They differ only in the event selector teaching; with no native event
+// table they are one text.
+type answerDocMeasurementChoiceForms struct {
+	listed, notListed string
+}
+
+// answerDocEventSelectorTeaching is the event selector teaching of each form.
+// The not-listed form names no section the request does not carry and tells
+// the model how to select without row IDs; the schema offers row_ids only in
+// the closed empty form there.
+func answerDocEventSelectorTeaching(rowsListed bool) string {
+	example := "\"event_selection\":{\"row_ids\":[\"<published row ID>\"],\"field_keys\":[\"<published field key>\"]}"
+	if !rowsListed {
+		example = "\"event_selection\":{\"field_keys\":[\"<published field key>\"]}"
+	}
+	text := "- Native event facts additionally accept event_selection on an available summary/table/diagram. Example: {\"kind\":\"summary\",\"runtime_measurement\":{\"observation_id\":\"<published event ID>\",\"view\":\"members\"," + example + "}}. Reuse this selector for each needed surface instead of copying app/process identities or numbers. For counts, replace field_keys with group_by; the system counts exactly those retained rows. Omitted row_ids means all retained rows, not all matches beyond a display limit. Empty selection uses all retained rows and fields. Choose fields that answer the business question. Omit text/items/columns/diagram and causal metadata; if a principal summary requires trace_causal_claim_caliber, use only no_causal_conclusion. A fact diagram has no causal edges and cannot replace a required relationship diagram. Keep interpretation in a separate block.\n"
+	if rowsListed {
+		return text + "- Event selectors reuse their own query's selector_row_ids aligned with row_refs in Trace Event Search Inventories; display_rows supplies the native fields. IDs are local to observation_id, not event identity across queries. Omit row_ids for every retained row; never reconstruct unseen values. Each scope_ref resolves an exact note below and applies only to the table referencing it; shared text never merges sources, windows or populations.\n"
+	}
+	return text + "- This request lists no event row IDs, so event_selection takes no row_ids: omit row_ids to select every retained row, or use group_by to count the retained rows by a field. Never invent row IDs or reconstruct unseen values. Each scope_ref resolves an exact note below and applies only to the table referencing it; shared text never merges sources, windows or populations.\n"
+}
+
+func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publications ...*answerDocNativePresentationReceipt) (forms answerDocMeasurementChoiceForms) {
+	teachingAt := -1
+	defer func() {
+		forms.notListed = forms.listed
+		if teachingAt >= 0 {
+			listed := answerDocEventSelectorTeaching(true)
+			forms.notListed = forms.listed[:teachingAt] + answerDocEventSelectorTeaching(false) + forms.listed[teachingAt+len(listed):]
+		}
+	}()
 	var publication *answerDocNativePresentationReceipt
 	if len(publications) == 1 {
 		publication = publications[0]
@@ -20,10 +58,11 @@ func renderAnswerDocRuntimeMeasurementChoices(ctx *types.AgentContext, publicati
 	var samplingFacts samplingFactRosterPublication
 	view := types.BuildAnswerSemanticViewForAgentContext(ctx)
 	if view == nil {
-		return ""
+		return forms
 	}
 	if !view.RuntimeMeasurementContract.Active() {
-		return renderAcceptedNativeAnswerDisplay(ctx, view)
+		forms.listed = renderAcceptedNativeAnswerDisplay(ctx, view)
+		return forms
 	}
 	if publication != nil {
 		publication.businessAnnotations = view.RuntimeMeasurementContract.NativeBusinessDiagramAnnotations()
@@ -102,8 +141,8 @@ func renderAnswerDocRuntimeMeasurementChoices(ctx *types.AgentContext, publicati
 	}
 	for _, table := range choices {
 		if table.EventData != nil {
-			b.WriteString("- Native event facts additionally accept event_selection on an available summary/table/diagram. Example: {\"kind\":\"summary\",\"runtime_measurement\":{\"observation_id\":\"<published event ID>\",\"view\":\"members\",\"event_selection\":{\"row_ids\":[\"<published row ID>\"],\"field_keys\":[\"<published field key>\"]}}}. Reuse this selector for each needed surface instead of copying app/process identities or numbers. For counts, replace field_keys with group_by; the system counts exactly those retained rows. Omitted row_ids means all retained rows, not all matches beyond a display limit. Empty selection uses all retained rows and fields. Choose fields that answer the business question. Omit text/items/columns/diagram and causal metadata; if a principal summary requires trace_causal_claim_caliber, use only no_causal_conclusion. A fact diagram has no causal edges and cannot replace a required relationship diagram. Keep interpretation in a separate block.\n")
-			b.WriteString("- Event selectors reuse their own query's selector_row_ids aligned with row_refs in Trace Event Search Inventories; display_rows supplies the native fields. IDs are local to observation_id, not event identity across queries. Omit row_ids for every retained row; never reconstruct unseen values. Each scope_ref resolves an exact note below and applies only to the table referencing it; shared text never merges sources, windows or populations.\n")
+			teachingAt = b.Len()
+			b.WriteString(answerDocEventSelectorTeaching(true))
 			break
 		}
 	}
@@ -268,7 +307,8 @@ func renderAnswerDocRuntimeMeasurementChoices(ctx *types.AgentContext, publicati
 	}
 	fmt.Fprintf(&b, "- Preview groups=%d; additional selectable groups not previewed=%d; selector roster groups omitted=%d; preview rows=%d/128. Source/query groups and their views share the row budget; summaries have priority for remaining rows. Whole small tables can fit without a per-table cap. A table_boundary_sample preserves original source_row_indices in producer order, not a continuous time span or every subject's boundaries; a one-row allocation contains only the first row. Preview omissions never mean absent events, missing output rows, or complete capture. Select the full source-bound table by ID/view for omitted distributions, members or time buckets; do not reconstruct unseen rows.\n\n", len(previewed), len(seen)-len(previewed), omittedGroups, previewRows)
 	samplingFacts.publish(ctx, publication)
-	return b.String()
+	forms.listed = b.String()
+	return forms
 }
 
 // This is display-text interning, not source/table deduplication. The exact

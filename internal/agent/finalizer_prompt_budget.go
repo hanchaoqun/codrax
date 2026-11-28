@@ -101,11 +101,16 @@ type finalizerPromptBudget struct {
 	// FloorBytes the share of the allocation the batch gate requires it to
 	// leave free. All three are reporting only: no decision of the plan, the
 	// guard or the repair ladder reads them.
-	MinimalRequestBytes   int `json:"minimal_request_bytes"`
-	FloorBytes            int `json:"floor_bytes"`
-	HeadroomBytes         int `json:"headroom_bytes"`
-	minimalSavingBytes    int
-	protectedDynamicBytes int
+	MinimalRequestBytes int `json:"minimal_request_bytes"`
+	FloorBytes          int `json:"floor_bytes"`
+	HeadroomBytes       int `json:"headroom_bytes"`
+	minimalSavingBytes  int
+	// PlannedSchemaBytes is the tool schema of the request the plan chose,
+	// measured once its decisions are made; schema_bytes stays the schema the
+	// allocation was computed with, before them.
+	PlannedSchemaBytes        int `json:"planned_schema_bytes"`
+	measureFirstRequestSchema func() int
+	protectedDynamicBytes     int
 	// receiptPending is set when the dispatch has planned its request and
 	// not yet written its receipt; the receipt is written once.
 	receiptPending bool
@@ -165,14 +170,22 @@ func finalizerRequestBytePolicy(settings types.AgentSettings) types.FinalizerReq
 	return types.FinalizerRequestByteEnforce
 }
 
-func (b *BaseAgent) initialFinalizerBudget(ctx *types.AgentContext, sk *skill.Config, messages []llm.Message) *finalizerPromptBudget {
-	base := b.buildToolSchemas(sk, ctx)
-	effective := base
+// firstRequestToolSchemas builds the tool schemas a first request of the
+// dispatch carries as it stands now: the agent's schemas, filtered by the
+// evaluator and the explore budget, compacted for the wire, as the loop builds
+// them per request.
+func (b *BaseAgent) firstRequestToolSchemas(ctx *types.AgentContext, sk *skill.Config) (base, effective []llm.ToolSchema) {
+	base = b.buildToolSchemas(sk, ctx)
+	effective = base
 	if filter, ok := b.eval.(ToolSchemaFilter); ok {
 		effective = filter.FilterToolSchemas(ctx, effective)
 	}
 	effective, _ = filterExploreToolSchemasByBudget(ctx, effective)
-	effective = llm.CompactToolSchemas(effective)
+	return base, llm.CompactToolSchemas(effective)
+}
+
+func (b *BaseAgent) initialFinalizerBudget(ctx *types.AgentContext, sk *skill.Config, messages []llm.Message) *finalizerPromptBudget {
+	base, effective := b.firstRequestToolSchemas(ctx, sk)
 	var tails []llm.Message
 	var surface toolSurfaceTransition
 	if message, ok := surface.message(ctx, base, effective); ok {
@@ -207,6 +220,14 @@ func (b *BaseAgent) initialFinalizerBudget(ctx *types.AgentContext, sk *skill.Co
 	budget.OptionalTargetBytes = min(budget.RequestAllocationBytes, int(float64(p.WindowBytes)*soft))
 	fixed := budget.StaticBytes + budget.SchemaBytes + budget.TailBytes + len("user")
 	budget.DynamicAllocatedBytes = max(0, budget.RequestAllocationBytes-fixed)
+	// The answer schema is compiled from decisions the plan makes while it
+	// builds the dynamic context (whether the request lists the event tables'
+	// row IDs). The schema charged above is the one before those decisions;
+	// the plan measures the schema of the request it chose once they are made.
+	budget.measureFirstRequestSchema = func() int {
+		_, effective := b.firstRequestToolSchemas(ctx, sk)
+		return llm.EstimateToolSchemasBytes(effective)
+	}
 	return budget
 }
 
@@ -527,8 +548,13 @@ func (t *answerDocDynamicTrace) closePlan(instruction string) {
 	p.UnitsNotExecuted = t.unitsNotExecuted()
 	p.DynamicUnexecutedGroups = len(p.UnitsNotExecuted)
 	// The first request is the static messages, the dynamic instruction in a
-	// user message of its own when there is one, the tails and the schema.
-	p.PlannedRequestBytes = p.StaticBytes + p.SchemaBytes + p.TailBytes
+	// user message of its own when there is one, the tails and the schema of
+	// the request the plan chose.
+	p.PlannedSchemaBytes = p.SchemaBytes
+	if p.measureFirstRequestSchema != nil {
+		p.PlannedSchemaBytes = p.measureFirstRequestSchema()
+	}
+	p.PlannedRequestBytes = p.StaticBytes + p.PlannedSchemaBytes + p.TailBytes
 	if instruction != "" {
 		p.PlannedRequestBytes += len("user") + len(instruction)
 	}
@@ -633,9 +659,13 @@ type answerDocNativeDeferredGroups struct {
 func (g *answerDocNativeDeferredGroups) finish(base string, ctx *types.AgentContext, ledger, principal types.ObservationLedger, p *answerDocNativePresentationReceipt) string {
 	// Inventory was planned first on its own receipt. These protected groups
 	// keep their existing order/budgets and are also constructed only once.
-	measurements := ""
+	// The measurement tables unit owns two forms: one for a request that
+	// lists the event tables' selector row IDs (only the event preview lists
+	// them) and one for a request that does not. Each closed alternative
+	// below carries its own form.
+	var measurements answerDocMeasurementChoiceForms
 	if ctx.AnalysisIR != nil {
-		measurements = renderAnswerDocRuntimeMeasurementChoices(ctx, p)
+		measurements = renderAnswerDocRuntimeMeasurementChoiceForms(ctx, p)
 	}
 	business := renderAnswerDocScopedBusinessTreeFacts(ctx, ledger, principal, p)
 	generic := g.planGeneric(principal, p)
@@ -644,12 +674,12 @@ func (g *answerDocNativeDeferredGroups) finish(base string, ctx *types.AgentCont
 		footer = fmt.Sprintf("- Native presentation reference records omitted=%d by the separate whole-record navigation budget; original references remain in the audit ledger. Omitted navigation is not missing evidence, zero results or complete presentation.\n", p.navigationOmitted)
 	}
 	inventory := g.inventoryText
-	protectedBytes := len(base) + len(measurements) + len(business) + len(footer)
-	fullBytes := protectedBytes + generic.bytes(true) + len(inventory)
+	protectedBytes := len(base) + len(business) + len(footer)
+	fullBytes := protectedBytes + len(measurements.listed) + generic.bytes(true) + len(inventory)
 	withInventory := inventory != "" && p.promptBudget.optionalFits(fullBytes)
 	if inventory != "" {
 		navigation := renderAnswerDocBudgetedInventoryNavigation(ctx, ledger, principal)
-		omittedBytes := protectedBytes + generic.bytes(false) + len(navigation)
+		omittedBytes := protectedBytes + len(measurements.notListed) + generic.bytes(false) + len(navigation)
 		// Omitting a preview can cost MORE when it also removes the complete
 		// source dictionary. Compare the two closed ledger plans, not an alias-
 		// bearing body with a missing dictionary. Soft is only a preference;
@@ -663,6 +693,18 @@ func (g *answerDocNativeDeferredGroups) finish(base string, ctx *types.AgentCont
 			p.promptBudget.PreviewOmittedGroups++
 			inventory = navigation
 		}
+		// The decision is a typed input of the answer schema: without the
+		// preview no message lists an event row ID, so no selector may name
+		// one.
+		listing := types.FinalizerEventRowsListed
+		if !withInventory {
+			listing = types.FinalizerEventRowsNotListed
+		}
+		ctx.Mutable.SetFinalizerEventRowListing(listing)
+	}
+	measurementText := measurements.listed
+	if inventory != "" && !withInventory {
+		measurementText = measurements.notListed
 	}
 	// Assemble exact renderer-owned units. No string search, clipping, second
 	// fact compilation or provisional source alias can affect the final text.
@@ -670,7 +712,7 @@ func (g *answerDocNativeDeferredGroups) finish(base string, ctx *types.AgentCont
 		offset int
 		text   string
 	}
-	items := []insertion{{g.inventory, inventory}, {g.measurements, measurements}, {g.business, business}}
+	items := []insertion{{g.inventory, inventory}, {g.measurements, measurementText}, {g.business, business}}
 	if len(g.generic) > 0 {
 		items = append(items, insertion{g.genericOffset, generic.render(withInventory)})
 	}

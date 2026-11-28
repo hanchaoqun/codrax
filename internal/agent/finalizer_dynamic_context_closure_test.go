@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/hanchaoqun/codrax/internal/llm"
+	"github.com/hanchaoqun/codrax/internal/types"
 )
 
 // A unit the dispatch may leave unpublished is optional, and the only thing
@@ -20,15 +23,13 @@ import (
 // unit that reads the unit's receipt, the narrative, does not count it as
 // shown.
 //
-// That is not yet the closure of the whole request, and the tests do not
-// claim it. Two references into the unpublished preview remain, and neither
-// is decided by the clock: the answer tool's schema still offers the native
-// table's row ids as event selectors, because it is compiled from the
-// measurement contract before the byte decision; and the measurement tables'
-// selector sentence, written after the not-published form, still points at
-// the preview's section and its lists. Both belong to the whole-request plan,
-// which decides the publication and the schema together and extends these
-// tests to them.
+// And the whole request is closed over its messages and its schema, with the
+// preview published and not published: every identity the answer schema
+// accepts occurs in a message (AnswerRequestIdentityClosure). The decision to
+// leave the preview out is a typed input of the two units that refer into
+// it: the answer schema offers the native table's row ids only in the closed
+// empty form, and the measurement tables' selector teaching takes its
+// not-listed form, which names no section the request does not carry.
 
 const (
 	optionalPreviewHeading             = "### Trace Event Search Inventories\n"
@@ -129,14 +130,30 @@ func assertLeavesOutOptionalPreview(t *testing.T, name string, entries optionalP
 			}
 		}
 	}
-	// The selector ids the preview aligns with its rows are not repeated in
-	// any message either. The schema is compiled from the measurement
-	// contract before the byte decision and still offers them; it is not
-	// examined for them here (see the top of the file).
+	// The selector ids the preview aligns with its rows are in no message and
+	// no schema: the schema offers row_ids only in the closed empty form.
 	for _, id := range entries.selectorRowIDs {
-		if strings.Contains(messages, `"`+id+`"`) {
-			t.Errorf("%s: the messages keep %q, a selector id only the unpublished preview explains", name, id)
+		for part, text := range map[string]string{"messages": messages, "schema": schema} {
+			if strings.Contains(text, `"`+id+`"`) {
+				t.Errorf("%s: the %s keep %q, a selector id only the unpublished preview explains", name, part, id)
+			}
 		}
+	}
+	if !strings.Contains(schema, `"row_ids":{"description":"JSON array of published string identifiers (for example []), never an item/items wrapper object.","maxItems":0,"type":"array"}`) {
+		t.Errorf("%s: the schema does not offer row_ids in the closed empty form", name)
+	}
+	// The selector teaching names no section the request does not carry and
+	// says how to select without row ids.
+	if strings.Contains(messages, "Trace Event Search Inventories") || strings.Contains(messages, answerDocEventSelectorTeaching(true)) ||
+		strings.Count(messages, answerDocEventSelectorTeaching(false)) != 1 {
+		t.Errorf("%s: the measurement tables keep the selector teaching of a request that lists event rows", name)
+	}
+	assertRequestClosed(t, name, run)
+	// I2 for this alternative: the plan measured the schema of the request it
+	// chose, smaller than the one it charged before deciding, and that is the
+	// schema the guard measured.
+	if budget := run.eval.promptBudget; budget == nil || budget.PlannedSchemaBytes != llm.EstimateToolSchemasBytes(run.tools) || budget.SchemaBytes <= budget.PlannedSchemaBytes {
+		t.Errorf("%s: the plan does not state the schema of the request it chose (charged %v, planned %v, sent %d)", name, budget.SchemaBytes, budget.PlannedSchemaBytes, llm.EstimateToolSchemasBytes(run.tools))
 	}
 
 	// The receipt records the decision and commits nothing of the preview.
@@ -164,6 +181,15 @@ func assertLeavesOutOptionalPreview(t *testing.T, name string, entries optionalP
 	}
 }
 
+// assertRequestClosed holds a request that reached the adapter to its closure
+// over messages and schema.
+func assertRequestClosed(t *testing.T, name string, run dynamicContextDispatch) {
+	t.Helper()
+	if unshown := AnswerRequestIdentityClosure(run.messages, run.tools); len(unshown) != 0 {
+		t.Errorf("%s: the schema accepts %d identities no message shows: %+v", name, len(unshown), unshown)
+	}
+}
+
 func TestFinalizerRequestLeavesOutTheRowsOfItsUnpublishedOptionalPreviewWhateverTheClockReads(t *testing.T) {
 	ctx := dynamicContextRuleState(t)
 	sk := traceTeachingSkill(t, "answer-document-skill")
@@ -185,6 +211,22 @@ func TestFinalizerRequestLeavesOutTheRowsOfItsUnpublishedOptionalPreviewWhatever
 	}
 	if strings.Contains(publishedMessages, dynamicContextRuleSynthesis) || strings.Count(publishedMessages, dynamicContextRuleNote) != 1 {
 		t.Fatal("fixture: a published preview must replace the current synthesis and keep the independent note")
+	}
+	// With the preview published, the request lists the selector ids, the
+	// schema offers exactly them, the teaching points at the preview, and
+	// the request is closed as well.
+	_, publishedSchema := requestTexts(t, published)
+	for _, id := range entries.selectorRowIDs {
+		if !strings.Contains(publishedSchema, `"`+id+`"`) {
+			t.Errorf("published: the schema does not offer %q, a selector id the preview lists", id)
+		}
+	}
+	if strings.Count(publishedMessages, answerDocEventSelectorTeaching(true)) != 1 || strings.Contains(publishedMessages, answerDocEventSelectorTeaching(false)) {
+		t.Error("published: the measurement tables must carry the selector teaching of a request that lists event rows")
+	}
+	assertRequestClosed(t, "published", published)
+	if budget := published.eval.promptBudget; budget.PlannedSchemaBytes != llm.EstimateToolSchemasBytes(published.tools) || budget.SchemaBytes != budget.PlannedSchemaBytes {
+		t.Errorf("published: the request that lists its rows carries the schema the plan charged (charged %d, planned %d)", budget.SchemaBytes, budget.PlannedSchemaBytes)
 	}
 
 	// The byte decision: the allocation still holds the request, too tightly
@@ -213,5 +255,32 @@ func TestFinalizerRequestLeavesOutTheRowsOfItsUnpublishedOptionalPreviewWhatever
 		if !bytes.Equal(run.request, complete.request) {
 			t.Errorf("%s: the request changed: %d bytes instead of %d", name, run.requestSize, complete.requestSize)
 		}
+	}
+}
+
+// The decision belongs to one request: every construction starts undecided,
+// so a later dispatch of the same state charges the schema of a request that
+// has not decided yet, and a decision recorded while the answer surface is
+// cached reaches the next schema compiled from it.
+func TestFinalizerEventRowDecisionBelongsToTheRequestThatMadeIt(t *testing.T) {
+	ctx := dynamicContextRuleState(t)
+	sk := traceTeachingSkill(t, "answer-document-skill")
+	alone := dispatchFinalizer(t, dynamicContextRuleState(t), sk, dynamicContextRoomyWindow, nil)
+	pressured := dispatchFinalizer(t, ctx, sk, dynamicContextPressuredWindow(alone), nil)
+	if plan := pressured.eval.promptBudget.NativeLedgerPlan; plan == nil || plan.InventoryPublished {
+		t.Fatalf("fixture: the pressured dispatch must leave its preview out: %+v", plan)
+	}
+	later := dispatchFinalizer(t, ctx, sk, dynamicContextRoomyWindow, nil)
+	if later.eval.promptBudget.SchemaBytes != alone.eval.promptBudget.SchemaBytes || !later.eval.promptBudget.NativeLedgerPlan.InventoryPublished {
+		t.Fatalf("a later dispatch inherited the earlier request's decision: charged schema %d, alone %d", later.eval.promptBudget.SchemaBytes, alone.eval.promptBudget.SchemaBytes)
+	}
+
+	state := dynamicContextRuleState(t)
+	if view := types.BuildAnswerSemanticViewForAgentContext(state); !view.RuntimeMeasurementContract.EventRowsListed() {
+		t.Fatal("fixture: an undecided request offers its event rows")
+	}
+	state.Mutable.SetFinalizerEventRowListing(types.FinalizerEventRowsNotListed)
+	if view := types.BuildAnswerSemanticViewForAgentContext(state); view.RuntimeMeasurementContract.EventRowsListed() {
+		t.Fatal("the answer surface compiled after the decision must not offer the rows")
 	}
 }

@@ -139,6 +139,7 @@ func BuildRuntimeMeasurementContract(input ObservationLedgerInput) *RuntimeMeasu
 	if !out.Active() {
 		return nil
 	}
+	out.eventRowsNotListed = input.runtimeMeasurementPairConsumer.FinalizerEventRowListing() == FinalizerEventRowsNotListed
 	out.nativeBusinessDiagramAnnotations = buildNativeBusinessDiagramAnnotations(input, &out)
 	return &out
 }

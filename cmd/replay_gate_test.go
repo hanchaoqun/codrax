@@ -565,6 +565,7 @@ type replayGateReceipt struct {
 	OutputTokens        *int `json:"output_tokens"`
 	BytesPerToken       *int `json:"bytes_per_token"`
 	SchemaBytes         int  `json:"schema_bytes"`
+	PlannedSchemaBytes  *int `json:"planned_schema_bytes"`
 	PlannedRequestBytes *int `json:"planned_request_bytes"`
 	GuardRequestBytes   *int `json:"guard_request_bytes"`
 	GuardSchemaBytes    *int `json:"guard_schema_bytes"`
@@ -613,9 +614,10 @@ type replayGateRun struct {
 	PlannedRequestBytes    int  `json:"planned_request_bytes"`
 	PostPlanBytes          int  `json:"post_plan_bytes"`
 	ReceiptSchemaBytes     int  `json:"receipt_schema_bytes"`
+	PlannedSchemaBytes     int  `json:"planned_schema_bytes"`
 	GuardSchemaBytes       int  `json:"guard_schema_bytes"`
 	PlannedIsGuarded       bool `json:"planned_equals_guard"`
-	ChargedSchemaIsGuarded bool `json:"charged_schema_equals_guard_schema"`
+	ChargedSchemaIsGuarded bool `json:"planned_schema_equals_guard_schema"`
 
 	MarginBytes int  `json:"margin_bytes"`
 	FloorBytes  int  `json:"floor_bytes"`
@@ -637,6 +639,11 @@ type replayGateRun struct {
 	ToolSchemaBytes              int `json:"tool_schema_bytes"`
 	ExpandedContentBytes         int `json:"expanded_request_content_bytes"`
 	ExpandedRowsMissingInPlanned int `json:"expanded_rows_without_counterpart_in_planned"`
+
+	// UnshownIdentities are the identities the request's answer schema
+	// accepts that none of its messages shows (closure over messages and
+	// schema, R-378-4 ruling 11(ii)); reported for every run.
+	UnshownIdentities []agent.AnswerRequestUnshownIdentity `json:"unshown_schema_identities"`
 
 	VariantKey     string `json:"variant_key"`
 	PlannedSHA256  string `json:"planned_request_sha256"`
@@ -685,10 +692,10 @@ func (r replayGateRun) line(runs int) string {
 	if r.Refused {
 		sent = "refused"
 	}
-	return fmt.Sprintf("[%s] %s run %d/%d: adapter window=%d tokens output cap=%s allocation=%d | guard content=%d (%s) wire body=%d smallest form=%d | margin=%d smallest form margin=%d floor=%d %s | to be sent: window>=%d tokens (at this window: %s); for the floor: window>=%d tokens (at this window: %s) | variant=%s masked=%s sorted=%s | built in %.1fs (replay %.1fs)",
+	return fmt.Sprintf("[%s] %s run %d/%d: adapter window=%d tokens output cap=%s allocation=%d | guard content=%d (%s) wire body=%d smallest form=%d | margin=%d smallest form margin=%d floor=%d %s | to be sent: window>=%d tokens (at this window: %s); for the floor: window>=%d tokens (at this window: %s) | unshown schema identities=%d | variant=%s masked=%s sorted=%s | built in %.1fs (replay %.1fs)",
 		r.Label, r.Entry, r.Run, runs, r.WindowTokens, outputCap, r.AllocationBytes, r.ContentBytes, sent, r.WireBodyBytes, r.MinimalContentBytes,
 		r.MarginBytes, r.MinimalMarginBytes, r.FloorBytes, verdict, r.MinWindowTokensToBeSent, replayCapText(r.MaxOutputCapTokensToBeSent),
-		r.MinWindowTokensForFloor, replayCapText(r.MaxOutputCapTokensForFloor), r.VariantKey, r.MaskedSHA256[:12], r.MaskedSortedSHA256[:12],
+		r.MinWindowTokensForFloor, replayCapText(r.MaxOutputCapTokensForFloor), len(r.UnshownIdentities), r.VariantKey, r.MaskedSHA256[:12], r.MaskedSortedSHA256[:12],
 		r.FinalizerBuildSeconds, r.ReplaySeconds)
 }
 
@@ -736,8 +743,11 @@ func replayGateMeasure(entry replayGateEntry, state *replayState, out replayOutc
 		return run, fmt.Errorf("the receipt (%s) is not closed on the request its guard measured (%d bytes)", request.Receipt, run.ContentBytes)
 	}
 	run.PlannedRequestBytes, run.PostPlanBytes = *receipt.PlannedRequestBytes, *receipt.PostPlanBytes
-	run.ReceiptSchemaBytes, run.GuardSchemaBytes = receipt.SchemaBytes, *receipt.GuardSchemaBytes
-	run.PlannedIsGuarded, run.ChargedSchemaIsGuarded = run.PostPlanBytes == 0, run.ReceiptSchemaBytes == run.GuardSchemaBytes
+	if receipt.PlannedSchemaBytes == nil {
+		return run, fmt.Errorf("the receipt (%s) does not state the schema of the request the plan chose", request.Receipt)
+	}
+	run.ReceiptSchemaBytes, run.PlannedSchemaBytes, run.GuardSchemaBytes = receipt.SchemaBytes, *receipt.PlannedSchemaBytes, *receipt.GuardSchemaBytes
+	run.PlannedIsGuarded, run.ChargedSchemaIsGuarded = run.PostPlanBytes == 0, run.PlannedSchemaBytes == run.GuardSchemaBytes
 	run.MarginBytes = run.AllocationBytes - run.ContentBytes
 	if run.Refused != (run.MarginBytes < 0) {
 		return run, fmt.Errorf("the guard refused=%v a request of %d bytes against an allocation of %d", run.Refused, run.ContentBytes, run.AllocationBytes)
@@ -828,6 +838,7 @@ func replayGateMeasure(entry replayGateEntry, state *replayState, out replayOutc
 		return run, err
 	}
 	run.rows = replayProducerRowListing(request)
+	run.UnshownIdentities = agent.AnswerRequestIdentityClosure(request.Messages, request.Tools)
 	if got := run.planned.contentBytes(); got != run.ContentBytes {
 		return run, fmt.Errorf("the planned request written out measures %d bytes and the guard measured %d", got, run.ContentBytes)
 	}

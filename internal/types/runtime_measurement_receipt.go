@@ -160,6 +160,28 @@ type RuntimeMeasurementContract struct {
 	// Exact current executed publication identity for an explicit answer
 	// display choice. Not a completeness, source-code or causal credential.
 	answerDisplayIdentities map[string]string
+	// eventRowsNotListed is set when the answer request decided not to list
+	// the selector row IDs of the native event tables: no message shows them,
+	// so no selector may name them.
+	eventRowsNotListed bool
+}
+
+// FinalizerEventRowListing is one answer request's decision whether it lists
+// the selector row IDs of its native event tables. They are listed only with
+// the request's optional event inventory preview, which the request publishes
+// or leaves out as a whole; before that decision the row IDs stay offered.
+type FinalizerEventRowListing int
+
+const (
+	FinalizerEventRowsUndecided FinalizerEventRowListing = iota
+	FinalizerEventRowsListed
+	FinalizerEventRowsNotListed
+)
+
+// EventRowsListed reports whether the request the contract is compiled for
+// may name native event rows by their selector row IDs.
+func (c *RuntimeMeasurementContract) EventRowsListed() bool {
+	return c == nil || !c.eventRowsNotListed
 }
 
 // Choices excludes invalid or ambiguous identifiers, including identical
@@ -191,7 +213,7 @@ func (c *RuntimeMeasurementContract) Clone() *RuntimeMeasurementContract {
 	if c == nil {
 		return nil
 	}
-	out := &RuntimeMeasurementContract{Tables: make([]RuntimeMeasurementTable, len(c.Tables))}
+	out := &RuntimeMeasurementContract{Tables: make([]RuntimeMeasurementTable, len(c.Tables)), eventRowsNotListed: c.eventRowsNotListed}
 	out.displayDimensionIndices = append([]int(nil), c.displayDimensionIndices...)
 	out.nativeBusinessDiagramAnnotations = cloneNativeBusinessDiagramAnnotations(c.nativeBusinessDiagramAnnotations)
 	if c.answerDisplayIdentities != nil {
