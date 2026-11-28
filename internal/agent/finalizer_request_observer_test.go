@@ -31,6 +31,13 @@ func observedFinalizerRequestUnder(t *testing.T, dispatch context.Context, windo
 	t.Helper()
 	ctx, path := hmc320BusinessFinalizer(t)
 	hmc320BusinessQuery(t, ctx, path, map[string]any{"pid": 700})
+	return observedFinalizerRequestOn(t, ctx, dispatch, window, clock)
+}
+
+// observedFinalizerRequestOn is observedFinalizerRequestUnder on a given
+// finalizer state.
+func observedFinalizerRequestOn(t *testing.T, ctx *types.AgentContext, dispatch context.Context, window int, clock DynamicContextClock) (seen []FinalizerRequest, capture *hmc326BudgetCapture, err error) {
+	t.Helper()
 	if dispatch != nil {
 		ctx.Ctx = dispatch
 	}
