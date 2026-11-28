@@ -77,15 +77,16 @@ func (e *answerDocumentEvaluator) finalizerRequestObservation(messages []llm.Mes
 // request and writes the receipt; writePendingReceipt writes a receipt the
 // dispatch planned and never closed.
 type finalizerFirstRequestReceipt interface {
-	closeFirstRequestReceipt(messages []llm.Message, tools []llm.ToolSchema)
+	closeFirstRequestReceipt(messages []llm.Message, tools []llm.ToolSchema, wireBodyBytes *int)
 	writePendingReceipt()
 }
 
-func (e *answerDocumentEvaluator) closeFirstRequestReceipt(messages []llm.Message, tools []llm.ToolSchema) {
+func (e *answerDocumentEvaluator) closeFirstRequestReceipt(messages []llm.Message, tools []llm.ToolSchema, wireBodyBytes *int) {
 	if e == nil || e.promptBudget == nil {
 		return
 	}
 	e.promptBudget.recordFirstRequestGuard(messages, tools)
+	e.promptBudget.WireBodyBytes = wireBodyBytes
 	e.promptBudget.writeReceipt()
 }
 

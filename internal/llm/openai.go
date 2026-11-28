@@ -431,9 +431,7 @@ func (o *OpenAIAdapter) Chat(ctx context.Context, messages []Message, tools []To
 		// integration mistakes where Ctrl+C should have flowed.
 		return Response{}, fmt.Errorf("llm: Chat called with nil ctx (callers must pass at least context.Background())")
 	}
-	reqBody := o.buildRequest(messages, tools, opts)
-
-	bodyBytes, err := o.marshalRequest(reqBody)
+	bodyBytes, err := o.requestBody(messages, tools, opts)
 	if err != nil {
 		return Response{}, fmt.Errorf("marshal request: %w", err)
 	}
@@ -1586,6 +1584,18 @@ func openAIResponseContentString(content any) string {
 		}
 		return string(raw)
 	}
+}
+
+// requestBody is the body Chat sends for one request: the one function that
+// builds and marshals it.
+func (o *OpenAIAdapter) requestBody(messages []Message, tools []ToolSchema, opts ChatOptions) ([]byte, error) {
+	return o.marshalRequest(o.buildRequest(messages, tools, opts))
+}
+
+// RequestBodyBytes implements RequestBodySizer with the body Chat would send.
+func (o *OpenAIAdapter) RequestBodyBytes(messages []Message, tools []ToolSchema, opts ChatOptions) (int, error) {
+	body, err := o.requestBody(messages, tools, opts)
+	return len(body), err
 }
 
 func (o *OpenAIAdapter) marshalRequest(req openaiRequest) ([]byte, error) {

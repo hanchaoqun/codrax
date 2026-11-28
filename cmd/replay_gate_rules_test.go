@@ -893,6 +893,44 @@ func TestReplayGateMeasuresTheRequestOfTheComposedFinalizer(t *testing.T) {
 		}
 		o.FinalizerRequest.Receipt = body
 	}
+	// The receipt names its sizing, is closed on the request its guard
+	// measured, and states the wire body the adapter writes for it.
+	receiptEdit := func(o *replayOutcome, edit func(map[string]any)) {
+		var fields map[string]any
+		if err := json.Unmarshal(o.FinalizerRequest.Receipt, &fields); err != nil {
+			t.Fatal(err)
+		}
+		edit(fields)
+		body, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.FinalizerRequest.Receipt = body
+	}
+	bump := func(key string) func(map[string]any) {
+		return func(f map[string]any) { f[key] = f[key].(float64) + 1 }
+	}
+	for _, arm := range []struct {
+		name, want string
+		edit       func(map[string]any)
+	}{
+		{"a receipt that names no window", "does not name the sizing", func(f map[string]any) { delete(f, "window_tokens") }},
+		{"a receipt that names another window", "does not name the sizing", bump("window_tokens")},
+		{"a receipt that names another output cap", "does not name the sizing", bump("output_tokens")},
+		{"a receipt that counts another token size", "does not name the sizing", bump("bytes_per_token")},
+		{"a receipt not closed at the guard", "is not closed on the request", func(f map[string]any) { delete(f, "guard_request_bytes") }},
+		{"a receipt closed on another request", "is not closed on the request", bump("guard_request_bytes")},
+		{"a receipt whose post-plan bytes do not add up", "is not closed on the request", bump("post_plan_bytes")},
+		{"a receipt with another guard schema", "is not closed on the request", bump("guard_schema_bytes")},
+		{"a receipt without a plan", "is not closed on the request", func(f map[string]any) { delete(f, "planned_request_bytes") }},
+		{"a receipt stating another wire body", "states a wire body", bump("wire_body_bytes")},
+		{"a sent request whose receipt states no wire body", "states a wire body", func(f map[string]any) { delete(f, "wire_body_bytes") }},
+	} {
+		fails(arm.name, arm.want, func(_ *replayGateEntry, _ *replayState, o *replayOutcome) { receiptEdit(o, arm.edit) })
+	}
+	if !run.PlannedIsGuarded || !run.ChargedSchemaIsGuarded || run.PlannedRequestBytes != run.ContentBytes || run.ReceiptSchemaBytes != run.GuardSchemaBytes {
+		t.Fatalf("the composed finalizer's guard measures the planned request with the charged schema: %+v", run)
+	}
 	fails("a longer form of the same length the receipt does not count", "the receipt reports 0 and 0", func(_ *replayGateEntry, _ *replayState, o *replayOutcome) {
 		text := o.FinalizerRequest.DynamicUnits[firstWithText].Text
 		o.FinalizerRequest.DynamicUnits[firstWithText].Expanded = strings.Repeat("x", len(text))

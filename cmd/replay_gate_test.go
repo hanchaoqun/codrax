@@ -533,6 +533,7 @@ type replayGateReceipt struct {
 	GuardRequestBytes   *int `json:"guard_request_bytes"`
 	GuardSchemaBytes    *int `json:"guard_schema_bytes"`
 	PostPlanBytes       *int `json:"post_plan_bytes"`
+	WireBodyBytes       *int `json:"wire_body_bytes"`
 }
 
 // replayGateRun is everything the gate measures of one replay.
@@ -740,6 +741,11 @@ func replayGateMeasure(entry replayGateEntry, state *replayState, out replayOutc
 		return run, fmt.Errorf("wire body: %w", err)
 	}
 	run.WireBodyBytes = len(body)
+	// The dispatch sized the body of a request it sends with the adapter's
+	// own marshal; a refused request is marshalled by no one.
+	if run.Refused != (receipt.WireBodyBytes == nil) || receipt.WireBodyBytes != nil && *receipt.WireBodyBytes != run.WireBodyBytes {
+		return run, fmt.Errorf("the receipt states a wire body of %v bytes for a request refused=%v whose body the adapter writes in %d bytes", receipt.WireBodyBytes, run.Refused, run.WireBodyBytes)
+	}
 
 	// The two requests a change of form is checked between. Today the only
 	// unit that has two forms is one the dispatch may carry in the shorter of

@@ -88,9 +88,13 @@ type finalizerPromptBudget struct {
 	// BytesOutsideUnits what the dynamic instruction holds between them
 	// (separators and the notes the builder writes itself): the units' bytes
 	// and it add up to dynamic_published_bytes.
-	ExpandedRequestBytes  int                    `json:"expanded_request_bytes"`
-	Units                 []finalizerUnitAccount `json:"units,omitempty"`
-	BytesOutsideUnits     int                    `json:"bytes_outside_units"`
+	ExpandedRequestBytes int                    `json:"expanded_request_bytes"`
+	Units                []finalizerUnitAccount `json:"units,omitempty"`
+	BytesOutsideUnits    int                    `json:"bytes_outside_units"`
+	// WireBodyBytes is the length of the body the adapter marshals for the
+	// first request, sized by the adapter's own marshal; absent when nothing
+	// is marshalled (a refused request) or the adapter cannot size it.
+	WireBodyBytes         *int `json:"wire_body_bytes,omitempty"`
 	protectedDynamicBytes int
 	// receiptPending is set when the dispatch has planned its request and
 	// not yet written its receipt; the receipt is written once.

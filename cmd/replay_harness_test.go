@@ -414,6 +414,17 @@ func (a *replayAdapter) MaxOutputTokens() int {
 	}
 	return a.run.state.Run.MaxOutputTokens
 }
+
+// RequestBodyBytes sizes a request's body with the product's chat adapter
+// configured as the recorded run's, the adapter replayWireBody sends it with.
+func (a *replayAdapter) RequestBodyBytes(messages []llm.Message, tools []llm.ToolSchema, opts llm.ChatOptions) (int, error) {
+	adapter, err := replayWireAdapter(replayWireRequest{Model: a.run.state.Run.Model, Stream: a.run.state.Run.Stream, OutputCapTokens: a.MaxOutputTokens()}, "http://replay.invalid")
+	if err != nil {
+		return 0, err
+	}
+	return adapter.RequestBodyBytes(messages, tools, opts)
+}
+
 func (a *replayAdapter) RequestTimeout() time.Duration { return 10 * time.Minute }
 func (a *replayAdapter) RetryMaxAttempts() int         { return 1 }
 
@@ -999,6 +1010,14 @@ type replayWireRequest struct {
 	ToolChoice      string
 }
 
+// replayWireAdapter is the product's own chat adapter configured as the
+// recorded run's was, as far as the log says: model, stream setting and
+// output cap.
+func replayWireAdapter(wire replayWireRequest, baseURL string) (*llm.OpenAIAdapter, error) {
+	return llm.NewOpenAIAdapterWithError("replay", wire.Model, baseURL, llm.AdapterOptions{
+		Stream: wire.Stream, MaxOutputTokens: wire.OutputCapTokens, RequestTimeout: time.Minute, RetryMaxAttempts: 1})
+}
+
 // replayWireBody returns the body the product's own chat adapter writes for
 // one request, by handing the request to that adapter and reading what
 // arrives at a local server that answers with a refusal.
@@ -1020,8 +1039,7 @@ func replayWireBody(wire replayWireRequest, messages []llm.Message, tools []llm.
 		_, _ = io.WriteString(w, `{"error":{"message":"the replay measures the request and sends it nowhere"}}`)
 	}))
 	defer server.Close()
-	adapter, err := llm.NewOpenAIAdapterWithError("replay", wire.Model, server.URL, llm.AdapterOptions{
-		Stream: wire.Stream, MaxOutputTokens: wire.OutputCapTokens, RequestTimeout: time.Minute, RetryMaxAttempts: 1})
+	adapter, err := replayWireAdapter(wire, server.URL)
 	if err != nil {
 		return nil, err
 	}

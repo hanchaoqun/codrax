@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hanchaoqun/codrax/internal/llm"
 	"github.com/hanchaoqun/codrax/internal/tool"
@@ -275,5 +279,50 @@ func TestFinalizerRepairRequestLeavesTheFirstRequestReceiptClosed(t *testing.T) 
 	}
 	if logged := loggedFirstRequestReceipts(logs()); len(logged) != 1 || logged[0] != string(seen[0].Receipt) {
 		t.Fatalf("one receipt per dispatch, written at its first request; logged %d", len(logged))
+	}
+}
+
+// The receipt's wire body is the body the product's chat adapter sends for
+// the first request, sized by that adapter's own marshal; a refused request
+// is marshalled by no one and states none.
+func TestFinalizerFirstRequestReceiptStatesTheWireBodyTheAdapterSends(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		window  int
+		refused bool
+	}{{"sent", 2000000, false}, {"refused", 20000, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodies [][]byte
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				bodies = append(bodies, body)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"message":"the test sizes the request only"}}`)
+			}))
+			defer server.Close()
+			adapter, err := llm.NewOpenAIAdapterWithError("key", "model-x", server.URL, llm.AdapterOptions{ContextWindow: tc.window, RequestTimeout: time.Minute, RetryMaxAttempts: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen, _ := firstFinalizerRequest(t, adapter, types.AgentSettings{}, nil)
+			if len(seen) != 1 || seen[0].Refused != tc.refused || len(bodies) != map[bool]int{false: 1, true: 0}[tc.refused] {
+				t.Fatalf("fixture: observed %d, refused %v, bodies sent %d", len(seen), len(seen) == 1 && seen[0].Refused, len(bodies))
+			}
+			var receipt struct {
+				Wire *int `json:"wire_body_bytes"`
+			}
+			if err := json.Unmarshal(seen[0].Receipt, &receipt); err != nil {
+				t.Fatal(err)
+			}
+			if tc.refused {
+				if receipt.Wire != nil {
+					t.Fatalf("a refused request states no wire body: %s", seen[0].Receipt)
+				}
+				return
+			}
+			if receipt.Wire == nil || *receipt.Wire != len(bodies[0]) {
+				t.Fatalf("receipt wire body %v, the adapter sent %d bytes", receipt.Wire, len(bodies[0]))
+			}
+		})
 	}
 }

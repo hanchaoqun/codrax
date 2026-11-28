@@ -2169,6 +2169,15 @@ func compactEvidenceCheckpointLabel(item types.EvidenceItem) string {
 	return strings.Join(parts, " ")
 }
 
+// requestToolChoice is the tool choice one request of the loop is sent with:
+// none when the turn offers no tool.
+func requestToolChoice(ctx *types.AgentContext, toolsDisabled bool, tools []llm.ToolSchema) string {
+	if toolsDisabled || len(tools) == 0 {
+		return ""
+	}
+	return resolveToolChoice(ctx)
+}
+
 // Execute implements the ReAct (Reason → Act → Observe) loop.
 //
 // Debug-level trace logging dumps the initial prompt, every assistant
@@ -2472,7 +2481,16 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 			// guard's own figures go beside the plan's, and the receipt is
 			// written once, here, whether the guard admits the request or not.
 			if receipt, ok := b.eval.(finalizerFirstRequestReceipt); ok && requestsSent == 0 {
-				receipt.closeFirstRequestReceipt(requestMessages, effectiveTools)
+				// A request the guard admits is the body the adapter will
+				// marshal; the adapter sizes it with the function it sends
+				// it with. A refused request is marshalled by no one.
+				var wire *int
+				if guardErr == nil {
+					if n, sized := llm.RequestBodyBytes(b.deps.LLM, requestMessages, effectiveTools, llm.ChatOptions{ToolChoice: requestToolChoice(ctx, disableToolsThisTurn, effectiveTools)}); sized {
+						wire = &n
+					}
+				}
+				receipt.closeFirstRequestReceipt(requestMessages, effectiveTools, wire)
 			}
 			if observe := b.deps.FinalizerRequestObserver; observe != nil {
 				if owner, ok := b.eval.(interface {
@@ -2584,10 +2602,7 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 				DispatchKind:    string(ctx.ExploreDispatchKind),
 			})
 		}
-		toolChoice := resolveToolChoice(ctx)
-		if disableToolsThisTurn || len(effectiveTools) == 0 {
-			toolChoice = ""
-		}
+		toolChoice := requestToolChoice(ctx, disableToolsThisTurn, effectiveTools)
 		requestTimeout := time.Duration(0)
 		if budgetCtrl, ok := b.eval.(LLMRequestBudgetController); ok {
 			if timeout, reason := budgetCtrl.LLMRequestTimeout(ctx, LLMRequestBudgetObservation{

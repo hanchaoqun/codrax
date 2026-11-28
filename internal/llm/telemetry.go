@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -123,6 +124,37 @@ func (t *TelemetryAdapter) ChatWithRequestBudget(ctx context.Context, messages [
 	}
 	return ChatWithRequestBudget(ctx, t.inner, messages, tools, opts, timeout)
 }
+
+// RequestBodySizer is an adapter that can say how many bytes the body of one
+// request would take on the wire, written by the same function that writes
+// the body it sends. Optional: an adapter without it sizes nothing.
+type RequestBodySizer interface {
+	RequestBodyBytes(messages []Message, tools []ToolSchema, opts ChatOptions) (int, error)
+}
+
+// RequestBodyBytes sizes the body the adapter would send for the request:
+// ok is false when the adapter cannot size it.
+func RequestBodyBytes(adapter Adapter, messages []Message, tools []ToolSchema, opts ChatOptions) (int, bool) {
+	sizer, ok := adapter.(RequestBodySizer)
+	if !ok {
+		return 0, false
+	}
+	n, err := sizer.RequestBodyBytes(messages, tools, opts)
+	return n, err == nil
+}
+
+// RequestBodyBytes implements RequestBodySizer for the adapter it observes.
+func (t *TelemetryAdapter) RequestBodyBytes(messages []Message, tools []ToolSchema, opts ChatOptions) (int, error) {
+	if t == nil || t.inner == nil {
+		return 0, errNoRequestBodySizer
+	}
+	if sizer, ok := t.inner.(RequestBodySizer); ok {
+		return sizer.RequestBodyBytes(messages, tools, opts)
+	}
+	return 0, errNoRequestBodySizer
+}
+
+var errNoRequestBodySizer = errors.New("llm: the adapter does not size request bodies")
 
 func (t *TelemetryAdapter) ModelID() string {
 	if t == nil || t.inner == nil {

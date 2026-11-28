@@ -31,6 +31,19 @@ func NewFallbackAdapter(adapters ...Adapter) *FallbackAdapter {
 	return &FallbackAdapter{adapters: adapters}
 }
 
+// RequestBodyBytes implements RequestBodySizer with the head of the chain,
+// which sends the first attempt of every request; the chain's sizing is the
+// head's too (MaxContextTokens, MaxOutputTokens).
+func (f *FallbackAdapter) RequestBodyBytes(messages []Message, tools []ToolSchema, opts ChatOptions) (int, error) {
+	if f == nil || len(f.adapters) == 0 {
+		return 0, errNoRequestBodySizer
+	}
+	if sizer, ok := f.adapters[0].(RequestBodySizer); ok {
+		return sizer.RequestBodyBytes(messages, tools, opts)
+	}
+	return 0, errNoRequestBodySizer
+}
+
 func (f *FallbackAdapter) Chat(ctx context.Context, messages []Message, tools []ToolSchema, opts ChatOptions) (Response, error) {
 	return f.ChatWithRequestBudget(ctx, messages, tools, opts, 0)
 }
