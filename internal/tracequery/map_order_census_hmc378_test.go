@@ -76,10 +76,7 @@ func TestHMC378CounterIssueSamplesComeFromTheEarliestSeries(t *testing.T) {
 		t.Fatal(err)
 	}
 	for run := 0; run < 24; run++ {
-		idx, err := BuildIndex(context.Background(), path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		idx := hmc378FreshIndex(t, path)
 		stats := ComputeWindowStats(idx, Query{})
 		if stats.CounterQuality == nil {
 			t.Fatal("counter quality missing")
@@ -246,10 +243,7 @@ func TestHMC378BlockedReasonCarryCaveatsFollowPIDOrder(t *testing.T) {
 	q := Query{TimeStart: 2.5, TimeEnd: 3.1}
 	var first []string
 	for run := 0; run < 24; run++ {
-		idx, err := BuildIndex(context.Background(), path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		idx := hmc378FreshIndex(t, path)
 		caveats := blockedReasonHeadCarryCaveats(idx, q, 0)
 		var order []int
 		for _, caveat := range caveats {

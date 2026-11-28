@@ -120,14 +120,27 @@ func hmc378MapOrderQuery(view string) Query {
 	return Query{View: view, PID: 1001, TimeStart: 1.2, TimeEnd: 1.3}
 }
 
-// hmc378FreshRun builds a new index from the file and runs one view; nothing
-// is shared between two calls but the file.
-func hmc378FreshRun(t *testing.T, path, view string) (Result, []byte) {
+// hmc378FreshIndex builds a new index from the file. BuildIndex serves a
+// small complete build from the package's index cache, so the cache is
+// replaced first (as the anchor and baseline tests do): state memoized on the
+// index (the thread display ledger and its kin) is then built anew too, and a
+// map walk inside it is repeated like every other. The tests that call this
+// are not parallel, so no other test sees the cache change under it.
+func hmc378FreshIndex(t *testing.T, path string) *Index {
 	t.Helper()
+	indexCache = newTraceIndexCache(traceIndexCacheBudgetBytes)
 	idx, err := BuildIndex(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return idx
+}
+
+// hmc378FreshRun builds a new index from the file and runs one view; nothing
+// is shared between two calls but the file.
+func hmc378FreshRun(t *testing.T, path, view string) (Result, []byte) {
+	t.Helper()
+	idx := hmc378FreshIndex(t, path)
 	result := Run(idx, hmc378MapOrderQuery(view))
 	raw, err := json.Marshal(result)
 	if err != nil {
@@ -182,6 +195,9 @@ func hmc378FirstDifferences(a, b []byte, n int) []string {
 func TestHMC378RepeatedRunsOverFreshIndexesPublishIdenticalBytes(t *testing.T) {
 	for _, uniform := range []bool{false, true} {
 		path := hmc378MapOrderCaptureFile(t, uniform)
+		if hmc378FreshIndex(t, path) == hmc378FreshIndex(t, path) {
+			t.Fatal("premise: every run builds its own index")
+		}
 		for _, view := range []string{"window_stats", "root_cause_rank", "wakeup_chain"} {
 			t.Run(fmt.Sprintf("uniform=%v/%s", uniform, view), func(t *testing.T) {
 				_, first := hmc378FreshRun(t, path, view)
@@ -224,10 +240,23 @@ func hmc378FullMantissaRunning() (map[string]ThreadDuration, map[int]ThreadRef) 
 	return running, catalog
 }
 
+// hmc378OracleAscendingKeys is the tests' own ascending key order. The pins
+// compute their expected sums with it rather than with the product helper
+// sortedKeys, so a helper that walks in any other order (descending, by
+// length) is told apart by the sum pins too, not only by the tie pins.
+func hmc378OracleAscendingKeys[K int | string, V any](m map[K]V) []K {
+	keys := make([]K, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	return keys
+}
+
 // hmc378SumInKeyOrder adds the selected buckets in ascending key order and,
 // for the non-vacuity premise, in descending key order.
 func hmc378SumInKeyOrder(running map[string]ThreadDuration, keep func(ThreadDuration) bool) (ascending, descending float64) {
-	keys := sortedKeys(running)
+	keys := hmc378OracleAscendingKeys(running)
 	for _, key := range keys {
 		if td := running[key]; keep(td) {
 			ascending += td.DurationMs
@@ -428,7 +457,7 @@ func TestHMC378OtherCPUIdleSumsInCPUOrder(t *testing.T) {
 				continue
 			}
 			var others []float64
-			for _, cpu := range sortedKeys(idle) {
+			for _, cpu := range hmc378OracleAscendingKeys(idle) {
 				if cpu != row.CPU {
 					others = append(others, idle[cpu])
 				}
@@ -499,10 +528,7 @@ func TestHMC378CPUConstraintOtherCPUIdleSumsInCPUOrder(t *testing.T) {
 	q := Query{PID: 100, TimeStart: 1.2, TimeEnd: 1.22, TraceFlavorHint: TraceFlavorHarmonyHitrace, MinDurationMs: 0.05, Limit: 8}
 	orderDependent := false
 	for run := 0; run < 24; run++ {
-		idx, err := BuildIndex(context.Background(), path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		idx := hmc378FreshIndex(t, path)
 		stats := ComputeWindowStats(idx, q)
 		var row *CPUConstraintSummary
 		for i := range stats.CPUConstraints {
@@ -518,7 +544,7 @@ func TestHMC378CPUConstraintOtherCPUIdleSumsInCPUOrder(t *testing.T) {
 			idle[cpu.CPU] = cpu.IdleMs
 		}
 		var others []float64
-		for _, cpu := range sortedKeys(idle) {
+		for _, cpu := range hmc378OracleAscendingKeys(idle) {
 			if cpu != row.ObservedCPU {
 				others = append(others, idle[cpu])
 			}
