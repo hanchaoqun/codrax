@@ -256,6 +256,23 @@ type Citation struct {
 	// so render-side display rules can rely on its accuracy without
 	// re-validating against the graph at render time.
 	EnclosingFunction string `json:"enclosing_function,omitempty"`
+
+	// ResolvedArtifactPath is set by answer ingest when File is exactly a
+	// trace file name the answer request stated (MutableState.
+	// AnswerRequestTraceFile): the addressable path of that capture. Only
+	// validators read it, through ValidationFile; File keeps the model's
+	// spelling for display, and the field is never persisted.
+	ResolvedArtifactPath string `json:"-"`
+}
+
+// ValidationFile is the file a validator checks the citation against: the
+// stated capture's path for a citation by its trace file name, File
+// otherwise.
+func (c Citation) ValidationFile() string {
+	if c.ResolvedArtifactPath != "" {
+		return c.ResolvedArtifactPath
+	}
+	return c.File
 }
 
 // DefaultCitationMaxQuoteChars is the baseline preview ceiling used

@@ -548,7 +548,7 @@ func decodeRecoveredAnswerDocumentV2(raw json.RawMessage, mode string) (AnswerDo
 	}
 	doc := &types.AnswerDocumentV2{
 		DocumentModel:         "v2",
-		Citations:             convertEmitCitationsToTyped(p.Citations),
+		Citations:             decodeEmitCitations(nil, p.Citations),
 		ExactResolution:       p.ExactResolution,
 		MissingRequestedRoles: p.MissingRequestedRoles,
 		Caveats:               p.Caveats,

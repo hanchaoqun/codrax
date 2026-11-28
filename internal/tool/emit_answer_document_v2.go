@@ -340,7 +340,7 @@ func executeAnswerDocumentV2(toolName string, ctx *types.BusContext, raw json.Ra
 	// both paths share them.
 	doc := &types.AnswerDocumentV2{
 		DocumentModel:         "v2",
-		Citations:             enrichCitationsWithEnclosingFunction(convertEmitCitationsToTyped(p.Citations), ctx),
+		Citations:             enrichCitationsWithEnclosingFunction(decodeEmitCitations(ctx, p.Citations), ctx),
 		ExactResolution:       p.ExactResolution,
 		MissingRequestedRoles: p.MissingRequestedRoles,
 		Caveats:               p.Caveats,
@@ -3618,6 +3618,39 @@ func normalizeControlCharsInJSONStrings(s string) (string, bool) {
 func mustMarshal(v interface{}) json.RawMessage {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+// decodeEmitCitations is the one decode of an answer's citations (full
+// answer, patch, recovered text). A citation whose file is exactly a trace
+// file name the answer request stated, and names no other existing file, is
+// read by every validator as that capture's path (R-378-7 §3 (ingest)); its
+// file keeps the model's spelling. Nothing else is resolved: no prefix or
+// suffix match, no line suffix parsing, no prose.
+//
+// A decode without a bus (the context-free text recovery) resolves nothing;
+// a recovered document is resolved where it meets its validators with one
+// (resolveAnswerRequestTraceFileCitations at the shared persist path and the
+// degraded export).
+func decodeEmitCitations(ctx *types.BusContext, in []emitAnswerCitationV2) []types.Citation {
+	out := convertEmitCitationsToTyped(in)
+	resolveAnswerRequestTraceFileCitations(ctx, out)
+	return out
+}
+
+// resolveAnswerRequestTraceFileCitations sets the validation path of every
+// citation whose file is exactly a stated trace file name that names no
+// other existing file. It is idempotent and changes no other field.
+func resolveAnswerRequestTraceFileCitations(ctx *types.BusContext, citations []types.Citation) {
+	if ctx == nil || ctx.Mutable == nil {
+		return
+	}
+	for i := range citations {
+		path, stated := ctx.Mutable.AnswerRequestTraceFile(citations[i].File)
+		if !stated || types.TraceFileNameNamesAnotherFile(citations[i].File, path, ctx.RepoRoot, ctx.WorkDir) {
+			continue
+		}
+		citations[i].ResolvedArtifactPath = path
+	}
 }
 
 func convertEmitCitationsToTyped(in []emitAnswerCitationV2) []types.Citation {

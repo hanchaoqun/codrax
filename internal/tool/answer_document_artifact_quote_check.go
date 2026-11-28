@@ -80,11 +80,15 @@ func verifyRuntimeArtifactCitationQuotes(doc *types.AnswerDocumentV2, ctx *types
 		if strings.TrimSpace(cit.Quote) == "" {
 			continue
 		}
-		if !citationFileIsRuntimeArtifact(artifactPaths, cit.File) &&
-			!types.LooksLikeRuntimeArtifactPath(cit.File) {
+		// A citation by a stated trace file name is checked against that
+		// capture (Citation.ValidationFile); the disclosure names it as the
+		// model wrote it.
+		file := cit.ValidationFile()
+		if !citationFileIsRuntimeArtifact(artifactPaths, file) &&
+			!types.LooksLikeRuntimeArtifactPath(file) {
 			continue
 		}
-		path := resolveRuntimeArtifactCitationReadPath(ctx, cit.File)
+		path := resolveRuntimeArtifactCitationReadPath(ctx, file)
 		if path == "" {
 			continue
 		}

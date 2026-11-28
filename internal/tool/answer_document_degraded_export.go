@@ -91,6 +91,7 @@ func MaterializeDeterministicAnswerSectionsForDegradedDoc(ctx *types.BusContext,
 	// (degradedSectionDisplayNames); recordCitationQuoteRewriteDegradation
 	// is deliberately NOT called here — booking it on the degradation
 	// ledger too would double-disclose the same rewrites.
+	resolveAnswerRequestTraceFileCitations(ctx, doc.Citations)
 	if fixed := normalizeInvalidCurrentSourceCitationRows(doc, ctx); fixed > 0 {
 		logging.Warning("[answer_document/degraded_export] removed or detached %d invalid current-source citation row carrier(s) on recovery lane", fixed)
 	}
