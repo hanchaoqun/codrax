@@ -222,3 +222,62 @@ func TestHMC378RowClauseResolvesAPartnerInEveryDeliveredLane(t *testing.T) {
 		})
 	}
 }
+
+// The partner of a row clause is read in the row's own projection. A request
+// with two trace inputs states each input's pair total from that input's rows
+// only: when the first input has no row at the envelope, and when it has its
+// own pair at the same lines, subject and direction.
+func TestHMC378RowClausePartnerIsReadInTheRowsOwnProjection(t *testing.T) {
+	douyin := func(publication string, near, far, back float64) []types.TraceCausalProjectionNode {
+		work := hmc378ClauseWork(
+			hmc378ClauseEntry(near, hmc378ClauseDStart, hmc378ClauseDEnd, "io_dependency", "dio_segment_intervals"),
+			hmc378ClauseEntry(far, hmc378ClauseDStart, hmc378ClauseDEnd, "io_dependency", "single_segment_identity"),
+		)
+		d := hmc378ClauseD(2, back)
+		work.EvidenceID = "trace_query:" + publication + "#root_cause_rank:1"
+		d.EvidenceID = "trace_query:" + publication + "#root_cause_rank:2"
+		return []types.TraceCausalProjectionNode{work, d}
+	}
+	projection := func(label string, seats []types.TraceCausalProjectionNode) types.TraceCausalProjection {
+		return types.TraceCausalProjection{
+			ArtifactLabel: label, WindowStartTs: 140.911304, WindowEndTs: 141.835458,
+			WakeupPath: []string{"worker-1", "app-11105"}, RankedSeats: seats,
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		first []types.TraceCausalProjectionNode
+	}{
+		// another capture whose rows sit elsewhere
+		{"first input without a row at the envelope", []types.TraceCausalProjectionNode{
+			hmc378RosterSeat(1, "class_verification", "self_workload", 30.0, 5000, 6000)}},
+		// another capture with rows at the same lines, subject and direction
+		{"first input with its own pair at the same lines", douyin("publication-2", 5.000, 0.100, 5.100)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set := types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{
+				projection("first.ftrace", tc.first),
+				projection("second.ftrace", douyin("publication-1", 9.830, 0.072, 9.902)),
+			}}
+			got := renderAnswerDocTraceDecisionHandoffSet(set, runtimeTraceGuidanceView{})
+			_, second, ok := strings.Cut(got, "### Decision input: `second.ftrace`")
+			if !ok {
+				t.Fatalf("premise: the second input is rendered:\n%s", got)
+			}
+			line := hmc378ClauseWorkLine(t, second)
+			if !strings.Contains(line, "; physical_overlap_1=`9.902ms@lines:103351..207931`; peer_fix_direction=`io_dependency`; overlap_addition=`forbidden`") ||
+				strings.Contains(line, "physical_overlap_2=") {
+				t.Fatalf("the second input's row states its own pair total once:\n%s", line)
+			}
+			if strings.Contains(tc.name, "own pair") {
+				first, _, _ := strings.Cut(got, "### Decision input: `second.ftrace`")
+				_, first, _ = strings.Cut(first, "### Decision input: `first.ftrace`")
+				line := hmc378ClauseWorkLine(t, first)
+				if !strings.Contains(line, "; physical_overlap_1=`5.100ms@lines:103351..207931`; peer_fix_direction=`io_dependency`; overlap_addition=`forbidden`") ||
+					strings.Contains(line, "physical_overlap_2=") {
+					t.Fatalf("the first input's row states its own pair total once:\n%s", line)
+				}
+			}
+		})
+	}
+}
