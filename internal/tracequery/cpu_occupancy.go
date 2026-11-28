@@ -69,15 +69,16 @@ func computeCPUOccupancyStats(q Query, windowMs float64, running map[string]Thre
 		dominantMs float64
 	}
 	threads := map[string]*threadAcc{}
-	for _, td := range running {
+	for _, key := range sortedKeys(running) {
+		td := running[key]
 		if td.DurationMs <= 0 || (td.Thread.PID <= 0 && td.Thread.Comm == "") {
 			continue
 		}
-		key := threadKey(td.Thread)
-		acc := threads[key]
+		identity := threadKey(td.Thread)
+		acc := threads[identity]
 		if acc == nil {
 			acc = &threadAcc{item: CPUOccupancyThread{Thread: td.Thread}, cpuSet: map[int]bool{}, coreSet: map[string]bool{}}
-			threads[key] = acc
+			threads[identity] = acc
 		} else if td.LineEnd > acc.item.LineEnd || (td.LineEnd == acc.item.LineEnd && threadDisplayLess(td.Thread, acc.item.Thread)) {
 			acc.item.Thread = td.Thread
 		}
@@ -132,16 +133,17 @@ func computeCPUOccupancyStats(q Query, windowMs float64, running map[string]Thre
 	}
 	procs := map[string]*procAcc{}
 	anyDerivedProc := false
-	for _, td := range running {
+	for _, key := range sortedKeys(running) {
+		td := running[key]
 		if td.DurationMs <= 0 || (td.Thread.PID <= 0 && td.Thread.Comm == "") {
 			continue
 		}
 		proc := processRefForThread(td.Thread, catalog)
-		key := processKey(proc)
-		acc := procs[key]
+		identity := processKey(proc)
+		acc := procs[identity]
 		if acc == nil {
 			acc = &procAcc{item: ProcessCPULoadSummary{Process: proc}, threadSet: map[int]bool{}, cpuSet: map[int]bool{}, coreSet: map[string]bool{}}
-			procs[key] = acc
+			procs[identity] = acc
 		}
 		if derivedAttribution && catalog[td.Thread.PID].TGID > 0 {
 			acc.derived = true
@@ -248,7 +250,8 @@ func computeCPUOccupancyStats(q Query, windowMs float64, running map[string]Thre
 		threadSet map[string]bool
 	}
 	bands := map[string]*bandAcc{}
-	for _, td := range running {
+	for _, key := range sortedKeys(running) {
+		td := running[key]
 		if td.DurationMs <= 0 {
 			continue
 		}
@@ -446,15 +449,16 @@ func computeProcessDomainCensus(idx *Index, q Query, running map[string]ThreadDu
 	runningPIDs := map[int]bool{}
 	cpuSet := map[int]bool{}
 	coreSet := map[string]bool{}
-	for _, td := range running {
+	for _, key := range sortedKeys(running) {
+		td := running[key]
 		if td.DurationMs <= 0 || td.Thread.PID <= 0 || !memberOf(td.Thread) {
 			continue
 		}
-		key := threadKey(td.Thread)
-		acc := members[key]
+		identity := threadKey(td.Thread)
+		acc := members[identity]
 		if acc == nil {
 			acc = &memberAcc{item: ProcessDomainThread{Thread: td.Thread}, cpuSet: map[int]bool{}, coreSet: map[string]bool{}}
-			members[key] = acc
+			members[identity] = acc
 		} else if td.LineEnd > acc.item.LineEnd || (td.LineEnd == acc.item.LineEnd && threadDisplayLess(td.Thread, acc.item.Thread)) {
 			acc.item.Thread = td.Thread
 		}

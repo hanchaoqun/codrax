@@ -3346,7 +3346,8 @@ func ComputeWindowStats(idx *Index, q Query) WindowStats {
 		}
 	}
 	stats.targetCPUFrequencyCensus = newTargetCPURepresentativeFrequencyCensus(idx, q)
-	for key, td := range running {
+	for _, key := range sortedKeys(running) {
+		td := running[key]
 		td.MeasurementDomain = runningMeasurements[key].finish()
 		if nativeFrequency != nil && !td.freqExplicitIntervals {
 			// A partially observed native bucket has no whole-bucket frequency
@@ -6860,9 +6861,9 @@ func buildSchedulerLatencyStatsFromStats(idx *Index, q Query, stats WindowStats)
 			cpuID = segment.cpu
 			cpu = cpus[cpuID]
 			p = pressure[cpuID]
-			for otherCPU, item := range cpus {
+			for _, otherCPU := range sortedKeys(cpus) {
 				if otherCPU != cpuID {
-					otherIdle += item.IdleMs
+					otherIdle += cpus[otherCPU].IdleMs
 				}
 			}
 			freq = frequencyAt(schedFreqTimelineFor(cpuID), segment.startTs)
@@ -7649,9 +7650,9 @@ func computeCPUConstraintSummaries(idx *Index, q Query, coreByCPU map[int]string
 			applyCPUConstraintEpochOverlay(&item, epoch)
 		}
 		if item.ObservedCPUKnown {
-			for cpuID, cpu := range cpuByID {
+			for _, cpuID := range sortedKeys(cpuByID) {
 				if cpuID != item.ObservedCPU {
-					item.OtherCPUIdleMs += cpu.IdleMs
+					item.OtherCPUIdleMs += cpuByID[cpuID].IdleMs
 				}
 			}
 		}
@@ -9613,7 +9614,8 @@ func threadDurationCapOverflow(census map[string]ThreadDuration, top []ThreadDur
 		kept[threadCPUKey(td.Thread, td.CPU)] = true
 	}
 	groups, total := 0, 0.0
-	for key, td := range census {
+	for _, key := range sortedKeys(census) {
+		td := census[key]
 		if kept[key] {
 			continue
 		}
