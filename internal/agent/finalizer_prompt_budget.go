@@ -78,10 +78,19 @@ type finalizerPromptBudget struct {
 	// difference to the plan (a message appended after planning, or a schema
 	// that is not the one charged). All three are absent when the dispatch
 	// stopped before its first request reached the guard.
-	PlannedRequestBytes   int  `json:"planned_request_bytes"`
-	GuardRequestBytes     *int `json:"guard_request_bytes,omitempty"`
-	GuardSchemaBytes      *int `json:"guard_schema_bytes,omitempty"`
-	PostPlanBytes         *int `json:"post_plan_bytes,omitempty"`
+	PlannedRequestBytes int  `json:"planned_request_bytes"`
+	GuardRequestBytes   *int `json:"guard_request_bytes,omitempty"`
+	GuardSchemaBytes    *int `json:"guard_schema_bytes,omitempty"`
+	PostPlanBytes       *int `json:"post_plan_bytes,omitempty"`
+	// ExpandedRequestBytes is the first request with every unit in its
+	// expanded form. Units lists every unit of the dynamic context that
+	// carries text or was not built, in the order they stand in it, and
+	// BytesOutsideUnits what the dynamic instruction holds between them
+	// (separators and the notes the builder writes itself): the units' bytes
+	// and it add up to dynamic_published_bytes.
+	ExpandedRequestBytes  int                    `json:"expanded_request_bytes"`
+	Units                 []finalizerUnitAccount `json:"units,omitempty"`
+	BytesOutsideUnits     int                    `json:"bytes_outside_units"`
 	protectedDynamicBytes int
 	// receiptPending is set when the dispatch has planned its request and
 	// not yet written its receipt; the receipt is written once.
@@ -393,15 +402,39 @@ func selectEquivalentFinalizerSections(full string, sections []finalizerEquivale
 	return out.String(), selected, saved
 }
 
-// Required outer sections are built once before allocating optional native
-// previews. Offsets are builder positions, never markers scanned from prose.
-// Deferred sections and their dependent narrative are each rendered once,
-// however long the first pass took; only a cancelled dispatch leaves one out,
-// and it is then named on the receipt and nothing is sent.
+// finishBudgeted completes the whole-request plan of one dispatch. The first
+// pass has rendered every first-pass unit in its expanded form (phase 1) and
+// positioned the second-pass units. What remains runs in the plan's order:
+//
+//   - the second-pass units are rendered once each, in registration order,
+//     however long the first pass took; the observation ledger decides its
+//     optional event preview inside its own rendering, where every byte
+//     before it is known (phase 3, for the one optional unit there is), and a
+//     unit rendered after it reads only the receipt the ledger committed;
+//   - the locator unit (phases 2 and 4), the one unit that would state each
+//     long locator once from the units included: no producer declares a
+//     locator value today, so it is empty and adds no byte;
+//   - forms (phase 5): with every byte known, units that registered an
+//     equivalent shorter form are carried in it where the dynamic text is
+//     over its share less the repair reserve, largest saving first.
+//
+// Only a cancelled dispatch leaves a unit out; it is then named on the
+// receipt and nothing is sent. Offsets are builder positions, never markers
+// scanned from prose.
 func (t *answerDocDynamicTrace) finishBudgeted(base string) string {
 	if t == nil || t.promptBudget == nil {
 		return base
 	}
+	expanded, relocated := t.renderSecondPass(base)
+	instruction := t.chooseForms(expanded, relocated)
+	t.closePlan(instruction)
+	return instruction
+}
+
+// renderSecondPass renders the second-pass units where the first pass
+// positioned them and returns the dynamic text with every unit in its
+// expanded form, with the equivalent sections moved to their positions in it.
+func (t *answerDocDynamicTrace) renderSecondPass(base string) (string, []finalizerEquivalentSection) {
 	p := t.promptBudget
 	// Keep the existing conservative allowance for the already bounded
 	// narrative and boundary notes. Actual bytes are rechecked before Chat;
@@ -440,16 +473,20 @@ func (t *answerDocDynamicTrace) finishBudgeted(base string) string {
 		}
 	}
 	copyBase(len(base))
-	// Local resource-policy numbers belong to this dispatch and diagnostics,
-	// not answer evidence. Native omissions/completeness/navigation are still
-	// rendered by their actual fact groups, with no operational duplicate.
-	// Equivalent compact forms are lossless, so they also yield to the planned
-	// repair reserve; what required units still occupy of it is only recorded.
-	var instruction string
+	return out.String(), relocated
+}
+
+// chooseForms is phase 5. Local resource-policy numbers belong to this
+// dispatch and diagnostics, not answer evidence. Native omissions,
+// completeness and navigation are still rendered by their actual fact
+// groups, with no operational duplicate. Equivalent compact forms are
+// lossless, so they also yield to the planned repair reserve; what required
+// units still occupy of it is only recorded.
+func (t *answerDocDynamicTrace) chooseForms(expanded string, relocated []finalizerEquivalentSection) string {
+	p := t.promptBudget
 	planned := p.DynamicAllocatedBytes - p.RepairFrameReserveBytes
-	var compacted []bool
-	instruction, compacted, p.EquivalentSavedBytes = selectEquivalentFinalizerSections(out.String(), relocated, planned)
-	p.EquivalentGroups = 0
+	instruction, compacted, saved := selectEquivalentFinalizerSections(expanded, relocated, planned)
+	p.EquivalentSavedBytes, p.EquivalentGroups = saved, 0
 	for i, taken := range compacted {
 		if !taken {
 			continue
@@ -459,8 +496,14 @@ func (t *answerDocDynamicTrace) finishBudgeted(base string) string {
 			t.units[unit].Expanded, t.units[unit].Text = t.units[unit].Text, relocated[i].compact
 		}
 	}
-	p.DynamicPublishedBytes = len(instruction)
 	p.RepairFrameShortfallBytes = min(p.RepairFrameReserveBytes, max(0, len(instruction)-planned))
+	return instruction
+}
+
+// closePlan writes the plan's account of the first request onto the receipt.
+func (t *answerDocDynamicTrace) closePlan(instruction string) {
+	p := t.promptBudget
+	p.DynamicPublishedBytes = len(instruction)
 	p.UnitsNotExecuted = t.unitsNotExecuted()
 	p.DynamicUnexecutedGroups = len(p.UnitsNotExecuted)
 	// The first request is the static messages, the dynamic instruction in a
@@ -469,8 +512,54 @@ func (t *answerDocDynamicTrace) finishBudgeted(base string) string {
 	if instruction != "" {
 		p.PlannedRequestBytes += len("user") + len(instruction)
 	}
+	// Every unit in its expanded form: the request without the forms phase 5
+	// chose.
+	p.ExpandedRequestBytes = p.PlannedRequestBytes + p.EquivalentSavedBytes
+	p.Units, p.BytesOutsideUnits = finalizerUnitAccounts(t.units), len(instruction)
+	for _, unit := range p.Units {
+		p.BytesOutsideUnits -= unit.Bytes
+	}
 	p.receiptPending = true
-	return instruction
+}
+
+// finalizerUnitAccount is one unit of the dynamic context on the receipt: its
+// registered id, its class, the form the request carries it in and its bytes
+// there, and its expanded bytes when it is carried in a shorter form. Every
+// registered unit is required; the one optional unit, the native event
+// preview, is decided inside the observation ledger and is accounted for by
+// the ledger's plan (native_ledger_plan, preview_omitted_*).
+type finalizerUnitAccount struct {
+	Unit          dynamicContextUnitID `json:"unit"`
+	Class         string               `json:"class"`
+	Form          string               `json:"form"`
+	Bytes         int                  `json:"bytes"`
+	ExpandedBytes int                  `json:"expanded_bytes,omitempty"`
+}
+
+const (
+	finalizerUnitClassRequired = "required"
+	finalizerUnitFormExpanded  = "expanded"
+	finalizerUnitFormShorter   = "shorter"
+	finalizerUnitFormNotBuilt  = "not_built"
+)
+
+// finalizerUnitAccounts lists, in the order they stand in the dynamic
+// context, the units that carry text and the units that were not built.
+func finalizerUnitAccounts(units []DynamicContextUnit) []finalizerUnitAccount {
+	var out []finalizerUnitAccount
+	for _, unit := range units {
+		account := finalizerUnitAccount{Unit: dynamicContextUnitID(unit.Unit), Class: finalizerUnitClassRequired, Form: finalizerUnitFormExpanded, Bytes: len(unit.Text)}
+		switch {
+		case unit.NotBuilt:
+			account.Form = finalizerUnitFormNotBuilt
+		case unit.Expanded != "":
+			account.Form, account.ExpandedBytes = finalizerUnitFormShorter, len(unit.Expanded)
+		case unit.Text == "":
+			continue
+		}
+		out = append(out, account)
+	}
+	return out
 }
 
 // Optional native dependencies are committed together. A rejected candidate

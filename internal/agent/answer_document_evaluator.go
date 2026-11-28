@@ -284,8 +284,10 @@ type answerDocDynamicTrace struct {
 	deferredPass bool
 	budgetLogged bool
 	// recordUnits makes the dispatch keep each unit as its producer rendered
-	// it, in registration order, for a request observer. out is the builder
-	// the units are appended to, known from the first registration.
+	// it, in registration order, for a request observer; a dispatch with a
+	// byte allocation keeps them too, for the per-unit account of its plan.
+	// out is the builder the units are appended to, known from the first
+	// registration.
 	recordUnits bool
 	units       []DynamicContextUnit
 	out         *strings.Builder
@@ -331,11 +333,17 @@ func (t *answerDocDynamicTrace) appendEquivalentSection(b *strings.Builder, unit
 // recordUnit keeps one unit for a request observer and returns its position,
 // or -1 when nobody observes this dispatch.
 func (t *answerDocDynamicTrace) recordUnit(unit DynamicContextUnit) int {
-	if t == nil || !t.recordUnits {
+	if !t.keepsUnits() {
 		return -1
 	}
 	t.units = append(t.units, unit)
 	return len(t.units) - 1
+}
+
+// keepsUnits says whether this dispatch keeps its units: for a request
+// observer, or for the plan's account of a dispatch with a byte allocation.
+func (t *answerDocDynamicTrace) keepsUnits() bool {
+	return t != nil && (t.recordUnits || t.promptBudget != nil)
 }
 
 func newAnswerDocDynamicTrace(ctx *types.AgentContext) *answerDocDynamicTrace {
@@ -422,7 +430,7 @@ func (t *answerDocDynamicTrace) runSection(unit dynamicContextUnit, fn func()) b
 	}
 	// A unit that writes for itself is listed with what it appended.
 	before := -1
-	if t.recordUnits && t.out != nil {
+	if t.out != nil {
 		before = t.out.Len()
 	}
 	stop := t.startSection(string(unit.ID))

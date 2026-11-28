@@ -138,6 +138,7 @@ func replayReceiptDifferences(recorded, replayed map[string]any, staticDelta, dy
 var replayReceiptFieldsAddedSinceRecording = []string{
 	"window_tokens", "output_tokens", "bytes_per_token",
 	"planned_request_bytes", "guard_request_bytes", "guard_schema_bytes", "post_plan_bytes",
+	"expanded_request_bytes", "units", "bytes_outside_units",
 }
 
 // replayFidelityReport is what one state's check writes out.
