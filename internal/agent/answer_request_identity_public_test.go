@@ -111,6 +111,32 @@ func readIdentityStatement(t *testing.T, dynamic string) (identityStatement, str
 // stored result, stored summary or query scope, and every query_record field,
 // removed: what is left is what the compaction must not change.
 func normalizeIdentityLine(line string, statement identityStatement) string {
+	return normalizeIdentityLineFor(line, statement, nil)
+}
+
+// identityRowRecords is the records a compacted row names: the publication
+// its observation_id starts with and every query_record it carries.
+func identityRowRecords(line string) map[string]bool {
+	out := map[string]bool{}
+	for _, publication := range regexp.MustCompile(`trace_query:publication-[0-9a-f]{64}`).FindAllString(line, -1) {
+		out[publication] = true
+	}
+	return out
+}
+
+// normalizeIdentityLineFor is normalizeIdentityLine with only the stored
+// fields of the records in rowRecords removed (all stated records when nil):
+// a row may leave its stored fields only to a stated record it names.
+func normalizeIdentityLineFor(line string, statement identityStatement, rowRecords map[string]bool) string {
+	records := statement.records
+	if rowRecords != nil {
+		records = map[string]map[string]string{}
+		for publication, fields := range statement.records {
+			if rowRecords[publication] {
+				records[publication] = fields
+			}
+		}
+	}
 	for name, path := range statement.files {
 		line = strings.ReplaceAll(line, path, name)
 		// A clamp cut the path short in a row: the fragment stands for it.
@@ -123,7 +149,7 @@ func normalizeIdentityLine(line string, statement identityStatement) string {
 	}
 	line = regexp.MustCompile(`selector "artifact_spans=[^"]*"`).ReplaceAllString(line, `selector "artifact_spans=<span>"`)
 	var values []string
-	for _, fields := range statement.records {
+	for _, fields := range records {
 		for _, key := range []string{"query_scope", "payload_ref", "raw_ref"} {
 			if v := fields[key]; v != "" {
 				values = append(values, regexp.QuoteMeta(v))
@@ -145,7 +171,7 @@ func normalizeIdentityLine(line string, statement identityStatement) string {
 	// record's value.
 	line = regexp.MustCompile(` \| (?:payload_ref|raw_ref)=[^|`+"`"+`]*?\.\.\.\[truncated\]`).ReplaceAllStringFunc(line, func(field string) string {
 		fragment := strings.TrimSuffix(field[strings.Index(field, "=")+1:], "...[truncated]")
-		for _, fields := range statement.records {
+		for _, fields := range records {
 			for _, key := range []string{"payload_ref", "raw_ref"} {
 				if v := fields[key]; v != "" && strings.HasPrefix(v, fragment) {
 					return ""
@@ -213,7 +239,10 @@ func assertIdentityRoundTrip(t *testing.T, name string, expanded, compacted dyna
 			continue
 		}
 		changed++
-		if ne, nc := normalizeIdentityLine(el[i], statement), normalizeIdentityLine(cl[i], statement); ne != nc {
+		// The expanded line is normalized with the records the compacted
+		// row names: a row may leave its stored fields only to those.
+		row := identityRowRecords(cl[i])
+		if ne, nc := normalizeIdentityLineFor(el[i], statement, row), normalizeIdentityLineFor(cl[i], statement, row); ne != nc {
 			at := 0
 			for at < len(ne) && at < len(nc) && ne[at] == nc[at] {
 				at++
@@ -239,8 +268,27 @@ func assertIdentityRoundTrip(t *testing.T, name string, expanded, compacted dyna
 			t.Errorf("%s: a row names the unstated record %s", name, m[1])
 		}
 	}
+	// A row left its stored fields to the record it names when its expanded
+	// line carries more stored-field keys than its compacted line; the keys
+	// are counted, not the values, because a clamp may have cut the value
+	// in the expanded line.
+	left := map[string]bool{}
+	storedKeys := func(line string) int {
+		n := 0
+		for _, key := range []string{"payload_ref=", "raw_ref=", "query_scope=", `"payload_ref"`, `"raw_ref"`, `"query_scope_id"`, "query_result=", "payload="} {
+			n += strings.Count(line, key)
+		}
+		return n
+	}
+	for i := range el {
+		if el[i] != cl[i] && storedKeys(el[i]) > storedKeys(cl[i]) {
+			for _, publication := range regexp.MustCompile(`trace_query:publication-[0-9a-f]{64}`).FindAllString(cl[i], -1) {
+				left[publication] = true
+			}
+		}
+	}
 	for publication, fields := range statement.records {
-		used := named[publication]
+		used := named[publication] || left[publication]
 		for _, key := range []string{"query_scope", "payload_ref", "raw_ref"} {
 			if v := fields[key]; v != "" && strings.Count(expanded.dynamic, v) > strings.Count(body, v) {
 				used = true
@@ -663,5 +711,30 @@ func TestFinalizerRequestStatesTheRecordOnlyThePreviewOrItsNavigationNames(t *te
 			}
 			assertRequestClosed(t, alternative.name, compacted)
 		})
+	}
+}
+
+// Twenty-one queries of one capture: the coverage row lists the sources of
+// six of them, and some queries are named by nothing but their own ledger
+// rows. Each such row leaves its stored fields only to the record it names,
+// so the record of every query is stated, and a row whose record were left
+// out would differ from its expanded line.
+func TestFinalizerRequestStatesTheRecordOfAQueryOnlyItsLedgerRowsName(t *testing.T) {
+	data, err := os.ReadFile("../../eval/cases/trace_query_wakeup_background_demotion.case")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, trace, _ := strings.Cut(string(data), "HTRACE='")
+	trace, _, _ = strings.Cut(trace, "\n'\n")
+	ctx, results := hmc302MeasurementContextFromQueries(t, trace, []float64{2.005, 2.0075, 2.01, 2.0125, 2.015, 2.0175, 2.02}, 0)
+	coverage := types.BuildTraceObservationCoverage(answerDocObservationLedger(ctx))
+	if len(results) != 21 || len(coverage.SourceRefValues) >= len(results) {
+		t.Fatalf("fixture: 21 queries, more than the coverage row lists: %d queries, %d coverage sources", len(results), len(coverage.SourceRefValues))
+	}
+	sk := traceTeachingSkill(t, "answer-document-skill")
+	expanded, compacted := dispatchExpandedAndCompacted(t, ctx, sk, dynamicContextRoomyWindow)
+	statement := assertIdentityRoundTrip(t, "twenty-one queries", expanded, compacted)
+	if len(statement.records) != len(results) {
+		t.Errorf("the request states %d of the %d queries' records", len(statement.records), len(results))
 	}
 }
