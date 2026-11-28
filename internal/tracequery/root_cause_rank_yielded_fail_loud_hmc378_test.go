@@ -55,7 +55,7 @@ func TestHMC378SemanticFailLoudStandsWhenTheOnlySemanticRowsYield(t *testing.T) 
 				switch {
 				case item.yieldedSeatDisclosure:
 					if !rootCauseItemIsSemanticSpanWork(item) {
-						t.Fatalf("fixture: a disclosure row is semantic work:\n%s", hmc378ItemsText(rank.Items))
+						t.Fatalf("fixture: every disclosure row must be semantic work:\n%s", hmc378ItemsText(rank.Items))
 					}
 					disclosed++
 				case rootCauseItemIsSemanticSpanWork(item):
@@ -93,6 +93,50 @@ func TestHMC378SemanticFailLoudStaysSilentBesideARankedSemanticRow(t *testing.T)
 	}
 	if got := hmc378SemanticFailLoudCaveats(rank); len(got) != 0 {
 		t.Fatalf("a ranked semantic row must silence the fail-loud: %q", got)
+	}
+}
+
+// An off-chain vocabulary row that keeps its seat is a ranked semantic row,
+// not a disclosure row: only the engine's yieldedSeatDisclosure mark makes a
+// disclosure row. Such a row silences the fail-loud exactly as it did before
+// disclosure rows were published, alone on the board and beside a vocabulary
+// row of the same kind that yielded its seat. No built-in classified row is
+// ranked in either case, so the seated vocabulary row is the only one that
+// can silence it.
+func TestHMC378SemanticFailLoudStaysSilentBesideASeatedVocabularyRow(t *testing.T) {
+	cases := []struct {
+		name              string
+		yielded, limit    int
+		seated, disclosed int
+	}{
+		{name: "the only semantic row keeps its seat", yielded: 1, limit: 0, seated: 1, disclosed: 0},
+		{name: "one vocabulary row keeps its seat and another yields", yielded: 2, limit: 3, seated: 1, disclosed: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := Run(hmc378YieldCapture(t, tc.yielded, 0), Query{View: "root_cause_rank", PID: 20, TimeStart: 11.0, TimeEnd: 11.008, Limit: tc.limit})
+			rank := res.RootCauseRank
+			if rank == nil {
+				t.Fatal("the view must publish its board")
+			}
+			seated, disclosed := 0, 0
+			for _, item := range rank.Items {
+				switch {
+				case item.yieldedSeatDisclosure:
+					disclosed++
+				case rootCauseItemYieldsBoardSeat(item):
+					seated++
+				case rootCauseItemIsSemanticSpanWork(item):
+					t.Fatalf("fixture: no built-in classified semantic row may be ranked:\n%s", hmc378ItemsText(rank.Items))
+				}
+			}
+			if seated != tc.seated || disclosed != tc.disclosed {
+				t.Fatalf("fixture: %d seated vocabulary and %d disclosure rows, want %d and %d:\n%s", seated, disclosed, tc.seated, tc.disclosed, hmc378ItemsText(rank.Items))
+			}
+			if got := hmc378SemanticFailLoudCaveats(rank); len(got) != 0 {
+				t.Fatalf("a seated vocabulary row is a ranked semantic row and must silence the fail-loud: %q\nboard:\n%s", got, hmc378ItemsText(rank.Items))
+			}
+		})
 	}
 }
 
