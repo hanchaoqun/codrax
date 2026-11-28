@@ -19108,6 +19108,13 @@ func rootCauseItemHasResolvedBlockingPeer(item RootCauseRankItem) bool {
 // typed fields only; any published semantic row (each row IS one family after
 // the §24.10 fold) silences it. The counted unit is the (thread, semantic
 // class) family, matching what the rank can actually publish post-fold.
+//
+// A row that yielded its board seat (yieldedSeatDisclosure, the bounded side
+// lane of rootCauseRankYieldedSideCap) is a disclosure row without an
+// ordinal, not a ranked row: it neither silences the caveat nor counts among
+// the rows the caveat counts, so the caveat stands exactly where the ranked
+// rows put it. Where disclosure rows stand beside the ranked rows the words
+// name them; without one the words are unchanged.
 func semanticSpanRankFailLoudCaveat(stats WindowStats, items []RootCauseRankItem) (string, bool) {
 	classifiedFamilies := map[string]bool{}
 	classifiedSpans := 0
@@ -19120,12 +19127,21 @@ func semanticSpanRankFailLoudCaveat(stats WindowStats, items []RootCauseRankItem
 	if len(classifiedFamilies) == 0 {
 		return "", false
 	}
+	ranked, disclosed := 0, 0
 	for _, item := range items {
+		if item.yieldedSeatDisclosure {
+			disclosed++
+			continue
+		}
 		if rootCauseItemIsSemanticSpanWork(item) {
 			return "", false
 		}
+		ranked++
 	}
-	return fmt.Sprintf("window_stats.trace_spans holds %d classified semantic optimization span(s) across %d same-thread famil(ies) but root_cause_rank published 0 semantic rows (%d row(s) published in total); the ranked causes are incomplete for deterministic-optimization accounting — inspect window_stats.trace_spans directly", classifiedSpans, len(classifiedFamilies), len(items)), true
+	if disclosed > 0 {
+		return fmt.Sprintf("window_stats.trace_spans holds %d classified semantic optimization span(s) across %d same-thread famil(ies) but root_cause_rank published 0 semantic rows besides %d disclosure row(s) without an ordinal (%d row(s) published in total besides them); the ranked causes are incomplete for deterministic-optimization accounting — inspect window_stats.trace_spans directly", classifiedSpans, len(classifiedFamilies), disclosed, ranked), true
+	}
+	return fmt.Sprintf("window_stats.trace_spans holds %d classified semantic optimization span(s) across %d same-thread famil(ies) but root_cause_rank published 0 semantic rows (%d row(s) published in total); the ranked causes are incomplete for deterministic-optimization accounting — inspect window_stats.trace_spans directly", classifiedSpans, len(classifiedFamilies), ranked), true
 }
 
 // lockSeatRankFailLoudCaveat (XERR1-EXT 修补 件A, 冷读 P1 处置=披露道,
