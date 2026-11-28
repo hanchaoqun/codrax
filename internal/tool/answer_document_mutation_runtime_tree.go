@@ -7004,7 +7004,14 @@ func runtimeTraceProjFoldSameSegmentContextMirrors(nodes []types.TraceCausalProj
 	}
 	dropped := map[int]bool{}
 	rawByKeeperIdx := map[int][]int{}
-	for rawIdx, keeperIdx := range foldInto {
+	// R-378-7 §6: the raw copies are collected in projection (node) order,
+	// never in the walk order of foldInto — their order is the order the
+	// keeper's mirror peers take their evidence numbers in.
+	for rawIdx := range nodes {
+		keeperIdx, folded := foldInto[rawIdx]
+		if !folded {
+			continue
+		}
 		dropped[rawIdx] = true
 		rawByKeeperIdx[keeperIdx] = append(rawByKeeperIdx[keeperIdx], rawIdx)
 	}
