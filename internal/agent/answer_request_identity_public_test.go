@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -528,5 +529,88 @@ func TestFinalizerRequestFormsOfOneUnitStateTheSameIdentities(t *testing.T) {
 	}
 	if forms == 0 {
 		t.Fatal("fixture: no unit is carried in its shorter form")
+	}
+}
+
+// assertRequestsByteIdentical requires the expanded and the compacted request
+// of one state to be the same bytes, messages and schema.
+func assertRequestsByteIdentical(t *testing.T, name string, expanded, compacted dynamicContextDispatch) {
+	t.Helper()
+	if expanded.sent != 1 || compacted.sent != 1 {
+		t.Fatalf("%s: both requests must reach the adapter: %d / %d (%v / %v)", name, expanded.sent, compacted.sent, expanded.err, compacted.err)
+	}
+	e, _ := json.Marshal(struct {
+		M []llm.Message
+		T []llm.ToolSchema
+	}{expanded.messages, expanded.tools})
+	c, _ := json.Marshal(struct {
+		M []llm.Message
+		T []llm.ToolSchema
+	}{compacted.messages, compacted.tools})
+	if string(e) != string(c) {
+		for i := range expanded.messages {
+			if i < len(compacted.messages) && expanded.messages[i].Content != compacted.messages[i].Content {
+				t.Logf("%s: message %d:\n%s", name, i, hmc376FirstDifferentLine(expanded.messages[i].Content, compacted.messages[i].Content))
+			}
+		}
+		t.Fatalf("%s: the request changed with the identity table", name)
+	}
+	if compacted.eval.promptBudget == nil || compacted.eval.promptBudget.Identity != nil || strings.Contains(compacted.dynamic, types.AnswerRequestIdentityStatementHeading) {
+		t.Fatalf("%s: a request without trace publications states identities", name)
+	}
+}
+
+// R-378-4 ruling 12 / design §12: the answer requests of log triage and of
+// perf triage carry no trace_query publication, so they are today's bytes
+// with the identity table.
+func TestFinalizerLogAndPerfTriageRequestsAreTheSameBytesWithTheIdentityTable(t *testing.T) {
+	sk := traceTeachingSkill(t, "answer-document-skill")
+	logState := func() *types.AgentContext {
+		bus := emitHMC222Log(t, "panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x401000]\n",
+			[]map[string]any{{"type": "runtime error: invalid memory address or nil pointer dereference", "message": "invalid memory address or nil pointer dereference", "frames": []any{}}})
+		return promptcontext.BuildAgentContext(bus, types.AgentFinalizer, types.StageFinalize)
+	}
+	expanded, compacted := dispatchExpandedAndCompacted(t, logState(), sk, dynamicContextRoomyWindow)
+	assertRequestsByteIdentical(t, "log triage", expanded, compacted)
+
+	bus := &types.BusContext{Mutable: types.NewMutableState("meta"), AttachedHitrace: "events without verified metadata"}
+	if result, err := (&tool.EmitPerfTrace{}).Execute(bus, json.RawMessage(`{"meta":{"source":"hitrace","duration_ms":4321,"app_pid":9876,"signals":["render-miss"]},"frames":[{"frame_no":1,"ts_ms":1,"duration_ms":1}]}`)); err != nil || !result.Success {
+		t.Fatalf("fixture: perf triage emit: %v %+v", err, result)
+	}
+	ctx := traceEventInventoryPublicContext(nil)
+	ctx.Stage, ctx.AgentName = types.StageFinalize, types.AgentFinalizer
+	ctx.PerfTrace = bus.Mutable.PerfTrace()
+	ctx.AnalysisIR.RequestModel.PerfTrace = ctx.PerfTrace
+	ctx.Mutable.SetPerfTrace(ctx.PerfTrace)
+	expanded, compacted = dispatchExpandedAndCompacted(t, ctx, sk, dynamicContextRoomyWindow)
+	assertRequestsByteIdentical(t, "perf triage", expanded, compacted)
+}
+
+// The identity table is set by the answer-composition dispatch alone: no
+// other code assigns the dispatch's table, so every other stage's request is
+// today's bytes by construction (design §12, P6).
+func TestAnswerRequestIdentityIsSetOnlyByTheAnswerDispatch(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignments := map[string]int{}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assignments[file] += strings.Count(string(raw), "ctx.AnswerRequestIdentity = ")
+	}
+	for file, n := range assignments {
+		if n > 0 && file != "answer_document_evaluator.go" {
+			t.Errorf("%s assigns the answer request's identity table", file)
+		}
+	}
+	if assignments["answer_document_evaluator.go"] != 2 {
+		t.Errorf("the answer dispatch resets and sets its table once each, found %d assignments", assignments["answer_document_evaluator.go"])
 	}
 }
