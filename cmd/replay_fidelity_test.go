@@ -104,6 +104,15 @@ func replayReceiptDifferences(recorded, replayed map[string]any, staticDelta, dy
 		keys[k] = true
 	}
 	var out []string
+	for _, k := range replayReceiptFieldsAddedSinceRecording {
+		if _, had := recorded[k]; had {
+			continue
+		}
+		delete(keys, k)
+		if _, has := replayed[k]; !has {
+			out = append(out, fmt.Sprintf("%s: a field the receipt has gained since the recording, missing from the replayed receipt", k))
+		}
+	}
 	for k := range keys {
 		a, b := recorded[k], replayed[k]
 		if delta, ok := shift[k]; ok {
@@ -119,6 +128,16 @@ func replayReceiptDifferences(recorded, replayed map[string]any, staticDelta, dy
 	}
 	sort.Strings(out)
 	return out
+}
+
+// replayReceiptFieldsAddedSinceRecording are the fields the first request's
+// byte receipt has gained after the sealed recordings were made. Every field
+// a recording has keeps its name and meaning, so it is compared as before; a
+// field the recording cannot have is required in the replayed receipt and not
+// compared.
+var replayReceiptFieldsAddedSinceRecording = []string{
+	"window_tokens", "output_tokens", "bytes_per_token",
+	"planned_request_bytes", "guard_request_bytes", "guard_schema_bytes", "post_plan_bytes",
 }
 
 // replayFidelityReport is what one state's check writes out.
@@ -137,6 +156,7 @@ type replayFidelityReport struct {
 	CutTexts            []replayCutText          `json:"model_texts_cut_by_the_log"`
 	RecordedReceipt     map[string]any           `json:"recorded_first_request_receipt,omitempty"`
 	ReplayedReceipt     map[string]any           `json:"replayed_first_request_receipt,omitempty"`
+	ReceiptFieldsAdded  []string                 `json:"receipt_fields_added_since_the_recording"`
 	RecordedRefusal     *replayRefusal           `json:"recorded_first_request_refusal,omitempty"`
 	ReplayedRefusal     *replayRefusal           `json:"replayed_first_request_refusal,omitempty"`
 	ReplayedRequest     int                      `json:"replayed_finalizer_request_bytes,omitempty"`
@@ -321,6 +341,7 @@ func TestReplayReproducesRecordedFirstRequests(t *testing.T) {
 			}
 			report.CutTexts = out.CutTexts
 			report.RecordedReceipt = state.RecordedFirstRequest.Receipt
+			report.ReceiptFieldsAdded = replayReceiptFieldsAddedSinceRecording
 			if m := replayReceiptLine.FindSubmatch(out.Log); m != nil {
 				if err := json.Unmarshal(m[1], &report.ReplayedReceipt); err != nil {
 					t.Fatalf("replayed receipt: %v", err)

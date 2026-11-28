@@ -2200,6 +2200,11 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 	stopPreflight = b.startPreflightWatchdog(ctx, "initial_messages")
 	messages, repairTeaching := b.buildInitialMessagesAndRepairTeaching(ctx, sk)
 	stopPreflight()
+	// A dispatch that ends before its first request reaches the byte guard
+	// (cancelled, or with no admissible tool) still writes its receipt.
+	if receipt, ok := b.eval.(finalizerFirstRequestReceipt); ok {
+		defer receipt.writePendingReceipt()
+	}
 
 	// A dispatch cancelled while it built its dynamic context has no request:
 	// a context that stopped at a unit boundary lacks facts and boundaries,
@@ -2463,6 +2468,12 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 			finalizerRequestByteError(*types.AgentContext, []llm.Message, []llm.ToolSchema) error
 		}); ok && b.finalizerContentBudget {
 			guardErr := guard.finalizerRequestByteError(ctx, requestMessages, effectiveTools)
+			// The first request of the dispatch closes its byte receipt: the
+			// guard's own figures go beside the plan's, and the receipt is
+			// written once, here, whether the guard admits the request or not.
+			if receipt, ok := b.eval.(finalizerFirstRequestReceipt); ok && requestsSent == 0 {
+				receipt.closeFirstRequestReceipt(requestMessages, effectiveTools)
+			}
 			if observe := b.deps.FinalizerRequestObserver; observe != nil {
 				if owner, ok := b.eval.(interface {
 					finalizerRequestObservation([]llm.Message, []llm.ToolSchema, error) FinalizerRequest

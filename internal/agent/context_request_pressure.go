@@ -23,8 +23,11 @@ type acceptedFollowUpRecorder interface {
 
 type contextRequestPressure struct {
 	MessageBytes, ToolBytes, WindowBytes int
-	OutputTokens                         int
-	OutputKnown                          bool
+	// WindowTokens is the adapter's declared window the window bytes were
+	// derived from, zero when none was usable.
+	WindowTokens int
+	OutputTokens int
+	OutputKnown  bool
 }
 
 func measureContextRequestPressure(adapter llm.Adapter, messages []llm.Message, tools []llm.ToolSchema) contextRequestPressure {
@@ -34,7 +37,7 @@ func measureContextRequestPressure(adapter llm.Adapter, messages []llm.Message, 
 	}
 	window := adapter.MaxContextTokens()
 	if window > 0 && window <= int(^uint(0)>>1)/types.BytesPerToken {
-		p.WindowBytes = window * types.BytesPerToken
+		p.WindowBytes, p.WindowTokens = window*types.BytesPerToken, window
 	}
 	if output := adapter.MaxOutputTokens(); output > 0 {
 		p.OutputTokens, p.OutputKnown = output, true

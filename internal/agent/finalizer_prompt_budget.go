@@ -62,7 +62,52 @@ type finalizerPromptBudget struct {
 	RepairTeachingDividendBytes int `json:"repair_teaching_dividend_bytes"`
 	RepairFrameReserveBytes     int `json:"repair_frame_reserve_bytes"`
 	RepairFrameShortfallBytes   int `json:"repair_frame_shortfall_bytes"`
-	protectedDynamicBytes       int
+	// The sizing the allocation was computed from: the adapter's declared
+	// window and, when OutputKnown, its output cap, both in tokens, and the
+	// bytes one token is counted as. Read once per dispatch; the guard
+	// enforces the allocation computed from this one reading.
+	WindowTokens  int `json:"window_tokens"`
+	OutputTokens  int `json:"output_tokens"`
+	BytesPerToken int `json:"bytes_per_token"`
+	// PlannedRequestBytes is what the plan expects the byte guard to measure
+	// for the dispatch's first request: the static messages, the tool schema
+	// and the tails it charged, and the dynamic instruction in its message.
+	// The guard's own figures are recorded at that guard, once, for the
+	// first request only: GuardRequestBytes is what it measured,
+	// GuardSchemaBytes the tool schema inside it, and PostPlanBytes the
+	// difference to the plan (a message appended after planning, or a schema
+	// that is not the one charged). All three are absent when the dispatch
+	// stopped before its first request reached the guard.
+	PlannedRequestBytes   int  `json:"planned_request_bytes"`
+	GuardRequestBytes     *int `json:"guard_request_bytes,omitempty"`
+	GuardSchemaBytes      *int `json:"guard_schema_bytes,omitempty"`
+	PostPlanBytes         *int `json:"post_plan_bytes,omitempty"`
+	protectedDynamicBytes int
+	// receiptPending is set when the dispatch has planned its request and
+	// not yet written its receipt; the receipt is written once.
+	receiptPending bool
+}
+
+// recordFirstRequestGuard keeps the byte guard's figures for the dispatch's
+// first request on the receipt; the loop calls it for that request only.
+func (p *finalizerPromptBudget) recordFirstRequestGuard(messages []llm.Message, tools []llm.ToolSchema) {
+	if p == nil {
+		return
+	}
+	guard, schema := llm.EstimateRequestBytes(messages, tools), llm.EstimateToolSchemasBytes(tools)
+	post := guard - p.PlannedRequestBytes
+	p.GuardRequestBytes, p.GuardSchemaBytes, p.PostPlanBytes = &guard, &schema, &post
+}
+
+// writeReceipt writes the dispatch's byte receipt to the operator log, once:
+// at its first request's guard, or where the dispatch ends without one.
+func (p *finalizerPromptBudget) writeReceipt() {
+	if p == nil || !p.receiptPending {
+		return
+	}
+	p.receiptPending = false
+	receipt, _ := json.Marshal(p)
+	logging.Debug("[diag finalizer] phase=prompt_byte_budget receipt=%s", receipt)
 }
 
 // planRepairFrame records the repair plan of one dispatch before its dynamic
@@ -121,7 +166,8 @@ func (b *BaseAgent) initialFinalizerBudget(ctx *types.AgentContext, sk *skill.Co
 		return nil
 	}
 	budget := &finalizerPromptBudget{Policy: finalizerRequestBytePolicy(b.deps.AgentSettings), WindowDerivedBytes: p.WindowBytes, SafetyReserveBytes: p.WindowBytes / 8,
-		OutputKnown: p.OutputKnown, StaticBytes: p.MessageBytes, SchemaBytes: p.ToolBytes, TailBytes: llm.EstimateMessagesBytes(tails)}
+		OutputKnown: p.OutputKnown, StaticBytes: p.MessageBytes, SchemaBytes: p.ToolBytes, TailBytes: llm.EstimateMessagesBytes(tails),
+		WindowTokens: p.WindowTokens, OutputTokens: p.OutputTokens, BytesPerToken: types.BytesPerToken}
 	budget.RequestAllocationBytes = p.WindowBytes - budget.SafetyReserveBytes
 	if p.OutputKnown {
 		reserve := int(^uint(0) >> 1)
@@ -417,8 +463,13 @@ func (t *answerDocDynamicTrace) finishBudgeted(base string) string {
 	p.RepairFrameShortfallBytes = min(p.RepairFrameReserveBytes, max(0, len(instruction)-planned))
 	p.UnitsNotExecuted = t.unitsNotExecuted()
 	p.DynamicUnexecutedGroups = len(p.UnitsNotExecuted)
-	receipt, _ := json.Marshal(p)
-	logging.Debug("[diag finalizer] phase=prompt_byte_budget receipt=%s", receipt)
+	// The first request is the static messages, the dynamic instruction in a
+	// user message of its own when there is one, the tails and the schema.
+	p.PlannedRequestBytes = p.StaticBytes + p.SchemaBytes + p.TailBytes
+	if instruction != "" {
+		p.PlannedRequestBytes += len("user") + len(instruction)
+	}
+	p.receiptPending = true
 	return instruction
 }
 

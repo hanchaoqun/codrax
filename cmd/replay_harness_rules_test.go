@@ -710,3 +710,39 @@ func TestFirstRequestComparisonAccountsTheCaptureDeviceAndInodeByLength(t *testi
 		t.Fatalf("a portable version carries no device or inode to forgive, got %+v", cmp)
 	}
 }
+
+// TestReplayReceiptComparisonRequiresTheFieldsAddedSinceTheRecording pins
+// how a replayed receipt is held to a recorded one when the receipt has
+// gained fields since the recording: every field the recording has is
+// compared as before, and every field it cannot have must be present.
+func TestReplayReceiptComparisonRequiresTheFieldsAddedSinceTheRecording(t *testing.T) {
+	recorded := map[string]any{"static_bytes": 100.0, "dynamic_allocated_bytes": 900.0, "dynamic_published_bytes": 50.0, "schema_bytes": 30.0}
+	replayed := func(edit func(map[string]any)) map[string]any {
+		out := map[string]any{"static_bytes": 99.0, "dynamic_allocated_bytes": 901.0, "dynamic_published_bytes": 50.0, "schema_bytes": 30.0}
+		for _, k := range replayReceiptFieldsAddedSinceRecording {
+			out[k] = 1.0
+		}
+		if edit != nil {
+			edit(out)
+		}
+		return out
+	}
+	if diffs := replayReceiptDifferences(recorded, replayed(nil), 1, 0); len(diffs) != 0 {
+		t.Fatalf("a replayed receipt that differs only by the static shift and the added fields compares equal, got %v", diffs)
+	}
+	for _, k := range replayReceiptFieldsAddedSinceRecording {
+		if diffs := replayReceiptDifferences(recorded, replayed(func(m map[string]any) { delete(m, k) }), 1, 0); len(diffs) != 1 || !strings.HasPrefix(diffs[0], k+":") {
+			t.Fatalf("a replayed receipt without %s must differ by that field alone, got %v", k, diffs)
+		}
+	}
+	if diffs := replayReceiptDifferences(recorded, replayed(func(m map[string]any) { m["schema_bytes"] = 31.0 }), 1, 0); len(diffs) != 1 {
+		t.Fatalf("a field the recording has is still compared, got %v", diffs)
+	}
+	if diffs := replayReceiptDifferences(recorded, replayed(func(m map[string]any) { m["new_unlisted_field"] = 1.0 }), 1, 0); len(diffs) != 1 {
+		t.Fatalf("a field neither the recording nor the list has is a difference, got %v", diffs)
+	}
+	withAdded := map[string]any{"static_bytes": 100.0, "dynamic_allocated_bytes": 900.0, "dynamic_published_bytes": 50.0, "schema_bytes": 30.0, "window_tokens": 2.0}
+	if diffs := replayReceiptDifferences(withAdded, replayed(nil), 1, 0); len(diffs) != 1 || !strings.HasPrefix(diffs[0], "window_tokens:") {
+		t.Fatalf("an added field a later recording has is compared, got %v", diffs)
+	}
+}

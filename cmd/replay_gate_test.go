@@ -524,6 +524,15 @@ type replayGateReceipt struct {
 	EquivalentGroups   int  `json:"equivalent_groups_compacted"`
 	EquivalentSaved    int  `json:"equivalent_bytes_saved"`
 	GroupsNotExecuted  int  `json:"dynamic_groups_not_executed"`
+
+	WindowTokens        *int `json:"window_tokens"`
+	OutputTokens        *int `json:"output_tokens"`
+	BytesPerToken       *int `json:"bytes_per_token"`
+	SchemaBytes         int  `json:"schema_bytes"`
+	PlannedRequestBytes *int `json:"planned_request_bytes"`
+	GuardRequestBytes   *int `json:"guard_request_bytes"`
+	GuardSchemaBytes    *int `json:"guard_schema_bytes"`
+	PostPlanBytes       *int `json:"post_plan_bytes"`
 }
 
 // replayGateRun is everything the gate measures of one replay.
@@ -548,6 +557,16 @@ type replayGateRun struct {
 	WireBodyBytes         int    `json:"wire_body_bytes"`
 	WireToolChoice        string `json:"wire_tool_choice"`
 	RecordedWireBodyBytes int    `json:"recorded_wire_body_bytes,omitempty"`
+
+	// What the dispatch planned for its first request, and whether the
+	// guard measured that request (I1) with the tool schema the plan charged
+	// (I2), as the receipt states them.
+	PlannedRequestBytes    int  `json:"planned_request_bytes"`
+	PostPlanBytes          int  `json:"post_plan_bytes"`
+	ReceiptSchemaBytes     int  `json:"receipt_schema_bytes"`
+	GuardSchemaBytes       int  `json:"guard_schema_bytes"`
+	PlannedIsGuarded       bool `json:"planned_equals_guard"`
+	ChargedSchemaIsGuarded bool `json:"charged_schema_equals_guard_schema"`
 
 	MarginBytes int  `json:"margin_bytes"`
 	FloorBytes  int  `json:"floor_bytes"`
@@ -657,6 +676,19 @@ func replayGateMeasure(entry replayGateEntry, state *replayState, out replayOutc
 	if receipt.AllocationBytes != run.AllocationBytes || receipt.WindowBytes != run.WindowTokens*types.BytesPerToken || receipt.OutputKnown != (run.OutputCapTokens > 0) {
 		return run, fmt.Errorf("the receipt (%s) does not state the sizing of the adapter in use: window %d tokens, output cap %d, allocation %d", request.Receipt, run.WindowTokens, run.OutputCapTokens, run.AllocationBytes)
 	}
+	if receipt.WindowTokens == nil || *receipt.WindowTokens != run.WindowTokens || receipt.OutputTokens == nil || *receipt.OutputTokens != run.OutputCapTokens ||
+		receipt.BytesPerToken == nil || *receipt.BytesPerToken != types.BytesPerToken {
+		return run, fmt.Errorf("the receipt (%s) does not name the sizing it was computed from: window %d tokens, output cap %d", request.Receipt, run.WindowTokens, run.OutputCapTokens)
+	}
+	// The receipt is closed at the guard that measured this request.
+	if receipt.PlannedRequestBytes == nil || receipt.GuardRequestBytes == nil || receipt.GuardSchemaBytes == nil || receipt.PostPlanBytes == nil ||
+		*receipt.GuardRequestBytes != run.ContentBytes || *receipt.GuardRequestBytes-*receipt.PlannedRequestBytes != *receipt.PostPlanBytes ||
+		*receipt.GuardSchemaBytes != llm.EstimateToolSchemasBytes(request.Tools) {
+		return run, fmt.Errorf("the receipt (%s) is not closed on the request its guard measured (%d bytes)", request.Receipt, run.ContentBytes)
+	}
+	run.PlannedRequestBytes, run.PostPlanBytes = *receipt.PlannedRequestBytes, *receipt.PostPlanBytes
+	run.ReceiptSchemaBytes, run.GuardSchemaBytes = receipt.SchemaBytes, *receipt.GuardSchemaBytes
+	run.PlannedIsGuarded, run.ChargedSchemaIsGuarded = run.PostPlanBytes == 0, run.ReceiptSchemaBytes == run.GuardSchemaBytes
 	run.MarginBytes = run.AllocationBytes - run.ContentBytes
 	if run.Refused != (run.MarginBytes < 0) {
 		return run, fmt.Errorf("the guard refused=%v a request of %d bytes against an allocation of %d", run.Refused, run.ContentBytes, run.AllocationBytes)
