@@ -665,7 +665,7 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		ctx.Mutable.SetFinalizerTypedRelationRecipeAvailable(false)
 		// Whether this request lists the event tables' row IDs is decided by
 		// its own plan, below; until then the answer schema offers them.
-		ctx.Mutable.SetFinalizerEventRowListing(types.FinalizerEventRowsUndecided)
+		ctx.Mutable.SetFinalizerEventRowListing(types.FinalizerEventRowsUndecided, nil)
 		// The identity table and the trace files a request stated belong to
 		// the request that builds them.
 		ctx.AnswerRequestIdentity = nil

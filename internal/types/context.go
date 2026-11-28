@@ -506,6 +506,10 @@ type MutableState struct {
 	// answer request lists the selector row IDs of its native event tables
 	// (FinalizerEventRowListing). The answer schema reads it.
 	finalizerEventRowListing FinalizerEventRowListing
+	// finalizerListedEventRows holds, with FinalizerEventRowsListed, the
+	// selector row IDs the request lists for each native event table, by
+	// observation id; the answer schema offers a table only these.
+	finalizerListedEventRows map[string]map[string]bool
 	// answerRequestTraceFiles maps each trace file name the current answer
 	// request stated in its trace-file unit to the addressable path it
 	// stands for (AnswerRequestIdentity.StatedTraceFiles). Answer ingest
@@ -4000,21 +4004,31 @@ func (m *MutableState) SetFinalizerTypedRelationRecipeAvailable(available bool) 
 	}
 }
 
-// FinalizerTypedRelationRecipeAvailable reports the current finalizer
-// dispatch's producer receipt. It says only that the model had an exact
-// authoring recipe available; it does not assert that any model-authored edge
-// is valid or complete.
 // SetFinalizerEventRowListing records whether the answer request this
-// dispatch builds lists the selector row IDs of its native event tables. The
+// dispatch builds lists the selector row IDs of its native event tables and,
+// when it lists them, which IDs it lists for each table, keyed by the table's
+// observation id: a table the request lists no row of is offered none. The
 // runtime measurement contract is compiled afresh for every answer surface,
 // cached or not, so the next schema reads the decision.
-func (m *MutableState) SetFinalizerEventRowListing(listing FinalizerEventRowListing) {
+func (m *MutableState) SetFinalizerEventRowListing(listing FinalizerEventRowListing, listed map[string][]string) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.finalizerEventRowListing = listing
+	m.finalizerListedEventRows = nil
+	if listing != FinalizerEventRowsListed {
+		return
+	}
+	m.finalizerListedEventRows = make(map[string]map[string]bool, len(listed))
+	for table, rows := range listed {
+		set := make(map[string]bool, len(rows))
+		for _, row := range rows {
+			set[row] = true
+		}
+		m.finalizerListedEventRows[table] = set
+	}
 }
 
 // SetAnswerRequestTraceFiles records the trace file names the current answer
@@ -4060,6 +4074,22 @@ func (m *MutableState) FinalizerEventRowListing() FinalizerEventRowListing {
 	return m.finalizerEventRowListing
 }
 
+// finalizerEventRowDecision is the recorded decision with, when the request
+// lists event rows, the IDs it lists per table. The sets are never changed
+// after they are recorded; a new decision replaces them.
+func (m *MutableState) finalizerEventRowDecision() (FinalizerEventRowListing, map[string]map[string]bool) {
+	if m == nil {
+		return FinalizerEventRowsUndecided, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.finalizerEventRowListing, m.finalizerListedEventRows
+}
+
+// FinalizerTypedRelationRecipeAvailable reports the current finalizer
+// dispatch's producer receipt. It says only that the model had an exact
+// authoring recipe available; it does not assert that any model-authored edge
+// is valid or complete.
 func (m *MutableState) FinalizerTypedRelationRecipeAvailable() bool {
 	if m == nil {
 		return false

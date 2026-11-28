@@ -279,7 +279,7 @@ func TestFinalizerEventRowDecisionBelongsToTheRequestThatMadeIt(t *testing.T) {
 	if view := types.BuildAnswerSemanticViewForAgentContext(state); !view.RuntimeMeasurementContract.EventRowsListed() {
 		t.Fatal("fixture: an undecided request offers its event rows")
 	}
-	state.Mutable.SetFinalizerEventRowListing(types.FinalizerEventRowsNotListed)
+	state.Mutable.SetFinalizerEventRowListing(types.FinalizerEventRowsNotListed, nil)
 	if view := types.BuildAnswerSemanticViewForAgentContext(state); view.RuntimeMeasurementContract.EventRowsListed() {
 		t.Fatal("the answer surface compiled after the decision must not offer the rows")
 	}

@@ -660,6 +660,7 @@ func cloneNativePresentationReceipt(p *answerDocNativePresentationReceipt) *answ
 		c.samplingCohortIDs[key] = maps.Clone(value)
 	}
 	c.businessAnnotations = append([]types.NativeBusinessDiagramAnnotation(nil), p.businessAnnotations...)
+	c.eventSelectorRows = maps.Clone(p.eventSelectorRows)
 	return &c
 }
 
@@ -740,12 +741,17 @@ func (g *answerDocNativeDeferredGroups) finish(base string, ctx *types.AgentCont
 		}
 		// The decision is a typed input of the answer schema: without the
 		// preview no message lists an event row ID, so no selector may name
-		// one.
+		// one; with it, a table's selector may name only the rows the
+		// preview lists for that table.
 		listing := types.FinalizerEventRowsListed
 		if !withInventory {
 			listing = types.FinalizerEventRowsNotListed
 		}
-		ctx.Mutable.SetFinalizerEventRowListing(listing)
+		var listed map[string][]string
+		if g.inventoryPublication != nil {
+			listed = g.inventoryPublication.eventSelectorRows
+		}
+		ctx.Mutable.SetFinalizerEventRowListing(listing, listed)
 	}
 	measurementText := measurements.listed
 	if inventory != "" && !withInventory {

@@ -38,6 +38,10 @@ type answerDocNativePresentationReceipt struct {
 	presentationLimit       int
 	navigationBytes         int
 	navigationOmitted       int
+	// eventSelectorRows are the selector row IDs a rendered event preview
+	// lists, per native event table by observation id: the only row IDs a
+	// request that publishes the preview shows.
+	eventSelectorRows map[string][]string
 }
 
 func (p *answerDocNativePresentationReceipt) observeSamplingSelection(r types.ObservationRecord, qualified bool) {
@@ -107,6 +111,18 @@ func nativePresentationQueryKey(r types.ObservationRecord) string {
 		ref.TimeDomain, ref.CanonicalTimeDomain, ref.ClockAlignment,
 		ref.ClockCalibrated, ref.ClockOffsetSec, ref.ClockSlope})
 	return string(data)
+}
+
+// listEventSelectorRows records the selector row IDs a rendered event
+// preview lists for the native event table observationID.
+func (p *answerDocNativePresentationReceipt) listEventSelectorRows(observationID string, ids []string) {
+	if p == nil {
+		return
+	}
+	if p.eventSelectorRows == nil {
+		p.eventSelectorRows = make(map[string][]string)
+	}
+	p.eventSelectorRows[observationID] = append(p.eventSelectorRows[observationID], ids...)
 }
 
 func (p *answerDocNativePresentationReceipt) observe(r types.ObservationRecord, complete bool) {

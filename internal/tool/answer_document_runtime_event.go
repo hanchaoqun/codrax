@@ -33,10 +33,11 @@ func runtimeEventSelectorRequiredSchema() map[string]any {
 
 // Every branch pins one producer pair. The selector contains identities only,
 // never replacement values, formulas, source coordinates or causal labels.
-// Row IDs are offered only when the request lists them: an answer request
-// that leaves its event inventory preview out shows no row ID, so row_ids
-// takes the closed empty form there and a selector uses every retained row
-// or group_by.
+// Row IDs are offered only where the request lists them: an answer request
+// that leaves its event inventory preview out shows no row ID, and one that
+// publishes it shows, per table, the IDs of the rows the preview lists, so a
+// table offers only those and takes the closed empty form when it lists
+// none; a selector then uses every retained row or group_by.
 func runtimeEventSelectorSchema(base map[string]any, choices []types.RuntimeMeasurementTable, contract *types.RuntimeMeasurementContract) map[string]any {
 	var eventIDs []string
 	var conditions []any
@@ -47,7 +48,7 @@ func runtimeEventSelectorSchema(base map[string]any, choices []types.RuntimeMeas
 		}
 		var rowIDs, fieldKeys []string
 		for _, row := range table.EventData.Rows {
-			if contract.EventRowsListed() {
+			if contract.EventRowListed(table.ObservationID, row.ID) {
 				rowIDs = append(rowIDs, row.ID)
 			}
 		}

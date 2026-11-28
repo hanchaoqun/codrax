@@ -162,6 +162,7 @@ func renderAnswerDocTraceEventInventoryPublicationViewWithIdentity(ledger types.
 		bindings := map[string]any{"row_refs": members.refs[n]}
 		if ids := selectorMembers[n].selectIDs(record, members.positions[n]); ids != nil {
 			bindings["selector_row_ids"] = ids
+			publication.listEventSelectorRows(record.ID, ids)
 		}
 		bindingBytes, _ := json.Marshal(bindings)
 		viewBudget := summaryBudget - len(bindingBytes) - 16
