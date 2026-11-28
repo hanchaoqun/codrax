@@ -462,3 +462,71 @@ func statedQueryScopeOf(statement identityStatement, observationID string) strin
 	publication, _, _ := strings.Cut(observationID, "#")
 	return statement.records[publication]["query_scope"]
 }
+
+// I5: every form of one unit declares the same identities. A unit carried in
+// its shorter form names the same trace files and query records as its
+// expanded form, in their compact spelling, so the one trace-file unit holds
+// for whichever form the plan chose.
+func TestFinalizerRequestFormsOfOneUnitStateTheSameIdentities(t *testing.T) {
+	capture := filepath.Join(t.TempDir(), "device-a", "first.ftrace")
+	run := func(window int) ([]FinalizerRequest, *hmc326BudgetCapture, error) {
+		ctx := hmc362RosterContext(t)
+		// One trace_query publication of the capture the roster's evidence
+		// locations name.
+		record := types.ObservationRecord{ID: "trace_query:publication-5a5a#root_cause_rank:1", Origin: types.AnswerEvidenceOriginRuntimeArtifact,
+			Producer: "trace_query", Subject: "worker-1", Predicate: "root_cause_rank", Value: "9", GroundingPolicy: types.ClaimGroundingHard,
+			SourceRef: types.ObservationSourceRef{Kind: types.ObservationSourceRuntimeArtifact, Path: capture, ToolCallID: "trace_query[0]", PayloadRef: "/blob/result-5a5a.json"}}
+		ctx.Mutable.AppendDispatchToolResult(types.ToolResult{ToolName: "trace_query", Success: true, Observations: []types.ObservationRecord{record}})
+		contract := ctx.Mutable.TraceFindingContract()
+		for i := range contract.Candidates {
+			contract.Candidates[i].Decision.EvidenceRefs = []string{capture + ":12"}
+		}
+		ctx.Mutable.SetTraceFindingContract(contract)
+		registry := tool.NewRegistry()
+		registry.Register(&tool.EmitAnswerDocument{})
+		registry.Register(&tool.EmitAnswerDocumentPatch{})
+		adapter := &hmc326BudgetCapture{traceTeachingCaptureLLM: traceTeachingCaptureLLM{stop: errors.New("stop at the adapter")}, window: window}
+		var seen []FinalizerRequest
+		agent := NewFinalizerAgent(&Dependencies{LLM: adapter, Tools: registry, MaxIterations: 1,
+			AgentSettings:            types.AgentSettings{FinalizerRequestBytePolicy: types.FinalizerRequestByteEnforce},
+			FinalizerRequestObserver: func(request FinalizerRequest) { seen = append(seen, request) }})
+		_, err := agent.Execute(ctx, traceTeachingSkill(t, "answer-document-skill"))
+		return seen, adapter, err
+	}
+	wide, adapter, err := run(2_000_000)
+	if adapter.calls != 1 || !errors.Is(err, adapter.stop) || len(wide) != 1 {
+		t.Fatalf("fixture: roomy request: calls=%d err=%v", adapter.calls, err)
+	}
+	full := llm.EstimateRequestBytes(adapter.messages, adapter.tools)
+	tight, adapter, err := run((full - 1500) * 2 / 7)
+	if adapter.calls != 1 || !errors.Is(err, adapter.stop) || len(tight) != 1 {
+		t.Fatalf("fixture: the shorter form must be sent: calls=%d err=%v", adapter.calls, err)
+	}
+	statement := requestStatementOf(t, tight[0].DynamicContext)
+	if len(statement.files) == 0 {
+		t.Fatal("fixture: the request must state a trace file")
+	}
+	forms := 0
+	for _, unit := range tight[0].DynamicUnits {
+		if unit.Expanded == "" {
+			continue
+		}
+		forms++
+		for name, path := range statement.files {
+			if strings.Contains(unit.Text, path) || strings.Contains(unit.Expanded, path) {
+				t.Errorf("unit %s: a form writes the stated path %s in full", unit.Unit, path)
+			}
+			if strings.Contains(unit.Text, name) != strings.Contains(unit.Expanded, name) {
+				t.Errorf("unit %s: one form names %s and the other does not", unit.Unit, name)
+			}
+		}
+		for publication := range statement.records {
+			if strings.Contains(unit.Text, publication) != strings.Contains(unit.Expanded, publication) {
+				t.Errorf("unit %s: one form names the record %s and the other does not", unit.Unit, publication)
+			}
+		}
+	}
+	if forms == 0 {
+		t.Fatal("fixture: no unit is carried in its shorter form")
+	}
+}
