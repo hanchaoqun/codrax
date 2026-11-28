@@ -54,6 +54,9 @@ func TestAnswerRequestIdentityNamesACaptureByItsFileNameOnlyWhereThePathIsThatCa
 		{"the file name also names another file", identityTestLedger(), func(name, _ string) bool { return name == identityTestLabel }, false},
 		{"a reserved artifact name", []ObservationRecord{identityTestRecord(identityTestPubA+"#x:1", "/captures/attached_trace.txt", "", "", "", "")}, nil, false},
 		{"a bare file name saves nothing", []ObservationRecord{identityTestRecord(identityTestPubA+"#x:1", identityTestLabel, "", "", "", "")}, nil, false},
+		{"one capture written two ways", []ObservationRecord{
+			identityTestRecord(identityTestPubA+"#x:1", identityTestCapture, "", "", "", ""),
+			identityTestRecord(identityTestPubB+"#x:1", "/captures/device-a/../device-a/cold-start.ftrace", "", "", "", "")}, nil, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -74,7 +77,8 @@ func TestAnswerRequestIdentityNamesACaptureByItsFileNameOnlyWhereThePathIsThatCa
 }
 
 func TestAnswerRequestIdentityWritesNothingCompactOutsideARecordedRenderOrBeyondWhatWasStated(t *testing.T) {
-	s := NewAnswerRequestIdentity(identityTestLedger(), nil)
+	other := identityTestRecord("trace_query:publication-cccc#x:1", "/captures/device-b/warm-start.ftrace", "", "", "", "")
+	s := NewAnswerRequestIdentity(append(identityTestLedger(), other), nil)
 	if got := s.Capture(identityTestCapture); got != identityTestCapture {
 		t.Fatalf("outside a recorded render the path must stay whole, got %q", got)
 	}
@@ -90,6 +94,9 @@ func TestAnswerRequestIdentityWritesNothingCompactOutsideARecordedRenderOrBeyond
 	s.Freeze(stated)
 	if got := s.Capture(identityTestCapture); got != identityTestLabel {
 		t.Fatalf("after the freeze a stated capture is named by its file name everywhere, got %q", got)
+	}
+	if got := s.Capture(other.SourceRef.Path); got != other.SourceRef.Path {
+		t.Fatalf("after the freeze an unstated capture keeps its path, got %q", got)
 	}
 	ref := s.RowRef(identityTestPubA+"#root_cause_rank:1", identityTestLedger()[0].SourceRef)
 	if ref.PayloadRef == "" || ref.QueryScopeID == "" || ref.Path != identityTestLabel {

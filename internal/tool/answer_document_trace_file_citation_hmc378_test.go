@@ -39,7 +39,7 @@ func traceFileCitationBus(t *testing.T) (*types.BusContext, string) {
 // quote that is not that line's text, under the given citation file.
 func traceFileCitationDoc(file string) json.RawMessage {
 	raw, _ := json.Marshal(map[string]any{
-		"blocks": []any{map[string]any{"id": "b1", "kind": "summary", "text": "The main thread switched out at 1.000000 s (" + traceFileCitationName + ")."}},
+		"blocks":    []any{map[string]any{"id": "b1", "kind": "summary", "text": "The main thread switched out at 1.000000 s (" + traceFileCitationName + ")."}},
 		"citations": []any{map[string]any{"file": file, "line": 2, "quote": "main thread slept for a long time"}},
 	})
 	return raw
@@ -200,5 +200,38 @@ func TestAnswerCitationsAreDecodedInOnePlace(t *testing.T) {
 				t.Errorf("%s decodes citations without the answer request's trace files: %s", file, strings.TrimSpace(line))
 			}
 		}
+	}
+}
+
+// A citation the draft carried before the request stated its name (a
+// recovered or inherited citation) is read by name when the patch is
+// validated, like a freshly decoded one.
+func TestTraceFileNameCitationOfTheDraftIsResolvedWhenThePatchIsValidated(t *testing.T) {
+	bus, _ := traceFileCitationBus(t)
+	stated := bus.Mutable
+	files := map[string]string{traceFileCitationName: bus.AttachedHitraceSource}
+	stated.SetAnswerRequestTraceFiles(nil)
+	if _, doc := emitTraceFileCitation(t, bus, traceFileCitationDoc(traceFileCitationName)); doc == nil || len(traceFileQuoteCaveats(doc)) != 0 {
+		t.Fatalf("fixture: the draft is accepted without a resolution: %+v", doc)
+	}
+	stated.SetAnswerRequestTraceFiles(files)
+	res, err := (&EmitAnswerDocumentPatch{}).Execute(bus, json.RawMessage(`{"replace_blocks":[{"id":"b1","kind":"summary","text":"The main thread switched out at 1.000000 s, as recorded."}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc := bus.Mutable.AnswerDocumentV2(); doc == nil || len(traceFileQuoteCaveats(doc)) != 1 {
+		t.Fatalf("the inherited citation by name was not checked at the patch: %s", res.Summary)
+	}
+}
+
+// The degraded export reads a recovered citation by name as the stated
+// capture.
+func TestTraceFileNameCitationIsResolvedInTheDegradedExport(t *testing.T) {
+	bus, _ := traceFileCitationBus(t)
+	doc := &types.AnswerDocumentV2{DocumentModel: "v2", Blocks: []types.AnswerBlock{{ID: "b1", Kind: types.BlockSummary, Text: "recovered"}},
+		Citations: []types.Citation{{File: traceFileCitationName, Line: 2, Quote: "main thread slept for a long time"}}}
+	MaterializeDeterministicAnswerSectionsForDegradedDoc(bus, doc)
+	if len(traceFileQuoteCaveats(doc)) != 1 || doc.Citations[0].File != traceFileCitationName {
+		t.Fatalf("the degraded export did not check the recovered citation by name: %q", doc.Caveats)
 	}
 }
