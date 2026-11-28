@@ -34,10 +34,10 @@ func TestAnswerRequestIdentityClosureKeysTableLocalRowIDsByTheirTable(t *testing
 
 // A table-local row ID is shown by a line that names its table and carries
 // the ID as a whole token, and by nothing else: not by the same ID listed
-// for another table, not by a longer ID that contains it, not by a line
-// that does not name the table. A branch whose row IDs a wire-compacted
-// schema keeps under $defs is keyed the same way. What the check reports
-// names the table, once per table.
+// for another table, not by a longer ID that starts or ends with it, not by
+// a line that does not name the table. A branch whose row IDs a
+// wire-compacted schema keeps under $defs is keyed the same way. What the
+// check reports names the table, once per table.
 func TestAnswerRequestIdentityClosureShowsATableLocalRowIDOnlyAsAWholeTokenOnItsTablesLine(t *testing.T) {
 	branch := func(id string, rows ...string) map[string]any {
 		return map[string]any{
@@ -63,7 +63,7 @@ func TestAnswerRequestIdentityClosureShowsATableLocalRowIDOnlyAsAWholeTokenOnIts
 	tools := []llm.ToolSchema{{Name: "emit_answer_document", Parameters: json.RawMessage(schema)}}
 	messages := []llm.Message{
 		{Role: "user", Content: `- {"inventory":{"selector_row_ids":["event-1","event-2"]},"observation_id":"table-A"}`},
-		{Role: "user", Content: `- {"inventory":{"selector_row_ids":["event-21"]},"observation_id":"table-B"}` + "\n" + `- observation_id="table-C"` + "\n" + `- rows event-3 of another listing` + "\n" + `- observation_id="table-D" (its rows are not listed)`},
+		{Role: "user", Content: `- {"inventory":{"selector_row_ids":["event-21","sub-event-1"]},"observation_id":"table-B"}` + "\n" + `- observation_id="table-C"` + "\n" + `- rows event-3 of another listing` + "\n" + `- observation_id="table-D" (its rows are not listed)`},
 	}
 	got := AnswerRequestIdentityClosure(messages, tools)
 	want := []AnswerRequestUnshownIdentity{
