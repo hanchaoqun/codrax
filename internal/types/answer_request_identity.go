@@ -101,6 +101,11 @@ type AnswerRequestIdentityUses struct {
 	ScopeFields    int
 	IdlessRows     int
 	SavedBytes     int
+	// AccountReferences counts the reference lines written in place of an
+	// account body already written for the same instance, and
+	// AccountSavedBytes what they are shorter than the full lines.
+	AccountReferences int
+	AccountSavedBytes int
 }
 
 func (u *AnswerRequestIdentityUses) add(v AnswerRequestIdentityUses) {
@@ -122,6 +127,8 @@ func (u *AnswerRequestIdentityUses) add(v AnswerRequestIdentityUses) {
 	u.ScopeFields += v.ScopeFields
 	u.IdlessRows += v.IdlessRows
 	u.SavedBytes += v.SavedBytes
+	u.AccountReferences += v.AccountReferences
+	u.AccountSavedBytes += v.AccountSavedBytes
 }
 
 // Empty reports whether the render used nothing of the table.
@@ -342,6 +349,20 @@ func (s *AnswerRequestIdentity) Commit(uses AnswerRequestIdentityUses) {
 		return
 	}
 	s.committed.add(uses)
+}
+
+// CountAccountReference records, in the render in progress, one account
+// reference line that is saved bytes shorter than the full account line.
+func (s *AnswerRequestIdentity) CountAccountReference(saved int) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n := len(s.recorders); n > 0 && !s.frozen {
+		s.recorders[n-1].AccountReferences++
+		s.recorders[n-1].AccountSavedBytes += saved
+	}
 }
 
 // Committed is what the request's committed units used.
@@ -677,15 +698,17 @@ func (s *AnswerRequestIdentity) Statement(uses AnswerRequestIdentityUses) string
 // AnswerRequestIdentityReceipt is what an audit reads of the table on the
 // first request's byte receipt: counts of the committed units only.
 type AnswerRequestIdentityReceipt struct {
-	TraceFilesStated       int `json:"trace_files_stated"`
-	CapturesKeptByFullPath int `json:"captures_kept_by_full_path"`
-	QueryRecordsStated     int `json:"query_records_stated"`
-	QueryRecordsTotal      int `json:"query_records_total"`
-	QueryRecordsNotUniform int `json:"query_records_not_uniform"`
-	CompactedFields        int `json:"compacted_fields"`
-	IdlessRowsNamingRecord int `json:"idless_rows_naming_record"`
-	CompactedBytesSaved    int `json:"compacted_bytes_saved"`
-	StatementBytes         int `json:"statement_bytes"`
+	TraceFilesStated         int `json:"trace_files_stated"`
+	CapturesKeptByFullPath   int `json:"captures_kept_by_full_path"`
+	QueryRecordsStated       int `json:"query_records_stated"`
+	QueryRecordsTotal        int `json:"query_records_total"`
+	QueryRecordsNotUniform   int `json:"query_records_not_uniform"`
+	CompactedFields          int `json:"compacted_fields"`
+	IdlessRowsNamingRecord   int `json:"idless_rows_naming_record"`
+	CompactedBytesSaved      int `json:"compacted_bytes_saved"`
+	StatementBytes           int `json:"statement_bytes"`
+	AccountReferenceLines    int `json:"account_reference_lines,omitempty"`
+	AccountReferenceBytesCut int `json:"account_reference_bytes_saved,omitempty"`
 }
 
 // Receipt counts the table and the given committed uses.
@@ -698,6 +721,7 @@ func (s *AnswerRequestIdentity) Receipt(uses AnswerRequestIdentityUses, statemen
 		QueryRecordsStated: len(uses.Queries), QueryRecordsTotal: s.queryTotal, QueryRecordsNotUniform: s.notUniform,
 		CompactedFields:        uses.CaptureFields + uses.SelectorFields + uses.LocatorFields + uses.ScopeFields,
 		IdlessRowsNamingRecord: uses.IdlessRows, CompactedBytesSaved: uses.SavedBytes, StatementBytes: statementBytes,
+		AccountReferenceLines: uses.AccountReferences, AccountReferenceBytesCut: uses.AccountSavedBytes,
 	}
 }
 

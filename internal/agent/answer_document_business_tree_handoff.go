@@ -244,9 +244,18 @@ func renderAnswerDocBusinessAccountPlan(plan answerDocBusinessAccountPlan) strin
 // accounts; with the answer request's identity table each account's capture
 // fields are named by the trace file's name and its query scope and stored
 // result are left to the query record its observation id names.
+//
+// With the table the request also states one account body per physical
+// instance (R-378-7 §3 (acct)): a later account of the same instance whose
+// rendered body is byte for byte the body already written is a reference line
+// to that first account, which keeps every field of its own query. Any
+// difference in the body (window, parent status, closure, omitted segments,
+// thread) writes the full body again. Selection happened before rendering:
+// a reference line stands for its account, so every count below is today's.
 func renderAnswerDocBusinessAccountPlanWithIdentity(plan answerDocBusinessAccountPlan, identity *types.AnswerRequestIdentity) string {
 	var b strings.Builder
 	populations := map[string]string{}
+	bodies := map[string]string{} // instance id + body -> the first account's observation id
 	for i, a := range plan.accounts {
 		r, fact := a.record, a.fact
 		if i == 0 {
@@ -268,7 +277,18 @@ func renderAnswerDocBusinessAccountPlanWithIdentity(plan answerDocBusinessAccoun
 		fmt.Fprintf(&fields, "population_ref=%s；observation_id=%q；physical_source=%q；query_index=%q", populationRef, r.ID, identity.Capture(fact.Node.SourcePath), ref.Path)
 		writeAnswerDocBusinessAccountRecordFields(&fields, r.SourceRef, ref)
 		fmt.Fprintf(&fields, "；support=%q", strings.Join(identity.CaptureSpans(r.SupportRefs), "; "))
-		fmt.Fprintf(&b, "- %s；%s；%s\n", tool.TraceBusinessTreeNodeText(fact.Node), tool.TraceBusinessTreeWindowText(fact), fields.String())
+		body := tool.TraceBusinessTreeNodeText(fact.Node) + "；" + tool.TraceBusinessTreeWindowText(fact)
+		if identity != nil && fact.Node.ID != "" {
+			key := fact.Node.ID + "\x00" + body
+			if first, written := bodies[key]; written {
+				reference := fmt.Sprintf("- 业务=%q；实例=%q；账户正文与上文 observation_id=%q 的同一实例账户逐字相同（区间、总耗时、自身耗时、状态交集与所选窗口均为该条所列），此处只列本查询自己的字段；%s\n", fact.Node.Name, fact.Node.ID, first, fields.String())
+				b.WriteString(reference)
+				identity.CountAccountReference(len("- "+body+"；"+fields.String()+"\n") - len(reference))
+				continue
+			}
+			bodies[key] = r.ID
+		}
+		fmt.Fprintf(&b, "- %s；%s\n", body, fields.String())
 	}
 	if shown := len(plan.accounts); shown > 0 {
 		fmt.Fprintf(&b, "- 最终上下文独立展示 %d 条查询发布记录、另省略 %d 条已发布记录；这是保留各查询身份的记录数，不是跨查询去重后的物理实例总数。原生与上下文省略不可混为无打点或完整覆盖。未闭合行仅保存已观测身份，不证明跨窗仍活动。\n", shown, plan.accepted-shown)
