@@ -20,8 +20,10 @@ import (
 // below pin what the lane's own tests leave open: the production clock (no
 // clock injected), a cancellation seen at a unit that runs instead of
 // rendering text, a dispatch whose deadline passed, a cancellation after the
-// last unit boundary while the first iteration builds its tool list, and the
-// progress every top-level phase shows while it runs.
+// last unit boundary while the first iteration builds its tool list, a
+// cancellation that arrives while a tool of the first round runs (the later
+// request keeps the adapter's cancellation and the salvage), and the progress
+// every top-level phase shows while it runs.
 
 // On the production path, with no injected clock and a construction far past
 // the slow-construction threshold, every unit of both passes, run units
@@ -218,6 +220,95 @@ func TestFinalizerCancelledWhileTheFirstRequestsToolListIsBuiltReachesNeitherGua
 			t.Errorf("window %d: cancelled while its first request's tool list was built: adapter_calls=%d byte_refusal=%v err=%v",
 				window, sent, errors.As(err, &refused), err)
 		}
+	}
+}
+
+// cancellingTool withdraws the dispatch while it runs: the cancellation is
+// first seen after the dispatch's first request was sent.
+type cancellingTool struct{ cancel context.CancelFunc }
+
+func (h *cancellingTool) Name() string        { return "cancelling_tool" }
+func (h *cancellingTool) Description() string { return "test hook" }
+func (h *cancellingTool) Parameters() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{}}`)
+}
+func (h *cancellingTool) Execute(*types.BusContext, json.RawMessage) (types.ToolResult, error) {
+	h.cancel()
+	return types.ToolResult{Success: true, Summary: "first-round tool result"}, nil
+}
+func (h *cancellingTool) IsWrite() bool       { return false }
+func (h *cancellingTool) Confidence() float64 { return 0 }
+
+// twoRoundLLM answers the first request with one call of cancellingTool and
+// records whether the second request arrived with its context cancelled.
+type twoRoundLLM struct {
+	calls           int
+	secondCancelled error
+}
+
+func (l *twoRoundLLM) Chat(ctx context.Context, _ []llm.Message, _ []llm.ToolSchema, _ llm.ChatOptions) (llm.Response, error) {
+	l.calls++
+	if l.calls == 1 {
+		return llm.Response{ToolCalls: []llm.ToolCall{{ID: "c1", Name: "cancelling_tool", Params: json.RawMessage(`{}`)}}}, nil
+	}
+	l.secondCancelled = ctx.Err()
+	if ctx.Err() != nil {
+		return llm.Response{}, ctx.Err()
+	}
+	return llm.Response{}, errors.New("fixture: the second request arrived with a live context")
+}
+func (*twoRoundLLM) ModelID() string               { return "two-round" }
+func (*twoRoundLLM) MaxContextTokens() int         { return 2000000 }
+func (*twoRoundLLM) MaxOutputTokens() int          { return 4096 }
+func (*twoRoundLLM) RequestTimeout() time.Duration { return 0 }
+func (*twoRoundLLM) RetryMaxAttempts() int         { return 0 }
+
+// The check before the byte guard stops only a dispatch that has sent
+// nothing. A dispatch withdrawn while a tool of its first round runs has sent
+// its first request: its second request goes through the guard to the
+// adapter with the cancelled context, the adapter's own cancellation ends the
+// dispatch, and the salvage keeps what the first round produced. The dispatch
+// returns the salvage output together with the context's own error.
+func TestFinalizerCancelledWhileAFirstRoundToolRunsKeepsTheLaterRequestAndItsSalvage(t *testing.T) {
+	state := dynamicContextRuleState(t)
+	cctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	state.Ctx = cctx
+	sk0 := traceTeachingSkill(t, "answer-document-skill")
+	sk := *sk0
+	sk.ToolSuggestions = append(append([]string(nil), sk0.ToolSuggestions...), "cancelling_tool")
+	registry := tool.NewRegistry()
+	registry.Register(&tool.EmitAnswerDocument{})
+	registry.Register(&tool.EmitAnswerDocumentPatch{})
+	registry.Register(&cancellingTool{cancel: cancel})
+	model := &twoRoundLLM{}
+	finalizer := NewFinalizerAgent(&Dependencies{LLM: model, Tools: registry, MaxIterations: 3,
+		AgentSettings: types.AgentSettings{FinalizerRequestBytePolicy: types.FinalizerRequestByteEnforce}})
+	out, err := finalizer.Execute(state, &sk)
+	if cctx.Err() == nil {
+		t.Fatalf("fixture: the first round's tool did not withdraw the dispatch (adapter calls %d)", model.calls)
+	}
+	if model.calls != 2 || !errors.Is(model.secondCancelled, context.Canceled) {
+		t.Fatalf("the second request reaches the adapter with the cancelled context: adapter_calls=%d second_request_context=%v err=%v", model.calls, model.secondCancelled, err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the dispatch returns the context's own error: %v", err)
+	}
+	var refused *AnswerContextByteBudgetError
+	if errors.As(err, &refused) {
+		t.Fatalf("the later request is not refused by size: %v", err)
+	}
+	if out == nil {
+		t.Fatalf("the salvage output of the cancelled later request is gone: err=%v", err)
+	}
+	kept := false
+	for _, result := range out.ToolResults {
+		if result.Summary == "first-round tool result" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatalf("the salvage output keeps the first round's tool result: %+v", out.ToolResults)
 	}
 }
 
