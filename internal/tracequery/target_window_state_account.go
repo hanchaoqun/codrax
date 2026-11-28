@@ -490,7 +490,8 @@ func stampTargetWindowCPURunningRoster(account *TargetWindowStateAccount, interv
 		}
 	}
 	rows := make([]TargetWindowCPURunning, 0, len(byCPU))
-	for _, row := range byCPU {
+	for _, cpu := range sortedKeys(byCPU) {
+		row := byCPU[cpu]
 		rows = append(rows, *row)
 		account.RunningCPUKnownMs += row.RunningMs
 	}

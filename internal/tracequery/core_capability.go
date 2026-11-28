@@ -392,7 +392,8 @@ func resolveCoreCapabilityEvidence(domains clusterFreqDomains, timelines, limits
 		// closure members (leading/enclosed sample-less cores) are absorbed by
 		// interval rules, not by curve identity, and neither arm the floor nor
 		// serve as its representative.
-		for _, members := range domains.members {
+		for _, label := range sortedKeys(domains.members) {
+			members := domains.members[label]
 			sampledMembers, rep := 0, -1
 			for _, cpu := range members {
 				if len(timelines[cpu]) > 0 {

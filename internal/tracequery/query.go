@@ -7913,7 +7913,8 @@ func computeThreadCPULoad(q Query, running []ThreadDuration, runnable []ThreadDu
 	addCensus(runningCensus, running, "running")
 	addCensus(runnableCensus, runnable, "runnable")
 	out := make([]ThreadCPULoadSummary, 0, len(accs))
-	for _, acc := range accs {
+	for _, key := range sortedKeys(accs) {
+		acc := accs[key]
 		item := acc.item
 		item.LineStart = acc.lineStart
 		item.LineEnd = acc.lineEnd
@@ -8013,7 +8014,8 @@ func computeProcessCPULoad(catalog map[int]ThreadRef, loads []ThreadCPULoadSumma
 		}
 	}
 	out := make([]ProcessCPULoadSummary, 0, len(accs))
-	for _, acc := range accs {
+	for _, key := range sortedKeys(accs) {
+		acc := accs[key]
 		sort.Ints(acc.item.CPUs)
 		sort.SliceStable(acc.item.CoreClasses, func(i, j int) bool {
 			return coreClassRank(acc.item.CoreClasses[i]) < coreClassRank(acc.item.CoreClasses[j])
@@ -8786,7 +8788,8 @@ func computeStateChurnSummaries(idx *Index, q Query, max int, identityFilters ..
 		closeState(pid, endTs, 0, runnableCPUContinuityBoundaryWindowEnd)
 	}
 	out := make([]ThreadStateChurnSummary, 0, len(accs))
-	for _, acc := range accs {
+	for _, key := range sortedKeys(accs) {
+		acc := accs[key]
 		if item, ok := buildStateChurnSummary(acc, minDurationMs); ok {
 			out = append(out, item)
 		}
@@ -8900,7 +8903,8 @@ func blockedReasonHeadCarryCaveats(idx *Index, q Query, onlyPID int) []string {
 		return nil
 	}
 	var out []string
-	for pid, state := range head.Threads {
+	for _, pid := range sortedKeys(head.Threads) {
+		state := head.Threads[pid]
 		if pid <= 0 || (onlyPID > 0 && pid != onlyPID) || state.State != StateDSleep || !state.BlockedReasonIntegrityDegraded {
 			continue
 		}

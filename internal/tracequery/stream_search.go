@@ -1363,7 +1363,8 @@ func addStreamStateClusterInterval(idx *Index, accs map[string]*stateChurnAcc, r
 
 func streamStateClusterSummaries(accs map[string]*stateChurnAcc, max int) []ThreadStateChurnSummary {
 	out := make([]ThreadStateChurnSummary, 0, len(accs))
-	for _, acc := range accs {
+	for _, key := range sortedKeys(accs) {
+		acc := accs[key]
 		if acc == nil {
 			continue
 		}

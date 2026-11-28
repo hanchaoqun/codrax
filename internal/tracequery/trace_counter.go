@@ -456,7 +456,15 @@ func computeCounterDeltas(idx *Index, q Query, max int) ([]TraceCounterDeltaSumm
 		quality.TotalSeriesStatus = "lower_bound"
 	}
 	published := make([]traceCounterPublishedDelta, 0, len(series))
+	// A capped issue keeps the samples of the series it meets first, so the
+	// series are met in the order of their last sample's line (one line is one
+	// sample of one series), never in map order.
+	ordered := make([]*traceCounterSeriesAccumulator, 0, len(series))
 	for _, acc := range series {
+		ordered = append(ordered, acc)
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].lastLine < ordered[j].lastLine })
+	for _, acc := range ordered {
 		if acc.invalidValue || acc.row.Samples == 0 {
 			quality.SuppressedSeries++
 			continue

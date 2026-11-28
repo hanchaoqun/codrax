@@ -368,8 +368,11 @@ func reportLocalRuntimeTemporalAnchorIssue(edges []mermaidcompat.Edge, anchors [
 		}
 		anchorCounts[key]++
 	}
-	for key, count := range bodyCounts {
-		if anchorCounts[key] != count {
+	// The arrows are checked in the order the body draws them, so the message
+	// names the same (first) disagreeing arrow on every call.
+	for _, edge := range edges {
+		key := diagramEvidenceEdgeKey(edge.From, edge.To)
+		if count := bodyCounts[key]; anchorCounts[key] != count {
 			return fmt.Sprintf("visible runtime-temporal arrow occurrence count=%d but temporal anchor count=%d for %s",
 				count, anchorCounts[key], strings.ReplaceAll(key, "\x00", "->"))
 		}

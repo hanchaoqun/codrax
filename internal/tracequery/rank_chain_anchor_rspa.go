@@ -205,7 +205,8 @@ type censusAnchorSums struct {
 
 func censusAnchorSumsByPID(census map[string]ThreadDuration) map[int]censusAnchorSums {
 	var out map[int]censusAnchorSums
-	for _, td := range census {
+	for _, key := range sortedKeys(census) {
+		td := census[key]
 		if td.Thread.PID <= 0 || td.DurationMs <= 0 {
 			continue
 		}
