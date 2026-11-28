@@ -14608,10 +14608,10 @@ func currentSourceMetadataSurfaceTermEvidence(ctx *types.BusContext, doc *types.
 		if strings.TrimSpace(cite.File) == "" || cite.Line <= 0 || strings.TrimSpace(cite.NegativePattern) != "" {
 			continue
 		}
-		if citationFileIsRuntimeArtifact(artifactPaths, cite.File) {
+		if citationFileIsRuntimeArtifact(artifactPaths, cite.ValidationFile()) {
 			continue
 		}
-		lines, ok := currentSourceCitationLines(repoRoot, cite.File, lineCache)
+		lines, ok := currentSourceCitationLines(repoRoot, cite.ValidationFile(), lineCache)
 		if !ok {
 			continue
 		}
@@ -14623,7 +14623,7 @@ func currentSourceMetadataSurfaceTermEvidence(ctx *types.BusContext, doc *types.
 			ID:           fmt.Sprintf("citation:%d:current_source_metadata", idx),
 			Producer:     "current_source_metadata",
 			Kind:         types.EvidenceDirect,
-			Source:       cite.File,
+			Source:       cite.ValidationFile(),
 			LineStart:    start,
 			LineEnd:      end,
 			SurfaceTerms: terms,

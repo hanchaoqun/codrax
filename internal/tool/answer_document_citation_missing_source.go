@@ -40,23 +40,25 @@ func currentSourceCitationExternalClaimRefs(doc *types.AnswerDocumentV2) map[int
 // by absence in this checkout. Read failures, aliases, external references and
 // symlinks are not absence receipts. No source content is read here.
 func currentSourceCitationProvenAbsent(ctx *types.BusContext, repoRoot string, cit types.Citation) bool {
+	// A citation by a stated trace file name is judged as its capture's path.
+	file := cit.ValidationFile()
 	if cit.Line <= 0 || strings.TrimSpace(cit.NegativePattern) != "" ||
 		(cit.Scope != "" && cit.Scope != types.ScopeLine && cit.Scope != types.ScopeLineRange) ||
-		strings.Contains(cit.File, "://") || types.LooksLikeRuntimeArtifactPath(cit.File) {
+		strings.Contains(file, "://") || types.LooksLikeRuntimeArtifactPath(file) {
 		return false
 	}
-	path, ok := currentSourceCitationPath(repoRoot, cit.File)
-	if !ok || types.IsSensitiveConfigFilePath(path) || ctx.TypedDenials.IsPathDenied(cit.File) || ctx.TypedDenials.IsPathDenied(path) {
+	path, ok := currentSourceCitationPath(repoRoot, file)
+	if !ok || types.IsSensitiveConfigFilePath(path) || ctx.TypedDenials.IsPathDenied(file) || ctx.TypedDenials.IsPathDenied(path) {
 		return false
 	}
 	if _, restricted := readFileAttachmentPolicy(ctx); restricted {
 		return false
 	}
-	if _, isPublishedArtifact := resolveTraceQueryBlobRefPath(ctx, cit.File); isPublishedArtifact {
+	if _, isPublishedArtifact := resolveTraceQueryBlobRefPath(ctx, file); isPublishedArtifact {
 		return false
 	}
 	if gater, ok := ctx.MultiGraph.(types.MultiRepoActiveSetGater); ok && gater != nil {
-		gate := gater.ResolveActiveSetPath(ctx, "read_file", cit.File, nil)
+		gate := gater.ResolveActiveSetPath(ctx, "read_file", file, nil)
 		resolved, valid := currentSourceCitationPath(repoRoot, gate.ResolvedPath)
 		if !gate.Allowed || gate.AutoPrefixed || !valid || !toolPathsEqual(path, resolved) {
 			return false

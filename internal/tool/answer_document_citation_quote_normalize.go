@@ -45,10 +45,12 @@ func normalizeCurrentSourceCitationQuotes(doc *types.AnswerDocumentV2, ctx *type
 		// runtime provenance, not current source — never read it as a
 		// source file (typed artifact spelling match, defense in depth
 		// on top of the size bound).
-		if citationFileIsRuntimeArtifact(artifactPaths, cit.File) {
+		// A citation by a stated trace file name is read as that capture
+		// (Citation.ValidationFile), as one by its path is.
+		if citationFileIsRuntimeArtifact(artifactPaths, cit.ValidationFile()) {
 			continue
 		}
-		line, ok := currentSourceCitationLine(repoRoot, cit.File, cit.Line, lineCache)
+		line, ok := currentSourceCitationLine(repoRoot, cit.ValidationFile(), cit.Line, lineCache)
 		if !ok {
 			continue
 		}
@@ -108,10 +110,10 @@ func normalizeInvalidCurrentSourceCitationRows(doc *types.AnswerDocumentV2, ctx 
 		if cit.Line <= 0 || strings.TrimSpace(cit.NegativePattern) != "" {
 			continue
 		}
-		if citationFileIsRuntimeArtifact(artifactPaths, cit.File) {
+		if citationFileIsRuntimeArtifact(artifactPaths, cit.ValidationFile()) {
 			continue
 		}
-		lines, ok := currentSourceCitationLines(repoRoot, cit.File, lineCache)
+		lines, ok := currentSourceCitationLines(repoRoot, cit.ValidationFile(), lineCache)
 		if !ok {
 			if !externalRefs[i] && currentSourceCitationProvenAbsent(ctx, repoRoot, cit) {
 				remove[i] = true
@@ -260,7 +262,7 @@ func answerDocumentHasQuotelessCurrentSourceCitation(doc *types.AnswerDocumentV2
 		if cit.Line <= 0 || cit.LineEnd > cit.Line || strings.TrimSpace(cit.NegativePattern) != "" {
 			continue
 		}
-		if citationFileIsRuntimeArtifact(artifactPaths, cit.File) {
+		if citationFileIsRuntimeArtifact(artifactPaths, cit.ValidationFile()) {
 			continue
 		}
 		if strings.TrimSpace(cit.Quote) == "" {

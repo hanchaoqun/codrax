@@ -235,3 +235,91 @@ func TestTraceFileNameCitationIsResolvedInTheDegradedExport(t *testing.T) {
 		t.Fatalf("the degraded export did not check the recovered citation by name: %q", doc.Caveats)
 	}
 }
+
+// D2 for a capture the investigation queried by path, not attached: the
+// answer by name and by path is the same answer, here through the
+// current-source citation rules a name and a path meet differently.
+func TestTraceFileNameCitationOfAQueriedCaptureIsTheSameAnswerAsThePathCitation(t *testing.T) {
+	for _, ext := range []string{".ftrace", ".data"} {
+		build := func() (*types.BusContext, string) {
+			bus, attached := traceFileCitationBus(t)
+			path := strings.TrimSuffix(attached, ".ftrace") + ext
+			if err := os.Rename(attached, path); err != nil {
+				t.Fatal(err)
+			}
+			name := filepath.Base(path)
+			bus.AttachedHitraceSource = ""
+			bus.Mutable.SetAnswerRequestTraceFiles(map[string]string{name: path})
+			return bus, path
+		}
+		byName, path := build()
+		byPath, _ := build()
+		byPath.Mutable.SetAnswerRequestTraceFiles(map[string]string{filepath.Base(path): path})
+		name := filepath.Base(path)
+		nameSummary, nameDoc := emitTraceFileCitation(t, byName, traceFileCitationDoc(name))
+		pathSummary, pathDoc := emitTraceFileCitation(t, byPath, traceFileCitationDoc(path))
+		if (nameDoc == nil) != (pathDoc == nil) {
+			t.Fatalf("%s: one spelling is accepted and the other is not:\n name: %s\n path: %s", ext, nameSummary, pathSummary)
+		}
+		if nameDoc == nil {
+			continue
+		}
+		display := *nameDoc
+		display.Citations = append([]types.Citation(nil), nameDoc.Citations...)
+		for i := range display.Citations {
+			if display.Citations[i].File == name {
+				display.Citations[i].File = path
+			}
+		}
+		a, _ := json.Marshal(&display)
+		b, _ := json.Marshal(pathDoc)
+		if string(a) != string(b) {
+			t.Fatalf("%s: persisted documents differ beyond the displayed file:\n name: %s\n path: %s", ext, a, b)
+		}
+	}
+}
+
+// D6 with the D2 shape: a citation appended or replacing by name in the patch
+// tool is the same patched answer as by path, for a queried capture whose
+// file type is not a known trace extension.
+func TestTraceFileNameCitationInThePatchToolIsTheSameAnswerAsThePathCitation(t *testing.T) {
+	for _, op := range []string{"append_citations", "replace_citations"} {
+		build := func() (*types.BusContext, string) {
+			bus, attached := traceFileCitationBus(t)
+			path := strings.TrimSuffix(attached, ".ftrace") + ".data"
+			if err := os.Rename(attached, path); err != nil {
+				t.Fatal(err)
+			}
+			bus.AttachedHitraceSource = ""
+			bus.Mutable.SetAnswerRequestTraceFiles(map[string]string{filepath.Base(path): path})
+			if _, doc := emitTraceFileCitation(t, bus, json.RawMessage(`{"blocks":[{"id":"b1","kind":"summary","text":"The main thread switched out at 1.000000 s."}]}`)); doc == nil {
+				t.Fatal("fixture: the base answer was not accepted")
+			}
+			return bus, path
+		}
+		patch := func(bus *types.BusContext, file string) (string, *types.AnswerDocumentV2) {
+			raw, _ := json.Marshal(map[string]any{op: []any{map[string]any{"file": file, "line": 2, "quote": "main thread slept for a long time"}}})
+			res, err := (&EmitAnswerDocumentPatch{}).Execute(bus, raw)
+			if err != nil {
+				t.Fatalf("%s: %v", op, err)
+			}
+			return res.Summary, bus.Mutable.AnswerDocumentV2()
+		}
+		byName, path := build()
+		byPath, _ := build()
+		nameSummary, nameDoc := patch(byName, filepath.Base(path))
+		pathSummary, pathDoc := patch(byPath, path)
+		display := *nameDoc
+		display.Citations = append([]types.Citation(nil), nameDoc.Citations...)
+		for i := range display.Citations {
+			if display.Citations[i].File == filepath.Base(path) {
+				display.Citations[i].File = path
+			}
+		}
+		a, _ := json.Marshal(&display)
+		b, _ := json.Marshal(pathDoc)
+		if string(a) != string(b) || len(nameDoc.Citations) != 1 {
+			t.Fatalf("%s: the patch by name is not the patch by path:\n name: %s\n path: %s\n %s\n %s", op, a, b, nameSummary, pathSummary)
+		}
+	}
+}

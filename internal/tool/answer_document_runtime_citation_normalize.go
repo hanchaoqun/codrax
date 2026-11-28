@@ -279,12 +279,12 @@ func normalizeRuntimeArtifactObservationCurrentSourceCitationRefsWithContext(doc
 				}
 				cit := doc.Citations[ref]
 				if cit.Line <= 0 || cit.Scope == types.ScopeNegative ||
-					types.LooksLikeRuntimeArtifactPath(cit.File) ||
-					citationFileIsRuntimeArtifact(artifactSpellings, cit.File) {
+					types.LooksLikeRuntimeArtifactPath(cit.ValidationFile()) ||
+					citationFileIsRuntimeArtifact(artifactSpellings, cit.ValidationFile()) {
 					kept = append(kept, ref)
 					continue
 				}
-				sourcePath, ok := currentSourceCitationPath(ctx.RepoRoot, cit.File)
+				sourcePath, ok := currentSourceCitationPath(ctx.RepoRoot, cit.ValidationFile())
 				if !ok || !currentSourceCitationFileExists(sourcePath) {
 					kept = append(kept, ref)
 					continue
@@ -340,8 +340,8 @@ func normalizeRuntimeArtifactCitationRefsWithContext(doc *types.AnswerDocumentV2
 		artifactSpellings := runtimeArtifactCitationPathSet(ctx)
 		remove := make(map[int]bool)
 		for i, cit := range doc.Citations {
-			if types.LooksLikeRuntimeArtifactPath(cit.File) ||
-				citationFileIsRuntimeArtifact(artifactSpellings, cit.File) {
+			if types.LooksLikeRuntimeArtifactPath(cit.ValidationFile()) ||
+				citationFileIsRuntimeArtifact(artifactSpellings, cit.ValidationFile()) {
 				remove[i] = true
 			}
 		}
@@ -599,10 +599,10 @@ func normalizeUnusedContradictedRuntimeArtifactNegativeCitations(doc *types.Answ
 			continue
 		}
 		pattern := strings.TrimSpace(cit.NegativePattern)
-		if pattern == "" || types.ReservedRuntimeArtifactBlobKind(cit.File) == "" {
+		if pattern == "" || types.ReservedRuntimeArtifactBlobKind(cit.ValidationFile()) == "" {
 			continue
 		}
-		path := resolveRuntimeArtifactCitationReadPath(ctx, cit.File)
+		path := resolveRuntimeArtifactCitationReadPath(ctx, cit.ValidationFile())
 		if path == "" {
 			continue
 		}
