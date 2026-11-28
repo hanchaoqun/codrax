@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -736,5 +737,76 @@ func TestFinalizerRequestStatesTheRecordOfAQueryOnlyItsLedgerRowsName(t *testing
 	statement := assertIdentityRoundTrip(t, "twenty-one queries", expanded, compacted)
 	if len(statement.records) != len(results) {
 		t.Errorf("the request states %d of the %d queries' records", len(statement.records), len(results))
+	}
+}
+
+// identityInventoryState is a finalizer state with n event inventories of one
+// capture, each the only row of its query.
+func identityInventoryState(t *testing.T, n int) *types.AgentContext {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "scoped-business.trace")
+	source := "main-11 (11) [000] .... 1.000000: tracing_mark_write: B|11|jank_event_sync: start_ts=920000000, end_ts=980000000, jank_frames=3, appid=11\n" +
+		"main-22 (22) [001] .... 1.081000: tracing_mark_write: B|22|jank_event_sync: start_ts=980000000, end_ts=1080000000, jank_frames=4, appid=22\n" +
+		"main-11 (11) [000] .... 1.161000: tracing_mark_write: B|11|jank_event_sync: start_ts=1100000000, end_ts=1160000000, jank_frames=5, appid=11\n" +
+		"main-22 (22) [001] .... 1.421000: tracing_mark_write: B|22|jank_event_sync: start_ts=1320000000, end_ts=1420000000, jank_frames=7, appid=22\n"
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var results []types.ToolResult
+	for i := 0; i < n; i++ {
+		wire, _ := json.Marshal(map[string]any{"source": "path", "path": path, "view": "event_search", "time_start": "1.000000",
+			"time_end": strconv.FormatFloat(1.2+0.04*float64(i), 'f', 6, 64), "limit": 40})
+		result, err := (&tool.TraceQuery{}).Execute(&types.BusContext{RepoRoot: dir, WorkDir: dir}, wire)
+		if err != nil || !result.Success {
+			t.Fatalf("public event_search failed: %v / %s", err, result.Summary)
+		}
+		results = append(results, result)
+	}
+	ctx := traceEventInventoryPublicContext(results)
+	ctx.Stage, ctx.AgentName = types.StageFinalize, types.AgentFinalizer
+	start, end := 1.0, 1.5
+	ctx.AnalysisIR.RequestModel.Intent = types.IntentReturnValue
+	ctx.AnalysisIR.RequestModel.RuntimeQuestionProfile = &types.RuntimeQuestionProfile{Scope: types.RuntimeQuestionScopeBoundedFactSet,
+		FactFamilies: []types.RuntimeQuestionFactFamily{types.RuntimeQuestionFactCountOrDuration, types.RuntimeQuestionFactOccurrenceTime}}
+	ctx.AnalysisIR.RequestModel.RuntimeArtifactScopeProfile = &types.RuntimeArtifactScopeProfile{RequestedScope: types.RuntimeArtifactScopeExplicitWindow,
+		TimeStart: &start, TimeEnd: &end, SourceQuote: "[1,1.5) seconds"}
+	return ctx.ShallowClone()
+}
+
+// Eight event inventories of one capture, more than the coverage row lists:
+// with the preview published, the preview's source objects are what names
+// the records of the queries the coverage row leaves out, so the published
+// alternative states them; without it, the navigation and the ledger rows
+// name them. Either way every query's record is stated and every row expands
+// to its line.
+func TestFinalizerRequestStatesTheRecordsOfMoreInventoriesThanTheCoverageRowLists(t *testing.T) {
+	const queries = 8
+	sk := traceTeachingSkill(t, "answer-document-skill")
+	roomy := dispatchFinalizerIdentity(t, identityInventoryState(t, queries), sk, dynamicContextRoomyWindow, true)
+	if roomy.sent != 1 {
+		t.Fatalf("fixture: the roomy request was not captured: %v", roomy.err)
+	}
+	for _, alternative := range []struct {
+		name      string
+		window    int
+		published bool
+	}{
+		{"preview published", dynamicContextRoomyWindow, true},
+		{"preview not published", dynamicContextPressuredWindow(roomy), false},
+	} {
+		t.Run(alternative.name, func(t *testing.T) {
+			ctx := identityInventoryState(t, queries)
+			if coverage := types.BuildTraceObservationCoverage(answerDocObservationLedger(ctx)); len(coverage.SourceRefValues) >= queries {
+				t.Fatalf("fixture: the coverage row lists %d sources of %d queries", len(coverage.SourceRefValues), queries)
+			}
+			expanded, compacted := dispatchExpandedAndCompacted(t, ctx, sk, alternative.window)
+			if plan := compacted.eval.promptBudget.NativeLedgerPlan; plan == nil || plan.InventoryPublished != alternative.published {
+				t.Fatalf("fixture: preview published = %+v, want %v", plan, alternative.published)
+			}
+			if statement := assertIdentityRoundTrip(t, alternative.name, expanded, compacted); len(statement.records) != queries {
+				t.Errorf("the request states %d of the %d queries' records", len(statement.records), queries)
+			}
+		})
 	}
 }
