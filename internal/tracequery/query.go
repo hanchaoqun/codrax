@@ -14520,7 +14520,12 @@ func detectThreadDrifts(idx *Index, q Query, max int) []ThreadDriftSummary {
 	}
 	var out []ThreadDriftSummary
 	ledger := ensureThreadDisplayLedger(idx)
-	for pid, acc := range accs {
+	// R-378-7 §6: a row's LineStart is the first line naming the thread in
+	// ANY role, and one sched_switch line names two threads, so two rows can
+	// tie on the sort key below; they enter it in thread-id order, never in
+	// map order (the tie and the cap of 8 would otherwise follow the walk).
+	for _, pid := range sortedKeys(accs) {
+		acc := accs[pid]
 		names := sortedStringSet(acc.names)
 		tgids := sortedIntSet(acc.tgids)
 		if len(names) <= 1 && len(tgids) <= 1 {
