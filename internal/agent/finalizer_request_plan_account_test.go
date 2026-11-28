@@ -65,8 +65,14 @@ func checkPlanAccount(t *testing.T, request FinalizerRequest) planAccountReceipt
 			t.Fatalf("unit %d on the receipt %+v, in the request %+v", i, got, want[i])
 		}
 		// I8: every unit once, in registration order, second-pass units in
-		// the position they were registered at.
+		// the position they were registered at. The plan's trace-file unit,
+		// assembled last, stands first.
 		position := dynamicContextUnitPosition(dynamicContextUnit{ID: got.Unit})
+		if got.Unit == dynamicUnitTraceFilesAndQueryRecords.ID && i == 0 {
+			seen[got.Unit] = true
+			sum += got.Bytes
+			continue
+		}
 		if seen[got.Unit] || position <= last || position == len(answerDocDynamicContextUnits) {
 			t.Fatalf("unit %s stands out of registration order or twice: %+v", got.Unit, receipt.Units)
 		}

@@ -204,13 +204,13 @@ func renderAnswerDocTraceFinalDecisionBoundary(ctx *types.AgentContext) string {
 	default:
 		b.WriteString("- available_axes=`none`: stay within the target-state, path, and evidence-boundary facts; do not invent a ranked cause.\n")
 	}
-	b.WriteString(renderTraceFinalCompactAuthorityLedger(set, ledger.Records...))
+	b.WriteString(renderTraceFinalCompactAuthorityLedgerWithIdentity(set, ctx.AnswerRequestIdentity, ledger.Records...))
 	b.WriteString(renderTraceFinalAggregateScaleAuthority(traceDecisionTypedAggregateFacts(ledger.Records)))
 	b.WriteString("- compact_unknowns: evidence_absence_implication=`unknown_not_false`; target_direct_blocking_not_established_does_not_prove_no_external_blocking=`true`; cross_direction_physical_relation=`unresolved_unless_an_exact_pair_row_says_otherwise`; absent_overlap_record_proves_independence=`false`; cause_decomposition_status=`not_closed_by_state_partition_or_ranked_seat_roster`; exhaustive_cause_wording=`requires_one_exact_typed_additive_cause_partition`. An unestablished typed mechanism is unknown, not physically absent; missing relation evidence authorizes neither `independent` nor `no overlap`; a target state partition closes only what state the target experienced, not why it experienced it.\n")
 	b.WriteString("- cross_row_addition=`not_authorized_without_exact_typed_relation`: a row-local state breakdown applies only to that row. Do not merge, decompose, compare as one subtotal, or add values from different rows/threads/fix directions unless one exact typed relation/fold carrier names those members and authorizes that operation.\n")
-	b.WriteString(renderTraceFinalSynthesisScope(set, authority.FrameEvidenceStatus, authority.FrameScopes))
+	b.WriteString(renderTraceFinalSynthesisScopeWithIdentity(set, ctx.AnswerRequestIdentity, authority.FrameEvidenceStatus, authority.FrameScopes))
 	lang := extractAnswerDocLang(ctx)
-	b.WriteString(renderTraceFinalPrincipalRankPopulation(set, lang))
+	b.WriteString(renderTraceFinalPrincipalRankPopulationWithIdentity(set, lang, ctx.AnswerRequestIdentity))
 	var causalClaimContract *types.TraceCausalClaimContract
 	if view := types.BuildAnswerSemanticViewForAgentContext(ctx); view != nil {
 		causalClaimContract = view.TraceCausalClaimContract
@@ -223,6 +223,7 @@ func renderAnswerDocTraceFinalDecisionBoundary(ctx *types.AgentContext) string {
 	// into visible prose. This card is derived from the same compiled projection
 	// and does not inspect, classify, or rewrite any model-authored text.
 	b.WriteString(renderTraceFinalReaderDecisionCards(
+		ctx.AnswerRequestIdentity,
 		set,
 		causalClaimContract,
 		lang,
@@ -433,7 +434,10 @@ const answerDocReaderFieldVisibilityEN = "Do not expose internal protocol, valid
 // diagnosis, prioritization, optimization direction, and wording. Exact
 // typed admission/ranking stays upstream; this function performs display-only
 // mapping over those admitted rows and never scans request or answer prose.
-func renderTraceFinalReaderDecisionCards(set types.TraceCausalProjectionSet, contract *types.TraceCausalClaimContract, lang string, wakeupRows []types.TraceWakeupCPUTopologyAuthority, wakeupIntegrity types.TraceWakeupTargetCPUIntegrity, wakeupIntegrityAffectsRows bool, records ...types.ObservationRecord) string {
+//
+// With the answer request's identity table (request) a query group's capture
+// path is named by its trace file's name; nil writes it whole.
+func renderTraceFinalReaderDecisionCards(request *types.AnswerRequestIdentity, set types.TraceCausalProjectionSet, contract *types.TraceCausalClaimContract, lang string, wakeupRows []types.TraceWakeupCPUTopologyAuthority, wakeupIntegrity types.TraceWakeupTargetCPUIntegrity, wakeupIntegrityAffectsRows bool, records ...types.ObservationRecord) string {
 	if len(set.Projections) == 0 {
 		return ""
 	}
@@ -541,7 +545,7 @@ func renderTraceFinalReaderDecisionCards(set types.TraceCausalProjectionSet, con
 				if len(group.shown) == 0 {
 					continue
 				}
-				traceFinalWriteReaderBoardScope(&b, group.identity, zh)
+				traceFinalWriteReaderBoardScopeWithIdentity(&b, group.identity, zh, request)
 				for _, node := range group.shown {
 					cause := traceFinalReaderCauseLabel(node, zh)
 					measured, measuredOK := traceFinalMeasuredStateOccupancy(node)
@@ -1567,7 +1571,7 @@ func renderAnswerDocTargetCPUIdentityBoundary(ctx *types.AgentContext) string {
 	for _, row := range rows {
 		fmt.Fprintf(&b, "- target=`%s`; scheduler_cpu=`%s`; running=`%s%s`; roster_status=`%s`; assignment_status=`%s`; artifact=`%s`; query_window=`%s`.\n",
 			row.subject, row.object, row.value, row.unit, firstNonEmpty(row.roster, "unknown"), firstNonEmpty(row.assignment, "unknown"),
-			traceDecisionPromptScalar(row.artifact), types.FormatTraceRuntimeAccountWindow(row.scope.WindowStartTs, row.scope.WindowEndTs, "en"))
+			traceDecisionPromptScalar(ctx.AnswerRequestIdentity.Capture(row.artifact)), types.FormatTraceRuntimeAccountWindow(row.scope.WindowStartTs, row.scope.WindowEndTs, "en"))
 		windowScope := types.ResolveTraceQueryWindowScope(ledger.RuntimeArtifactScopeProfile, row.scope.WindowStartTs, row.scope.WindowEndTs)
 		fmt.Fprintf(&b, "  - %s.\n", windowScope.Format("en"))
 	}
@@ -1769,7 +1773,7 @@ func renderTraceFinalRuntimeEnumerationAuthority(ctx *types.AgentContext) string
 	for _, entry := range authority.ScopedBoundaries[:limit] {
 		if !entry.BoundaryKnown {
 			fmt.Fprintf(&b, "  - coverage_kind=`%s`; status=`incomplete`; exact boundary/counts unknown (not zero)\n", entry.CoverageKind)
-			renderRuntimeEnumerationScopeLocator(&b, entry, &locatorBudget)
+			renderRuntimeEnumerationScopeLocatorWithIdentity(&b, entry, &locatorBudget, ctx.AnswerRequestIdentity)
 			continue
 		}
 		boundary := entry.Boundary
@@ -1781,7 +1785,7 @@ func renderTraceFinalRuntimeEnumerationAuthority(ctx *types.AgentContext) string
 			firstNonEmptyString(strings.TrimSpace(boundary.Scope), "unknown"),
 			firstNonEmptyString(strings.TrimSpace(boundary.Dimension), "rows"),
 			boundary.Emitted, total, boundary.TotalKnown, strings.TrimSpace(boundary.Reason), entry.CoverageKind)
-		renderRuntimeEnumerationScopeLocator(&b, entry, &locatorBudget)
+		renderRuntimeEnumerationScopeLocatorWithIdentity(&b, entry, &locatorBudget, ctx.AnswerRequestIdentity)
 	}
 	if omitted := len(authority.Boundaries) - limit; omitted > 0 {
 		fmt.Fprintf(&b, "  - omitted_exact_boundaries=%d; status remains incomplete.\n", omitted)
@@ -1905,6 +1909,13 @@ func renderTraceFinalAggregateScaleAuthority(facts []traceDecisionAggregateFact)
 // Inputs are projection fields and exactly matched observation metadata;
 // user/model/final prose never participates.
 func renderTraceFinalCompactAuthorityLedger(set types.TraceCausalProjectionSet, records ...types.ObservationRecord) string {
+	return renderTraceFinalCompactAuthorityLedgerWithIdentity(set, nil, records...)
+}
+
+// renderTraceFinalCompactAuthorityLedgerWithIdentity is the ledger with the
+// answer request's identity table: a board's capture path is named by its
+// trace file's name.
+func renderTraceFinalCompactAuthorityLedgerWithIdentity(set types.TraceCausalProjectionSet, request *types.AnswerRequestIdentity, records ...types.ObservationRecord) string {
 	if len(set.Projections) == 0 {
 		return ""
 	}
@@ -1938,14 +1949,14 @@ func renderTraceFinalCompactAuthorityLedger(set types.TraceCausalProjectionSet, 
 		sections := tool.TraceAnswerDecisionDirectionSections(projection)
 		fmt.Fprintf(&b, "- compact_authority artifact=`%s`: fix_direction_summary_authority=`exact_typed_subtotal_when_published_else_single_leader`; cross_direction_joint_total_authority=`not_provided`. Do not sum same-direction seats merely because their labels share a direction, and never add direction values across directions without a separate typed carrier.\n", label)
 		traceDecisionWriteRepairDirectionRelationRoster(&b, projection, label, 8)
-		traceDecisionWriteRepairDirectionPresentationPlan(&b, projection, label, 8, 12)
+		traceDecisionWriteRepairDirectionPresentationPlanWithIdentity(&b, projection, label, 8, 12, request)
 		traceFinalWriteBoardPreviewSummary(&b, "compact_direction_preview", groups)
 		for _, group := range groups {
 			if len(group.shown) == 0 {
 				continue
 			}
 			b.WriteString("  - compact_direction_query_board")
-			traceRankWriteDirectionDomain(&b, group.identity)
+			traceRankWriteDirectionDomainWithIdentity(&b, group.identity, request)
 			b.WriteString(". Authoring metadata, not answer wording: each leader belongs only to this board; an incomplete identity cannot select a shared leader.\n")
 			for _, node := range group.shown {
 				section, sectionOK := traceRankDisplayDirectionSection(projection, sections, node)
@@ -2015,6 +2026,10 @@ func renderTraceFinalCompactAuthorityLedger(set types.TraceCausalProjectionSet, 
 // root cause; its job is to prevent a long evidence appendix from obscuring
 // the already-established semantic ceiling.
 func renderTraceFinalSynthesisScope(set types.TraceCausalProjectionSet, frameEvidenceStatus string, scopes ...[]types.TraceFrameEvidenceScope) string {
+	return renderTraceFinalSynthesisScopeWithIdentity(set, nil, frameEvidenceStatus, scopes...)
+}
+
+func renderTraceFinalSynthesisScopeWithIdentity(set types.TraceCausalProjectionSet, request *types.AnswerRequestIdentity, frameEvidenceStatus string, scopes ...[]types.TraceFrameEvidenceScope) string {
 	if len(set.Projections) == 0 {
 		return ""
 	}
@@ -2041,7 +2056,7 @@ func renderTraceFinalSynthesisScope(set types.TraceCausalProjectionSet, frameEvi
 			emitted++
 		}
 	}
-	b.WriteString(renderTraceFinalLeaderMechanismCeiling(set))
+	b.WriteString(renderTraceFinalLeaderMechanismCeilingWithIdentity(set, request))
 	if frameEvidenceStatus == "absent" || frameEvidenceStatus == "unavailable" {
 		b.WriteString("  - Frame attribution is limited to selected-window observations. Out-of-window markers are navigation only, and no target-bound frame boundary, completion, or deadline is provided.\n")
 	}
@@ -2058,6 +2073,10 @@ func renderTraceFinalSynthesisScope(set types.TraceCausalProjectionSet, frameEvi
 // waiter/holder relation suppresses the negative reminder so stronger typed
 // authority is never erased. No request or answer prose is inspected.
 func renderTraceFinalLeaderMechanismCeiling(set types.TraceCausalProjectionSet) string {
+	return renderTraceFinalLeaderMechanismCeilingWithIdentity(set, nil)
+}
+
+func renderTraceFinalLeaderMechanismCeilingWithIdentity(set types.TraceCausalProjectionSet, request *types.AnswerRequestIdentity) string {
 	var b strings.Builder
 	for index, projection := range set.Projections {
 		target := ""
@@ -2095,7 +2114,7 @@ func renderTraceFinalLeaderMechanismCeiling(set types.TraceCausalProjectionSet) 
 			fmt.Fprintf(&b, "  - final_answer_mechanism_scope artifact=`%s`; subject=`%s`; target=`%s`",
 				traceDecisionPromptScalar(label), traceDecisionPromptScalar(strings.TrimSpace(node.Subject)), traceDecisionPromptScalar(target))
 			identity := types.TraceRankBoardDisplayIdentityFromNode(projection, node)
-			traceRankWriteDirectionDomain(&b, identity)
+			traceRankWriteDirectionDomainWithIdentity(&b, identity, request)
 			if identity.Complete {
 				b.WriteString(": From this row and the projection's waiter/holder surface alone, describe this selected leader only as an on-chain dependency observation overlapping the interval before the target wakeup. ")
 			} else {
@@ -2512,6 +2531,13 @@ func traceFinalWriteReaderBoardPreview(b *strings.Builder, groups []traceFinalRa
 }
 
 func traceFinalWriteReaderBoardScope(b *strings.Builder, identity types.TraceRankBoardDisplayIdentity, zh bool) {
+	traceFinalWriteReaderBoardScopeWithIdentity(b, identity, zh, nil)
+}
+
+// traceFinalWriteReaderBoardScopeWithIdentity writes the group's scope with
+// the answer request's identity table: the capture path is named by its trace
+// file's name.
+func traceFinalWriteReaderBoardScopeWithIdentity(b *strings.Builder, identity types.TraceRankBoardDisplayIdentity, zh bool, request *types.AnswerRequestIdentity) {
 	field := func(value string) string {
 		if strings.TrimSpace(value) != "" {
 			return traceDecisionPromptScalar(value)
@@ -2521,7 +2547,7 @@ func traceFinalWriteReaderBoardScope(b *strings.Builder, identity types.TraceRan
 		}
 		return "not provided"
 	}
-	capture := identity.ArtifactPath
+	capture := request.Capture(identity.ArtifactPath)
 	if capture == "" {
 		capture = identity.ArtifactLabel
 	}

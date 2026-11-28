@@ -109,7 +109,10 @@ func TestB1794WaitBucketsActualFinalizerMessages(t *testing.T) {
 					}
 				}
 				zh := lang == "zh"
-				if !strings.Contains(business, tool.TraceStateNonIODStateWord(zh)+" "+tc.d) || !strings.Contains(business, "3.800") || !strings.Contains(business, "observation_id=") || !strings.Contains(business, "query_scope=") {
+				// The query scope is the row's own field or, left to the query
+				// record its observation id names, the unit's (HMC §378 RE-B1).
+				scoped := strings.Contains(business, "query_scope=") || statedQueryScopeOf(requestStatementOf(t, messages), facts[0].ID) == facts[0].SourceRef.QueryScopeID && facts[0].SourceRef.QueryScopeID != ""
+				if !strings.Contains(business, tool.TraceStateNonIODStateWord(zh)+" "+tc.d) || !strings.Contains(business, "3.800") || !strings.Contains(business, "observation_id=") || !scoped {
 					t.Errorf("business raw D bucket uses the native-total label or lost its scope: %s", business)
 				}
 				if zh {

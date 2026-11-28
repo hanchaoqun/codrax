@@ -45,7 +45,7 @@ func TestB1590cReaderCardsAndDirectionLeadersKeepIndependentQueryBoards(t *testi
 	set := types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{p}}
 	for _, lang := range []string{"zh-CN", "en"} {
 		faces := map[string]string{
-			"reader":    renderTraceFinalReaderDecisionCards(set, nil, lang, nil, types.TraceWakeupTargetCPUIntegrity{}, false),
+			"reader":    renderTraceFinalReaderDecisionCards(nil, set, nil, lang, nil, types.TraceWakeupTargetCPUIntegrity{}, false),
 			"compact":   renderTraceFinalCompactAuthorityLedger(set),
 			"mechanism": renderTraceFinalLeaderMechanismCeiling(set),
 		}
@@ -116,7 +116,7 @@ func TestB1590cFinalBoardPreviewsKeepGlobalBudgets(t *testing.T) {
 		p.RankedSeats = append(p.RankedSeats, n)
 	}
 	set := types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{p}}
-	reader := renderTraceFinalReaderDecisionCards(set, nil, "en", nil, types.TraceWakeupTargetCPUIntegrity{}, false)
+	reader := renderTraceFinalReaderDecisionCards(nil, set, nil, "en", nil, types.TraceWakeupTargetCPUIntegrity{}, false)
 	compact := renderTraceFinalCompactAuthorityLedger(set)
 	mechanism := renderTraceFinalLeaderMechanismCeiling(set)
 	if strings.Count(reader, "  - Rank ") != 6 || strings.Count(compact, "leader_effective_attribution=") != 6 || strings.Count(mechanism, "final_answer_mechanism_scope ") != 3 {

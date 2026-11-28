@@ -56,6 +56,18 @@ type traceInventoryBudgetField struct {
 // filter/caveat arrays can be omitted, but never shortened into another valid
 // source or filter value. The same object declares the omitted field paths and
 // a digest of the omitted-values JSON. The accepted ledger remains untouched.
+// traceEventInventoryPromptObjectValue is a value in the object form
+// traceEventInventoryBoundedPromptObject gives the values it keeps: encoded,
+// then decoded with numbers kept as written.
+func traceEventInventoryPromptObjectValue(value any) any {
+	raw, _ := json.Marshal(value)
+	var out any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	_ = decoder.Decode(&out)
+	return out
+}
+
 func traceEventInventoryBoundedPromptObject(value any, budget int) map[string]any {
 	raw, _ := json.Marshal(value)
 	var out map[string]any

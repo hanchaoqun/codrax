@@ -237,6 +237,14 @@ func answerDocBusinessQueryInstanceKey(rows []answerDocBusinessAccount) string {
 }
 
 func renderAnswerDocBusinessAccountPlan(plan answerDocBusinessAccountPlan) string {
+	return renderAnswerDocBusinessAccountPlanWithIdentity(plan, nil)
+}
+
+// renderAnswerDocBusinessAccountPlanWithIdentity writes the selected
+// accounts; with the answer request's identity table each account's capture
+// fields are named by the trace file's name and its query scope and stored
+// result are left to the query record its observation id names.
+func renderAnswerDocBusinessAccountPlanWithIdentity(plan answerDocBusinessAccountPlan, identity *types.AnswerRequestIdentity) string {
 	var b strings.Builder
 	populations := map[string]string{}
 	for i, a := range plan.accounts {
@@ -255,9 +263,12 @@ func renderAnswerDocBusinessAccountPlan(plan answerDocBusinessAccountPlan) strin
 			populations[string(populationKey)] = populationRef
 			fmt.Fprintf(&b, "- business_population %s: %s\n", populationRef, tool.TraceBusinessTreePopulationText(fact))
 		}
-		fmt.Fprintf(&b, "- %s；%s；population_ref=%s；observation_id=%q；physical_source=%q；query_index=%q；query_scope=%q；payload=%q；support=%q\n",
-			tool.TraceBusinessTreeNodeText(fact.Node), tool.TraceBusinessTreeWindowText(fact), populationRef,
-			r.ID, fact.Node.SourcePath, r.SourceRef.Path, r.SourceRef.QueryScopeID, r.SourceRef.PayloadRef, strings.Join(r.SupportRefs, "; "))
+		ref := identity.RowRef(r.ID, r.SourceRef)
+		var fields strings.Builder
+		fmt.Fprintf(&fields, "population_ref=%s；observation_id=%q；physical_source=%q；query_index=%q", populationRef, r.ID, identity.Capture(fact.Node.SourcePath), ref.Path)
+		writeAnswerDocBusinessAccountRecordFields(&fields, r.SourceRef, ref)
+		fmt.Fprintf(&fields, "；support=%q", strings.Join(identity.CaptureSpans(r.SupportRefs), "; "))
+		fmt.Fprintf(&b, "- %s；%s；%s\n", tool.TraceBusinessTreeNodeText(fact.Node), tool.TraceBusinessTreeWindowText(fact), fields.String())
 	}
 	if shown := len(plan.accounts); shown > 0 {
 		fmt.Fprintf(&b, "- 最终上下文独立展示 %d 条查询发布记录、另省略 %d 条已发布记录；这是保留各查询身份的记录数，不是跨查询去重后的物理实例总数。原生与上下文省略不可混为无打点或完整覆盖。未闭合行仅保存已观测身份，不证明跨窗仍活动。\n", shown, plan.accepted-shown)
@@ -272,7 +283,7 @@ func renderAnswerDocBusinessAccountPlan(plan answerDocBusinessAccountPlan) strin
 // target, causal relation, or query-completion claim.
 func renderAnswerDocScopedBusinessTreeFacts(ctx *types.AgentContext, ledger, principal types.ObservationLedger, publication *answerDocNativePresentationReceipt) string {
 	plan := planAnswerDocBusinessTreeFacts(ctx, principal)
-	return renderAnswerDocBusinessAccountPlan(plan) + renderAnswerDocPublishedBusinessAccountsAfter(ctx, ledger, plan.published, publication)
+	return renderAnswerDocBusinessAccountPlanWithIdentity(plan, ctx.AnswerRequestIdentity) + renderAnswerDocPublishedBusinessAccountsAfter(ctx, ledger, plan.published, publication)
 }
 
 func renderAnswerDocPublishedBusinessAccounts(ctx *types.AgentContext, ledger, principal types.ObservationLedger, publication *answerDocNativePresentationReceipt) string {
@@ -372,8 +383,11 @@ func renderAnswerDocPublishedBusinessAccountsAfter(ctx *types.AgentContext, ledg
 			b.WriteString("### 已展示业务区间的同源字段补全 / Same-instance account details\n\n")
 			b.WriteString("- 以下仅补全本轮已完整展示的业务区间字段，仍是背景事实，不改变主分析目标、查询总体或因果权限。自身时长与各状态覆盖分别可用；状态未知不能抹去已知时长，也不能补零。不得把包含子层的总量重复相加。\n")
 		}
-		fmt.Fprintf(&b, "- 已展示区间 observation_id=%q；对应同源账户 observation_id=%q；query_scope=%q；payload=%q；%s；%s；support=%q\n",
-			a.spanID, matched.ID, matched.SourceRef.QueryScopeID, matched.SourceRef.PayloadRef, tool.TraceBusinessTreeNodeText(account.Node), tool.TraceBusinessTreeWindowText(account), strings.Join(matched.SupportRefs, "; "))
+		identity := ctx.AnswerRequestIdentity
+		ref := identity.RowRef(matched.ID, matched.SourceRef)
+		fmt.Fprintf(&b, "- 已展示区间 observation_id=%q；对应同源账户 observation_id=%q", a.spanID, matched.ID)
+		writeAnswerDocBusinessAccountRecordFields(&b, matched.SourceRef, ref)
+		fmt.Fprintf(&b, "；%s；%s；support=%q\n", tool.TraceBusinessTreeNodeText(account.Node), tool.TraceBusinessTreeWindowText(account), strings.Join(identity.CaptureSpans(matched.SupportRefs), "; "))
 	}
 	if shown := len(plan.accounts); shown > 0 {
 		fmt.Fprintf(&b, "- 字段补全受独立16条展示预算约束，另省略=%d；覆盖来源查询组=%d/%d；不计入上面的查询发布记录数，也不声明新增物理实例或完整覆盖。完整账户仍在各自原始查询载荷。\n\n", plan.accepted-shown, plan.shownGroups, plan.groups)
@@ -386,4 +400,17 @@ func businessAccountMatchesPublishedInterval(f tool.TraceBusinessTreeFact, p typ
 	return n.Closure == "closed" && n.ActualEndTs != nil && n.SourcePath == p.Record.SourceRef.Path &&
 		types.RuntimeWakeupThread(n.Thread) == p.Owner && n.StartLine == p.StartLine && n.EndLine == p.EndLine &&
 		n.ActualStartTs == p.StartTs && *n.ActualEndTs == p.EndTs && n.Name == p.Name
+}
+
+// writeAnswerDocBusinessAccountRecordFields writes an account's query scope
+// and stored result, each unless the identity table left it to the query
+// record the account's observation id names (rendered is the render copy of
+// original).
+func writeAnswerDocBusinessAccountRecordFields(b *strings.Builder, original, rendered types.ObservationSourceRef) {
+	if rendered.QueryScopeID != "" || original.QueryScopeID == "" {
+		fmt.Fprintf(b, "；query_scope=%q", rendered.QueryScopeID)
+	}
+	if rendered.PayloadRef != "" || original.PayloadRef == "" {
+		fmt.Fprintf(b, "；payload=%q", rendered.PayloadRef)
+	}
 }

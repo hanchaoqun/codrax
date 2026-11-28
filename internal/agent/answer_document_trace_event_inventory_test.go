@@ -114,6 +114,9 @@ func traceEventInventoryPromptViews(t *testing.T, prompt string) []traceEventInv
 	var views []traceEventInventoryPromptView
 	pool := map[string]types.TraceEventSearchInventoryRow{}
 	var refs [][]string
+	// A source object is read as the model reads it: through the request's
+	// trace-file unit (HMC §378 RE-B1 (cap)).
+	statement := requestStatementOf(t, prompt)
 	for _, line := range strings.Split(prompt, "\n") {
 		if !strings.HasPrefix(line, `- {`) {
 			continue
@@ -121,6 +124,12 @@ func traceEventInventoryPromptViews(t *testing.T, prompt string) []traceEventInv
 		var view traceEventInventoryPromptView
 		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "- ")), &view); err != nil {
 			t.Fatal(err)
+		}
+		var source struct {
+			Source json.RawMessage `json:"source"`
+		}
+		if json.Unmarshal([]byte(strings.TrimPrefix(line, "- ")), &source) == nil && len(source.Source) > 0 && string(source.Source) != "null" {
+			view.Source = resolveStatedSource(t, statement, source.Source)
 		}
 		if view.Inventory != nil {
 			var projected struct {

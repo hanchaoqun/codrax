@@ -168,17 +168,21 @@ func compactTraceRootCauseRoster(rows []traceRootCauseRosterRow) []byte {
 // contributed no selectable candidate (§40.48 fold-in): the teaching counts
 // the partition roster, so a silent partition is disclosed, not miscounted.
 func traceRootCauseRosterGroups(selectable []types.TraceFindingCandidateV1, contract *types.TraceFindingContract) ([]traceRootCauseRosterGroup, []string, error) {
-	return traceRootCauseRosterGroupsWithProjection(selectable, contract, false)
+	return traceRootCauseRosterGroupsWithProjection(selectable, contract, false, nil)
 }
 
-func traceRootCauseRosterGroupsWithProjection(selectable []types.TraceFindingCandidateV1, contract *types.TraceFindingContract, allowCompact bool) ([]traceRootCauseRosterGroup, []string, error) {
+// traceRootCauseRosterGroupsWithProjection builds the roster; with the answer
+// request's identity table a candidate's evidence locations name the capture
+// by its trace file's name (the model selects rows by candidate_id and copies
+// no location).
+func traceRootCauseRosterGroupsWithProjection(selectable []types.TraceFindingCandidateV1, contract *types.TraceFindingContract, allowCompact bool, identity *types.AnswerRequestIdentity) ([]traceRootCauseRosterGroup, []string, error) {
 	view := func(candidate types.TraceFindingCandidateV1) traceRootCauseRosterRow {
 		decision := candidate.Decision
 		out := traceRootCauseRosterRow{
 			CandidateID: decision.CandidateID, ArtifactLabel: decision.ArtifactLabel, CauseKind: decision.Token.Token,
 			Subject: decision.SubjectName, Resource: decision.ResourceName,
 			Phase: decision.PhaseName, Rank: decision.Rank,
-			ImpactMS: decision.Magnitude.Value, EvidenceRefs: decision.EvidenceRefs,
+			ImpactMS: decision.Magnitude.Value, EvidenceRefs: identity.CaptureSpans(decision.EvidenceRefs),
 			ImpactCaliber: decision.Magnitude.Caliber, CausalQualifier: decision.CausalQualifier,
 			MechanismQualifier: decision.MechanismQualifier,
 			ValueDescription:   tracefinding.RootCauseValueDescription(decision),
@@ -259,7 +263,7 @@ func renderTraceFindingContractProjection(ctx *types.AgentContext, allowCompact 
 	var out strings.Builder
 	selectable := tracefinding.SelectableRootCauseCandidates(contract)
 	if contract.RootCauseReportEnabled && len(selectable) > 0 {
-		groups, silent, err := traceRootCauseRosterGroupsWithProjection(selectable, contract, allowCompact)
+		groups, silent, err := traceRootCauseRosterGroupsWithProjection(selectable, contract, allowCompact, ctx.AnswerRequestIdentity)
 		if err == nil {
 			out.WriteString("\n\n## Optional Trace Root Cause JSON\n\n")
 			out.WriteString("- The full answer is the primary deliverable. `trace_root_causes` never replaces or blocks it. " + types.TraceRootCauseSelectorOutcomeTeaching() + " Omitting it on a later re-emit keeps the previously accepted selection.\n")

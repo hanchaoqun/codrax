@@ -16,6 +16,13 @@ import (
 // local board ordinal in the elected-window conclusion. This consumes only
 // compiled typed window/rank fields; it neither inspects nor rewrites prose.
 func renderTraceFinalPrincipalRankPopulation(set types.TraceCausalProjectionSet, lang string) string {
+	return renderTraceFinalPrincipalRankPopulationWithIdentity(set, lang, nil)
+}
+
+// renderTraceFinalPrincipalRankPopulationWithIdentity is the population with
+// the answer request's identity table: a board's capture path is named by its
+// trace file's name.
+func renderTraceFinalPrincipalRankPopulationWithIdentity(set types.TraceCausalProjectionSet, lang string, request *types.AnswerRequestIdentity) string {
 	zh := strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "zh")
 	var b strings.Builder
 	for index, projection := range set.Projections {
@@ -54,7 +61,7 @@ func renderTraceFinalPrincipalRankPopulation(set types.TraceCausalProjectionSet,
 			fmt.Fprintf(&b, "- selected_window_reader_rank_roster artifact=`%s`; selected_window=`%.6f..%.6f`; ranked_row_count=`%d`; emitted_row_count=`%d`; ranked_rows_complete=`%t`; displayed_ordinals=`%s`; artifact_path=`%s`; board_target=`%s`; board_params=`%s`; board_identity_complete=`%t`. Ranks are local to this query board. The model owns the conclusion; not displayed here does not change a row's eligibility or published rank. Use the full typed selected-window population for other ranked rows; an explicit different-window row below remains supporting context only.\n",
 				traceDecisionPromptScalar(label), projection.WindowStartTs, projection.WindowEndTs,
 				len(group.rows), len(group.shown), len(group.rows) == len(group.shown), strings.Join(displayedOrdinals, ","),
-				traceRankDisplayField(group.identity.ArtifactPath), traceRankDisplayField(group.identity.BoardTarget),
+				traceRankDisplayField(request.Capture(group.identity.ArtifactPath)), traceRankDisplayField(group.identity.BoardTarget),
 				traceRankDisplayField(group.identity.BoardParamsFingerprint), group.identity.Complete)
 			if !group.identity.Complete {
 				b.WriteString("  - Query identity is incomplete; keep this observed row separate, do not infer a shared board or global ordinal.\n")

@@ -38,6 +38,17 @@ func (p *answerDocNativePresentationReceipt) writePresentationNavigation(b *stri
 	return true
 }
 
+// writePresentationNavigationCharged writes text and charges the navigation
+// allowance charge bytes: the length of the same record in its expanded
+// spelling, when text carries the answer request's compact one. The caller
+// has already checked that charge fits.
+func (p *answerDocNativePresentationReceipt) writePresentationNavigationCharged(b *strings.Builder, text string, charge int) {
+	b.WriteString(text)
+	if p != nil {
+		p.navigationBytes += charge
+	}
+}
+
 func (p *answerDocNativePresentationReceipt) writeDetailNavigation(b *strings.Builder, text string, localLimit int) bool {
 	if b.Len()+len(text)+512 > localLimit {
 		return false

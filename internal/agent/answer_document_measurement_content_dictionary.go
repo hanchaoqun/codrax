@@ -71,7 +71,17 @@ func (w runtimeMeasurementContentWitness) budgetKey() string {
 // table can publish a body. Restored JSON, memo, stale generations, conflicting
 // selectors and request-local projections cannot borrow this route.
 func runtimeMeasurementContentWitnesses(ctx *types.AgentContext, tables []types.RuntimeMeasurementTable, previewKeys []string) []runtimeMeasurementContentWitness {
+	out, _ := runtimeMeasurementContentWitnessesWithSources(ctx, tables, previewKeys)
+	return out
+}
+
+// runtimeMeasurementContentWitnessesWithSources is runtimeMeasurementContentWitnesses
+// with a map from each witness's query receipt (its encoded source) to the
+// typed source it encodes, for a writer that spells the receipt with the
+// answer request's identity table.
+func runtimeMeasurementContentWitnessesWithSources(ctx *types.AgentContext, tables []types.RuntimeMeasurementTable, previewKeys []string) ([]runtimeMeasurementContentWitness, map[string]types.ObservationSourceRef) {
 	out := make([]runtimeMeasurementContentWitness, len(tables))
+	sources := map[string]types.ObservationSourceRef{}
 	wanted := map[string]bool{}
 	for _, table := range tables {
 		if !table.HasNativeSamplingFacts() && table.EventData == nil {
@@ -97,6 +107,9 @@ func runtimeMeasurementContentWitnesses(ctx *types.AgentContext, tables []types.
 				}
 				source := types.RuntimeObservationPresentationSourceKey(input, result, record)
 				query, _ := json.Marshal(p.Source)
+				if _, known := sources[string(query)]; !known {
+					sources[string(query)] = p.Source
+				}
 				for _, table := range p.Tables {
 					selector := samplingFactViewKey{table.ObservationID, table.View}
 					raw, _ := json.Marshal(table)
@@ -143,7 +156,7 @@ func runtimeMeasurementContentWitnesses(ctx *types.AgentContext, tables []types.
 			out[i] = runtimeMeasurementContentWitness{}
 		}
 	}
-	return out
+	return out, sources
 }
 
 type runtimeMeasurementContentPreview struct {
@@ -155,6 +168,13 @@ type runtimeMeasurementContentDictionary struct {
 	bodies  map[string]runtimeMeasurementContentPreview
 	data    map[string]runtimeMeasurementContentPreview
 	queries map[string]string
+	// identity is the answer request's identity table and sources the typed
+	// source behind each query receipt: a definition is written in the
+	// table's spelling, naming the query record it left its stored record
+	// to. Every budget is charged the expanded definition (R4), so the
+	// selectors shown are today's.
+	identity *types.AnswerRequestIdentity
+	sources  map[string]types.ObservationSourceRef
 }
 
 // Write definitions before references, with the complete selector navigation
@@ -204,10 +224,22 @@ func (d *runtimeMeasurementContentDictionary) write(b *strings.Builder, w runtim
 		body = definitions.String() + fmt.Sprintf("- native_measurement_content %s=%s\n", contentRef, payload)
 	}
 	queryRef := d.queries[w.query]
-	var definition string
+	var definition, writtenDefinition string
+	var definitionUses types.AnswerRequestIdentityUses
 	if queryRef == "" {
 		queryRef = fmt.Sprintf("measurement-query-%d", len(d.queries)+1)
 		definition = fmt.Sprintf("- native_measurement_query %s=%s\n", queryRef, w.query)
+		writtenDefinition = definition
+		if source, known := d.sources[w.query]; known && d.identity != nil {
+			var compact []byte
+			var err error
+			definitionUses = d.identity.Record(func() { compact, err = json.Marshal(d.identity.JSONRef(source)) })
+			if err == nil {
+				writtenDefinition = fmt.Sprintf("- native_measurement_query %s=%s\n", queryRef, compact)
+			} else {
+				definitionUses = types.AnswerRequestIdentityUses{}
+			}
+		}
 	}
 	navigation := fmt.Sprintf("- observation_id=%q view=%q label=%q%s; query_receipt=%s; content_ref=%s; output_rows=%d; preview_omitted_rows=%d\n", table.ObservationID, table.View, table.Label, sourceTitle, queryRef, contentRef, len(table.Rows), len(table.Rows)-count)
 	if table.MemberSet != nil {
@@ -232,7 +264,8 @@ func (d *runtimeMeasurementContentDictionary) write(b *strings.Builder, w runtim
 		return false, 0, 0
 	}
 	b.WriteString(body)
-	publication.writePresentationNavigation(b, definition+navigation)
+	publication.writePresentationNavigationCharged(b, writtenDefinition+navigation, len(definition)+len(navigation))
+	d.identity.Commit(definitionUses)
 	if d.bodies == nil {
 		d.bodies = map[string]runtimeMeasurementContentPreview{}
 		d.queries = map[string]string{}

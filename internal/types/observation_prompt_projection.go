@@ -27,6 +27,12 @@ type ObservationPromptProjectionOptions struct {
 	OriginSpecificPrincipalNoteLimit      int
 	IncludeCurrentSourceExcerpt           bool
 	IncludeSummaryInNotesWhenOnlyNoteData bool
+
+	// Identity is the answer request's identity table when the records are
+	// projected for that request's ledger unit, nil otherwise. With it each
+	// record's source and span are written in their compact spelling, and
+	// what that used is kept on the record for the writer that prints it.
+	Identity *AnswerRequestIdentity
 }
 
 // ObservationPromptRecord is the shared prompt-facing projection of one
@@ -54,6 +60,11 @@ type ObservationPromptRecord struct {
 	Negative        bool
 	ResultCount     *int
 	SupportRefCount int
+	// SourceUses and SpanUses are what Source and Span used of the
+	// projection's identity table; a writer commits them when it prints the
+	// field. Both are empty without a table.
+	SourceUses AnswerRequestIdentityUses
+	SpanUses   AnswerRequestIdentityUses
 }
 
 // ObservationPromptSourceExcerpt is an observed source-text prefix, not a
@@ -144,7 +155,11 @@ func ProjectObservationPromptRecords(records []ObservationRecord, rm *RequestMod
 			claimAuthority = ObservationClaimAuthorityModelInference
 			notes = append([]string{UnverifiedNegativeObservationPresentation}, notes...)
 		}
-		span := FormatObservationSpan(record.Span, 80)
+		var span, source string
+		spanUses := opts.Identity.Record(func() { span = FormatObservationSpanWithIdentity(opts.Identity, record.Span, 80) })
+		sourceUses := opts.Identity.Record(func() {
+			source = FormatObservationSourceRefForRow(opts.Identity, record.ID, record.SourceRef, opts.SourceMaxLen)
+		})
 		if meaning := TraceObservationStateAccountingCompact(record); meaning != "" {
 			// Producer metadata is never reconstructed from summary prose. Keep
 			// the caliber ahead of optional notes, including compact checkpoints.
@@ -161,7 +176,7 @@ func ProjectObservationPromptRecords(records []ObservationRecord, rm *RequestMod
 			GroundingPolicy: record.GroundingPolicy,
 			ProvenanceLane:  record.ProvenanceLane,
 			ClaimAuthority:  claimAuthority,
-			Source:          FormatObservationSourceRef(record.SourceRef, opts.SourceMaxLen),
+			Source:          source,
 			Span:            span,
 			Claim:           observationPromptClaim(record.ClaimKey, summary, value),
 			Value:           value,
@@ -174,6 +189,8 @@ func ProjectObservationPromptRecords(records []ObservationRecord, rm *RequestMod
 			Negative:        record.Negative,
 			ResultCount:     resultCount,
 			SupportRefCount: len(record.SupportRefs),
+			SourceUses:      sourceUses,
+			SpanUses:        spanUses,
 		})
 	}
 	return out

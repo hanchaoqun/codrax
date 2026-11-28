@@ -26,14 +26,18 @@ const (
 )
 
 type TraceObservationCoverage struct {
-	Active                bool                                  `json:"active,omitempty"`
-	TotalRecords          int                                   `json:"total_records,omitempty"`
-	QueryCount            int                                   `json:"query_count,omitempty"`
-	Dimensions            []TraceObservationDimensionCoverage   `json:"dimensions,omitempty"`
-	TopObservations       []TraceObservationCoverageRecord      `json:"top_observations,omitempty"`
-	Windows               []string                              `json:"windows,omitempty"`
-	Filters               []string                              `json:"filters,omitempty"`
-	SourceRefs            []string                              `json:"source_refs,omitempty"`
+	Active          bool                                `json:"active,omitempty"`
+	TotalRecords    int                                 `json:"total_records,omitempty"`
+	QueryCount      int                                 `json:"query_count,omitempty"`
+	Dimensions      []TraceObservationDimensionCoverage `json:"dimensions,omitempty"`
+	TopObservations []TraceObservationCoverageRecord    `json:"top_observations,omitempty"`
+	Windows         []string                            `json:"windows,omitempty"`
+	Filters         []string                            `json:"filters,omitempty"`
+	SourceRefs      []string                            `json:"source_refs,omitempty"`
+	// SourceRefValues is the typed source behind each of SourceRefs, in the
+	// same order, for the answer request's writer that spells it with its
+	// identity table.
+	SourceRefValues       []ObservationSourceRef                `json:"-"`
 	SoftMissingDimensions []string                              `json:"soft_missing_dimensions,omitempty"`
 	ShardAggregates       []TraceObservationShardAggregate      `json:"shard_aggregates,omitempty"`
 	ShardStateAggregates  []TraceObservationShardStateAggregate `json:"shard_state_aggregates,omitempty"`
@@ -70,8 +74,10 @@ type TraceObservationCoverageRecord struct {
 	Filter                 string                    `json:"filter,omitempty"`
 	Source                 string                    `json:"source,omitempty"`
 	Span                   string                    `json:"span,omitempty"`
-	SupportRefs            []string                  `json:"support_refs,omitempty"`
-	Significant            bool                      `json:"significant,omitempty"`
+	// SpanValue is the typed span Span is written from.
+	SpanValue   ObservationSpan `json:"-"`
+	SupportRefs []string        `json:"support_refs,omitempty"`
+	Significant bool            `json:"significant,omitempty"`
 	// LockTwinFolded mirrors the producer's typed "lock_twin_folded=true"
 	// note (BLK-2 P2): this root_cause_rank record is the SINGLE publication
 	// of a physical lock-contention span whose waiter-subject
@@ -107,6 +113,7 @@ func TraceObservationCoverageFromObservationRecords(records []ObservationRecord)
 	var windows []string
 	var filters []string
 	var sources []string
+	var sourceValues []ObservationSourceRef
 	for _, record := range records {
 		if !traceObservationCoverageRecord(record) {
 			continue
@@ -129,7 +136,11 @@ func TraceObservationCoverageFromObservationRecords(records []ObservationRecord)
 		}
 		windows = appendUniqueTraceObservationString(windows, view.Window)
 		filters = appendUniqueTraceObservationString(filters, view.Filter)
+		before := len(sources)
 		sources = appendUniqueTraceObservationString(sources, view.Source)
+		if len(sources) > before {
+			sourceValues = append(sourceValues, record.SourceRef)
+		}
 	}
 	if len(coverageRecords) == 0 {
 		return TraceObservationCoverage{}
@@ -147,6 +158,7 @@ func TraceObservationCoverageFromObservationRecords(records []ObservationRecord)
 		Windows:               traceObservationCoverageLimitStrings(windows, 6),
 		Filters:               traceObservationCoverageLimitStrings(filters, 8),
 		SourceRefs:            traceObservationCoverageLimitStrings(sources, 6),
+		SourceRefValues:       sourceValues[:len(traceObservationCoverageLimitStrings(sources, 6))],
 		SoftMissingDimensions: traceObservationSoftMissingDimensions(byDimension, coverageRecords),
 		ShardAggregates:       traceObservationShardAggregates(coverageRecords),
 		ShardStateAggregates:  traceObservationShardStateAggregates(coverageRecords),
@@ -263,6 +275,7 @@ func traceObservationCoverageRecordView(record ObservationRecord, dimension stri
 		Filter:                 traceObservationFilter(record),
 		Source:                 FormatObservationSourceRef(record.SourceRef, 120),
 		Span:                   FormatObservationSpan(record.Span, 80),
+		SpanValue:              record.Span,
 		SupportRefs:            traceObservationCoverageLimitStrings(record.SupportRefs, 3),
 		Significant:            traceObservationRichNoteBool(record.RichNotes, TraceNoteKeySignificant),
 		LockTwinFolded:         traceObservationRichNoteBool(record.RichNotes, TraceNoteKeyLockTwinFolded),

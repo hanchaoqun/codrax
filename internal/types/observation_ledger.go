@@ -4676,6 +4676,13 @@ func compactGitLogToolResultRange(ref, count, firstParent, mergesOnly, noMerges 
 // downstream prompts. It deliberately labels every field so external payloads
 // are not mistaken for current-source file:line citations.
 func FormatObservationSourceRef(ref ObservationSourceRef, maxValueLen int) string {
+	return formatObservationSourceRef(ref, "", maxValueLen)
+}
+
+// formatObservationSourceRef is the one writer of a source reference's pipe
+// form. queryRecord, when set, names the query record (AnswerRequestIdentity)
+// a row without an observation id left its stored record to.
+func formatObservationSourceRef(ref ObservationSourceRef, queryRecord string, maxValueLen int) string {
 	parts := make([]string, 0, 8)
 	if ref.TraceExcerptScope != nil {
 		// Keep the coordinate domain before bounded optional identifiers;
@@ -4698,6 +4705,9 @@ func FormatObservationSourceRef(ref ObservationSourceRef, maxValueLen int) strin
 	appendPart("pathspec", ref.Pathspec)
 	appendPart("command", ref.Command)
 	appendPart("tool_call_id", ref.ToolCallID)
+	if queryRecord != "" {
+		parts = append(parts, "query_record="+queryRecord)
+	}
 	appendPart("payload_ref", ref.PayloadRef)
 	appendPart("row_set_ref", ref.RowSetRef)
 	appendPart("page_ref", ref.PageRef)

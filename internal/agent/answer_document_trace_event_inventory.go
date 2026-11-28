@@ -34,6 +34,17 @@ func renderAnswerDocTraceEventInventoryPublicationView(ledger types.ObservationL
 }
 
 func renderAnswerDocTraceEventInventoryPublicationViewWithPublication(ledger types.ObservationLedger, bridge traceEventPublicationBridge, publication *answerDocNativePresentationReceipt, requests ...*types.RequestModel) (string, map[string]bool) {
+	return renderAnswerDocTraceEventInventoryPublicationViewWithIdentity(ledger, bridge, publication, nil, requests...)
+}
+
+// renderAnswerDocTraceEventInventoryPublicationViewWithIdentity is the
+// preview with the answer request's identity table: a query's source object,
+// which prints no observation id, is written in the table's spelling and
+// names the query record it left its stored record to. Every byte budget of
+// the preview is decided on the expanded source, so the rows and metadata
+// shown are today's; an object whose metadata the bounder had to cut keeps
+// its source as it stands.
+func renderAnswerDocTraceEventInventoryPublicationViewWithIdentity(ledger types.ObservationLedger, bridge traceEventPublicationBridge, publication *answerDocNativePresentationReceipt, identity *types.AnswerRequestIdentity, requests ...*types.RequestModel) (string, map[string]bool) {
 	var records []types.ObservationRecord
 	var aliases [][]types.ObservationRecord
 	seen := make(map[string]int)
@@ -191,7 +202,16 @@ func renderAnswerDocTraceEventInventoryPublicationViewWithPublication(ledger typ
 		if views[n]["prompt_metadata_omission"] != nil {
 			metadataOmissions++
 		}
-		data, _ := json.Marshal(views[n])
+		written := views[n]
+		if identity != nil && views[n]["prompt_metadata_omission"] == nil {
+			written = make(map[string]any, len(views[n]))
+			for key, value := range views[n] {
+				written[key] = value
+			}
+			// The same object form the bounder gave every other value.
+			written["source"] = traceEventInventoryPromptObjectValue(identity.JSONRef(records[n].SourceRef))
+		}
+		data, _ := json.Marshal(written)
 		b.WriteString("- ")
 		b.Write(data)
 		b.WriteByte('\n')

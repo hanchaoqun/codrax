@@ -1,0 +1,464 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	promptcontext "github.com/hanchaoqun/codrax/internal/context"
+	"github.com/hanchaoqun/codrax/internal/llm"
+	"github.com/hanchaoqun/codrax/internal/skill"
+	"github.com/hanchaoqun/codrax/internal/tool"
+	"github.com/hanchaoqun/codrax/internal/traceinput"
+	"github.com/hanchaoqun/codrax/internal/types"
+)
+
+// HMC §378 RE-B1 rungs (cap) and (unit), R-378-7 §3: the answer request names
+// a trace file by its file name and a query by its stored record's
+// publication, states each once in the trace-file unit assembled from the
+// units the request carries, and changes nothing else. Every test runs the
+// public finalizer entry twice on one state, once with the dispatch's
+// identity table and once without, and compares the two requests.
+
+// dispatchFinalizerIdentity is dispatchFinalizer with the identity table off
+// or on.
+func dispatchFinalizerIdentity(t *testing.T, ctx *types.AgentContext, sk *skill.Config, window int, off bool) dynamicContextDispatch {
+	t.Helper()
+	capture := &hmc326BudgetCapture{traceTeachingCaptureLLM: traceTeachingCaptureLLM{stop: errDynamicContextRequestCaptured}, window: window}
+	registry := tool.NewRegistry()
+	registry.Register(&tool.EmitAnswerDocument{})
+	registry.Register(&tool.EmitAnswerDocumentPatch{})
+	finalizer := NewFinalizerAgent(&Dependencies{LLM: capture, Tools: registry, MaxIterations: 1,
+		AgentSettings: types.AgentSettings{FinalizerRequestBytePolicy: types.FinalizerRequestByteEnforce}}).(*BaseAgent)
+	eval := finalizer.eval.(*answerDocumentEvaluator)
+	eval.requestIdentityOff = off
+	var run dynamicContextDispatch
+	_, run.err = finalizer.Execute(ctx, sk)
+	run.sent, run.eval = capture.calls, eval
+	if capture.calls > 0 {
+		run.messages, run.tools = capture.messages, capture.tools
+		run.requestSize = llm.EstimateRequestBytes(capture.messages, capture.tools)
+		run.dynamic = hmc326DynamicRequestMessage(t, capture)
+	}
+	return run
+}
+
+// dispatchExpandedAndCompacted runs the expanded and the compacted request of
+// one state, after a first dispatch that settles what a dispatch records on
+// the state, and checks that a further expanded dispatch is the expanded
+// request again: the two differ by the table alone.
+func dispatchExpandedAndCompacted(t *testing.T, ctx *types.AgentContext, sk *skill.Config, window int) (expanded, compacted dynamicContextDispatch) {
+	t.Helper()
+	dispatchFinalizerIdentity(t, ctx, sk, window, true)
+	expanded = dispatchFinalizerIdentity(t, ctx, sk, window, true)
+	compacted = dispatchFinalizerIdentity(t, ctx, sk, window, false)
+	again := dispatchFinalizerIdentity(t, ctx, sk, window, true)
+	if expanded.dynamic != again.dynamic || expanded.requestSize != again.requestSize {
+		t.Fatal("fixture: two expanded dispatches of one settled state differ")
+	}
+	// The compacted dispatch was not the last: rebuild it so the table and
+	// the session registry are its own.
+	compacted = dispatchFinalizerIdentity(t, ctx, sk, window, false)
+	return expanded, compacted
+}
+
+// identityStatement is the trace-file unit as the model reads it.
+type identityStatement struct {
+	text    string
+	files   map[string]string            // file name -> path
+	records map[string]map[string]string // publication -> field -> value
+}
+
+var (
+	identityTraceFileLine   = regexp.MustCompile("^- trace_file=`([^`]+)`; path=`([^`]+)`$")
+	identityQueryRecordLine = regexp.MustCompile("^- query_record=`([^`]+)`(.*)$")
+	identityRecordField     = regexp.MustCompile("; (tool_call_id|query_scope|payload_ref|raw_ref)=`([^`]*)`")
+)
+
+// readIdentityStatement parses the unit out of a dynamic message and returns
+// the message without it.
+func readIdentityStatement(t *testing.T, dynamic string) (identityStatement, string) {
+	t.Helper()
+	at := strings.Index(dynamic, types.AnswerRequestIdentityStatementHeading+"\n")
+	if at < 0 {
+		return identityStatement{}, dynamic
+	}
+	end := strings.Index(dynamic[at:], "\n\n- ")
+	end = at + end + 1 + strings.Index(dynamic[at+end+1:], "\n\n") + 1
+	unit := dynamic[at:end]
+	statement := identityStatement{text: unit, files: map[string]string{}, records: map[string]map[string]string{}}
+	for _, line := range strings.Split(unit, "\n") {
+		if m := identityTraceFileLine.FindStringSubmatch(line); m != nil {
+			statement.files[m[1]] = m[2]
+		} else if m := identityQueryRecordLine.FindStringSubmatch(line); m != nil {
+			fields := map[string]string{}
+			for _, f := range identityRecordField.FindAllStringSubmatch(m[2], -1) {
+				fields[f[1]] = f[2]
+			}
+			statement.records[m[1]] = fields
+		}
+	}
+	return statement, dynamic[:at] + dynamic[end+1:]
+}
+
+// normalizeIdentityLine writes a line of either request with every stated
+// path named by its file name and every field that carries a stated record's
+// stored result, stored summary or query scope, and every query_record field,
+// removed: what is left is what the compaction must not change.
+func normalizeIdentityLine(line string, statement identityStatement) string {
+	for name, path := range statement.files {
+		line = strings.ReplaceAll(line, path, name)
+		// A clamp cut the path short in a row: the fragment stands for it.
+		line = regexp.MustCompile(`[^\s|`+"`"+`"=;,\[(]{12,}?\.\.\.\[truncated\]`).ReplaceAllStringFunc(line, func(fragment string) string {
+			if strings.HasPrefix(path, strings.TrimSuffix(fragment, "...[truncated]")) {
+				return name
+			}
+			return fragment
+		})
+	}
+	line = regexp.MustCompile(`selector "artifact_spans=[^"]*"`).ReplaceAllString(line, `selector "artifact_spans=<span>"`)
+	var values []string
+	for _, fields := range statement.records {
+		for _, key := range []string{"query_scope", "payload_ref", "raw_ref"} {
+			if v := fields[key]; v != "" {
+				values = append(values, regexp.QuoteMeta(v))
+			}
+		}
+	}
+	if len(values) > 0 {
+		alt := strings.Join(values, "|")
+		for _, pattern := range []string{
+			` \| (?:payload_ref|raw_ref)=(?:` + alt + `)`,
+			`"(?:payload_ref|raw_ref|query_scope_id)":"(?:` + alt + `)",?`,
+			`[;；] ?(?:query_result|payload|query_scope)="(?:` + alt + `)"`,
+			"query_scope=`(?:" + alt + ")`; ",
+		} {
+			line = regexp.MustCompile(pattern).ReplaceAllString(line, "")
+		}
+	}
+	// A stored result or summary a clamp cut short is a fragment of a stated
+	// record's value.
+	line = regexp.MustCompile(` \| (?:payload_ref|raw_ref)=[^|`+"`"+`]*?\.\.\.\[truncated\]`).ReplaceAllStringFunc(line, func(field string) string {
+		fragment := strings.TrimSuffix(field[strings.Index(field, "=")+1:], "...[truncated]")
+		for _, fields := range statement.records {
+			for _, key := range []string{"payload_ref", "raw_ref"} {
+				if v := fields[key]; v != "" && strings.HasPrefix(v, fragment) {
+					return ""
+				}
+			}
+		}
+		return field
+	})
+	line = regexp.MustCompile(` \| query_record=trace_query:publication-[0-9a-f]+`).ReplaceAllString(line, "")
+	line = regexp.MustCompile(`,?"query_record":"trace_query:publication-[0-9a-f]+"`).ReplaceAllString(line, "")
+	return line
+}
+
+// assertIdentityRoundTrip holds a compacted request to the expanded request
+// of the same state: the static messages and the schema are the same bytes;
+// the dynamic message carries the unit once, right after its head note, and
+// otherwise the same lines, each equal to its expanded line once both are
+// normalized; every stated file name and record is used, and nothing used is
+// unstated.
+func assertIdentityRoundTrip(t *testing.T, name string, expanded, compacted dynamicContextDispatch) identityStatement {
+	t.Helper()
+	if expanded.sent != 1 || compacted.sent != 1 {
+		t.Fatalf("%s: both requests must reach the adapter: %d / %d", name, expanded.sent, compacted.sent)
+	}
+	if len(expanded.messages) != len(compacted.messages) {
+		t.Fatalf("%s: %d messages vs %d", name, len(expanded.messages), len(compacted.messages))
+	}
+	for i := range expanded.messages {
+		if expanded.messages[i].Content == expanded.dynamic {
+			continue
+		}
+		if a, b := expanded.messages[i], compacted.messages[i]; a.Role != b.Role || a.Content != b.Content {
+			t.Errorf("%s: message %d (%s) changed; only the dynamic message may", name, i, expanded.messages[i].Role)
+		}
+	}
+	e, _ := json.Marshal(expanded.tools)
+	c, _ := json.Marshal(compacted.tools)
+	if string(e) != string(c) {
+		t.Errorf("%s: the tool schemas changed", name)
+	}
+	if strings.Contains(expanded.dynamic, types.AnswerRequestIdentityStatementHeading) {
+		t.Fatalf("%s: the request without the table states identities", name)
+	}
+	statement, body := readIdentityStatement(t, compacted.dynamic)
+	if statement.text == "" {
+		t.Fatalf("%s: the compacted request has no trace-file unit", name)
+	}
+	if strings.Count(compacted.dynamic, types.AnswerRequestIdentityStatementHeading) != 1 {
+		t.Errorf("%s: the unit is stated more than once", name)
+	}
+	if at := strings.Index(compacted.dynamic, types.AnswerRequestIdentityStatementHeading); at < 0 || compacted.dynamic[:at] != expanded.dynamic[:at] {
+		t.Errorf("%s: the head of the dynamic message before the unit changed", name)
+	}
+	if unitAt := strings.Index(compacted.dynamic, types.AnswerRequestIdentityStatementHeading); unitAt < 0 || compacted.eval.promptBudget.Units[0].Unit != dynamicUnitTraceFilesAndQueryRecords.ID ||
+		strings.Contains(compacted.dynamic[:unitAt], "\n### ") {
+		t.Errorf("%s: the unit does not stand before every unit whose rows it serves", name)
+	}
+	el, cl := strings.Split(expanded.dynamic, "\n"), strings.Split(body, "\n")
+	if len(el) != len(cl) {
+		t.Fatalf("%s: the dynamic message has %d lines without the unit, %d expanded: a row was added or lost", name, len(cl), len(el))
+	}
+	changed := 0
+	for i := range el {
+		if el[i] == cl[i] {
+			continue
+		}
+		changed++
+		if ne, nc := normalizeIdentityLine(el[i], statement), normalizeIdentityLine(cl[i], statement); ne != nc {
+			at := 0
+			for at < len(ne) && at < len(nc) && ne[at] == nc[at] {
+				at++
+			}
+			from := max(0, at-120)
+			t.Errorf("%s: line %d changed beyond its identities at byte %d:\n  expanded:  …%.400s\n  compacted: …%.400s", name, i+1, at, ne[from:], nc[from:])
+		}
+	}
+	if changed == 0 {
+		t.Errorf("%s: no row was compacted although the unit states identities", name)
+	}
+	// Closure: a stated file name stands for at least one compacted path, a
+	// stated record for at least one row that left its fields to it.
+	for file, path := range statement.files {
+		if strings.Count(expanded.dynamic, path) <= strings.Count(body, path) || !strings.Contains(body, file) {
+			t.Errorf("%s: the file name %q is stated but names no compacted path", name, file)
+		}
+	}
+	named := map[string]bool{}
+	for _, m := range regexp.MustCompile(`query_record[=":]+(trace_query:publication-[0-9a-f]+)`).FindAllStringSubmatch(body, -1) {
+		named[m[1]] = true
+		if statement.records[m[1]] == nil {
+			t.Errorf("%s: a row names the unstated record %s", name, m[1])
+		}
+	}
+	for publication, fields := range statement.records {
+		used := named[publication]
+		for _, key := range []string{"query_scope", "payload_ref", "raw_ref"} {
+			if v := fields[key]; v != "" && strings.Count(expanded.dynamic, v) > strings.Count(body, v) {
+				used = true
+			}
+		}
+		if !used {
+			t.Errorf("%s: the record %s is stated but no row left a field to it", name, publication)
+		}
+	}
+	// The receipt counts what the unit states, and the session registers
+	// the stated file names for answer ingest.
+	receipt := compacted.eval.promptBudget.Identity
+	unitBytes := -1
+	for _, unit := range compacted.eval.promptBudget.Units {
+		if unit.Unit == dynamicUnitTraceFilesAndQueryRecords.ID {
+			unitBytes = unit.Bytes
+		}
+	}
+	if receipt == nil || receipt.TraceFilesStated != len(statement.files) || receipt.QueryRecordsStated != len(statement.records) || receipt.StatementBytes != unitBytes || unitBytes <= 0 {
+		t.Errorf("%s: the receipt %+v does not count the unit (%d files, %d records, unit account %d bytes)", name, receipt, len(statement.files), len(statement.records), unitBytes)
+	}
+	if compacted.eval.promptBudget.Units[0].Unit != dynamicUnitTraceFilesAndQueryRecords.ID {
+		t.Errorf("%s: the unit account does not list the trace-file unit first, where it stands", name)
+	}
+	if expanded.eval.promptBudget.Identity != nil {
+		t.Errorf("%s: the expanded request's receipt counts identities", name)
+	}
+	return statement
+}
+
+func TestFinalizerRequestStatesEachTraceFileAndQueryRecordOnceWithThePreviewPublishedOrNot(t *testing.T) {
+	sk := traceTeachingSkill(t, "answer-document-skill")
+	ctx := dynamicContextRuleState(t)
+	roomy := dispatchFinalizerIdentity(t, ctx, sk, dynamicContextRoomyWindow, true)
+	for _, alternative := range []struct {
+		name      string
+		window    int
+		published bool
+	}{
+		{"preview published", dynamicContextRoomyWindow, true},
+		{"preview not published", dynamicContextPressuredWindow(roomy), false},
+	} {
+		t.Run(alternative.name, func(t *testing.T) {
+			expanded, compacted := dispatchExpandedAndCompacted(t, ctx, sk, alternative.window)
+			for _, run := range []dynamicContextDispatch{expanded, compacted} {
+				if run.sent != 1 || !errors.Is(run.err, errDynamicContextRequestCaptured) {
+					t.Fatalf("fixture: the request was not captured: sent=%d err=%v", run.sent, run.err)
+				}
+				if plan := run.eval.promptBudget.NativeLedgerPlan; plan == nil || plan.InventoryPublished != alternative.published {
+					t.Fatalf("fixture: preview published = %+v, want %v", plan, alternative.published)
+				}
+			}
+			statement := assertIdentityRoundTrip(t, alternative.name, expanded, compacted)
+			if len(statement.files) != 1 || len(statement.records) == 0 {
+				t.Fatalf("the unit must state the capture and its query records: %+v", statement)
+			}
+			// I6: the request is closed over its messages and its schema in
+			// either alternative.
+			assertRequestClosed(t, alternative.name, compacted)
+			// The not-published form's source objects print no observation
+			// id, so each names its query record.
+			if !alternative.published && !strings.Contains(compacted.dynamic, `"query_record":"trace_query:publication-`) {
+				t.Error("the not-published preview's navigation does not name its query record")
+			}
+			if compacted.requestSize >= expanded.requestSize {
+				t.Errorf("the compacted request is not smaller: %d >= %d", compacted.requestSize, expanded.requestSize)
+			}
+			// The table is frozen with exactly the stated files registered for
+			// answer ingest.
+			for file, path := range statement.files {
+				if got, ok := ctx.Mutable.AnswerRequestTraceFile(file); !ok || got != path {
+					t.Errorf("the stated file %q is not registered for ingest: %q %v", file, got, ok)
+				}
+			}
+			if !ctx.AnswerRequestIdentity.Frozen() {
+				t.Error("the identity table is not frozen after the first request")
+			}
+		})
+	}
+}
+
+// A materialised attachment's records address the materialised file, not the
+// capture: no file name is used for them and the unit states none of them.
+func TestFinalizerRequestKeepsTheFullPathOfAMaterialisedAttachment(t *testing.T) {
+	path, err := filepath.Abs("../../eval/fixtures/hmosperf_hisys_scalars/capture.data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := traceinput.Prepare(context.Background(), traceinput.Options{InputPath: path, RuntimeAnchor: t.TempDir(), PreviewBytes: 16384})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	bus := &types.BusContext{RepoRoot: dir, WorkDir: dir, Mutable: types.NewMutableState("system events"), AttachedTraceMaterial: m, AttachedHitrace: m.Preview(), AttachedHitraceSource: path}
+	result, err := (&tool.TraceQuery{}).Execute(bus, json.RawMessage(`{"source":"attached_trace","view":"event_search","event_types":["hi_sysevent"],"time_start":2.0,"time_end":2.08,"limit":40}`))
+	if err != nil || !result.Success {
+		t.Fatalf("prepared query: %v %+v", err, result)
+	}
+	ctx := traceEventInventoryPublicContext([]types.ToolResult{result})
+	ctx.Stage, ctx.AgentName = types.StageFinalize, types.AgentFinalizer
+	// The dispatch carries the attachment it was given, as production's does.
+	ctx.AttachedTraceMaterial, ctx.AttachedHitraceSource = m, path
+	if m.SinglePhysicalSource() {
+		t.Fatal("fixture: the converted capture must be a materialised attachment")
+	}
+	var addressed string
+	for _, record := range answerDocObservationLedger(ctx).Records {
+		if record.SourceRef.Kind == types.ObservationSourceRuntimeArtifact && record.SourceRef.Path != "" {
+			addressed = record.SourceRef.Path
+		}
+	}
+	if addressed == "" || addressed == path {
+		t.Fatalf("fixture: the records must address the materialised file, not the capture: %q", addressed)
+	}
+	sk := traceTeachingSkill(t, "answer-document-skill")
+	compacted := dispatchFinalizerIdentity(t, ctx, sk, dynamicContextRoomyWindow, false)
+	if compacted.sent != 1 {
+		t.Fatalf("the request was not captured: %v", compacted.err)
+	}
+	statement, _ := readIdentityStatement(t, compacted.dynamic)
+	for file, stated := range statement.files {
+		if stated == addressed || file == filepath.Base(addressed) || file == filepath.Base(path) {
+			t.Errorf("the unit names the materialised attachment: %s = %s", file, stated)
+		}
+	}
+	if !strings.Contains(compacted.dynamic, addressed) {
+		t.Error("the rows no longer carry the materialised file's full path")
+	}
+	if _, ok := ctx.Mutable.AnswerRequestTraceFile(filepath.Base(path)); ok {
+		t.Error("the attachment's file name is registered for ingest although no row used it")
+	}
+}
+
+// A request without trace publications has no table: it is today's request,
+// byte for byte.
+func TestFinalizerRequestWithoutTracePublicationsIsTheSameBytesWithTheIdentityTable(t *testing.T) {
+	ctx := finalizerNonTraceRequestState(t)
+	sk := traceTeachingSkill(t, "answer-document-skill")
+	expanded, compacted := dispatchExpandedAndCompacted(t, ctx, sk, dynamicContextRoomyWindow)
+	if expanded.sent != 1 || compacted.sent != 1 {
+		t.Fatalf("fixture: both requests must reach the adapter: %d / %d", expanded.sent, compacted.sent)
+	}
+	e, _ := json.Marshal(struct {
+		M []llm.Message
+		T []llm.ToolSchema
+	}{expanded.messages, expanded.tools})
+	c, _ := json.Marshal(struct {
+		M []llm.Message
+		T []llm.ToolSchema
+	}{compacted.messages, compacted.tools})
+	if string(e) != string(c) {
+		for i := range expanded.messages {
+			if expanded.messages[i].Content != compacted.messages[i].Content {
+				t.Logf("message %d:\n%s", i, hmc376FirstDifferentLine(expanded.messages[i].Content, compacted.messages[i].Content))
+			}
+		}
+		t.Fatal("a request without trace publications changed with the identity table")
+	}
+	if ctx.AnswerRequestIdentity != nil || compacted.eval.promptBudget.Identity != nil {
+		t.Fatal("a request without trace publications has an identity table")
+	}
+}
+
+// finalizerNonTraceRequestState is a finalizer state whose evidence is a
+// current-source read, with no trace publication.
+func finalizerNonTraceRequestState(t *testing.T) *types.AgentContext {
+	t.Helper()
+	bus := b1695DefinitionBus(t, "en")
+	return promptcontext.BuildAgentContext(bus, types.AgentFinalizer, types.StageFinalize)
+}
+
+// requestStatementOf is the trace-file unit of a request text, empty when the
+// request states none.
+func requestStatementOf(t *testing.T, text string) identityStatement {
+	t.Helper()
+	statement, _ := readIdentityStatement(t, text)
+	return statement
+}
+
+// resolveStatedSource is a source object of the request as the model reads it
+// through the trace-file unit: a stated file name is its path, and a named
+// query record supplies the stored result, stored summary and query scope it
+// was left to.
+func resolveStatedSource(t *testing.T, statement identityStatement, raw json.RawMessage) types.ObservationSourceRef {
+	t.Helper()
+	var object map[string]any
+	if err := json.Unmarshal(raw, &object); err != nil {
+		t.Fatalf("malformed source object %s: %v", raw, err)
+	}
+	if record, ok := object["query_record"].(string); ok {
+		fields := statement.records[record]
+		if fields == nil {
+			t.Fatalf("a source object names the unstated query record %s", record)
+		}
+		for key, json := range map[string]string{"payload_ref": "payload_ref", "raw_ref": "raw_ref", "query_scope": "query_scope_id"} {
+			if v := fields[key]; v != "" {
+				object[json] = v
+			}
+		}
+		delete(object, "query_record")
+	}
+	for _, key := range []string{"path", "capture_identity_path"} {
+		if v, ok := object[key].(string); ok {
+			if path, stated := statement.files[v]; stated {
+				object[key] = path
+			}
+		}
+	}
+	encoded, _ := json.Marshal(object)
+	var ref types.ObservationSourceRef
+	if err := json.Unmarshal(encoded, &ref); err != nil {
+		t.Fatal(err)
+	}
+	return ref
+}
+
+// statedQueryScopeOf is the query scope a row with this observation id reads
+// through the trace-file unit, "" when the unit states no record for it.
+func statedQueryScopeOf(statement identityStatement, observationID string) string {
+	publication, _, _ := strings.Cut(observationID, "#")
+	return statement.records[publication]["query_scope"]
+}

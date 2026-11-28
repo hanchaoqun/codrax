@@ -138,11 +138,18 @@ func traceRankDirectionGroupLeader(group traceRankDirectionDisplayGroup) types.T
 }
 
 func traceRankWriteDirectionDomain(b *strings.Builder, identity types.TraceRankBoardDisplayIdentity) {
+	traceRankWriteDirectionDomainWithIdentity(b, identity, nil)
+}
+
+// traceRankWriteDirectionDomainWithIdentity writes the domain with the
+// answer request's identity table: the board's capture path is named by its
+// trace file's name.
+func traceRankWriteDirectionDomainWithIdentity(b *strings.Builder, identity types.TraceRankBoardDisplayIdentity, request *types.AnswerRequestIdentity) {
 	window := "not_provided"
 	if types.TraceCausalProjectionWindowPresent(identity.WindowStartTs, identity.WindowEndTs) {
 		window = fmt.Sprintf("%.6f..%.6f", identity.WindowStartTs, identity.WindowEndTs)
 	}
 	fmt.Fprintf(b, "; artifact_path=`%s`; artifact_id=`%s`; board_target=`%s`; query_window=`%s`; board_params=`%s`; board_identity_complete=`%t`",
-		traceRankDisplayField(identity.ArtifactPath), traceRankDisplayField(identity.ArtifactLabel),
+		traceRankDisplayField(request.Capture(identity.ArtifactPath)), traceRankDisplayField(identity.ArtifactLabel),
 		traceRankDisplayField(identity.BoardTarget), window, traceRankDisplayField(identity.BoardParamsFingerprint), identity.Complete)
 }

@@ -52,9 +52,14 @@ func TestHMC350PublicBusinessBudgetKeepsQueriesAndAddsDistinctAccounts(t *testin
 	}
 	prompt := renderAnswerDocBusinessAccountPlan(plan)
 	_, actual := finalizerReaderFieldMessages(t, ctx)
+	// The actual request states each query's stored record once (R-378-7
+	// §3): an account whose query scope is left to its record reads it there.
+	statement := requestStatementOf(t, actual)
 	for _, a := range plan.accounts {
 		for _, text := range []string{tool.TraceBusinessTreeNodeText(a.fact.Node), "observation_id=" + quotedTreeValue(a.record.ID), "query_scope=" + quotedTreeValue(a.record.SourceRef.QueryScopeID)} {
-			if !strings.Contains(prompt, text) || !strings.Contains(actual, text) {
+			inActual := strings.Contains(actual, text) ||
+				strings.HasPrefix(text, "query_scope=") && statedQueryScopeOf(statement, a.record.ID) == a.record.SourceRef.QueryScopeID
+			if !strings.Contains(prompt, text) || !inActual {
 				t.Fatal("complete per-query account or actual finalizer navigation was lost")
 			}
 		}

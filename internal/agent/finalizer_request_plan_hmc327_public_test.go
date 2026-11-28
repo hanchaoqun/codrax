@@ -70,8 +70,8 @@ func TestHMC327FinalizerPublicPlanSharesOnlyPublishedInventorySources(t *testing
 	ctx.Stage, ctx.AgentName = types.StageFinalize, types.AgentFinalizer
 	ledger := answerDocObservationLedger(ctx)
 	before, _ := json.Marshal([]any{ledger, types.CompileTraceCausalProjectionSet(ledger)})
-	rows := answerDocObservationPromptRecords(ctx, ledger.Records, answerDocObservationLedgerPromptLimit)
 	var priorLines []string
+	var priorStatement identityStatement
 	for _, tc := range []struct {
 		name   string
 		policy types.FinalizerRequestBytePolicy
@@ -90,6 +90,13 @@ func TestHMC327FinalizerPublicPlanSharesOnlyPublishedInventorySources(t *testing
 				t.Fatalf("sufficient allocation failed: %v", err)
 			}
 			prompt := hmc327RequestText(capture)
+			// The request's rows are the rows its frozen identity table
+			// spells (none for the advisory policy, which plans no unit).
+			rows := answerDocObservationPromptRecordsWithIdentity(ctx, ledger.Records, answerDocObservationLedgerPromptLimit, ctx.AnswerRequestIdentity)
+			statement := requestStatementOf(t, prompt)
+			if len(statement.files) > 0 {
+				priorStatement = statement
+			}
 			views := traceEventInventoryPromptViews(t, prompt)
 			if len(views) != 2 || !strings.Contains(prompt, "inventory_source_1: complete source of inventory observation_id=") {
 				budget := base.eval.(*answerDocumentEvaluator).promptBudget
@@ -130,7 +137,14 @@ func TestHMC327FinalizerPublicPlanSharesOnlyPublishedInventorySources(t *testing
 				}
 				lines = append(lines, line)
 			}
-			if len(lines) == 0 || priorLines != nil && !reflect.DeepEqual(priorLines, lines) {
+			normalized := func(lines []string) []string {
+				out := make([]string, len(lines))
+				for i, line := range lines {
+					out[i] = normalizeIdentityLine(line, priorStatement)
+				}
+				return out
+			}
+			if len(lines) == 0 || priorLines != nil && !reflect.DeepEqual(normalized(priorLines), normalized(lines)) {
 				t.Fatal("byte policy changed factual planning/source aliases")
 			}
 			priorLines = lines
@@ -265,6 +279,7 @@ func TestHMC327FinalizerPublicSoftTargetKeepsSmallerOmissionPlans(t *testing.T) 
 				t.Fatal("smaller omission plan lost navigation or gained unpublished aliases")
 			}
 			seen := make(map[string]bool)
+			statement := requestStatementOf(t, prompt)
 			for _, line := range strings.Split(prompt, "\n") {
 				if raw, ok := strings.CutPrefix(line, "- original_query_navigation="); ok {
 					var navigation struct {
@@ -274,9 +289,14 @@ func TestHMC327FinalizerPublicSoftTargetKeepsSmallerOmissionPlans(t *testing.T) 
 						RetainedRows int                                     `json:"retained_rows"`
 						PromptRows   int                                     `json:"prompt_rows"`
 					}
-					if json.Unmarshal([]byte(raw), &navigation) != nil {
+					var source struct {
+						Source json.RawMessage `json:"source"`
+					}
+					if json.Unmarshal([]byte(raw), &navigation) != nil || json.Unmarshal([]byte(raw), &source) != nil {
 						t.Fatal("malformed query navigation")
 					}
+					// The source is read through the request's trace-file unit.
+					navigation.Source = resolveStatedSource(t, statement, source.Source)
 					r, exists := originals[navigation.Source.QueryScopeID]
 					if !exists || seen[navigation.Source.QueryScopeID] || !reflect.DeepEqual(navigation.Source, r.SourceRef) ||
 						!reflect.DeepEqual(navigation.Query, r.EventSearchInventory.Query) || !reflect.DeepEqual(navigation.Coverage, r.EventSearchInventory.Coverage) ||
@@ -320,7 +340,8 @@ func TestHMC327FinalizerPublicOmittedInventoryCannotPublishSourceAlias(t *testin
 		t.Fatal("omitted source/member dictionary was partially published")
 	}
 	checked := 0
-	for _, row := range answerDocObservationPromptRecords(ctx, ledger.Records, answerDocObservationLedgerPromptLimit) {
+	// The request's rows are the rows its frozen identity table spells.
+	for _, row := range answerDocObservationPromptRecordsWithIdentity(ctx, ledger.Records, answerDocObservationLedgerPromptLimit, ctx.AnswerRequestIdentity) {
 		if row.Claim == types.TraceEventSearchInventoryPredicate {
 			continue
 		}

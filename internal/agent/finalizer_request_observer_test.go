@@ -136,7 +136,16 @@ func TestFinalizerRequestObserverSeesTheRequestTheByteGuardMeasured(t *testing.T
 	if !ok || !ledger.Deferred || ledger.NotBuilt || ledger.Text == "" {
 		t.Fatalf("the ledger must be listed as a second-pass unit with the text it rendered: %+v", DynamicContextUnit{Unit: ledger.Unit, Deferred: ledger.Deferred, NotBuilt: ledger.NotBuilt})
 	}
-	if first, ok := byName["retry_state"]; !ok || first.Deferred || order["retry_state"] != 0 {
+	// The plan's trace-file unit, assembled last, stands before every unit
+	// the builder registers.
+	firstBuilt := 0
+	if _, stated := byName[string(dynamicUnitTraceFilesAndQueryRecords.ID)]; stated {
+		if order[string(dynamicUnitTraceFilesAndQueryRecords.ID)] != 0 {
+			t.Fatalf("the trace-file unit must stand first: at %d", order[string(dynamicUnitTraceFilesAndQueryRecords.ID)])
+		}
+		firstBuilt = 1
+	}
+	if first, ok := byName["retry_state"]; !ok || first.Deferred || order["retry_state"] != firstBuilt {
 		t.Fatalf("the first registered unit must be listed first and as a first-pass unit: %+v at %d", first, order["retry_state"])
 	}
 	if order["observation_ledger"] >= order["submission_checklist"] {

@@ -50,7 +50,9 @@ func TestHMC355RuntimeContextFactsPublishedOnce(t *testing.T) {
 							continue
 						}
 						checked++
-						body := answerDocBoundedRuntimeFactAuthorityRow(row, &ctx.AnalysisIR.RequestModel, lang)
+						// The row as the request's frozen identity table spells it
+						// (no table without a budget).
+						body := answerDocBoundedRuntimeFactAuthorityRowWithIdentity(row, &ctx.AnalysisIR.RequestModel, lang, ctx.AnswerRequestIdentity)
 						if count := strings.Count(prompt, body); count != 1 {
 							t.Errorf("complete source-bound context row %s rendered %d times, want once", row.ID, count)
 						}

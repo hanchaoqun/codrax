@@ -102,6 +102,13 @@ func traceBinderInventoryScopeNote(zh bool) string {
 }
 
 func renderAnswerDocBinderInventory(ledger types.ObservationLedger, rm *types.RequestModel, lang string) string {
+	return renderAnswerDocBinderInventoryWithIdentity(ledger, rm, lang, nil)
+}
+
+// renderAnswerDocBinderInventoryWithIdentity is the inventory with the
+// answer request's identity table: a measurement's capture is named by its
+// trace file's name.
+func renderAnswerDocBinderInventoryWithIdentity(ledger types.ObservationLedger, rm *types.RequestModel, lang string, identity *types.AnswerRequestIdentity) string {
 	records := traceBinderInventoryRecords(ledger, rm)
 	if len(records) == 0 {
 		return ""
@@ -116,7 +123,7 @@ func renderAnswerDocBinderInventory(ledger types.ObservationLedger, rm *types.Re
 			break
 		}
 		window := fmt.Sprintf("%.6f..%.6f", r.Span.StartTs, r.Span.EndTs)
-		fmt.Fprintf(&b, "- [%s] artifact=`%s`; target=`%s`; window=`%s`; verified_wait_union=%sms. %s\n", r.ID, traceBinderInventoryArtifact(r), r.Subject, window, r.Value, r.Summary)
+		fmt.Fprintf(&b, "- [%s] artifact=`%s`; target=`%s`; window=`%s`; verified_wait_union=%sms. %s\n", r.ID, identity.Capture(traceBinderInventoryArtifact(r)), r.Subject, window, r.Value, r.Summary)
 		n := 0
 		seen := map[string]bool{}
 		for _, row := range ledger.Records {

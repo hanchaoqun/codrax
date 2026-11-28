@@ -95,6 +95,9 @@ type answerDocGenericPublicationUnit struct {
 type answerDocGenericPublicationPlan struct {
 	aliasRoster string
 	units       []answerDocGenericPublicationUnit
+	// identity is the request's identity table: render commits what each row
+	// it writes used of it, and uses says the same for either alternative.
+	identity *types.AnswerRequestIdentity
 }
 
 func (g *answerDocNativeDeferredGroups) planGeneric(principal types.ObservationLedger, p *answerDocNativePresentationReceipt) answerDocGenericPublicationPlan {
@@ -152,9 +155,27 @@ func (p answerDocGenericPublicationPlan) render(withInventory bool) string {
 			continue
 		case withInventory && unit.sourceAlias != "":
 			unit.record.write(&out, unit.sourceAlias)
+			p.identity.Commit(unit.record.record.SpanUses)
 		default:
 			unit.record.write(&out, unit.record.source)
+			p.identity.Commit(types.MergeAnswerRequestIdentityUses(unit.record.record.SourceUses, unit.record.record.SpanUses))
 		}
 	}
 	return out.String()
+}
+
+// uses is what render(withInventory) commits, without writing anything.
+func (p answerDocGenericPublicationPlan) uses(withInventory bool) types.AnswerRequestIdentityUses {
+	var out []types.AnswerRequestIdentityUses
+	for _, unit := range p.units {
+		switch {
+		case unit.mirror != "":
+		case withInventory && unit.inventoryMetadata:
+		case withInventory && unit.sourceAlias != "":
+			out = append(out, unit.record.record.SpanUses)
+		default:
+			out = append(out, unit.record.record.SourceUses, unit.record.record.SpanUses)
+		}
+	}
+	return types.MergeAnswerRequestIdentityUses(out...)
 }

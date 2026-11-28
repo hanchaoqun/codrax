@@ -131,10 +131,14 @@ func TestHMC326FinalizerPublicAtomicAccountsAndOriginalTable(t *testing.T) {
 		text.WriteByte('\n')
 	}
 	content := text.String()
+	// The request states each query's stored record once (R-378-7 §3): an
+	// account whose query scope is left to its record reads it there.
+	statement := requestStatementOf(t, dynamic)
 	for _, a := range accounts {
 		found := false
 		for _, line := range strings.Split(content, "\n") {
-			if strings.Contains(line, tool.TraceBusinessTreeNodeText(a.fact.Node)) && strings.Contains(line, "observation_id="+quotedTreeValue(a.record.ID)) && strings.Contains(line, a.record.SourceRef.QueryScopeID) {
+			if strings.Contains(line, tool.TraceBusinessTreeNodeText(a.fact.Node)) && strings.Contains(line, "observation_id="+quotedTreeValue(a.record.ID)) &&
+				(strings.Contains(line, a.record.SourceRef.QueryScopeID) || statedQueryScopeOf(statement, a.record.ID) == a.record.SourceRef.QueryScopeID) {
 				found = true
 			}
 		}
@@ -163,9 +167,13 @@ func TestHMC326FinalizerPublicAtomicAccountsAndOriginalTable(t *testing.T) {
 				Coverage   types.TraceEventSearchInventoryCoverage `json:"coverage"`
 				PromptRows int                                     `json:"prompt_rows"`
 			}
-			if json.Unmarshal([]byte(raw), &n) != nil {
+			var source struct {
+				Source json.RawMessage `json:"source"`
+			}
+			if json.Unmarshal([]byte(raw), &n) != nil || json.Unmarshal([]byte(raw), &source) != nil {
 				t.Fatal("malformed query navigation")
 			}
+			n.Source = resolveStatedSource(t, statement, source.Source)
 			navigations = append(navigations, n)
 		}
 	}

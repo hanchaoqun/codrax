@@ -156,7 +156,8 @@ func TestTraceEventInventorySourceSharingKeepsGenericFactsHMC251(t *testing.T) {
 	if !strings.Contains(prompt, "inventory_source_1: complete source of inventory observation_id=") {
 		t.Fatal("public finalizer did not share its exact published source")
 	}
-	rows := answerDocObservationPromptRecords(ctx, ledger.Records, answerDocObservationLedgerPromptLimit)
+	// The request's rows are the rows its frozen identity table spells.
+	rows := answerDocObservationPromptRecordsWithIdentity(ctx, ledger.Records, answerDocObservationLedgerPromptLimit, ctx.AnswerRequestIdentity)
 	checked := 0
 	for _, row := range rows {
 		if row.Claim == types.TraceEventSearchInventoryPredicate {

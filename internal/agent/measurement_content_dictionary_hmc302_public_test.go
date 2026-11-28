@@ -97,6 +97,7 @@ func TestHMC302PublicDistinctQueriesShareOnlyMeasurementContent(t *testing.T) {
 	messages := dependencyObservationMessages(t, ctx)
 	bodyJSON := hmc302Dictionary(t, messages, "native_measurement_content")
 	queryJSON := hmc302Dictionary(t, messages, "native_measurement_query")
+	statement := requestStatementOf(t, messages)
 	noteJSON := hmc302Dictionary(t, messages, "native_measurement_note")
 	memberBodies, queryReceipts := map[string]bool{}, map[string]bool{}
 	refs := 0
@@ -128,10 +129,9 @@ func TestHMC302PublicDistinctQueriesShareOnlyMeasurementContent(t *testing.T) {
 				if !reflect.DeepEqual(notes, table.Notes) {
 					t.Fatal("complete note references changed order, text or omissions")
 				}
-				var query types.ObservationSourceRef
-				if err := json.Unmarshal(queryJSON[queryRef], &query); err != nil {
-					t.Fatal(err)
-				}
+				// The query receipt is read through the request's trace-file
+				// unit, as the model reads it.
+				query := resolveStatedSource(t, statement, queryJSON[queryRef])
 				original := false
 				for _, result := range results {
 					for _, record := range result.Observations {

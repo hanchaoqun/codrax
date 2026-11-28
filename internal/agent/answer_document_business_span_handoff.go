@@ -49,7 +49,15 @@ func renderAnswerDocBusinessSpanFacts(ctx *types.AgentContext, ledger types.Obse
 			}
 		}
 		b.WriteString(answerDocBusinessSpanSchedulerMeaning(record, zh))
-		fmt.Fprintf(&b, "; observation_id=%q; source=%q; artifact=%q; query_scope=%q; support=%q\n", record.ID, record.SourceRef.Path, record.SourceRef.ArtifactID, record.SourceRef.QueryScopeID, strings.Join(record.SupportRefs, "; "))
+		// The request's identity table names the capture by its file name and
+		// leaves the query scope to the query record the id names.
+		identity := ctx.AnswerRequestIdentity
+		ref := identity.RowRef(record.ID, record.SourceRef)
+		fmt.Fprintf(&b, "; observation_id=%q; source=%q; artifact=%q", record.ID, ref.Path, record.SourceRef.ArtifactID)
+		if ref.QueryScopeID != "" || record.SourceRef.QueryScopeID == "" {
+			fmt.Fprintf(&b, "; query_scope=%q", ref.QueryScopeID)
+		}
+		fmt.Fprintf(&b, "; support=%q\n", strings.Join(identity.CaptureSpans(record.SupportRefs), "; "))
 	}
 	if len(facts) > types.TraceBusinessSpanFactLimit {
 		if zh {

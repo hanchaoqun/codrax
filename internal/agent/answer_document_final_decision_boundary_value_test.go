@@ -67,7 +67,7 @@ func TestTraceReaderValueCompositionRetainsEachCandidateState(t *testing.T) {
 		t.Fatalf("candidate fixture: %v %+v", err, finding)
 	}
 	for _, lang := range []string{"zh", "en"} {
-		got := renderTraceFinalReaderDecisionCards(set, nil, lang, nil, types.TraceWakeupTargetCPUIntegrity{}, false)
+		got := renderTraceFinalReaderDecisionCards(nil, set, nil, lang, nil, types.TraceWakeupTargetCPUIntegrity{}, false)
 		assertReaderValueComposition(t, got, lang, set.Projections[0].RankedSeats)
 		if lang == "zh" {
 			for _, candidate := range finding.Candidates {

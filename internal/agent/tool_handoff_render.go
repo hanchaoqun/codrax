@@ -25,6 +25,10 @@ type toolHandoffRenderOptions struct {
 	// Native facts already published in the same prompt. Elide only duplicate
 	// identity listings, not the underlying carrier or unshown observations.
 	PresentedObservationIDs map[string]bool
+	// Identity is the answer request's identity table, nil for every other
+	// stage: with it an evidence or observation location names a capture by
+	// its trace file's name.
+	Identity *types.AnswerRequestIdentity
 }
 
 func renderTypedToolHandoffCarriers(title string, carriers []types.ToolHandoffCarrier, options ...toolHandoffRenderOptions) string {
@@ -88,7 +92,7 @@ func renderTypedToolHandoffCarriers(title string, carriers []types.ToolHandoffCa
 		b.WriteString("- ")
 		b.WriteString(line)
 		b.WriteString("\n")
-		if refs := renderTypedToolHandoffEvidenceRefs(carrier.AcceptedEvidence, maxRefs); refs != "" {
+		if refs := renderTypedToolHandoffEvidenceRefs(carrier.AcceptedEvidence, maxRefs, opts.Identity); refs != "" {
 			b.WriteString(refs)
 		}
 		observationRefs := make([]types.ToolObservationRef, 0, len(carrier.ObservationRefs))
@@ -102,7 +106,7 @@ func renderTypedToolHandoffCarriers(title string, carriers []types.ToolHandoffCa
 		if already := len(carrier.ObservationRefs) - len(observationRefs); already > 0 {
 			fmt.Fprintf(&b, "  - %d observation(s) already published in the fact/coverage sections; duplicate identity listings omitted.\n", already)
 		}
-		if refs := renderTypedToolHandoffObservationRefs(observationRefs, maxRefs, opts.ObservationDetails); refs != "" {
+		if refs := renderTypedToolHandoffObservationRefs(observationRefs, maxRefs, opts.ObservationDetails, opts.Identity); refs != "" {
 			b.WriteString(refs)
 		}
 	}
@@ -177,7 +181,7 @@ func boundedStringSlice(values []string, limit int) []string {
 	return values
 }
 
-func renderTypedToolHandoffEvidenceRefs(refs []types.AcceptedEvidenceRef, limit int) string {
+func renderTypedToolHandoffEvidenceRefs(refs []types.AcceptedEvidenceRef, limit int, identity *types.AnswerRequestIdentity) string {
 	if len(refs) == 0 || limit <= 0 {
 		return ""
 	}
@@ -191,7 +195,7 @@ func renderTypedToolHandoffEvidenceRefs(refs []types.AcceptedEvidenceRef, limit 
 		}
 		fmt.Fprintf(&b, "  - evidence=%s", quoteHandoffValue(ref.ID))
 		if ref.Source != "" {
-			loc := ref.Source
+			loc := identity.Capture(ref.Source)
 			if ref.LineStart > 0 {
 				loc = fmt.Sprintf("%s:%d", loc, ref.LineStart)
 			}
@@ -265,7 +269,7 @@ func handoffEvidenceGroundingCounts(refs []types.AcceptedEvidenceRef) string {
 	return strings.Join(parts, ",")
 }
 
-func renderTypedToolHandoffObservationRefs(refs []types.ToolObservationRef, limit int, details map[string]types.ObservationPromptRecord) string {
+func renderTypedToolHandoffObservationRefs(refs []types.ToolObservationRef, limit int, details map[string]types.ObservationPromptRecord, identity *types.AnswerRequestIdentity) string {
 	if len(refs) == 0 || limit <= 0 {
 		return ""
 	}
@@ -284,7 +288,7 @@ func renderTypedToolHandoffObservationRefs(refs []types.ToolObservationRef, limi
 		}
 		fmt.Fprintf(&b, "  - observation=%s", quoteHandoffValue(ref.ID))
 		if ref.Source != "" {
-			loc := ref.Source
+			loc := identity.Capture(ref.Source)
 			if ref.LineStart > 0 {
 				loc = fmt.Sprintf("%s:%d", loc, ref.LineStart)
 			}

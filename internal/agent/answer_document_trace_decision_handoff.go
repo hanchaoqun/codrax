@@ -31,6 +31,7 @@ func renderAnswerDocTraceDecisionHandoffProjection(ctx *types.AgentContext, allo
 	}
 	findingContract := renderTraceFindingContractProjection(ctx, allowCompact)
 	authority := answerDocRuntimeTraceGuidanceView(ctx)
+	authority.identity = ctx.AnswerRequestIdentity
 	// A generic runtime/log observation ledger can compile an empty projection
 	// partition. Only an actual typed trace source may activate this trace-only
 	// synthesis handoff; raw request or artifact prose never participates.
@@ -96,7 +97,7 @@ func renderAnswerDocTraceDecisionHandoffSetWithAggregateFacts(set types.TraceCau
 	b.WriteString("- Do not add values across arbitrary rows, fix directions, wall-clock and cpu·ms, or overlapping seats. Addition is authorized only by an exact typed additive carrier, such as the target's closed engine-state partition or a same-source disjoint bipartition with its published subtotal. Mutually exclusive partition members may be added to reconstruct that exact partition total; do not misstate mutual exclusion as general non-additivity. A high occupancy is not automatically eliminable; a high eliminable estimate is not automatically proven causality.\n")
 	b.WriteString("- relation_authority=`typed_pair_only`: different state names, metric families, fix directions, rows, or threads do not by themselves prove independence, containment, overlap, mutual exclusion, or additivity. State one of those pairwise relations only from an exact typed relation/fold carrier or the target's closed engine-state partition. When a pair has no such carrier, say its physical relationship is unresolved and that cross-row addition is not authorized; do not upgrade missing relation evidence into the stronger physical claim that the rows are independent or intrinsically non-additive.\n")
 	b.WriteString("- compact_unknowns: evidence_absence_implication=`unknown_not_false`; target_direct_blocking_not_established_does_not_prove_no_external_blocking=`true`; cross_direction_physical_relation=`unresolved_unless_an_exact_pair_row_says_otherwise`; absent_overlap_record_proves_independence=`false`; cause_decomposition_status=`not_closed_by_state_partition_or_ranked_seat_roster`; exhaustive_cause_wording=`requires_one_exact_typed_additive_cause_partition`. Keep separately published values separate and useful, but do not turn an unestablished typed mechanism into a claim that the mechanism is physically absent, summarize an unknown relation as independent/no-overlap, or summarize the listed mechanisms as all causes.\n")
-	traceDecisionWriteRepairDirectionAuthority(&b, set)
+	traceDecisionWriteRepairDirectionAuthorityWithIdentity(&b, set, authority.identity)
 	traceDecisionWriteRelationClaimHandoff(&b, set, acceptedClaims)
 	if authority.CausalUnproven && authority.CurrentCausalCeiling == types.TraceCausalClaimBoundedWindow {
 		b.WriteString("- Causal evidence boundary: the selected evidence supports at most a bounded-window candidate or first validation direction; do not promote it to a proven cause.\n")
@@ -116,7 +117,7 @@ func renderAnswerDocTraceDecisionHandoffSetWithAggregateFacts(set types.TraceCau
 		b.WriteString("- typed_relation_semantics: consume each row's exact relation fields before comparing values. A `row_state_breakdown` describes only that observation's own state accounting; it does not establish containment, overlap, or identity with another row. `physical_overlap` rows share measured wall clock and are not additive. `resource_completion_closure` connects a completion path to an anchored wait but does not make the completion thread a resource holder. `sched_blocked_reason.caller` is a kernel-reported wait call-site/symbol, not a resource or lock owner; holder language requires a separate typed holder relation.\n")
 	}
 	b.WriteString("- Input provenance: the projection compiler merges accepted exploration observations with deterministic system-supplement observations when present; each candidate below preserves its own source lane.\n\n")
-	traceDecisionWriteTypedAggregateFacts(&b, aggregateFacts)
+	traceDecisionWriteTypedAggregateFactsWithIdentity(&b, aggregateFacts, authority.identity)
 
 	for index, projection := range set.Projections {
 		label := strings.TrimSpace(projection.ArtifactLabel)
@@ -241,6 +242,10 @@ func renderAnswerDocTraceDecisionHandoffSetWithAggregateFacts(set types.TraceCau
 // prompt context only: it does not inspect prose, reject an answer, or
 // materialize a conclusion.
 func traceDecisionWriteRepairDirectionAuthority(b *strings.Builder, set types.TraceCausalProjectionSet) {
+	traceDecisionWriteRepairDirectionAuthorityWithIdentity(b, set, nil)
+}
+
+func traceDecisionWriteRepairDirectionAuthorityWithIdentity(b *strings.Builder, set types.TraceCausalProjectionSet, request *types.AnswerRequestIdentity) {
 	if b == nil {
 		return
 	}
@@ -256,7 +261,7 @@ func traceDecisionWriteRepairDirectionAuthority(b *strings.Builder, set types.Tr
 		}
 		fmt.Fprintf(b, "- repair_direction_authority: artifact=`%s`; value_role=`exact_typed_direction_subtotal_when_published_else_single_leader`; joint_total_authority=`not_provided`; unlisted_pair_physical_relation=`unresolved`; direction_independence_authority=`not_provided`; direction_overlap_authority=`exact_physical_overlap_rows_only`; instruction=`do_not_sum_across_directions_or_unlisted_members`. Leaders are local to one complete query board; missing board identity permits only an individual seat, not a direction leader.\n", traceDecisionPromptScalar(label))
 		traceDecisionWriteRepairDirectionRelationRoster(b, projection, label, 8)
-		traceDecisionWriteRepairDirectionPresentationPlan(b, projection, label, 8, 12)
+		traceDecisionWriteRepairDirectionPresentationPlanWithIdentity(b, projection, label, 8, 12, request)
 		emitted := len(groups)
 		if emitted > 8 {
 			emitted = 8
@@ -274,7 +279,7 @@ func traceDecisionWriteRepairDirectionAuthority(b *strings.Builder, set types.Tr
 			fmt.Fprintf(b, "  - %s=`%s`; member_count=%d; %s_rank=#%d; %s_subject=`%s`; %s_value=%.3fms",
 				group.key, traceDecisionPromptScalar(group.value), len(group.members), role, leader.Rank,
 				role, traceDecisionPromptScalar(leader.Subject), role, leader.EffectiveImpactMS)
-			traceRankWriteDirectionDomain(b, group.identity)
+			traceRankWriteDirectionDomainWithIdentity(b, group.identity, request)
 			b.WriteString("; subtotal_binding_scope=`model_facing_subgroup`")
 			switch {
 			case sectionOK && section.Arithmetic == types.TraceAnswerDirectionArithmeticSubtotal:
@@ -492,6 +497,10 @@ func traceDecisionWriteRepairDirectionRelationRoster(b *strings.Builder, project
 // repairs model prose. All identities and values come from the same projection
 // and direction-section compiler already used by the deterministic appendix.
 func traceDecisionWriteRepairDirectionPresentationPlan(b *strings.Builder, projection types.TraceCausalProjection, artifact string, directionLimit, memberLimit int) {
+	traceDecisionWriteRepairDirectionPresentationPlanWithIdentity(b, projection, artifact, directionLimit, memberLimit, nil)
+}
+
+func traceDecisionWriteRepairDirectionPresentationPlanWithIdentity(b *strings.Builder, projection types.TraceCausalProjection, artifact string, directionLimit, memberLimit int, request *types.AnswerRequestIdentity) {
 	if b == nil {
 		return
 	}
@@ -551,7 +560,7 @@ func traceDecisionWriteRepairDirectionPresentationPlan(b *strings.Builder, proje
 			traceDecisionPromptScalar(plan.direction), key, traceDecisionPromptScalar(value), len(plan.members), headlineRole, headlineValue,
 			strings.Join(headlineRefs, ","), strings.Join(additionalRefs[:additionalEmitted], ","),
 			additionalEmitted, additionalTotal, additionalEmitted == additionalTotal, membersWithoutRef)
-		traceRankWriteDirectionDomain(b, plan.identity)
+		traceRankWriteDirectionDomainWithIdentity(b, plan.identity, request)
 		b.WriteString(".\n")
 	}
 }
@@ -659,6 +668,10 @@ func traceDecisionTypedAggregateFacts(records []types.ObservationRecord) []trace
 }
 
 func traceDecisionWriteTypedAggregateFacts(b *strings.Builder, facts []traceDecisionAggregateFact) {
+	traceDecisionWriteTypedAggregateFactsWithIdentity(b, facts, nil)
+}
+
+func traceDecisionWriteTypedAggregateFactsWithIdentity(b *strings.Builder, facts []traceDecisionAggregateFact, request *types.AnswerRequestIdentity) {
 	if b == nil || len(facts) == 0 {
 		return
 	}
@@ -675,7 +688,7 @@ func traceDecisionWriteTypedAggregateFacts(b *strings.Builder, facts []traceDeci
 	}
 	for _, fact := range facts[:emitted] {
 		fmt.Fprintf(b, "  - artifact=`%s`; selected_window=`%.6f..%.6f`; kind=`%s`; signal=`%s`; value=%.3f; unit=`%s`; evidence_id=`%s`; source_lane=`%s`",
-			traceDecisionPromptScalar(fact.Artifact), fact.WindowStart, fact.WindowEnd,
+			traceDecisionPromptScalar(request.Capture(fact.Artifact)), fact.WindowStart, fact.WindowEnd,
 			traceDecisionPromptScalar(fact.Kind), traceDecisionPromptScalar(fact.Signal),
 			fact.Value, traceDecisionAggregateDisplayUnit(fact), traceDecisionPromptScalar(fact.EvidenceID),
 			map[bool]string{true: "system_supplement", false: "model_exploration"}[fact.SystemDerived])

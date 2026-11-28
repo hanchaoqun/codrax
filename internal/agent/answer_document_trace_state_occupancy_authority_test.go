@@ -47,7 +47,7 @@ func TestTraceReaderStateOccupancyUsesPublishedStateNotPricedImpact(t *testing.T
 			set := types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{projection}}
 			before, _ := json.Marshal(set)
 			for _, lang := range []string{"zh", "en"} {
-				got := renderTraceFinalReaderDecisionCards(set, nil, lang, nil, types.TraceWakeupTargetCPUIntegrity{}, false)
+				got := renderTraceFinalReaderDecisionCards(nil, set, nil, lang, nil, types.TraceWakeupTargetCPUIntegrity{}, false)
 				want := fmt.Sprintf("measured %.3f ms", tc.measured)
 				wrong := "measured 7.405 ms"
 				if lang == "zh" {
@@ -73,7 +73,7 @@ func TestTraceReaderMissingStateOccupancyDoesNotInventMeasuredZero(t *testing.T)
 	for _, state := range []string{"running", "runnable", "s_sleep", "d_sleep", "io_wait", "unknown"} {
 		t.Run(state, func(t *testing.T) {
 			set := types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{traceStateOccupancyTestProjection(state)}}
-			got := renderTraceFinalReaderDecisionCards(set, nil, "zh", nil, types.TraceWakeupTargetCPUIntegrity{}, false)
+			got := renderTraceFinalReaderDecisionCards(nil, set, nil, "zh", nil, types.TraceWakeupTargetCPUIntegrity{}, false)
 			if strings.Contains(got, "已测 7.405") || strings.Contains(got, "已测 0.000") || !strings.Contains(got, "原始状态占用未提供") {
 				t.Fatalf("missing state measurement was not disclosed honestly:\n%s", got)
 			}
@@ -83,7 +83,7 @@ func TestTraceReaderMissingStateOccupancyDoesNotInventMeasuredZero(t *testing.T)
 
 func TestTraceReaderPublishedZeroStateOccupancyIsNotMissing(t *testing.T) {
 	set := types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{traceStateOccupancyTestProjection("running", "running=0.000")}}
-	got := renderTraceFinalReaderDecisionCards(set, nil, "zh", nil, types.TraceWakeupTargetCPUIntegrity{}, false)
+	got := renderTraceFinalReaderDecisionCards(nil, set, nil, "zh", nil, types.TraceWakeupTargetCPUIntegrity{}, false)
 	if !strings.Contains(got, "已测 0.000 毫秒") || strings.Contains(got, "原始状态占用未提供") {
 		t.Fatalf("published zero lost its presence:\n%s", got)
 	}
@@ -119,7 +119,7 @@ func TestTraceStateOccupancyProductionFinalizerHandoffKeepsRawAndPricedAxes(t *t
 func TestTraceWaitCallsiteCardDoesNotBorrowAnotherStateMeasurement(t *testing.T) {
 	projection := traceStateOccupancyTestProjection("d_state", "d_state=3.598", "io_wait=1.759", "blocked_reason_caller=wait_site")
 	set := types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{projection}}
-	got := renderTraceFinalReaderDecisionCards(set, nil, "zh", nil, types.TraceWakeupTargetCPUIntegrity{}, false)
+	got := renderTraceFinalReaderDecisionCards(nil, set, nil, "zh", nil, types.TraceWakeupTargetCPUIntegrity{}, false)
 	marker := strings.Index(got, "- 链上等待证据边界")
 	if marker < 0 {
 		t.Fatal("callsite card missing")

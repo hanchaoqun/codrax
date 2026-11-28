@@ -103,7 +103,7 @@ func TestTraceRequestedScopeFinalTailRetainsBothWindows(t *testing.T) {
 	for name, got := range map[string]string{
 		"time":     renderTraceFinalTimeRoleAuthority(set),
 		"selected": renderTraceFinalSelectedWindowAuthority(set, "absent"),
-		"reader":   renderTraceFinalReaderDecisionCards(set, nil, "en", nil, types.TraceWakeupTargetCPUIntegrity{}, false),
+		"reader":   renderTraceFinalReaderDecisionCards(nil, set, nil, "en", nil, types.TraceWakeupTargetCPUIntegrity{}, false),
 	} {
 		if !strings.Contains(got, "2.020000") || !strings.Contains(got, "2.021000") {
 			t.Errorf("%s must distinguish the requested and actual query endpoints:\n%s", name, got)

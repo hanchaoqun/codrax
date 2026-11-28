@@ -98,7 +98,7 @@ func TestTargetStateAccountThreeFacesRenderOneSentence(t *testing.T) {
 
 	ledgerFace := targetStateAccountLine(t, "observation ledger", renderAnswerDocObservationLedger(ctx))
 	handoffFace := targetStateAccountLine(t, "bounded-runtime reader handoff", renderAnswerDocBoundedRuntimeFinalReaderHandoff(ctx))
-	cardFace := targetStateAccountLine(t, "final reader decision card", renderTraceFinalReaderDecisionCards(
+	cardFace := targetStateAccountLine(t, "final reader decision card", renderTraceFinalReaderDecisionCards(nil,
 		types.CompileTraceCausalProjectionSet(ledger), nil, "zh", nil, types.TraceWakeupTargetCPUIntegrity{}, false,
 	))
 	if ledgerFace != handoffFace || handoffFace != cardFace {

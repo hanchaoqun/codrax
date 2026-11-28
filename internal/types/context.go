@@ -506,6 +506,11 @@ type MutableState struct {
 	// answer request lists the selector row IDs of its native event tables
 	// (FinalizerEventRowListing). The answer schema reads it.
 	finalizerEventRowListing FinalizerEventRowListing
+	// answerRequestTraceFiles maps each trace file name the current answer
+	// request stated in its trace-file unit to the addressable path it
+	// stands for (AnswerRequestIdentity.StatedTraceFiles). Answer ingest
+	// resolves a citation whose file is exactly one of these names.
+	answerRequestTraceFiles map[string]string
 	// finalizerTypedRelationRecipeAnchors is the dispatch-scoped exact identity
 	// receipt behind the schema-native recipes delivered to the finalizer. It
 	// may restore only a missing from_identity/to_identity pair on an already
@@ -4010,6 +4015,38 @@ func (m *MutableState) SetFinalizerEventRowListing(listing FinalizerEventRowList
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.finalizerEventRowListing = listing
+}
+
+// SetAnswerRequestTraceFiles records the trace file names the current answer
+// request stated, each with the addressable path it stands for; nil clears
+// them. The finalizer sets them when its first request is planned and
+// clears them when it starts building the next one.
+func (m *MutableState) SetAnswerRequestTraceFiles(files map[string]string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(files) == 0 {
+		m.answerRequestTraceFiles = nil
+		return
+	}
+	m.answerRequestTraceFiles = make(map[string]string, len(files))
+	for label, path := range files {
+		m.answerRequestTraceFiles[label] = path
+	}
+}
+
+// AnswerRequestTraceFile returns the addressable path of the trace file the
+// current answer request stated under exactly this name.
+func (m *MutableState) AnswerRequestTraceFile(name string) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	path, ok := m.answerRequestTraceFiles[name]
+	return path, ok
 }
 
 // FinalizerEventRowListing is the decision SetFinalizerEventRowListing
@@ -8934,6 +8971,12 @@ func (ctx *BusContext) GroundingContextCacheSet(key string, value any) {
 type AgentContext struct {
 	AgentName AgentName     `json:"agent_name"`
 	Stage     PipelineStage `json:"stage"`
+
+	// AnswerRequestIdentity is the answer-composition dispatch's table of the
+	// long identities its request states once (AnswerRequestIdentity). The
+	// finalizer's dispatch sets it when it plans its first request; it is nil
+	// for every other stage, and with nil every producer writes today's text.
+	AnswerRequestIdentity *AnswerRequestIdentity `json:"-"`
 
 	// Successful tool documentation is a scoped prompt input, never evidence.
 	ToolDocumentationCarriers []ToolHandoffCarrier `json:"tool_documentation_carriers,omitempty"`

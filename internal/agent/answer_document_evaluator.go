@@ -232,6 +232,9 @@ type answerDocumentEvaluator struct {
 	observeRequests bool
 	dynamicContext  string
 	dynamicUnits    []DynamicContextUnit
+	// requestIdentityOff leaves a dispatch without its identity table, so its
+	// request is written with every value expanded (tests compare the two).
+	requestIdentityOff bool
 	// dynamicContextStop is the context error that stopped the last
 	// dispatch's dynamic context at a unit boundary or at the end of
 	// construction, nil when the dispatch was never cancelled while it built;
@@ -296,6 +299,24 @@ type answerDocDynamicTrace struct {
 	// in the order they were given up.
 	stopErr     error
 	notExecuted []dynamicContextUnit
+	// identity is the dispatch's identity table (nil without a planned
+	// first request). Every unit is rendered under it and commits what it
+	// used; the plan states exactly that, once, at statementAt (after the
+	// head note), in the trace-file unit.
+	identity    *types.AnswerRequestIdentity
+	statementAt int
+	stated      types.AnswerRequestIdentityUses
+}
+
+// render runs one unit's producer under the dispatch's identity table and
+// commits what it used: every unit the builder renders stands in the request.
+func (t *answerDocDynamicTrace) render(fn func() string) string {
+	if t == nil || t.identity == nil {
+		return fn()
+	}
+	var out string
+	t.identity.Commit(t.identity.Record(func() { out = fn() }))
+	return out
 }
 
 func (t *answerDocDynamicTrace) elapsed(unit string) time.Duration {
@@ -380,7 +401,7 @@ func (t *answerDocDynamicTrace) appendSection(b *strings.Builder, unit dynamicCo
 		return true
 	}
 	stop := t.startSection(string(unit.ID))
-	out := fn()
+	out := t.render(fn)
 	stop()
 	if out != "" {
 		appendAnswerDocDynamicSectionOutput(b, out)
@@ -434,7 +455,7 @@ func (t *answerDocDynamicTrace) runSection(unit dynamicContextUnit, fn func()) b
 		before = t.out.Len()
 	}
 	stop := t.startSection(string(unit.ID))
-	fn()
+	t.render(func() string { fn(); return "" })
 	stop()
 	if before >= 0 {
 		t.recordUnit(DynamicContextUnit{Unit: string(unit.ID), Text: t.out.String()[before:]})
@@ -645,6 +666,10 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		// Whether this request lists the event tables' row IDs is decided by
 		// its own plan, below; until then the answer schema offers them.
 		ctx.Mutable.SetFinalizerEventRowListing(types.FinalizerEventRowsUndecided)
+		// The identity table and the trace files a request stated belong to
+		// the request that builds them.
+		ctx.AnswerRequestIdentity = nil
+		ctx.Mutable.SetAnswerRequestTraceFiles(nil)
 	}
 
 	var b strings.Builder
@@ -657,6 +682,13 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		e.promptBudget = resolve()
 		trace.promptBudget = e.promptBudget
 		nativePresentation.promptBudget = e.promptBudget
+	}
+	// The plan of a first request states the long identities its rows name
+	// once (R-378-7 §3 (cap), (unit)): the table is built from the ledger's
+	// typed fields for the answer-composition dispatch alone.
+	if e.promptBudget != nil && ctx != nil && ctx.Stage == types.StageFinalize && !e.requestIdentityOff {
+		ctx.AnswerRequestIdentity = types.NewAnswerRequestIdentity(answerDocObservationLedger(ctx).Records, answerRequestTraceFileNamesake(ctx), answerRequestMaterialisedAttachmentPaths(ctx)...)
+		trace.identity = ctx.AnswerRequestIdentity
 	}
 	defer func() {
 		instruction = trace.finishBudgeted(instruction)
@@ -678,6 +710,9 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	if langContract := renderAnswerDocResponseLanguageContract(ctx, e.language); langContract != "" {
 		b.WriteString(langContract)
 	}
+	// The trace-file unit stands here, after the head note and the response
+	// language, before every unit whose rows it serves.
+	trace.statementAt = b.Len()
 
 	// R14 (post_shape_residual_audit.md, 2026-05-04): render
 	// typed retry-state surface BEFORE any other dynamic content
@@ -1251,7 +1286,7 @@ func renderAnswerDocRuntimeEnumerationAuthority(ctx *types.AgentContext) string 
 	for _, entry := range boundaries[:limit] {
 		if !entry.BoundaryKnown {
 			fmt.Fprintf(&b, "  - coverage_kind=`%s`; status=`incomplete`; exact boundary/counts unknown (not zero)\n", entry.CoverageKind)
-			renderRuntimeEnumerationScopeLocator(&b, entry, &locatorBudget)
+			renderRuntimeEnumerationScopeLocatorWithIdentity(&b, entry, &locatorBudget, ctx.AnswerRequestIdentity)
 			continue
 		}
 		boundary := entry.Boundary
@@ -1263,7 +1298,7 @@ func renderAnswerDocRuntimeEnumerationAuthority(ctx *types.AgentContext) string 
 			firstNonEmptyString(strings.TrimSpace(boundary.Scope), "unknown"),
 			firstNonEmptyString(strings.TrimSpace(boundary.Dimension), "rows"),
 			boundary.Emitted, total, boundary.TotalKnown, strings.TrimSpace(boundary.Reason), entry.CoverageKind)
-		renderRuntimeEnumerationScopeLocator(&b, entry, &locatorBudget)
+		renderRuntimeEnumerationScopeLocatorWithIdentity(&b, entry, &locatorBudget, ctx.AnswerRequestIdentity)
 	}
 	if omitted := len(boundaries) - limit; omitted > 0 {
 		fmt.Fprintf(&b, "  - omitted_exact_boundaries=%d (the authority remains incomplete)\n", omitted)
@@ -1295,6 +1330,15 @@ func answerDocRuntimeEnumerationAuthorityForAnswer(ctx *types.AgentContext) type
 }
 
 func renderRuntimeEnumerationScopeLocator(b *strings.Builder, entry types.RuntimeEnumerationBoundary, budget *int) {
+	renderRuntimeEnumerationScopeLocatorWithIdentity(b, entry, budget, nil)
+}
+
+// renderRuntimeEnumerationScopeLocatorWithIdentity writes a scope's
+// locators; with the answer request's identity table an exact query source is
+// written in its compact spelling, naming the query record it left its stored
+// record to. The locator budget is charged the expanded spelling, so the
+// sources shown are today's (R-378-7 §3, R4).
+func renderRuntimeEnumerationScopeLocatorWithIdentity(b *strings.Builder, entry types.RuntimeEnumerationBoundary, budget *int, identity *types.AnswerRequestIdentity) {
 	if entry.UnavailableSourceLocators > 0 {
 		fmt.Fprintf(b, "    unavailable_source_locators=%d; coordinates remain unknown\n", entry.UnavailableSourceLocators)
 	}
@@ -1322,7 +1366,17 @@ func renderRuntimeEnumerationScopeLocator(b *strings.Builder, entry types.Runtim
 			if err != nil || shown >= 4 || len(encoded) > *budget {
 				continue
 			}
-			fmt.Fprintf(b, "    exact_query_source=%s\n", encoded)
+			written := encoded
+			if identity != nil {
+				var compact []byte
+				uses := identity.Record(func() { compact, err = json.Marshal(identity.JSONRef(source)) })
+				if err != nil {
+					continue
+				}
+				written = compact
+				identity.Commit(uses)
+			}
+			fmt.Fprintf(b, "    exact_query_source=%s\n", written)
 			*budget -= len(encoded)
 			shown++
 		}
@@ -6076,17 +6130,24 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 	promptLedger := ledger
 	promptLedger.Records = promptLedgerRecords
 	resourceStacks := renderAnswerDocScopedResourceStacks(ctx, ledger, promptLedger)
-	records := answerDocObservationPromptRecords(ctx, promptLedgerRecords, answerDocObservationLedgerPromptLimit)
+	// The rows of this unit are written with the request's identity table;
+	// its two closed alternatives below (the event preview or its
+	// navigation) each keep what they used, and only the published one is
+	// committed.
+	identity := ctx.AnswerRequestIdentity
+	records := answerDocObservationPromptRecordsWithIdentity(ctx, promptLedgerRecords, answerDocObservationLedgerPromptLimit, identity)
 	var deferred *answerDocNativeDeferredGroups
 	var inventoryPrompt string
 	var publishedInventoryMetadata map[string]bool
 	if publication.promptBudget != nil {
-		deferred = &answerDocNativeDeferredGroups{destination: publication, inventoryPublication: &answerDocNativePresentationReceipt{}}
+		deferred = &answerDocNativeDeferredGroups{destination: publication, inventoryPublication: &answerDocNativePresentationReceipt{}, identity: identity}
 		publication = cloneNativePresentationReceipt(publication)
 		// Plan the inventory before its consumers, without signing the actual
 		// dispatch. Its complete metadata can be reused only if this entire
 		// dependency group survives the later request allocation.
-		deferred.inventoryText, deferred.publishedMetadata = renderAnswerDocScopedTraceEventInventoryViewWithPublication(ctx, ledger, promptLedger, deferred.inventoryPublication)
+		deferred.inventoryUses = identity.Record(func() {
+			deferred.inventoryText, deferred.publishedMetadata = renderAnswerDocScopedTraceEventInventoryViewWithPublication(ctx, ledger, promptLedger, deferred.inventoryPublication)
+		})
 	} else {
 		inventoryPrompt, publishedInventoryMetadata = renderAnswerDocScopedTraceEventInventoryViewWithPublication(ctx, ledger, promptLedger, publication)
 	}
@@ -6152,7 +6213,7 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 	if relation := renderAnswerDocRuntimeArtifactPairRelationAuthority(promptLedger); relation != "" {
 		b.WriteString(relation)
 	}
-	if coverage := renderAnswerDocTraceObservationCoverage(promptLedger); coverage != "" {
+	if coverage := renderAnswerDocTraceObservationCoverageWithIdentity(promptLedger, identity); coverage != "" {
 		b.WriteString(coverage)
 	}
 	if deferred != nil {
@@ -6166,7 +6227,7 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 	// The dedicated, independently bounded accounts publish full source rows
 	// first. Other fact-family sections may reference only those exact rows;
 	// their own scope/owner/ruler guidance remains in place.
-	var contextRows runtimeContextRowPresentation
+	contextRows := runtimeContextRowPresentation{identity: identity}
 	if ctx.AnalysisIR != nil {
 		b.WriteString(renderAnswerDocIOInFlightMeasurementsWithRows(promptLedger, &ctx.AnalysisIR.RequestModel, extractAnswerDocLang(ctx), &contextRows))
 		b.WriteString(renderAnswerDocSchedulerConcurrencyMeasurementsWithRows(ctx, promptLedger, &contextRows))
@@ -6216,7 +6277,7 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 		b.WriteString(authority)
 	}
 	if ctx.AnalysisIR != nil {
-		b.WriteString(renderAnswerDocBinderInventory(promptLedger, &ctx.AnalysisIR.RequestModel, extractAnswerDocLang(ctx)))
+		b.WriteString(renderAnswerDocBinderInventoryWithIdentity(promptLedger, &ctx.AnalysisIR.RequestModel, extractAnswerDocLang(ctx), identity))
 	}
 	if authority := renderAnswerDocTraceIPCRequestCensusAuthority(ctx, promptLedger); authority != "" {
 		b.WriteString(authority)
@@ -6224,7 +6285,7 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 	if authority := renderAnswerDocTraceTargetStateScopeAuthority(promptLedger, extractAnswerDocLang(ctx)); authority != "" {
 		b.WriteString(authority)
 	}
-	if authority := renderAnswerDocTraceRankAuthority(promptLedger, extractAnswerDocLang(ctx)); authority != "" {
+	if authority := renderAnswerDocTraceRankAuthorityWithIdentity(promptLedger, extractAnswerDocLang(ctx), identity); authority != "" {
 		b.WriteString(authority)
 	}
 	if authority := renderAnswerDocTraceWakeupCensusAuthority(promptLedger, extractAnswerDocLang(ctx)); authority != "" {
@@ -6482,6 +6543,15 @@ func answerDocTargetWaitOccurrenceReaderSummary(authority types.TargetWaitOccurr
 }
 
 func renderAnswerDocTraceObservationCoverage(ledger types.ObservationLedger) string {
+	return renderAnswerDocTraceObservationCoverageWithIdentity(ledger, nil)
+}
+
+// renderAnswerDocTraceObservationCoverageWithIdentity is the coverage view
+// with the answer request's identity table: sources, spans and support
+// locations are written in its compact spelling; a source prints no
+// observation id, so it names the query record it left its stored record to.
+// Which sources and rows the view lists is decided on the expanded spelling.
+func renderAnswerDocTraceObservationCoverageWithIdentity(ledger types.ObservationLedger, identity *types.AnswerRequestIdentity) string {
 	coverage := types.BuildTraceObservationCoverage(ledger)
 	if !coverage.Active {
 		return ""
@@ -6506,7 +6576,14 @@ func renderAnswerDocTraceObservationCoverage(ledger types.ObservationLedger) str
 		fmt.Fprintf(&b, "; windows=`%s`", strings.Join(coverage.Windows, "`, `"))
 	}
 	if len(coverage.SourceRefs) > 0 {
-		fmt.Fprintf(&b, "; sources=`%s`", strings.Join(coverage.SourceRefs, "`, `"))
+		sources := coverage.SourceRefs
+		if identity != nil && len(coverage.SourceRefValues) == len(sources) {
+			sources = make([]string, len(coverage.SourceRefs))
+			for i, ref := range coverage.SourceRefValues {
+				sources[i] = strings.Join(strings.Fields(types.FormatIdlessObservationSourceRef(identity, ref, 120)), " ")
+			}
+		}
+		fmt.Fprintf(&b, "; sources=`%s`", strings.Join(sources, "`, `"))
 	}
 	b.WriteByte('\n')
 	if len(coverage.Dimensions) > 0 {
@@ -6539,7 +6616,7 @@ func renderAnswerDocTraceObservationCoverage(ledger types.ObservationLedger) str
 				fmt.Fprintf(&b, "; example_windows=`%s`", strings.Join(agg.ExampleWindows, "`, `"))
 			}
 			if len(agg.SupportRefs) > 0 {
-				fmt.Fprintf(&b, "; support_refs=`%s`", strings.Join(agg.SupportRefs, "`, `"))
+				fmt.Fprintf(&b, "; support_refs=`%s`", strings.Join(identity.CaptureSpans(agg.SupportRefs), "`, `"))
 			}
 			b.WriteByte('\n')
 		}
@@ -6570,7 +6647,7 @@ func renderAnswerDocTraceObservationCoverage(ledger types.ObservationLedger) str
 				fmt.Fprintf(&b, "; example_windows=`%s`", strings.Join(agg.ExampleWindows, "`, `"))
 			}
 			if len(agg.SupportRefs) > 0 {
-				fmt.Fprintf(&b, "; support_refs=`%s`", strings.Join(agg.SupportRefs, "`, `"))
+				fmt.Fprintf(&b, "; support_refs=`%s`", strings.Join(identity.CaptureSpans(agg.SupportRefs), "`, `"))
 			}
 			b.WriteByte('\n')
 		}
@@ -6626,10 +6703,14 @@ func renderAnswerDocTraceObservationCoverage(ledger types.ObservationLedger) str
 			fmt.Fprintf(&b, "; summary=%q", obs.Summary)
 		}
 		if obs.Span != "" {
-			fmt.Fprintf(&b, "; span=%s", obs.Span)
+			span := obs.Span
+			if identity != nil {
+				span = types.FormatObservationSpanWithIdentity(identity, obs.SpanValue, 80)
+			}
+			fmt.Fprintf(&b, "; span=%s", span)
 		}
 		if len(obs.SupportRefs) > 0 {
-			fmt.Fprintf(&b, "; support_refs=`%s`", strings.Join(obs.SupportRefs, "`, `"))
+			fmt.Fprintf(&b, "; support_refs=`%s`", strings.Join(identity.CaptureSpans(obs.SupportRefs), "`, `"))
 		}
 		b.WriteByte('\n')
 	}
@@ -7030,6 +7111,10 @@ func answerDocBoundedRuntimeFactPhysicalKey(record types.ObservationRecord) stri
 }
 
 func answerDocBoundedRuntimeFactAuthorityRow(record types.ObservationRecord, rm *types.RequestModel, lang string) string {
+	return answerDocBoundedRuntimeFactAuthorityRowWithIdentity(record, rm, lang, nil)
+}
+
+func answerDocBoundedRuntimeFactAuthorityRowWithIdentity(record types.ObservationRecord, rm *types.RequestModel, lang string, identity *types.AnswerRequestIdentity) string {
 	ownerScope := "selected_window_context"
 	predicate := strings.TrimSpace(record.Predicate)
 	// All-issuer IO accounts cannot acquire target ownership when a thread
@@ -7037,10 +7122,17 @@ func answerDocBoundedRuntimeFactAuthorityRow(record types.ObservationRecord, rm 
 	if predicate != "io_inflight" && predicate != "io_inflight_coverage" && !answerDocIOActivityPredicate(predicate) && !answerDocSchedulerConcurrencyPredicate(predicate) && types.ObservationRecordMatchesUserRuntimeTarget(record, rm) {
 		ownerScope = "target_owned"
 	}
-	return answerDocRuntimeFactAuthorityRowWithOwnerScope(record, rm, lang, ownerScope)
+	return answerDocRuntimeFactAuthorityRowWithIdentity(record, rm, lang, ownerScope, identity)
 }
 
 func answerDocRuntimeFactAuthorityRowWithOwnerScope(record types.ObservationRecord, rm *types.RequestModel, lang, ownerScope string) string {
+	return answerDocRuntimeFactAuthorityRowWithIdentity(record, rm, lang, ownerScope, nil)
+}
+
+// answerDocRuntimeFactAuthorityRowWithIdentity is the row with the answer
+// request's identity table: a query scope the row's own observation id
+// names is left to that query's record.
+func answerDocRuntimeFactAuthorityRowWithIdentity(record types.ObservationRecord, rm *types.RequestModel, lang, ownerScope string, identity *types.AnswerRequestIdentity) string {
 	predicate := strings.TrimSpace(record.Predicate)
 	parts := []string{
 		fmt.Sprintf("id=`%s`", strings.TrimSpace(record.ID)),
@@ -7065,8 +7157,8 @@ func answerDocRuntimeFactAuthorityRowWithOwnerScope(record types.ObservationReco
 		// observed event envelope cannot recover missing query coordinates.
 		intervalLabel = "observed_interval"
 		ref := record.SourceRef
-		if ref.QueryScopeID != "" {
-			parts = append(parts, fmt.Sprintf("query_scope=`%s`", ref.QueryScopeID))
+		if scope := identity.RowRef(record.ID, ref).QueryScopeID; scope != "" {
+			parts = append(parts, fmt.Sprintf("query_scope=`%s`", scope))
 		}
 		queryWindow := "unknown"
 		if start, end, known := types.TraceObservationContinuousQueryWindow(ref); known {
@@ -7266,6 +7358,13 @@ func renderAnswerDocTraceIPCRequestCensusAuthority(ctx *types.AgentContext, ledg
 }
 
 func renderAnswerDocTraceRankAuthority(ledger types.ObservationLedger, lang string) string {
+	return renderAnswerDocTraceRankAuthorityWithIdentity(ledger, lang, nil)
+}
+
+// renderAnswerDocTraceRankAuthorityWithIdentity is the authority with the
+// answer request's identity table: a list's capture path is named by its
+// trace file's name.
+func renderAnswerDocTraceRankAuthorityWithIdentity(ledger types.ObservationLedger, lang string, identity *types.AnswerRequestIdentity) string {
 	set := types.CompileTraceCausalProjectionSet(ledger)
 	authorities := traceReaderRankDisplayAuthorities(set)
 	if len(authorities) == 0 {
@@ -7349,9 +7448,9 @@ func renderAnswerDocTraceRankAuthority(ledger types.ObservationLedger, lang stri
 		}
 		if authority.identity.ArtifactPath != "" {
 			if zh {
-				fmt.Fprintf(&b, "；来源路径：%s", traceDecisionPromptScalar(authority.identity.ArtifactPath))
+				fmt.Fprintf(&b, "；来源路径：%s", traceDecisionPromptScalar(identity.Capture(authority.identity.ArtifactPath)))
 			} else {
-				fmt.Fprintf(&b, "; capture path: %s", traceDecisionPromptScalar(authority.identity.ArtifactPath))
+				fmt.Fprintf(&b, "; capture path: %s", traceDecisionPromptScalar(identity.Capture(authority.identity.ArtifactPath)))
 			}
 		}
 		if zh {
@@ -7633,11 +7732,13 @@ func renderAnswerDocToolHandoffCarriers(ctx *types.AgentContext) string {
 			MaxRefs:                 6,
 			ObservationDetails:      observationDetails,
 			PresentedObservationIDs: presented,
+			Identity:                ctx.AnswerRequestIdentity,
 		})
 	}
 	return access + renderTypedToolHandoffCarriers("## Typed Repair And Evidence Handoff", carriers, toolHandoffRenderOptions{
 		ObservationDetails:      observationDetails,
 		PresentedObservationIDs: presented,
+		Identity:                ctx.AnswerRequestIdentity,
 	})
 }
 
@@ -7975,6 +8076,15 @@ func answerDocObservationLedger(ctx *types.AgentContext) types.ObservationLedger
 }
 
 func answerDocObservationPromptRecords(ctx *types.AgentContext, records []types.ObservationRecord, limit int) []types.ObservationPromptRecord {
+	return answerDocObservationPromptRecordsWithIdentity(ctx, records, limit, nil)
+}
+
+// answerDocObservationPromptRecordsWithIdentity is answerDocObservationPromptRecords
+// for the answer request's ledger unit: with the request's identity table the
+// records' sources and spans are written in their compact spelling (and what
+// each used is kept on the record for its writer). Every other caller passes
+// nil and gets today's text.
+func answerDocObservationPromptRecordsWithIdentity(ctx *types.AgentContext, records []types.ObservationRecord, limit int, identity *types.AnswerRequestIdentity) []types.ObservationPromptRecord {
 	var rm *types.RequestModel
 	var contract *types.AnswerContract
 	if ctx != nil && ctx.AnalysisIR != nil {
@@ -7986,7 +8096,9 @@ func answerDocObservationPromptRecords(ctx *types.AgentContext, records []types.
 	ledger := answerDocObservationLedger(ctx)
 	ledger.Records = records
 	records = answerDocObservationPresentationCandidates(ctx, ledger)
-	return types.ProjectObservationPromptRecords(records, rm, contract, answerDocObservationPromptProjectionOptions(ctx, ledger, limit))
+	opts := answerDocObservationPromptProjectionOptions(ctx, ledger, limit)
+	opts.Identity = identity
+	return types.ProjectObservationPromptRecords(records, rm, contract, opts)
 }
 
 // answerDocObservationRecordsWithoutReaderAuthorityDuplicates removes only
@@ -14810,7 +14922,7 @@ func renderAnswerDocRuntimeFrequencyCPUJoin(ctx *types.AgentContext, witnesses [
 		}
 		fmt.Fprintf(&b, "  | `%s` | `%s` | `%d` | `%s` | `%s` | `%s` | `%s` | `%s` |\n",
 			answerDocRuntimeFrequencyJoinCell(row.subject), answerDocRuntimeFrequencyJoinCell(row.window), row.cpu,
-			targetRunning, answerDocRuntimeFrequencyJoinCell(answerDocTargetCPUFrequencyRowText(row, false)), policyText, row.binding, answerDocRuntimeFrequencyJoinCell(row.source))
+			targetRunning, answerDocRuntimeFrequencyJoinCell(answerDocTargetCPUFrequencyRowText(row, false)), policyText, row.binding, answerDocRuntimeFrequencyJoinCell(ctx.AnswerRequestIdentity.Capture(row.source)))
 	}
 	b.WriteString("\n")
 	return b.String()
@@ -14962,6 +15074,9 @@ func answerDocRuntimeTracePresentationScope(ctx *types.AgentContext) types.Runti
 }
 
 type runtimeTraceGuidanceView struct {
+	// identity is the answer request's identity table when the view feeds
+	// that request's trace decision inputs, nil otherwise.
+	identity        *types.AnswerRequestIdentity
 	RuntimeTrace    bool
 	HarmonyPriority bool
 	// TypedTraceAuthority is set only by trace_query/system supplement's

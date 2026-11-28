@@ -71,7 +71,7 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 	choices, omittedGroups := runtimeMeasurementHandoffRoster(view.RuntimeMeasurementContract.Choices(), maxRosterGroups)
 	publication.prepareSamplingTableIdentities(ctx)
 	previewKeys := runtimeMeasurementPreviewIdentities(ctx, choices, publication)
-	contentWitnesses := runtimeMeasurementContentWitnesses(ctx, choices, previewKeys)
+	contentWitnesses, contentSources := runtimeMeasurementContentWitnessesWithSources(ctx, choices, previewKeys)
 	budgetKeys := append([]string(nil), previewKeys...)
 	contentShared := false
 	for i, witness := range contentWitnesses {
@@ -153,12 +153,12 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 	measurementNotes := runtimeMeasurementNoteNavigation{}
 	samplingPreviews := map[string]samplingTablePreview{}
 	measurementPreviews := map[string]runtimeMeasurementPublishedPreview{}
-	contentDictionary := runtimeMeasurementContentDictionary{}
+	contentDictionary := runtimeMeasurementContentDictionary{identity: ctx.AnswerRequestIdentity, sources: contentSources}
 	sourcePresentations := runtimeMeasurementSourceNavigation{}
 	previewRows := 0
 	for i, table := range choices {
 		writtenNotes := map[string]bool{}
-		sourceTitle := sourcePresentations.selector(&b, table)
+		sourceTitle := sourcePresentations.selectorWithIdentity(&b, table, ctx.AnswerRequestIdentity)
 		wasPreviewed := previewed[table.ObservationID]
 		count := previewCounts[i]
 		if count > 0 {
@@ -364,6 +364,13 @@ func (n runtimeMeasurementNoteNavigation) publishExisting(b *strings.Builder, no
 type runtimeMeasurementSourceNavigation map[string]string
 
 func (n runtimeMeasurementSourceNavigation) selector(b *strings.Builder, table types.RuntimeMeasurementTable) string {
+	return n.selectorWithIdentity(b, table, nil)
+}
+
+// selectorWithIdentity is selector with the answer request's identity table:
+// a definition names its capture paths by the trace file's name. The
+// dictionary stays keyed on the expanded definition.
+func (n runtimeMeasurementSourceNavigation) selectorWithIdentity(b *strings.Builder, table types.RuntimeMeasurementTable, identity *types.AnswerRequestIdentity) string {
 	basis, valid := table.NativeSourceTitleBasis()
 	if !valid {
 		return ""
@@ -379,7 +386,13 @@ func (n runtimeMeasurementSourceNavigation) selector(b *strings.Builder, table t
 		ref.SourceRef = n[string(raw)]
 		if ref.SourceRef == "" {
 			ref.SourceRef = fmt.Sprintf("source-title-%d", len(n)+1)
-			fmt.Fprintf(b, "- native_title_source %s=%s\n", ref.SourceRef, raw)
+			written := raw
+			if identity != nil {
+				compact := basis
+				compact.OriginalSource, compact.QuerySource = identity.Capture(basis.OriginalSource), identity.Capture(basis.QuerySource)
+				written, _ = json.Marshal(compact)
+			}
+			fmt.Fprintf(b, "- native_title_source %s=%s\n", ref.SourceRef, written)
 			n[string(raw)] = ref.SourceRef
 		}
 	}

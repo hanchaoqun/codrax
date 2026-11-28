@@ -108,7 +108,11 @@ type finalizerPromptBudget struct {
 	// PlannedSchemaBytes is the tool schema of the request the plan chose,
 	// measured once its decisions are made; schema_bytes stays the schema the
 	// allocation was computed with, before them.
-	PlannedSchemaBytes        int `json:"planned_schema_bytes"`
+	PlannedSchemaBytes int `json:"planned_schema_bytes"`
+	// Identity counts what the trace-file unit states and what the rows of
+	// the committed units wrote in a compact spelling; nil when the dispatch
+	// has no identity table.
+	Identity                  *types.AnswerRequestIdentityReceipt `json:"identity,omitempty"`
 	measureFirstRequestSchema func() int
 	protectedDynamicBytes     int
 }
@@ -162,6 +166,10 @@ type finalizerNativeLedgerPlan struct {
 	WithoutInventoryBytes int  `json:"without_inventory_bytes"`
 	InventoryPublished    bool `json:"inventory_published"`
 	PublishedLedgerBytes  int  `json:"published_ledger_bytes"`
+	// The trace-file unit each plan needs, charged to it beside its ledger
+	// bytes; zero without an identity table.
+	WithInventoryStatementBytes    int `json:"with_inventory_statement_bytes,omitempty"`
+	WithoutInventoryStatementBytes int `json:"without_inventory_statement_bytes,omitempty"`
 }
 
 // Unresolved custom callers retain their advisory behavior. Production
@@ -450,9 +458,10 @@ func selectEquivalentFinalizerSections(full string, sections []finalizerEquivale
 //     optional event preview inside its own rendering, where every byte
 //     before it is known (phase 3, for the one optional unit there is), and a
 //     unit rendered after it reads only the receipt the ledger committed;
-//   - the locator unit (phases 2 and 4), the one unit that would state each
-//     long locator once from the units included: no producer declares a
-//     locator value today, so it is empty and adds no byte;
+//   - the trace-file unit (phase 4), the one unit that states each trace
+//     file and query record once, assembled from the uses of the units the
+//     request carries and placed after the head note (stateIdentities); the
+//     ledger computed it per alternative when it decided its preview;
 //   - forms (phase 5): with every byte known, units that registered an
 //     equivalent shorter form are carried in it where the dynamic text is
 //     over its share less the repair reserve, largest saving first.
@@ -465,8 +474,10 @@ func (t *answerDocDynamicTrace) finishBudgeted(base string) string {
 		return base
 	}
 	expanded, relocated := t.renderSecondPass(base)
+	expanded, relocated = t.stateIdentities(expanded, relocated)
 	instruction := t.chooseForms(expanded, relocated)
 	t.closePlan(instruction)
+	t.freezeIdentities()
 	return instruction
 }
 
@@ -503,7 +514,7 @@ func (t *answerDocDynamicTrace) renderSecondPass(base string) (string, []finaliz
 			continue
 		}
 		stop := t.startSection(string(section.unit.ID))
-		text := section.render()
+		text := t.render(section.render)
 		stop()
 		appendAnswerDocDynamicSectionOutput(&out, text)
 		out.WriteString("\n\n")
@@ -658,6 +669,11 @@ type answerDocNativeDeferredGroups struct {
 	inventoryText                                    string
 	publishedMetadata                                map[string]bool
 	generic                                          []answerDocObservationRecordPlan
+	// identity is the request's identity table; inventoryUses is what the
+	// planned preview used of it, committed only when the preview is
+	// published.
+	identity      *types.AnswerRequestIdentity
+	inventoryUses types.AnswerRequestIdentityUses
 }
 
 func (g *answerDocNativeDeferredGroups) finish(base string, ctx *types.AgentContext, ledger, principal types.ObservationLedger, p *answerDocNativePresentationReceipt) string {
@@ -668,34 +684,59 @@ func (g *answerDocNativeDeferredGroups) finish(base string, ctx *types.AgentCont
 	// them) and one for a request that does not. Each closed alternative
 	// below carries its own form.
 	var measurements answerDocMeasurementChoiceForms
+	var measurementUses types.AnswerRequestIdentityUses
 	if ctx.AnalysisIR != nil {
-		measurements = renderAnswerDocRuntimeMeasurementChoiceForms(ctx, p)
+		// The two forms differ only in the selector teaching: they name the
+		// same identities.
+		measurementUses = g.identity.Record(func() { measurements = renderAnswerDocRuntimeMeasurementChoiceForms(ctx, p) })
 	}
 	business := renderAnswerDocScopedBusinessTreeFacts(ctx, ledger, principal, p)
 	generic := g.planGeneric(principal, p)
+	generic.identity = g.identity
 	footer := ""
 	if p.navigationOmitted > 0 {
 		footer = fmt.Sprintf("- Native presentation reference records omitted=%d by the separate whole-record navigation budget; original references remain in the audit ledger. Omitted navigation is not missing evidence, zero results or complete presentation.\n", p.navigationOmitted)
 	}
 	inventory := g.inventoryText
+	var navigation string
+	var navigationUses types.AnswerRequestIdentityUses
+	if inventory != "" {
+		navigationUses = g.identity.Record(func() { navigation = renderAnswerDocBudgetedInventoryNavigation(ctx, ledger, principal) })
+	}
+	// Each closed alternative carries the trace-file unit it needs (phase 4
+	// computed per alternative): the identities every unit committed so far,
+	// those this unit wrote outside its alternatives, and the alternative's
+	// own.
+	statementBytes := func(alternative ...types.AnswerRequestIdentityUses) int {
+		if g.identity == nil {
+			return 0
+		}
+		return len(g.identity.Statement(types.MergeAnswerRequestIdentityUses(append([]types.AnswerRequestIdentityUses{g.identity.Committed(), g.identity.Pending()}, alternative...)...)))
+	}
 	protectedBytes := len(base) + len(business) + len(footer)
 	fullBytes := protectedBytes + len(measurements.listed) + generic.bytes(true) + len(inventory)
-	withInventory := inventory != "" && p.promptBudget.optionalFits(fullBytes)
+	fullStatement := statementBytes(measurementUses, generic.uses(true), g.inventoryUses)
+	withInventory := inventory != "" && p.promptBudget.optionalFits(fullBytes+fullStatement)
 	if inventory != "" {
-		navigation := renderAnswerDocBudgetedInventoryNavigation(ctx, ledger, principal)
 		omittedBytes := protectedBytes + len(measurements.notListed) + generic.bytes(false) + len(navigation)
+		omittedStatement := statementBytes(measurementUses, generic.uses(false), navigationUses)
 		// Omitting a preview can cost MORE when it also removes the complete
 		// source dictionary. Compare the two closed ledger plans, not an alias-
 		// bearing body with a missing dictionary. Soft is only a preference;
 		// the fixed outer reservation and final whole-request guard
-		// still apply before this byte-saving complete plan may be sent.
-		withInventory = withInventory || fullBytes < omittedBytes && p.promptBudget.requiredFits(fullBytes)
+		// still apply before this byte-saving complete plan may be sent. Each
+		// plan is charged the trace-file unit it needs.
+		withInventory = withInventory || fullBytes+fullStatement < omittedBytes+omittedStatement && p.promptBudget.requiredFits(fullBytes+fullStatement)
 		p.promptBudget.NativeLedgerPlan = &finalizerNativeLedgerPlan{WithInventoryBytes: fullBytes,
-			WithoutInventoryBytes: omittedBytes, InventoryPublished: withInventory}
+			WithoutInventoryBytes: omittedBytes, InventoryPublished: withInventory,
+			WithInventoryStatementBytes: fullStatement, WithoutInventoryStatementBytes: omittedStatement}
 		if !withInventory {
 			p.promptBudget.PreviewOmittedBytes += len(inventory)
 			p.promptBudget.PreviewOmittedGroups++
 			inventory = navigation
+			g.identity.Commit(navigationUses)
+		} else {
+			g.identity.Commit(g.inventoryUses)
 		}
 		// The decision is a typed input of the answer schema: without the
 		// preview no message lists an event row ID, so no selector may name
@@ -710,6 +751,7 @@ func (g *answerDocNativeDeferredGroups) finish(base string, ctx *types.AgentCont
 	if inventory != "" && !withInventory {
 		measurementText = measurements.notListed
 	}
+	g.identity.Commit(measurementUses)
 	// Assemble exact renderer-owned units. No string search, clipping, second
 	// fact compilation or provisional source alias can affect the final text.
 	type insertion struct {
@@ -798,6 +840,9 @@ func renderAnswerDocBudgetedInventoryNavigation(ctx *types.AgentContext, accepte
 	}
 	seen := map[string]bool{}
 	shown := 0
+	// A source object prints no observation id: with the answer request's
+	// identity table it names the query record it left its stored record to.
+	identity := ctx.AnswerRequestIdentity
 	for _, r := range ledger.Records {
 		if !types.IsValidTraceEventSearchInventoryRecord(r) {
 			continue
@@ -816,20 +861,20 @@ func renderAnswerDocBudgetedInventoryNavigation(ctx *types.AgentContext, accepte
 		shown++
 		if conflicts[key] {
 			nav, _ := json.Marshal(struct {
-				Source   types.ObservationSourceRef `json:"source"`
-				Boundary string                     `json:"boundary"`
-			}{r.SourceRef, "same_query_payload_conflict; census and rows not published"})
+				Source   any    `json:"source"`
+				Boundary string `json:"boundary"`
+			}{identity.JSONRef(r.SourceRef), "same_query_payload_conflict; census and rows not published"})
 			fmt.Fprintf(&b, "- original_query_navigation=%s\n", nav)
 			continue
 		}
 		v := r.EventSearchInventory
 		nav, _ := json.Marshal(struct {
-			Source       types.ObservationSourceRef              `json:"source"`
+			Source       any                                     `json:"source"`
 			Query        types.TraceEventSearchInventoryQuery    `json:"query"`
 			Coverage     types.TraceEventSearchInventoryCoverage `json:"coverage"`
 			RetainedRows int                                     `json:"retained_rows"`
 			PromptRows   int                                     `json:"prompt_rows"`
-		}{r.SourceRef, v.Query, v.Coverage, len(v.Rows), 0})
+		}{identity.JSONRef(r.SourceRef), v.Query, v.Coverage, len(v.Rows), 0})
 		fmt.Fprintf(&b, "- original_query_navigation=%s\n", nav)
 	}
 	fmt.Fprintf(&b, "- query_navigation_shown=%d; query_navigation_omitted=%d; preview_rows_shown=0. Other complete query originals remain in the lossless ledger.\n", shown, len(seen)-shown)

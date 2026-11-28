@@ -164,7 +164,7 @@ func TestTraceFinalReaderDecisionCardUsesNaturalLanguageAndPreservesBothAxes(t *
 		Allowed: []types.TraceCausalClaimCaliber{types.TraceCausalClaimBoundedWindow},
 		Ceiling: types.TraceCausalClaimBoundedWindow,
 	}
-	got := renderTraceFinalReaderDecisionCards(
+	got := renderTraceFinalReaderDecisionCards(nil,
 		types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{projection}}, contract, "zh-CN", nil,
 		types.TraceWakeupTargetCPUIntegrity{}, false,
 	)
@@ -232,7 +232,7 @@ func TestTraceFinalReaderDecisionCardUsesEnglishReaderLabels(t *testing.T) {
 		IOWaitSplitMS:  7, // The state measurement is distinct from the priced impact.
 		ChainRelevance: "on_chain", WithinRequestedWindow: &inWindow,
 	}
-	got := renderTraceFinalReaderDecisionCards(types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{{
+	got := renderTraceFinalReaderDecisionCards(nil, types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{{
 		ArtifactLabel: "customer.systrace", RankedSeats: []types.TraceCausalProjectionNode{node},
 		OnChainCauses: []types.TraceCausalProjectionNode{node},
 	}}}, nil, "en", nil, types.TraceWakeupTargetCPUIntegrity{}, false)
@@ -263,7 +263,7 @@ func TestTraceFinalReaderDecisionCardExplainsWaitCallsiteAndWakeupPlacementBound
 		ChainRelevance: "on_chain", WithinRequestedWindow: &inWindow,
 		BlockedReasonCaller: "fscache_page_wait_on_page_bit",
 	}
-	got := renderTraceFinalReaderDecisionCards(types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{{
+	got := renderTraceFinalReaderDecisionCards(nil, types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{{
 		ArtifactLabel: "customer.systrace", RankedSeats: []types.TraceCausalProjectionNode{wait},
 		OnChainCauses: []types.TraceCausalProjectionNode{wait},
 	}}}, nil, "zh-CN", []types.TraceWakeupCPUTopologyAuthority{{
@@ -332,7 +332,7 @@ func TestTraceFinalWakeupCPUAuthorityDowngradesOnlyAffectedPlacement(t *testing.
 		}
 	}
 
-	reader := renderTraceFinalReaderDecisionCards(types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{{ArtifactLabel: "customer.systrace"}}}, nil, "zh-CN", nil, integrity, true)
+	reader := renderTraceFinalReaderDecisionCards(nil, types.TraceCausalProjectionSet{Projections: []types.TraceCausalProjection{{ArtifactLabel: "customer.systrace"}}}, nil, "zh-CN", nil, integrity, true)
 	for _, want := range []string{"疑似转换字段退化", "当前不能据此确认目标投递 CPU", "唤醒依赖关系本身不受影响"} {
 		if !strings.Contains(reader, want) {
 			t.Fatalf("reader-facing integrity boundary missing %q:\n%s", want, reader)

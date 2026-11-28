@@ -47,7 +47,7 @@ func renderAnswerDocTracePrincipalValueAuthority(ctx *types.AgentContext) string
 		binderLedger := ledger
 		binderLedger.Records, _ = answerDocSelectedWindowObservationRecords(ctx, ledger.Records)
 		binderInventories = traceBinderInventoryRecords(binderLedger, authorityRM)
-		binderRecap = renderAnswerDocBinderInventory(binderLedger, authorityRM, extractAnswerDocLang(ctx))
+		binderRecap = renderAnswerDocBinderInventoryWithIdentity(binderLedger, authorityRM, extractAnswerDocLang(ctx), ctx.AnswerRequestIdentity)
 	}
 	var wakeupEdges []types.TraceWakeupEdgeRoleAuthority
 	if wakeupAllowed {

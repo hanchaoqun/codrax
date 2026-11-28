@@ -18,9 +18,9 @@ func renderAnswerDocScopedTraceEventInventoryViewWithPublication(ctx *types.Agen
 	bridge := buildTraceEventPublicationBridge(ctx)
 	ledger, request := answerDocTraceEventInventoryDisplayInput(ctx, accepted, principal)
 	if request != nil {
-		return renderAnswerDocTraceEventInventoryPublicationViewWithPublication(ledger, bridge, publication, request)
+		return renderAnswerDocTraceEventInventoryPublicationViewWithIdentity(ledger, bridge, publication, ctx.AnswerRequestIdentity, request)
 	}
-	return renderAnswerDocTraceEventInventoryPublicationViewWithPublication(ledger, bridge, publication)
+	return renderAnswerDocTraceEventInventoryPublicationViewWithIdentity(ledger, bridge, publication, ctx.AnswerRequestIdentity)
 }
 
 // Both full previews and an omitted-preview navigation receipt use this exact

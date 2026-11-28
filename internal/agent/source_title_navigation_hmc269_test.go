@@ -37,6 +37,9 @@ func sourceTitleNavigationHMC269(t *testing.T, prompt string) (map[string]source
 	t.Helper()
 	bases, refs := map[string]sourceTitleBasisHMC269{}, map[string]sourceTitleRefHMC269{}
 	selector := regexp.MustCompile(`observation_id=("(?:[^"\\]|\\.)*") view=("(?:[^"\\]|\\.)*")`)
+	// A definition is read through the request's trace-file unit, as the
+	// model reads it (HMC §378 RE-B1 (cap)).
+	statement := requestStatementOf(t, prompt)
 	for _, line := range strings.Split(prompt, "\n") {
 		if raw, found := strings.CutPrefix(line, "- native_title_source "); found {
 			id, payload, valid := strings.Cut(raw, "=")
@@ -49,6 +52,12 @@ func sourceTitleNavigationHMC269(t *testing.T, prompt string) (map[string]source
 			var basis sourceTitleBasisHMC269
 			if err := json.Unmarshal([]byte(payload), &basis); err != nil {
 				t.Fatal("incomplete source dictionary JSON", err)
+			}
+			if path, stated := statement.files[basis.OriginalSource]; stated {
+				basis.OriginalSource = path
+			}
+			if path, stated := statement.files[basis.QuerySource]; stated {
+				basis.QuerySource = path
 			}
 			bases[id] = basis
 		}
