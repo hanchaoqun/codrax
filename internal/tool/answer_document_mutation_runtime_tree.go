@@ -7280,6 +7280,20 @@ func runtimeTraceProjSameSegMirrorTagTexts(row runtimeTraceProjTreeRow, zh bool)
 			out = append(out, strings.Join(parts, "; ")+" — "+tracefence.OptimizationOverlapEN)
 		}
 	}
+	// HMC378 L8: the row's pair entries the presentation merge's fold left
+	// unlisted (above the smaller row's value, or beyond the partner cap) are
+	// counted here, never silent.
+	if omitted := row.Node.CrossDirectionOverlapsOmitted; omitted > 0 {
+		row.marks.mark(runtimeTraceProjMarkCrossDirectionOverlap)
+		switch {
+		case zh:
+			out = append(out, fmt.Sprintf("另有 %d 项跨修复方向同段重叠未列出", omitted))
+		case omitted == 1:
+			out = append(out, "1 more cross-direction overlap of this row is not listed")
+		default:
+			out = append(out, fmt.Sprintf("%d more cross-direction overlaps of this row are not listed", omitted))
+		}
+	}
 	// RSPA §29.61.10a (2026-07-14): the same-source bipartition 行2 disclosure
 	// — every row carrying the typed decomposition pair names the split; the
 	// remainder value is display arithmetic over the ONE engine-minted pair

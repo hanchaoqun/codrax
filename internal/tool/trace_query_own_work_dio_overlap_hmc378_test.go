@@ -248,3 +248,75 @@ func TestHMC378OwnWorkDisclosesDStateInsideItsMembers(t *testing.T) {
 		}
 	}
 }
+
+// The reader faces state the pairs (R-378-8 ①③): the own-work row and each D
+// row it shares instants with carry the mutual sentence, with one figure per
+// row pair. In the fold variant the D seats are one ×4 row on the projection
+// and the pair is the members' total — 16 + 3 + 1 ms of D-segment support and
+// 0.6 ms of single-segment support, 20.600 ms, never a part.
+func TestHMC378OwnWorkOverlapReachesTheReaderFace(t *testing.T) {
+	for _, tc := range []struct {
+		variant string
+		pairs   []float64
+		parts   []float64
+	}{
+		{"plain", []float64{16, 3}, nil},
+		{"fold", []float64{20.6}, []float64{20, 0.6}},
+	} {
+		t.Run(tc.variant, func(t *testing.T) {
+			d := hmc378DeliverOwnWorkDIO(t, tc.variant)
+			zh, en := rspaFenceJoined(d.zh), rspaFenceJoined(d.en)
+			for _, value := range tc.pairs {
+				for _, want := range []string{
+					fmt.Sprintf("(修向 自身工作量)同段重叠 %.3fms", value),
+					fmt.Sprintf("(修向 IO/内核/依赖)同段重叠 %.3fms", value),
+				} {
+					if !strings.Contains(zh, want) {
+						t.Errorf("zh reader face: %q missing", want)
+					}
+				}
+				if n := strings.Count(en, fmt.Sprintf("by %.3fms", value)); n < 2 {
+					t.Errorf("en reader face: both rows state %.3f ms (got %d)", value, n)
+				}
+			}
+			for _, part := range tc.parts {
+				if strings.Contains(zh, fmt.Sprintf("同段重叠 %.3fms", part)) || strings.Contains(en, fmt.Sprintf("by %.3fms", part)) {
+					t.Errorf("a part of the pair (%.3f ms) is stated as a pair", part)
+				}
+			}
+			if !strings.Contains(zh, "同一时间段若同时属于不同修复方向，行内会相互标出重叠量且收益不能相加") {
+				t.Errorf("the legend sentence explains the mutual sentences")
+			}
+			if tc.variant != "fold" {
+				return
+			}
+			var work, merged *types.TraceCausalProjectionNode
+			for i := range d.projection.RankedSeats {
+				node := &d.projection.RankedSeats[i]
+				switch {
+				case node.FixDirection == "self_workload":
+					work = node
+				case node.FixDirection == "io_dependency" && node.MergedCount > 1:
+					merged = node
+				}
+			}
+			if work == nil || merged == nil {
+				t.Fatalf("fixture premise: a ranked own-work seat and a ranked ×N D seat: %+v", d.projection.RankedSeats)
+			}
+			// Both rows of the pair state the members' total toward each
+			// other (summed here independently of the product's reading).
+			toward := func(from, to *types.TraceCausalProjectionNode) float64 {
+				sum := 0.0
+				for _, entry := range from.CrossDirectionOverlaps {
+					if entry.LineStart == to.LineStart && entry.LineEnd == to.LineEnd && entry.Direction == to.FixDirection {
+						sum += entry.OverlapMS
+					}
+				}
+				return sum
+			}
+			if a, b := toward(work, merged), toward(merged, work); math.Abs(a-20.6) > 0.0005 || math.Abs(b-20.6) > 0.0005 {
+				t.Fatalf("one pair figure on the projection: own-work %.3f merged %.3f\nwork %+v\nmerged %+v", a, b, work.CrossDirectionOverlaps, merged.CrossDirectionOverlaps)
+			}
+		})
+	}
+}

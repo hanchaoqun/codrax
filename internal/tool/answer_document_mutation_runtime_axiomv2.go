@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/tracefence"
+	"github.com/hanchaoqun/codrax/internal/types"
 )
 
 // runtimeTraceProjFixDirectionWord is the display's accessor for the registry
@@ -121,6 +122,14 @@ func runtimeTraceProjStampCrossDirectionOverlaps(model *runtimeTraceProjTreeMode
 			Ref:       strings.TrimSpace(clause.partner.EvidenceTag),
 			OverlapMS: clause.overlapMS,
 			Direction: clause.direction,
+		}
+		// HMC378 L8 (R-378-8 ③): a row pair states ONE figure — the pair's
+		// total from the helper the model's relation roster reads too (its
+		// parts of different support bases stay in the typed projection).
+		// Twins on one envelope, or a pair whose two sides disagree, keep the
+		// per-entry reading below.
+		if total, ok := types.TraceCausalProjectionCrossDirectionPairOverlap(clause.row.Node, clause.partner.Node); ok {
+			next.OverlapMS = total
 		}
 		// ANSWERFACE-1 件7 (§29.144 P3-3 「61839 同 chip 双条」, 2026-07-19):
 		// a display row that aggregates more than one engine item's overlap

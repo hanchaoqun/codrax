@@ -115,6 +115,11 @@ func renderAnswerDocTraceDecisionHandoffSetWithAggregateFacts(set types.TraceCau
 	}
 	if traceDecisionHasAccountOrRoleRelations(set) {
 		b.WriteString("- typed_relation_semantics: consume each row's exact relation fields before comparing values. A `row_state_breakdown` describes only that observation's own state accounting; it does not establish containment, overlap, or identity with another row. `physical_overlap` rows share measured wall clock and are not additive. `resource_completion_closure` connects a completion path to an anchored wait but does not make the completion thread a resource holder. `sched_blocked_reason.caller` is a kernel-reported wait call-site/symbol, not a resource or lock owner; holder language requires a separate typed holder relation.\n")
+		if traceDecisionHasOmittedOverlaps(set) {
+			// HMC378 L8: taught only where a row carries the count, so a
+			// request without one keeps its bytes.
+			b.WriteString("- `physical_overlap_omitted` is the number of further physical overlaps of that row that this request does not list; like the listed ones they share measured wall clock with the row and are not additive.\n")
+		}
 	}
 	b.WriteString("- Input provenance: the projection compiler merges accepted exploration observations with deterministic system-supplement observations when present; each candidate below preserves its own source lane.\n\n")
 	traceDecisionWriteTypedAggregateFactsWithIdentity(&b, aggregateFacts, authority.identity)
@@ -393,9 +398,20 @@ func traceDecisionRepairDirectionRelations(projection types.TraceCausalProjectio
 				copy := candidate
 				partner = &copy
 			}
-			if partner == nil || strings.TrimSpace(partner.FixDirection) == strings.TrimSpace(left.FixDirection) ||
-				!traceDecisionHasReciprocalDirectionOverlap(*partner, left, wire.OverlapMS) {
+			if partner == nil || strings.TrimSpace(partner.FixDirection) == strings.TrimSpace(left.FixDirection) {
 				continue
+			}
+			// HMC378 L8 (R-378-8 ③): one relation per row pair, valued by the
+			// pair's total from the helper the reader's mutual sentences read
+			// too (parts of different support bases are one pair). A pair
+			// whose sides disagree, or twins on one envelope, keep the
+			// per-entry reciprocity below.
+			overlapMS, totalOK := types.TraceCausalProjectionCrossDirectionPairOverlap(left, *partner)
+			if !totalOK {
+				if !traceDecisionHasReciprocalDirectionOverlap(*partner, left, wire.OverlapMS) {
+					continue
+				}
+				overlapMS = wire.OverlapMS
 			}
 			rightRef := types.TraceAnswerRelationMemberRef(*partner)
 			pairKey := leftRef + "\x00" + rightRef
@@ -406,7 +422,7 @@ func traceDecisionRepairDirectionRelations(projection types.TraceCausalProjectio
 				continue
 			}
 			seenPairs[pairKey] = true
-			overlaps = append(overlaps, overlapCandidate{left: left, right: *partner, overlapMS: wire.OverlapMS})
+			overlaps = append(overlaps, overlapCandidate{left: left, right: *partner, overlapMS: overlapMS})
 		}
 	}
 	sort.SliceStable(overlaps, func(i, j int) bool {
@@ -894,10 +910,31 @@ func traceDecisionHasAccountOrRoleRelations(set types.TraceCausalProjectionSet) 
 			projection.SemanticSpans,
 		} {
 			for _, node := range lane {
-				if len(node.CrossDirectionOverlaps) > 0 || node.DStateSplitMS > 0 ||
+				if len(node.CrossDirectionOverlaps) > 0 || node.CrossDirectionOverlapsOmitted > 0 || node.DStateSplitMS > 0 ||
 					node.IOWaitSplitMS > 0 || node.MergedStateSplitBasis != "" || node.ResourceCompletionClosure ||
 					node.HasBlockedReasonCause() ||
 					strings.TrimSpace(node.BlockingKind) != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// traceDecisionHasOmittedOverlaps reports whether a row the request prints
+// counts physical overlaps the presentation merge left unlisted
+// (physical_overlap_omitted).
+func traceDecisionHasOmittedOverlaps(set types.TraceCausalProjectionSet) bool {
+	for _, projection := range set.Projections {
+		for _, lane := range [][]types.TraceCausalProjectionNode{
+			projection.RankedSeats,
+			projection.PrimaryRootCauses,
+			projection.OnChainCauses,
+			projection.SemanticSpans,
+		} {
+			for _, node := range lane {
+				if node.CrossDirectionOverlapsOmitted > 0 {
 					return true
 				}
 			}
@@ -953,6 +990,11 @@ func traceDecisionWriteNodeRelations(b *strings.Builder, node types.TraceCausalP
 		fmt.Fprintf(b, "; physical_overlap_%d=`%.3fms@lines:%d..%d`; peer_fix_direction=`%s`; overlap_basis=`%s`; overlap_addition=`forbidden`",
 			index+1, overlap.OverlapMS, overlap.LineStart, overlap.LineEnd,
 			strings.TrimSpace(overlap.Direction), strings.TrimSpace(overlap.Basis))
+	}
+	if node.CrossDirectionOverlapsOmitted > 0 {
+		// The row's further overlaps the presentation merge left unlisted:
+		// counted, never silent.
+		fmt.Fprintf(b, "; physical_overlap_omitted=`%d`", node.CrossDirectionOverlapsOmitted)
 	}
 	if node.ResourceCompletionClosure {
 		b.WriteString("; completion_relation=`resource_completion_closure_for_anchored_wait`; completion_thread_holder_authority=`not_provided`")

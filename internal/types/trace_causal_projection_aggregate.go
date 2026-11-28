@@ -145,6 +145,11 @@ func traceCausalProjectionAggregateForPresentation(out *TraceCausalProjection) {
 	traceCausalProjectionConvergeRawMemberReissues(out)
 	traceCausalProjectionConvergeMergedTwinSeats(out)
 	out.BackgroundCauses = traceCausalProjectionFoldUnknownBackground(out.BackgroundCauses)
+	// HMC378 L8 (R-378-3 ④(b)): the cross-direction pair entries of every
+	// Σ-merged row are folded once here, after every ×N merge, so the reader's
+	// mutual sentences and the model's relation roster read one decision; the
+	// semantic display copies below adopt the folded roster with their seat.
+	traceCausalProjectionFoldCrossDirectionOverlaps(out)
 	// RANK-U Stage 2 (donghu W1 witness, 2026-07-13): carry the R1-merged
 	// semantic seat onto the entity's SemanticSpans display copy — the ✦ 语义
 	// lane renders from THAT bucket, and without the hand-off the engine's
@@ -244,6 +249,14 @@ func traceCausalProjectionUnifySemanticSpanSeats(out *TraceCausalProjection) {
 			if strings.TrimSpace(sem.FixDirection) == "" {
 				sem.FixDirection = donor.FixDirection
 			}
+		}
+		// HMC378 L8 (R-378-8 ①): the seat's cross-direction overlap roster
+		// travels to the display copy that shows it (empty-slot fill, every
+		// direction): the reader shows the own-work row from this copy, and
+		// without the roster every pair of that row dropped as one-sided.
+		if len(sem.CrossDirectionOverlaps) == 0 && len(donor.CrossDirectionOverlaps) > 0 {
+			sem.CrossDirectionOverlaps = append([]TraceCausalProjectionCrossDirectionOverlap(nil), donor.CrossDirectionOverlaps...)
+			sem.CrossDirectionOverlapsOmitted = donor.CrossDirectionOverlapsOmitted
 		}
 		if sem.BackgroundRank == 0 && donor.BackgroundRank > 0 {
 			sem.BackgroundRank = donor.BackgroundRank
@@ -836,6 +849,13 @@ func traceCausalProjectionAbsorbSameFact(survivor *TraceCausalProjectionNode, lo
 	// priority-scan doctrine, and the engine stamps at most one seat).
 	if len(survivor.SelfGapSemanticOverlaps) == 0 {
 		survivor.SelfGapSemanticOverlaps = loser.SelfGapSemanticOverlaps
+	}
+	// HMC378 L8 (R-378-8 ①): the cross-direction overlap roster travels
+	// with the fact the same way (empty-slot fill, every direction): where
+	// the span-family record keeps the own-work fact, the rank record's
+	// roster was its only carrier.
+	if len(survivor.CrossDirectionOverlaps) == 0 && len(loser.CrossDirectionOverlaps) > 0 {
+		survivor.CrossDirectionOverlaps = append([]TraceCausalProjectionCrossDirectionOverlap(nil), loser.CrossDirectionOverlaps...)
 	}
 	// RANK-U Stage 2 (donghu W1 witness, 2026-07-13): the BOARD SEAT identity
 	// follows the fact. The self-basis semantic family publishes TWO views of
@@ -2001,7 +2021,11 @@ func traceCausalProjectionAggregateSameKindLane(nodes []TraceCausalProjectionNod
 				continue
 			}
 		}
-		replaced[g.first] = traceCausalProjectionMergeSameKindMembersLane(nodes, g.first, g.members, backgroundLane)
+		merged := traceCausalProjectionMergeSameKindMembersLane(nodes, g.first, g.members, backgroundLane)
+		// HMC378 L8: a Σ-valued merge records its members' pair entries for
+		// the one fold of the projection (traceCausalProjectionFoldCrossDirectionOverlaps).
+		traceCausalProjectionRecordCrossDirectionFoldMembers(&merged, nodes, g.members)
+		replaced[g.first] = merged
 		for _, idx := range g.members {
 			if idx != g.first {
 				dropped[idx] = true

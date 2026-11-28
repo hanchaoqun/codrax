@@ -404,6 +404,10 @@ var nodeFieldContract = map[string]fieldDisposition{
 	// and the cross-direction mutual clause (与[E#](修向 X)同段重叠…收益不叠加).
 	"FixDirection":           {Status: "displayed", Ref: "行2 修向 X + 图例(AXIOM-V2 件1)+ ◎ 方向节键(ELIM-V2)"},
 	"CrossDirectionOverlaps": {Status: "displayed", Ref: "行内 与[E#](修向X)同段重叠…收益不叠加 互指句(AXIOM-V2 件2)+ ◎ ∩ chip 转录(ELIM-V2)"},
+	// HMC378 L8: the pair entries the presentation merge's fold left
+	// unlisted — 行内 「另有 N 项跨修复方向同段重叠未列出」 + the request's
+	// physical_overlap_omitted clause.
+	"CrossDirectionOverlapsOmitted": {Status: "displayed", Ref: "行内 另有N项跨修复方向同段重叠未列出(HMC378 L8)+ 首请求 physical_overlap_omitted"},
 	// ELIM-V2 (2026-07-18): the parsed 件3 conservation finding — the ◎
 	// 守恒尾行 violation transcription.
 	"DirectionConservationExcess": {Status: "displayed", Ref: "◎ 守恒违例行(ELIM-V2 守恒尾行)"},

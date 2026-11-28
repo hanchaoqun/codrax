@@ -618,6 +618,13 @@ type TraceCausalProjectionNode struct {
 	// from the record's source note. Compile-local; the ×N merge never sums
 	// the two rulers of one account (traceCausalProjectionStateRulerSplit).
 	stateRuler traceRankStateRuler
+	// crossDirectionFoldMembers (HMC378 L8): the members of a Σ-valued ×N
+	// merge as their cross-direction pair entries knew them (published line
+	// envelope, fix direction, own entries). Compile-local working input of
+	// the one presentation-merge fold of those entries
+	// (traceCausalProjectionFoldCrossDirectionOverlaps), cleared by it; never
+	// serialized and never read by a face.
+	crossDirectionFoldMembers []traceCausalProjectionCrossDirectionFoldMember
 	// Source references are bound after ledger capture/clock qualification.
 	// They describe inputs, not causal authority or additive value identity.
 	MeasurementOrigins []TraceSchedulerMeasurementOrigin `json:"measurement_origins,omitempty"`
@@ -1565,6 +1572,14 @@ type TraceCausalProjectionNode struct {
 	// 「同段重叠…收益不叠加」 互指句 on both seats or neither (宁漏勿假指).
 	// Pure disclosure — no value channel, gate, score or sort lane reads it.
 	CrossDirectionOverlaps []TraceCausalProjectionCrossDirectionOverlap `json:"cross_direction_overlaps,omitempty"`
+	// CrossDirectionOverlapsOmitted (HMC378 L8): how many of this row's pair
+	// entries the presentation merge's fold left unlisted — a folded pair
+	// above the smaller of its two rows' values, or entries beyond the
+	// partner cap (TraceCausalProjectionCrossDirectionOverlapCap). Counted on
+	// both rows of a cut pair; never silence. Disclosure only: the request
+	// prints it beside the row's physical_overlap clauses and the reader
+	// beside its mutual sentences; no value, gate, score or sort lane reads it.
+	CrossDirectionOverlapsOmitted int `json:"cross_direction_overlaps_omitted,omitempty"`
 	// DirectionConservationExcess (ELIM-V2 守恒尾行, 2026-07-18; the AXIOM-V2
 	// 件3 checker's violation finding, parsed verbatim from the
 	// direction_conservation_excess note "direction@sumMs@windowMs@seatCount").
