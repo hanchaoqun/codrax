@@ -15050,7 +15050,12 @@ func aggregateWakeupCausalImpacts(chain *ChainResult) []WakeupCausalAggregate {
 		a.item.OccurrenceWindows = append(a.item.OccurrenceWindows, wakeupCausalOccurrenceFromImpact(impact))
 	}
 	var out []WakeupCausalAggregate
-	for _, a := range accs {
+	// R-378-7 §6: an aggregate's LineStart is the first line of its members'
+	// intervals, and one sched_switch line opens an interval for two threads,
+	// so two aggregates can tie on every key of the sort below; they enter it
+	// in aggregate-key order (thread id, then state), never in map order.
+	for _, key := range sortedKeys(accs) {
+		a := accs[key]
 		if a.item.OccurrenceCount < 2 {
 			continue
 		}

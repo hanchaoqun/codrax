@@ -1719,7 +1719,13 @@ func reanchorOnChainStateSeatsCarried(chain ChainResult, stats WindowStats, item
 	// several partition seats. Idempotent across the double reanchor pass:
 	// a resurrected (or transferred) seat carries PeriodicSource, which the
 	// carried-scan below treats as done.
-	for pid, decision := range dioDecisions {
+	//
+	// R-378-7 §6: the resurrected seats are appended in thread-id order. The
+	// rank sort's last key is LineStart, taken from the chain aggregate's
+	// first interval line, which one sched_switch line opens for two threads,
+	// so two resurrected seats can tie on every key and keep the append order.
+	for _, pid := range sortedKeys(dioDecisions) {
+		decision := dioDecisions[pid]
 		if !decision.migrate || !decision.identityHolds {
 			// Suppression never fired (divergent pids keep their chain seat
 			// with the discount on it) — nothing to resurrect.
