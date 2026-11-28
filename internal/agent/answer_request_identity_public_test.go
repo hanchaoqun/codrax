@@ -614,3 +614,54 @@ func TestAnswerRequestIdentityIsSetOnlyByTheAnswerDispatch(t *testing.T) {
 		t.Errorf("the answer dispatch resets and sets its table once each, found %d assignments", assignments["answer_document_evaluator.go"])
 	}
 }
+
+// A query whose only row is its event inventory is named by the preview when
+// the preview is published and by the preview's navigation when it is not:
+// each closed alternative states the record its own form names, so the unit
+// is closed in both (I6), with no other row to state it.
+func TestFinalizerRequestStatesTheRecordOnlyThePreviewOrItsNavigationNames(t *testing.T) {
+	state := func() *types.AgentContext {
+		ctx := dynamicContextRuleState(t)
+		artifacts := *ctx.Mutable.TurnAArtifacts()
+		results := make([]types.ToolResult, 0, len(artifacts.ToolResults))
+		for _, result := range artifacts.ToolResults {
+			var kept []types.ObservationRecord
+			for _, record := range result.Observations {
+				if types.IsValidTraceEventSearchInventoryRecord(record) {
+					kept = append(kept, record)
+				}
+			}
+			result.Observations = kept
+			results = append(results, result)
+		}
+		artifacts.ToolResults = results
+		ctx.Mutable.SetTurnAArtifacts(artifacts)
+		return ctx
+	}
+	sk := traceTeachingSkill(t, "answer-document-skill")
+	roomy := dispatchFinalizerIdentity(t, state(), sk, dynamicContextRoomyWindow, true)
+	for _, alternative := range []struct {
+		name      string
+		window    int
+		published bool
+	}{
+		{"preview published", dynamicContextRoomyWindow, true},
+		{"preview not published", dynamicContextPressuredWindow(roomy), false},
+	} {
+		t.Run(alternative.name, func(t *testing.T) {
+			ctx := state()
+			expanded, compacted := dispatchExpandedAndCompacted(t, ctx, sk, alternative.window)
+			if plan := compacted.eval.promptBudget.NativeLedgerPlan; plan == nil || plan.InventoryPublished != alternative.published {
+				t.Fatalf("fixture: preview published = %+v, want %v", plan, alternative.published)
+			}
+			statement := assertIdentityRoundTrip(t, alternative.name, expanded, compacted)
+			if !strings.Contains(compacted.dynamic, `"query_record":"trace_query:publication-`) {
+				t.Fatalf("fixture: the inventory's source object must name its record")
+			}
+			if len(statement.records) == 0 {
+				t.Fatal("the record only the preview's form names is not stated")
+			}
+			assertRequestClosed(t, alternative.name, compacted)
+		})
+	}
+}
