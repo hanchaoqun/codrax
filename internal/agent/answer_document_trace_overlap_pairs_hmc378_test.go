@@ -162,3 +162,13 @@ func TestHMC378RequestCountsUnlistedOverlaps(t *testing.T) {
 		t.Fatalf("listed overlaps only: the relation teaching without the count's sentence:\n%s", got)
 	}
 }
+
+// R10 (L8 review, R-378-9 item 4): a count of one is printed on the row too.
+func TestHMC378RequestCountsASingleUnlistedOverlap(t *testing.T) {
+	work := hmc378RosterSeat(1, "class_verification", "self_workload", 92.026, 106712, 153146)
+	work.CrossDirectionOverlapsOmitted = 1
+	got := hmc378RosterRender([]types.TraceCausalProjectionNode{work})
+	if !strings.Contains(got, "; physical_overlap_omitted=`1`") {
+		t.Fatalf("a single unlisted overlap is counted on the row:\n%s", got)
+	}
+}

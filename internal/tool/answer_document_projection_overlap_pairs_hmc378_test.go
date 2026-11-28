@@ -100,3 +100,31 @@ func TestHMC378OmittedOverlapsAreCountedOnTheReaderFace(t *testing.T) {
 		t.Fatalf("nothing omitted, nothing said:\n%s", plain)
 	}
 }
+
+// R9 (L8 review, R-378-9 item 4): a row pair stated through two parts of
+// different bases is ONE sentence on each row: the fence carries the pair
+// total exactly twice (once per row), and the row one chip per partner.
+func TestHMC378PairTotalIsOneSentencePerRow(t *testing.T) {
+	projection := axiomv2CrossDirectionProjection()
+	projection.OnChainCauses = append([]types.TraceCausalProjectionNode(nil), projection.OnChainCauses...)
+	running := &projection.OnChainCauses[0]
+	running.CrossDirectionOverlaps = []types.TraceCausalProjectionCrossDirectionOverlap{
+		{OverlapMS: 9.000, LineStart: 40424, LineEnd: 40925, Direction: "self_workload", Basis: "semantic_member_intervals"},
+		{OverlapMS: 0.586, LineStart: 40424, LineEnd: 40925, Direction: "self_workload", Basis: "single_segment_identity"},
+	}
+	for _, zh := range []bool{true, false} {
+		model, fence := hmc378OverlapFence(t, projection, zh)
+		_, famTag := hmc378OverlapTags(t, model)
+		total := "同段重叠 9.586ms"
+		chip := "·∩[" + famTag + "]"
+		if !zh {
+			total = "by 9.586ms"
+		}
+		if n := strings.Count(fence, total); n != 2 {
+			t.Fatalf("zh=%v: one sentence per row (want 2, got %d):\n%s", zh, n, fence)
+		}
+		if zh && strings.Count(fence, chip) > 1 {
+			t.Fatalf("one chip per partner on the row (got %d):\n%s", strings.Count(fence, chip), fence)
+		}
+	}
+}

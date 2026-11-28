@@ -594,3 +594,109 @@ func TestHMC378FoldNeedsEveryMembersDirection(t *testing.T) {
 		t.Fatalf("nothing folds: merged %+v, own-work %+v", merged.CrossDirectionOverlaps, work.CrossDirectionOverlaps)
 	}
 }
+
+// R4 (L8 review, R-378-9 item 4): a ×N row whose every member lies inside its
+// partner shares its whole value with it; that pair equals the smaller row's
+// value and is kept, not cut.
+func TestHMC378FoldKeepsAPairEqualToTheSmallerRowsValue(t *testing.T) {
+	toWork := func(ms float64) TraceCausalProjectionCrossDirectionOverlap {
+		return hmc378Entry(ms, 2, 157, "self_workload", "semantic_member_intervals")
+	}
+	out := TraceCausalProjection{OnChainCauses: []TraceCausalProjectionNode{
+		hmc378FoldWork(
+			hmc378Entry(19, 3, 159, "io_dependency", "dio_segment_intervals"),
+			hmc378Entry(5, 45, 167, "io_dependency", "dio_segment_intervals"),
+			hmc378Entry(2, 49, 171, "io_dependency", "dio_segment_intervals"),
+		),
+		hmc378FoldD(2, 19, 3, 159, 10.011, toWork(19)),
+		hmc378FoldD(3, 5, 45, 167, 10.060, toWork(5)),
+		hmc378FoldD(4, 2, 49, 171, 10.070, toWork(2)),
+	}}
+	traceCausalProjectionAggregateForPresentation(&out)
+	work, merged := hmc378FoldRows(out)
+	if work == nil || merged == nil || merged.MergedCount != 3 {
+		t.Fatalf("fixture premise: one ×3 D row beside the own-work row: %+v", out.OnChainCauses)
+	}
+	total, ok := TraceCausalProjectionCrossDirectionPairOverlap(*work, *merged)
+	if !ok || total != 26 || work.CrossDirectionOverlapsOmitted != 0 || merged.CrossDirectionOverlapsOmitted != 0 {
+		t.Fatalf("a fully contained ×N row keeps its pair (26 ms): total=%.3f ok=%v omitted=%d/%d work=%+v merged=%+v",
+			total, ok, work.CrossDirectionOverlapsOmitted, merged.CrossDirectionOverlapsOmitted, work.CrossDirectionOverlaps, merged.CrossDirectionOverlaps)
+	}
+}
+
+// R6 (L8 review, R-378-9 item 4): a row without a fix direction that still
+// sits at a member's place contests the member: the merge is not folded.
+func TestHMC378FoldDirectionlessRowAtAMembersPlaceContestsTheMerge(t *testing.T) {
+	out := hmc378FoldProjection()
+	out.AdjacentCauses = []TraceCausalProjectionNode{{
+		EvidenceID: "trace_query:publication-1#root_cause_rank:40", Subject: hmc378FoldSubject,
+		Object: "pacing_idle", TypeToken: "pacing_idle", ImpactMS: 7, LineStart: 3, LineEnd: 159,
+	}}
+	traceCausalProjectionAggregateForPresentation(&out)
+	work, merged := hmc378FoldRows(out)
+	if work == nil || merged == nil {
+		t.Fatalf("fixture premise: %+v", out.OnChainCauses)
+	}
+	for _, e := range work.CrossDirectionOverlaps {
+		if e.LineStart == merged.LineStart && e.LineEnd == merged.LineEnd && e.Direction == "io_dependency" {
+			t.Fatalf("a contested merge is not folded: %+v", work.CrossDirectionOverlaps)
+		}
+	}
+}
+
+// R7 (L8 review, R-378-9 item 4): reciprocity reads the direction of the entry
+// that points back; an entry back toward the same envelope with another
+// direction is not this pair.
+func TestHMC378FoldReciprocityReadsTheDirection(t *testing.T) {
+	out := hmc378FoldProjection()
+	// The first D member points back at the own-work envelope with a direction
+	// that is not the own-work row's.
+	out.OnChainCauses[1].CrossDirectionOverlaps = []TraceCausalProjectionCrossDirectionOverlap{
+		hmc378Entry(16, 2, 157, "frequency_thermal", "semantic_member_intervals"),
+	}
+	traceCausalProjectionAggregateForPresentation(&out)
+	work, _ := hmc378FoldRows(out)
+	found := false
+	for _, e := range work.CrossDirectionOverlaps {
+		if e.LineStart == 3 && e.LineEnd == 159 && e.OverlapMS == 16 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the one-sided entry keeps its member envelope: %+v", work.CrossDirectionOverlaps)
+	}
+}
+
+// R8 (L8 review, R-378-9 item 4): the semantic display copy that has its own
+// roster keeps it (empty-slot fill, the same doctrine the absorb follows).
+func TestHMC378SemanticDisplayCopyKeepsItsOwnRoster(t *testing.T) {
+	roster := []TraceCausalProjectionCrossDirectionOverlap{hmc378Entry(3.868, 19091, 28861, "frequency_thermal", "self_running_intervals")}
+	own := []TraceCausalProjectionCrossDirectionOverlap{hmc378Entry(1.5, 30000, 30100, "io_dependency", "dio_segment_intervals")}
+	seat := TraceCausalProjectionNode{
+		EvidenceID: "trace_query:publication-3#root_cause_rank:1", Subject: hmc378FoldSubject, SemanticClass: "class_verification",
+		ImpactMS: 92.026, EffectiveImpactMS: 92.026, Rank: 1, LineStart: 106712, LineEnd: 153146, FixDirection: "self_workload",
+		CrossDirectionOverlaps: roster,
+	}
+	display := TraceCausalProjectionNode{
+		EvidenceID: "trace_query:publication-3#root_cause_rank:1", Subject: hmc378FoldSubject, Role: TraceCausalRoleSemanticSpan,
+		ImpactMS: 92.026, LineStart: 106712, LineEnd: 153146, CrossDirectionOverlaps: own,
+	}
+	out := TraceCausalProjection{OnChainCauses: []TraceCausalProjectionNode{seat}, SemanticSpans: []TraceCausalProjectionNode{display}}
+	traceCausalProjectionUnifySemanticSpanSeats(&out)
+	if len(out.SemanticSpans[0].CrossDirectionOverlaps) != 1 || out.SemanticSpans[0].CrossDirectionOverlaps[0] != own[0] {
+		t.Fatalf("a display copy with its own roster keeps it: %+v", out.SemanticSpans[0].CrossDirectionOverlaps)
+	}
+}
+
+// R11 (L8 review, R-378-9 item 4): two entries of one basis with different
+// values toward one partner are both parts of the pair figure.
+func TestHMC378PairTotalSumsTwoEntriesOfOneBasis(t *testing.T) {
+	work := hmc378FoldWork(
+		hmc378Entry(3.372, 103351, 207931, "io_dependency", "dio_segment_intervals"),
+		hmc378Entry(0.065, 103351, 207931, "io_dependency", "dio_segment_intervals"),
+	)
+	d := hmc378FoldD(2, 18.031, 103351, 207931, 162.4, hmc378Entry(3.437, 2, 157, "self_workload", "semantic_member_intervals"))
+	if got, ok := TraceCausalProjectionCrossDirectionPairOverlap(work, d); !ok || got != 3.437 {
+		t.Fatalf("two same-basis parts are one pair of 3.437: %.3f %v", got, ok)
+	}
+}
