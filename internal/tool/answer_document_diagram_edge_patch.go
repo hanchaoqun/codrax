@@ -624,6 +624,10 @@ func applyModelAuthoredDiagramAtomicEditsWithNativeParticipants(
 	// label, or relation; it merely preserves the stable meaning of the typed
 	// selectors while applying the transaction.
 	groups := make(map[string][]int)
+	// R-378-7 §6: the groups are checked in the order their first edit was
+	// written, so a transaction with two failing groups always names the same
+	// one (never the first one a walk of the map meets).
+	var groupOrder []string
 	for i, item := range resolvedEdits {
 		if item.edit.Match == nil || item.edit.BodyOccurrence <= 0 ||
 			strings.EqualFold(strings.TrimSpace(item.edit.Action), "add") {
@@ -634,9 +638,13 @@ func applyModelAuthoredDiagramAtomicEditsWithNativeParticipants(
 			strings.TrimSpace(item.edit.Match.FromNode),
 			strings.TrimSpace(item.edit.Match.ToNode),
 		}, "\x00")
+		if _, seen := groups[key]; !seen {
+			groupOrder = append(groupOrder, key)
+		}
 		groups[key] = append(groups[key], i)
 	}
-	for key, indexes := range groups {
+	for _, key := range groupOrder {
+		indexes := groups[key]
 		if len(indexes) < 2 {
 			continue
 		}
