@@ -32,9 +32,20 @@ import (
 // (internal/tool/answer_document_source_title.go), one if/then per choice
 // whose current source owns the heading.
 func sourceTitleBranchesBeforeTheRung(choices []types.RuntimeMeasurementTable) []map[string]any {
+	return sourceTitleBranchesBeforeTheRungOwnedBy(choices, func(table types.RuntimeMeasurementTable) bool {
+		_, _, ok := table.NativeSourcePresentation("")
+		return ok
+	})
+}
+
+// sourceTitleBranchesBeforeTheRungOwnedBy is the same copy with the ownership
+// test, which f558c681e wrote inline as NativeSourcePresentation, given as
+// owned: the boundary test of the form choice needs universes no publication
+// produces.
+func sourceTitleBranchesBeforeTheRungOwnedBy(choices []types.RuntimeMeasurementTable, owned func(types.RuntimeMeasurementTable) bool) []map[string]any {
 	var conditions []map[string]any
 	for _, table := range choices {
-		if _, _, ok := table.NativeSourcePresentation(""); !ok {
+		if !owned(table) {
 			continue
 		}
 		selector := map[string]any{
@@ -1278,6 +1289,114 @@ func TestSourceTitleRungNeverLargerThanPerSelectorBranches(t *testing.T) {
 			sourceTitleCompare(t, universe.name, newSourceTitleJudge(t, "emit_answer_document", fullToday, full), newSourceTitleJudge(t, "emit_answer_document_patch", patchToday, patch), 200, 4378)
 		})
 	}
+}
+
+// --- the form choice at its boundary ----------------------------------------
+
+// sourceTitleTieNeighbour stands for the allOf entries around the title rule,
+// so that each form is measured as it stands in the block item's allOf.
+var sourceTitleTieNeighbour = map[string]any{"required": []string{"id"}}
+
+// TestSourceTitleRungFormChoiceIsExactAtTheTie pins the boundary R-378-7a 3
+// rules: the form is chosen by exact encoded length, selection part
+// included, and where the written-once condition is not smaller today's
+// per-selector form is written.
+//
+// The universes hold one owned and one un-owned event inventory beside k
+// owned plain choices, so the condition takes the partly-owned selection
+// form and states the owned inventory's id twice (in the else enum as its
+// plain pair, in the then enum as its selection), against once in today's
+// branches. Every byte added to that id therefore adds one byte to the
+// difference, and for each k some id length makes the condition exactly as
+// long as today's branches, one byte longer and one byte shorter. Ids are
+// fixed-length digests in every publication, so no published contract
+// reaches the boundary; the universe is handed to the function that makes the
+// choice, with ownership as a predicate.
+//
+// Both forms are written here, independently of the product's builders and
+// of its measure: today's branches by the verbatim copy of f558c681e, the
+// condition as the ruled partly-owned form spells it, each measured as
+// encoded inside an allOf between two neighbours.
+//
+//	(i)  exactly as long, or one byte longer: today's bytes are written;
+//	(ii) exactly one byte shorter: the condition is written, byte for byte.
+func TestSourceTitleRungFormChoiceIsExactAtTheTie(t *testing.T) {
+	then := json.RawMessage(sourceTitleThenBody)
+	placed := func(form any) int {
+		var entries []any
+		if err := json.Unmarshal(sourceTitleMarshal(t, form), &entries); err != nil {
+			t.Fatal(err)
+		}
+		all := append(append([]any{sourceTitleTieNeighbour}, entries...), sourceTitleTieNeighbour)
+		return len(sourceTitleMarshal(t, map[string]any{"allOf": all}))
+	}
+	unowned := "trace_query:publication-" + strings.Repeat("0", 64) + "#event_search_inventory"
+	reached := map[int]map[int]int{}
+	for k := 0; k <= 3; k++ {
+		reached[k] = map[int]int{}
+		for n := 1; n <= 640; n++ {
+			owned := "trace_query:publication-" + strings.Repeat("a", n) + "#event_search_inventory"
+			choices := []types.RuntimeMeasurementTable{
+				{ObservationID: owned, View: types.RuntimeMeasurementMembers},
+				{ObservationID: unowned, View: types.RuntimeMeasurementMembers},
+			}
+			for i := 0; i < k; i++ {
+				choices = append(choices, types.RuntimeMeasurementTable{ObservationID: fmt.Sprintf("trace_query:publication-%064x#measurement_%d", i+1, i), View: types.RuntimeMeasurementSummary})
+			}
+			isOwned := func(table types.RuntimeMeasurementTable) bool { return table.ObservationID != unowned }
+			universe := runtimeSelectorUniverseOf(choices, choices[:2])
+
+			today := sourceTitleBranchesBeforeTheRungOwnedBy(choices, isOwned)
+			var plain []any
+			for _, table := range choices {
+				if isOwned(table) {
+					plain = append(plain, map[string]any{"observation_id": table.ObservationID, "view": string(table.View)})
+				}
+			}
+			condition := []any{map[string]any{
+				"if": map[string]any{
+					"required": []string{"runtime_measurement"},
+					"properties": map[string]any{"runtime_measurement": map[string]any{
+						"if":   map[string]any{"required": []string{"event_selection"}},
+						"then": map[string]any{"properties": map[string]any{"observation_id": map[string]any{"enum": []string{owned}}}},
+						"else": map[string]any{"enum": plain},
+					}},
+				},
+				"then": then,
+			}}
+			delta := placed(condition) - placed(today)
+			if delta < -1 || delta > 1 {
+				continue
+			}
+			reached[k][delta]++
+			got := sourceTitleMarshal(t, runtimeMeasurementSourceTitleBranches(universe, isOwned))
+			label := fmt.Sprintf("k=%d, owned inventory id of %d B: the condition is %d B and today's branches %d B as placed", k, len(owned), placed(condition), placed(today))
+			switch delta {
+			case 0, 1:
+				if !bytes.Equal(got, sourceTitleMarshal(t, today)) {
+					t.Errorf("%s: the condition is not smaller, yet today's branches were not written (%d B written)", label, len(got))
+				}
+			case -1:
+				if !bytes.Equal(got, sourceTitleMarshal(t, condition)) {
+					t.Errorf("%s: the condition is one byte shorter, yet it was not written (%d B written, today's branches are %d B)", label, len(got), len(sourceTitleMarshal(t, today)))
+				}
+			}
+		}
+	}
+	// The difference moves by one byte per byte of the id, so each k with a
+	// boundary inside the searched lengths has each of the three cases once.
+	withBoundary := 0
+	for k := 0; k <= 3; k++ {
+		if r := reached[k]; r[-1] == 1 && r[0] == 1 && r[1] == 1 {
+			withBoundary++
+		} else if len(r) > 0 {
+			t.Errorf("k=%d: boundary cases %v, want one each of -1, 0, +1", k, r)
+		}
+	}
+	if withBoundary < 2 {
+		t.Fatalf("the boundary was reached for %d values of k, want at least 2 (%v)", withBoundary, reached)
+	}
+	t.Logf("boundary reached for %d values of k: %v", withBoundary, reached)
 }
 
 // --- byte identity where nothing is source-owned --------------------------
