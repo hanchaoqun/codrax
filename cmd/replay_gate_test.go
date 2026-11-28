@@ -980,13 +980,14 @@ func replayGateGap(live, scripted []replayGateRun) (widest, narrowest int) {
 }
 
 // replayGateWriteRun writes what one replay measured into dir: the request
-// as planned and expanded, the producers' rows, the replay's log when given
+// as planned, expanded and in its smallest registered form (the form the
+// floor verdict reads), the producers' rows, the replay's log when given
 // (it names every result a tool stored, by digest, which is where two runs
 // of one state start to differ), and last the measurements, so that their
 // file is there only when the others are whole.
 func replayGateWriteRun(dir string, run replayGateRun, log []byte) error {
 	files := map[string]any{"planned": run.planned, "expanded": run.expanded, "minimal": run.minimal, "producer_rows": run.rows, "": run}
-	for _, name := range []string{"planned", "expanded", "producer_rows", ""} {
+	for _, name := range []string{"planned", "expanded", "minimal", "producer_rows", ""} {
 		body, err := json.Marshal(files[name])
 		if err != nil {
 			return err
