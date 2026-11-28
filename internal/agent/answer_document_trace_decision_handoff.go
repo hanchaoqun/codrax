@@ -129,6 +129,7 @@ func renderAnswerDocTraceDecisionHandoffSetWithAggregateFacts(set types.TraceCau
 		if label == "" {
 			label = fmt.Sprintf("trace-%d", index+1)
 		}
+		partners := traceDecisionOverlapPartnerIndex(projection)
 		fmt.Fprintf(&b, "### Decision input: `%s`\n\n", label)
 		if types.TraceCausalProjectionWindowPresent(projection.WindowStartTs, projection.WindowEndTs) {
 			fmt.Fprintf(&b, "- selected_window=`%.6f..%.6f`; window_ms=%.3f\n",
@@ -178,7 +179,7 @@ func renderAnswerDocTraceDecisionHandoffSetWithAggregateFacts(set types.TraceCau
 				fmt.Fprintf(&b, "; source_lane=`%s`", traceDecisionNodeSourceLane(node))
 				traceDecisionWriteNodeIdentity(&b, node)
 				traceDecisionWritePhase(&b, node)
-				traceDecisionWriteNodeRelations(&b, node)
+				traceDecisionWriteNodeRelations(&b, partners, node)
 				b.WriteString("\n")
 			}
 			business := traceDecisionBusinessSpanCandidates(projection.BusinessSpanMentions, 5)
@@ -213,7 +214,7 @@ func renderAnswerDocTraceDecisionHandoffSetWithAggregateFacts(set types.TraceCau
 				traceDecisionWriteNodeIdentity(&b, node)
 				traceDecisionWritePhase(&b, node)
 				traceDecisionWritePriorityCandidateClaimEnvelope(&b, node)
-				traceDecisionWriteNodeRelations(&b, node)
+				traceDecisionWriteNodeRelations(&b, partners, node)
 				b.WriteString("\n")
 			}
 		}
@@ -231,7 +232,7 @@ func renderAnswerDocTraceDecisionHandoffSetWithAggregateFacts(set types.TraceCau
 					row.lane, subject, traceDecisionNodeKind(node), valueText,
 					readerCalibration, traceDecisionNodeSourceLane(node))
 				traceDecisionWriteNodeIdentity(&b, node)
-				traceDecisionWriteNodeRelations(&b, node)
+				traceDecisionWriteNodeRelations(&b, partners, node)
 				b.WriteString("\n")
 			}
 		}
@@ -943,6 +944,88 @@ func traceDecisionHasOmittedOverlaps(set types.TraceCausalProjectionSet) bool {
 	return false
 }
 
+// traceDecisionOverlapKey names one cross-direction partner of a row: the
+// partner's exact line envelope and fix direction, as the entry states them.
+type traceDecisionOverlapKey struct {
+	start, end int
+	direction  string
+}
+
+// traceDecisionOverlapPartners indexes the delivered rows of one projection
+// by exact line envelope, every copy of a row in every lane that can carry a
+// relation (absorbed chain rows and supporting hops are not delivered rows).
+type traceDecisionOverlapPartners map[[2]int][]types.TraceCausalProjectionNode
+
+func traceDecisionOverlapPartnerIndex(projection types.TraceCausalProjection) traceDecisionOverlapPartners {
+	index := traceDecisionOverlapPartners{}
+	for _, lane := range [][]types.TraceCausalProjectionNode{
+		projection.PrimaryRootCauses,
+		projection.RankedSeats,
+		projection.OnChainCauses,
+		projection.AdjacentCauses,
+		projection.BackgroundCauses,
+		projection.SemanticSpans,
+	} {
+		for _, node := range lane {
+			key := [2]int{node.LineStart, node.LineEnd}
+			index[key] = append(index[key], node)
+		}
+	}
+	return index
+}
+
+// pairTotal is the figure of the pair between row and the partner its entry
+// names, read from types.TraceCausalProjectionCrossDirectionPairOverlap. The
+// partner is the ONE row identity of the projection at the key's exact line
+// envelope, with the row's subject and the key's fix direction (an entry
+// names a partner of another direction than the row's own, so the row is
+// never its own candidate), and every copy of that row must state the pair
+// back. ok=false when no such row exists, when two row identities sit at the
+// envelope (twins: exact identity is ambiguous, fail closed) or when a copy
+// does not state the same total back.
+func (partners traceDecisionOverlapPartners) pairTotal(row types.TraceCausalProjectionNode, key traceDecisionOverlapKey) (float64, bool) {
+	subject := strings.TrimSpace(row.Subject)
+	partnerIdentity := ""
+	total, found := 0.0, false
+	for _, candidate := range partners[[2]int{key.start, key.end}] {
+		if strings.TrimSpace(candidate.FixDirection) != key.direction ||
+			!strings.EqualFold(strings.TrimSpace(candidate.Subject), subject) {
+			continue
+		}
+		identity := traceDecisionNodeIdentity(candidate)
+		if partnerIdentity != "" && identity != partnerIdentity {
+			return 0, false
+		}
+		partnerIdentity = identity
+		value, ok := types.TraceCausalProjectionCrossDirectionPairOverlap(row, candidate)
+		if !ok {
+			return 0, false
+		}
+		// Every copy that states the pair back states the row's own sum
+		// toward this envelope and direction, so the copies agree.
+		total, found = value, true
+	}
+	return total, found
+}
+
+// traceDecisionOverlapSingleBasis is the support basis of a row's entries
+// toward one partner when they all name the same one, "" when they name more
+// than one.
+func traceDecisionOverlapSingleBasis(row types.TraceCausalProjectionNode, key traceDecisionOverlapKey) string {
+	basis := ""
+	for _, entry := range row.CrossDirectionOverlaps {
+		if entry.LineStart != key.start || entry.LineEnd != key.end || strings.TrimSpace(entry.Direction) != key.direction {
+			continue
+		}
+		next := strings.TrimSpace(entry.Basis)
+		if basis != "" && next != basis {
+			return ""
+		}
+		basis = next
+	}
+	return basis
+}
+
 func traceDecisionWriteNodeIdentity(b *strings.Builder, node types.TraceCausalProjectionNode) {
 	if b == nil {
 		return
@@ -955,7 +1038,10 @@ func traceDecisionWriteNodeIdentity(b *strings.Builder, node types.TraceCausalPr
 // traceDecisionWriteNodeRelations exposes already-compiled typed relations to
 // the answer-writing model. It never derives a relation from prose, subject
 // names, or approximate values, and it never rejects or rewrites an answer.
-func traceDecisionWriteNodeRelations(b *strings.Builder, node types.TraceCausalProjectionNode) {
+// partners resolves a cross-direction entry's partner row in the same
+// projection (traceDecisionOverlapPartnerIndex); nil keeps every entry's own
+// reading.
+func traceDecisionWriteNodeRelations(b *strings.Builder, partners traceDecisionOverlapPartners, node types.TraceCausalProjectionNode) {
 	if b == nil {
 		return
 	}
@@ -981,15 +1067,39 @@ func traceDecisionWriteNodeRelations(b *strings.Builder, node types.TraceCausalP
 		fmt.Fprintf(b, "; row_state_breakdown=`d_state:%.3fms,io_wait:%.3fms`; state_breakdown_scope=`%s`; cross_row_relation_authority=`not_provided_by_state_breakdown`",
 			node.DStateSplitMS, node.IOWaitSplitMS, scope)
 	}
-	// Every entry the row carries is printed (at most the engine's partner
-	// cap): a relation the row publishes never leaves the request.
-	for index, overlap := range node.CrossDirectionOverlaps {
+	// Every relation the row carries is printed (at most the engine's partner
+	// cap): a relation the row publishes never leaves the request. HMC378 L8
+	// (R-378-9 item 3, R-378-8 ③): the entries toward one partner row state
+	// that partner ONCE, valued by the pair total from the helper the
+	// reader's mutual sentences and the relation roster read. The parts of a
+	// pair whose entries have different support bases stay in the typed
+	// projection: printed beside the "not additive" teaching, a part reads as
+	// the overlap. Such a clause names no basis (one entry per basis, never a
+	// composite basis string, R-378-5 §C Q6). An entry whose partner does not
+	// resolve to one row that states the same total back (twins on one
+	// envelope, a one-sided entry) keeps its own reading.
+	clause := 0
+	stated := map[traceDecisionOverlapKey]bool{}
+	for _, overlap := range node.CrossDirectionOverlaps {
 		if overlap.OverlapMS <= 0 || overlap.LineStart <= 0 || overlap.LineEnd < overlap.LineStart {
 			continue
 		}
-		fmt.Fprintf(b, "; physical_overlap_%d=`%.3fms@lines:%d..%d`; peer_fix_direction=`%s`; overlap_basis=`%s`; overlap_addition=`forbidden`",
-			index+1, overlap.OverlapMS, overlap.LineStart, overlap.LineEnd,
-			strings.TrimSpace(overlap.Direction), strings.TrimSpace(overlap.Basis))
+		key := traceDecisionOverlapKey{start: overlap.LineStart, end: overlap.LineEnd, direction: strings.TrimSpace(overlap.Direction)}
+		value, basis := overlap.OverlapMS, strings.TrimSpace(overlap.Basis)
+		if total, ok := partners.pairTotal(node, key); ok {
+			if stated[key] {
+				continue
+			}
+			stated[key] = true
+			value, basis = total, traceDecisionOverlapSingleBasis(node, key)
+		}
+		clause++
+		fmt.Fprintf(b, "; physical_overlap_%d=`%.3fms@lines:%d..%d`; peer_fix_direction=`%s`",
+			clause, value, overlap.LineStart, overlap.LineEnd, key.direction)
+		if basis != "" {
+			fmt.Fprintf(b, "; overlap_basis=`%s`", basis)
+		}
+		b.WriteString("; overlap_addition=`forbidden`")
 	}
 	if node.CrossDirectionOverlapsOmitted > 0 {
 		// The row's further overlaps the presentation merge left unlisted:

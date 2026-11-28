@@ -74,7 +74,9 @@ func hmc378RosterRender(seats []types.TraceCausalProjectionNode) string {
 
 // R-378-8 ③: a row pair whose entries have different support bases states
 // ONE relation, valued by the pair total both faces read (9.902, not the first
-// entry's 9.830); the row's own clauses keep every part with its basis.
+// entry's 9.830). R-378-9 item 3: the row's own clauses state the partner
+// once with the same total too; the parts (9.830, 0.072) stay in the typed
+// projection, and the clause names no basis (no composite basis string).
 func TestHMC378RosterStatesOneRelationWithThePairTotal(t *testing.T) {
 	work := hmc378RosterSeat(1, "class_verification", "self_workload", 92.026, 106712, 153146)
 	dio := hmc378RosterSeat(2, "d_state_or_io_wait", "io_dependency", 24.612, 103351, 207931)
@@ -100,12 +102,16 @@ func TestHMC378RosterStatesOneRelationWithThePairTotal(t *testing.T) {
 			}
 		}
 		for _, clause := range []string{
-			"physical_overlap_1=`9.830ms@lines:103351..207931`; peer_fix_direction=`io_dependency`; overlap_basis=`dio_segment_intervals`",
-			"physical_overlap_2=`0.072ms@lines:103351..207931`; peer_fix_direction=`io_dependency`; overlap_basis=`single_segment_identity`",
-			"physical_overlap_1=`9.902ms@lines:106712..153146`; peer_fix_direction=`self_workload`; overlap_basis=`semantic_member_intervals`",
+			"; physical_overlap_1=`9.902ms@lines:103351..207931`; peer_fix_direction=`io_dependency`; overlap_addition=`forbidden`",
+			"; physical_overlap_1=`9.902ms@lines:106712..153146`; peer_fix_direction=`self_workload`; overlap_basis=`semantic_member_intervals`; overlap_addition=`forbidden`",
 		} {
-			if !strings.Contains(got, clause) {
-				t.Fatalf("the rows keep every part with its basis %q:\n%s", clause, got)
+			if n := strings.Count(got, clause); n != 1 {
+				t.Fatalf("each row states its partner once with the pair total (want 1, got %d) %q:\n%s", n, clause, got)
+			}
+		}
+		for _, part := range []string{"=`9.830ms@lines:", "=`0.072ms@lines:", "physical_overlap_2="} {
+			if strings.Contains(got, part) {
+				t.Fatalf("a part is stated as a row clause %q:\n%s", part, got)
 			}
 		}
 	}
