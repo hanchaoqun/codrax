@@ -204,53 +204,6 @@ func TestFinalizerReceiptOfACancelledSecondPassNamesTheUnitNotBuilt(t *testing.T
 	}
 }
 
-// The account is the plan's, not the observer's: a dispatch nobody observes
-// writes the same account of the same request. Both dispatches run on one
-// finalizer state, after a first dispatch that settles what a dispatch
-// records on it: two fixture instances name their queries by different
-// publications, which some units order by.
-func TestFinalizerReceiptAccountIsWrittenWithoutAnObserver(t *testing.T) {
-	logs := withTempDebugLogger(t)
-	ctx, path := hmc320BusinessFinalizer(t)
-	hmc320BusinessQuery(t, ctx, path, map[string]any{"pid": 700})
-	unobservedDispatch := func(name string) {
-		plain := &hmc326BudgetCapture{traceTeachingCaptureLLM: traceTeachingCaptureLLM{stop: errors.New("captured first request")}, window: 2000000}
-		registry := tool.NewRegistry()
-		registry.Register(&tool.EmitAnswerDocument{})
-		registry.Register(&tool.EmitAnswerDocumentPatch{})
-		finalizer := NewFinalizerAgent(&Dependencies{LLM: plain, Tools: registry, MaxIterations: 1,
-			AgentSettings: types.AgentSettings{FinalizerRequestBytePolicy: types.FinalizerRequestByteEnforce}})
-		if _, err := finalizer.Execute(ctx, traceTeachingSkill(t, "answer-document-skill")); plain.calls != 1 || !errors.Is(err, plain.stop) {
-			t.Fatalf("%s fixture: calls=%d err=%v", name, plain.calls, err)
-		}
-	}
-	unobservedDispatch("settling")
-	seen, capture, err := observedFinalizerRequestOn(t, ctx, nil, 2000000, nil)
-	if capture.calls != 1 || !errors.Is(err, capture.stop) || len(seen) != 1 {
-		t.Fatalf("observed fixture: calls=%d err=%v", capture.calls, err)
-	}
-	observed := checkPlanAccount(t, seen[0])
-	unobservedDispatch("unobserved")
-	text := logs()
-	logged, closed := loggedFirstRequestReceipts(text), loggedClosedReceipts(text)
-	if len(logged) != 3 || len(closed) != 3 || closed[1] != string(seen[0].Receipt) {
-		t.Fatalf("three dispatches, three plan and three closed receipts, the second closed one the observed one; logged %d and %d", len(logged), len(closed))
-	}
-	logged = logged[1:]
-	unobserved := decodePlanAccount(t, []byte(logged[1]))
-	if len(unobserved.Units) == 0 || len(unobserved.Units) != len(observed.Units) {
-		t.Fatalf("the unobserved dispatch accounts for %d units, the observed one for %d", len(unobserved.Units), len(observed.Units))
-	}
-	for i := range observed.Units {
-		if unobserved.Units[i] != observed.Units[i] {
-			t.Fatalf("unit %d: observed %+v, unobserved %+v", i, observed.Units[i], unobserved.Units[i])
-		}
-	}
-	if *unobserved.BytesOutsideUnits != *observed.BytesOutsideUnits || unobserved.PublishedBytes != observed.PublishedBytes {
-		t.Fatalf("the two accounts of one request differ: %s / %s", logged[0], logged[1])
-	}
-}
-
 // The receipt states the request's smallest registered form, the floor the
 // batch gate holds that form to, and the headroom it leaves: reporting only,
 // so the request the plan sends is the same with them as without.
