@@ -684,11 +684,11 @@ func (g *answerDocNativeDeferredGroups) finish(base string, ctx *types.AgentCont
 	// them) and one for a request that does not. Each closed alternative
 	// below carries its own form.
 	var measurements answerDocMeasurementChoiceForms
-	var measurementUses types.AnswerRequestIdentityUses
 	if ctx.AnalysisIR != nil {
 		// The two forms differ only in the selector teaching: they name the
-		// same identities.
-		measurementUses = g.identity.Record(func() { measurements = renderAnswerDocRuntimeMeasurementChoiceForms(ctx, p) })
+		// same identities, and one of them is always written, so what they
+		// use goes to this unit's own record, as the business accounts' does.
+		measurements = renderAnswerDocRuntimeMeasurementChoiceForms(ctx, p)
 	}
 	business := renderAnswerDocScopedBusinessTreeFacts(ctx, ledger, principal, p)
 	generic := g.planGeneric(principal, p)
@@ -715,11 +715,11 @@ func (g *answerDocNativeDeferredGroups) finish(base string, ctx *types.AgentCont
 	}
 	protectedBytes := len(base) + len(business) + len(footer)
 	fullBytes := protectedBytes + len(measurements.listed) + generic.bytes(true) + len(inventory)
-	fullStatement := statementBytes(measurementUses, generic.uses(true), g.inventoryUses)
+	fullStatement := statementBytes(generic.uses(true), g.inventoryUses)
 	withInventory := inventory != "" && p.promptBudget.optionalFits(fullBytes+fullStatement)
 	if inventory != "" {
 		omittedBytes := protectedBytes + len(measurements.notListed) + generic.bytes(false) + len(navigation)
-		omittedStatement := statementBytes(measurementUses, generic.uses(false), navigationUses)
+		omittedStatement := statementBytes(generic.uses(false), navigationUses)
 		// Omitting a preview can cost MORE when it also removes the complete
 		// source dictionary. Compare the two closed ledger plans, not an alias-
 		// bearing body with a missing dictionary. Soft is only a preference;
@@ -751,7 +751,6 @@ func (g *answerDocNativeDeferredGroups) finish(base string, ctx *types.AgentCont
 	if inventory != "" && !withInventory {
 		measurementText = measurements.notListed
 	}
-	g.identity.Commit(measurementUses)
 	// Assemble exact renderer-owned units. No string search, clipping, second
 	// fact compilation or provisional source alias can affect the final text.
 	type insertion struct {
