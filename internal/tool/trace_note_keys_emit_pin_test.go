@@ -1431,6 +1431,11 @@ func TestTraceNoteKeysEmittedSubsetOfRegistry(t *testing.T) {
 		t.Fatalf("business annotation registry fixture: %v %+v", businessErr, businessResult)
 	}
 	records = append(records, businessResult.Observations...)
+	// HMC378 R1: the yielded-seat mark is the engine's own decision and
+	// cannot be hand-set on a fixture row; a real publication of a board on
+	// which one row yields its seat exercises it.
+	yieldResult, _ := hmc378ToolYieldQuery(t, 1)
+	records = append(records, yieldResult.Observations...)
 	sawBusinessAnnotation := false
 	for _, r := range businessResult.Observations {
 		for _, note := range r.RichNotes {

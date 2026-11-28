@@ -934,9 +934,38 @@ func publishThreadDisplayIdentity(idx *Index, q Query, res Result) Result {
 		return res
 	}
 	view := newThreadDisplayView(ledger, q.TimeStart, q.TimeEnd)
+	// A row that yielded its board seat is published as a disclosure, behind
+	// every other row (RootCauseRankRecordOrder). The bounded identity list
+	// keeps the same promise: it lists, in today's order, the threads the
+	// result names without those rows, and a thread only they name takes a
+	// place left over, never one of them.
+	without, disclosed := threadDisplayResultWithoutYieldedRows(res)
+	res, referenced := threadDisplayWalk(view, res)
+	if len(referenced) == 0 {
+		return res
+	}
+	var tids []int
+	if disclosed {
+		_, listed := threadDisplayWalk(view, without)
+		tids = threadDisplayIdentityOrderKeeping(referenced, listed, threadDisplayChainTIDs(without), threadDisplayIdentityCap)
+	} else {
+		tids = threadDisplayIdentityOrder(referenced, threadDisplayChainTIDs(res), threadDisplayIdentityCap)
+	}
+	res.ThreadIdentities = nil
+	for _, tid := range tids {
+		if identity, ok := view.published(tid); ok {
+			res.ThreadIdentities = append(res.ThreadIdentities, identity)
+		}
+	}
+	return res
+}
+
+// threadDisplayWalk renames every typed thread field of res to its display
+// name for the result's window, walking the result's own fields one face at a
+// time (copy-on-write per field) so each named thread records the most
+// prominent face naming it; it returns the rewritten result and that record.
+func threadDisplayWalk(view *threadDisplayView, res Result) (Result, map[int]int) {
 	w := &threadDisplayRewriter{view: view, referenced: map[int]int{}, skip: map[reflect.Type]bool{}}
-	// Walk the result's own fields one face at a time (copy-on-write per
-	// field) so each named thread records the most prominent face naming it.
 	out := reflect.New(reflect.TypeOf(res)).Elem()
 	out.Set(reflect.ValueOf(res))
 	t := out.Type()
@@ -957,17 +986,48 @@ func publishThreadDisplayIdentity(idx *Index, q Query, res Result) Result {
 			res.nativeTargetTimeline = rewritten.Interface().(*TimelineResult)
 		}
 	}
-	if len(w.referenced) == 0 {
-		return res
+	return res, w.referenced
+}
+
+// threadDisplayResultWithoutYieldedRows is res with the rank rows that yielded
+// their board seat left out of its board (a copy; res is not changed), and
+// whether there was such a row.
+func threadDisplayResultWithoutYieldedRows(res Result) (Result, bool) {
+	rank := res.RootCauseRank
+	if rank == nil {
+		return res, false
 	}
-	tids := threadDisplayIdentityOrder(w.referenced, threadDisplayChainTIDs(res), threadDisplayIdentityCap)
-	res.ThreadIdentities = nil
-	for _, tid := range tids {
-		if identity, ok := view.published(tid); ok {
-			res.ThreadIdentities = append(res.ThreadIdentities, identity)
+	kept := make([]RootCauseRankItem, 0, len(rank.Items))
+	for _, item := range rank.Items {
+		if !item.yieldedSeatDisclosure {
+			kept = append(kept, item)
 		}
 	}
-	return res
+	if len(kept) == len(rank.Items) {
+		return res, false
+	}
+	board := *rank
+	board.Items = kept
+	res.RootCauseRank = &board
+	return res, true
+}
+
+// threadDisplayIdentityOrderKeeping is the bounded order of a result that
+// publishes yielded rows: first exactly the order of the threads the result
+// names without them (listed, with the face classes they have there), then,
+// in the places left over, the threads only the yielded rows name.
+func threadDisplayIdentityOrderKeeping(referenced, listed map[int]int, chain map[int]bool, limit int) []int {
+	out := threadDisplayIdentityOrder(listed, chain, limit)
+	if len(out) >= limit {
+		return out
+	}
+	only := map[int]int{}
+	for tid, priority := range referenced {
+		if _, seen := listed[tid]; !seen {
+			only[tid] = priority
+		}
+	}
+	return append(out, threadDisplayIdentityOrder(only, chain, limit-len(out))...)
 }
 
 // threadCreationCaveat describes one creation record of the analysed thread.

@@ -627,6 +627,15 @@ func RootCauseRankRecordOrder(items, absorbed []RootCauseRankItem) (rows []RootC
 	return rows, itemPositions
 }
 
+// YieldedSeatDisclosure reports whether the row yielded its board seat at the
+// cap and is published without an ordinal on the bounded side lane of yielded
+// rows. It is the engine's decision; the rank-record producer publishes it as
+// the typed note types.TraceNoteKeyRankSeatYielded so that bounded consumers
+// of the records read the same decision (types.TraceObservationRankSeatYielded).
+func (item RootCauseRankItem) YieldedSeatDisclosure() bool {
+	return item.yieldedSeatDisclosure
+}
+
 // rootCauseRankYieldedSideNote keeps the compaction sentence arithmetically
 // explainable: the rows that yielded their seat and are published without an
 // ordinal are counted beside the rows that did not enter the board (the

@@ -151,7 +151,8 @@ func nativePresentationNoteRecord(record ObservationRecord) ObservationRecord {
 		if traceRecord && (strings.HasPrefix(note, TraceNoteKeyRuntimeMeasurement+"=") ||
 			strings.HasPrefix(note, TraceNoteKeyPerfSamplingTree+"=") ||
 			strings.HasPrefix(note, TraceNoteKeyBusinessDiagramAnnotation+"=") ||
-			strings.HasPrefix(note, TraceNoteKeyDeterministicRunningScopeID+"=")) {
+			strings.HasPrefix(note, TraceNoteKeyDeterministicRunningScopeID+"=") ||
+			strings.HasPrefix(note, TraceNoteKeyRankSeatYielded+"=")) {
 			continue
 		}
 		// Duplicate digests are retained in the source receipt. Keep generation

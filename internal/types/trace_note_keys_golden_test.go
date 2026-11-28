@@ -593,6 +593,9 @@ var traceNoteKeyGoldenRows = []string{
 	// weight (§7.30 S1 witness) joins the score vocabulary with its JSON tag
 	// (rank_impact_ms → rank_impact_score); zero parsers, zero-compat rename.
 	"rank_impact_score|impact|display_only",
+	// HMC378 R1 (U-378-1): the yielded-seat disclosure mark, read by the
+	// bounded ledger consumers only (never the projection compile).
+	"rank_seat_yielded|causal_rank|soft_consumer",
 	// Native duration publication, not a causal/ranking credential.
 	"rank_value_caliber|impact|hard_consumer",
 	"reads|io|display_only",

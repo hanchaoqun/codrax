@@ -2205,7 +2205,9 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 	// a context that stopped at a unit boundary lacks facts and boundaries,
 	// not optional guidance, and one completed after the cancellation belongs
 	// to a dispatch its caller has withdrawn. Neither is measured against the
-	// allocation or handed to the adapter.
+	// allocation or handed to the adapter. A cancellation that arrives after
+	// this point, while the first iteration builds its tool list, is stopped
+	// before the byte guard (see the check before the guard below).
 	if builder, ok := b.eval.(interface{ dynamicContextStopped() error }); ok {
 		if err := builder.dynamicContextStopped(); err != nil {
 			logging.Info("[diag %s] phase=initial_messages dispatch cancelled while its dynamic context was built, no request is sent: %v", b.name, err)
@@ -2439,6 +2441,20 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 					recorder.recordFollowUpDelivery(ctx, false, types.AnswerFollowUpNotSentContextPressure, llm.EstimateRequestBytes(requestMessages, effectiveTools))
 				}
 				break
+			}
+		}
+
+		// A finalizer dispatch withdrawn after its last unit boundary, while
+		// this iteration built, filtered and compacted the tool list the byte
+		// guard measures with the messages, has no first request: it is
+		// neither measured against the allocation nor handed to the adapter,
+		// and it returns the context's own error, as one withdrawn while its
+		// messages were built does. A later request of the dispatch keeps the
+		// adapter's own cancellation and the salvage below.
+		if b.finalizerContentBudget && requestsSent == 0 && ctx != nil {
+			if err := ctx.Context().Err(); err != nil {
+				logging.Info("[diag %s] iter=%d phase=llm_request dispatch cancelled before its first request, no request is sent: %v", b.name, i, err)
+				return nil, err
 			}
 		}
 

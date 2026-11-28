@@ -23,8 +23,9 @@ type DynamicContextUnit struct {
 	Expanded string
 	// NotBuilt is true for a second-pass unit that was given its position
 	// but never rendered. Only a cancelled dispatch leaves a unit so, and a
-	// cancelled dispatch hands no request to its guard, so no observed request
-	// lists one.
+	// dispatch cancelled before its first request (during construction, or
+	// after it while the first iteration builds its tool list) hands no
+	// request to its guard, so no observed request lists one.
 	NotBuilt bool
 }
 

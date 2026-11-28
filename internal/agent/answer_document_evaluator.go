@@ -24477,6 +24477,13 @@ func traceQueryObservationSupplementOrder(record types.ObservationRecord) int {
 		record.GroundingPolicy != types.ClaimGroundingHard {
 		return 0
 	}
+	// A rank row that yielded its board seat is disclosed on the board itself
+	// (rank 0, no ordinal, the last record positions). It is not a row of
+	// this block: the block keeps the rows it listed without the disclosures,
+	// and its cap and count never reach them (HMC378 R1, U-378-1).
+	if types.TraceObservationRankSeatYielded(record) {
+		return 0
+	}
 	claimKey := strings.TrimSpace(record.ClaimKey)
 	switch {
 	case traceQueryObservationHasRichNotePrefix(record, types.TraceNoteKeyOccurrenceWindows+"="):

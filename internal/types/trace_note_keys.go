@@ -149,6 +149,17 @@ const (
 const (
 	TraceNoteKeyRank = "rank"
 	TraceNoteKeyTier = "tier"
+	// TraceNoteKeyRankSeatYielded (HMC378 R1, user ruling U-378-1): "true"
+	// on the record of a row that yielded its board seat at the cap and is
+	// published without an ordinal, on the bounded side lane of yielded rows,
+	// at the last record positions. It carries the engine's own decision
+	// (tracequery RootCauseRankItem.YieldedSeatDisclosure), published once at
+	// the rank-record producer. Read only through
+	// TraceObservationRankSeatYielded by the bounded consumers of the ledger,
+	// which place such a record behind every record they listed without it
+	// or leave it out, so a disclosure never displaces a row. Private
+	// transport: filtered from every compact prompt, never taught.
+	TraceNoteKeyRankSeatYielded = "rank_seat_yielded"
 	// TraceNoteKeyBackgroundRank (DCS E1b/E6, ledger §23.1 rulings ②/③,
 	// 2026-07-08): the row's 1-based typed 榜位 on the non-on-chain composite
 	// board. Emitted on semantic compile span rank rows only; the prose
@@ -1717,6 +1728,10 @@ var traceNoteKeyRows = []TraceNoteKeyRow{
 	// — the compile has parsed it into node.BackgroundRank since DCS §23.1;
 	// the carrier column under-reported.
 	{TraceNoteKeyBackgroundRank, "causal_rank", TraceNoteCarrierHardConsumer},
+	// HMC378 R1: the yielded-seat disclosure mark — read by the bounded
+	// ledger consumers (prompt record prioritization, coverage top view,
+	// the observation supplement), never by the projection compile.
+	{TraceNoteKeyRankSeatYielded, "causal_rank", TraceNoteCarrierSoftConsumer},
 	{TraceNoteKeyType, "causal_rank", TraceNoteCarrierHardConsumer},
 	// EVOLUTION RECORD (HMC377 R-377-12 ⑤, 2026-11-22): soft→hard — the
 	// projection compile reads a rank row's mint source into its typed state

@@ -98,6 +98,10 @@ func TraceObservationCoverageFromObservationRecords(records []ObservationRecord)
 	// content). One publication's rows stay together, in publication order.
 	var publications TraceObservationPublicationOrder
 	coordinateOrder := map[string]string{}
+	// Records of rank rows that yielded their board seat stand behind every
+	// other record of the top view and of each dimension's examples
+	// (TraceObservationRankSeatYielded): a disclosure never displaces one.
+	yielded := map[string]bool{}
 	queryIDs := map[string]bool{}
 	var coverageRecords []TraceObservationCoverageRecord
 	var windows []string
@@ -113,6 +117,9 @@ func TraceObservationCoverageFromObservationRecords(records []ObservationRecord)
 		}
 		view := traceObservationCoverageRecordView(record, dimension)
 		coordinateOrder[view.ID] = publications.SortKey(view.ID)
+		if TraceObservationRankSeatYielded(record) {
+			yielded[view.ID] = true
+		}
 		coverageRecords = append(coverageRecords, view)
 		byDimension[dimension] = append(byDimension[dimension], view)
 		if id := strings.TrimSpace(record.SourceRef.ToolCallID); id != "" {
@@ -128,9 +135,9 @@ func TraceObservationCoverageFromObservationRecords(records []ObservationRecord)
 		return TraceObservationCoverage{}
 	}
 	sort.SliceStable(coverageRecords, func(i, j int) bool {
-		return traceObservationCoverageRecordLess(coverageRecords[i], coverageRecords[j], coordinateOrder)
+		return traceObservationCoverageRecordLessYielded(coverageRecords[i], coverageRecords[j], coordinateOrder, yielded)
 	})
-	dimensions := traceObservationDimensionCoverageRows(byDimension, coordinateOrder)
+	dimensions := traceObservationDimensionCoverageRows(byDimension, coordinateOrder, yielded)
 	out := TraceObservationCoverage{
 		Active:                true,
 		TotalRecords:          len(coverageRecords),
@@ -262,7 +269,7 @@ func traceObservationCoverageRecordView(record ObservationRecord, dimension stri
 	}
 }
 
-func traceObservationDimensionCoverageRows(byDimension map[string][]TraceObservationCoverageRecord, coordinateOrder map[string]string) []TraceObservationDimensionCoverage {
+func traceObservationDimensionCoverageRows(byDimension map[string][]TraceObservationCoverageRecord, coordinateOrder map[string]string, yielded map[string]bool) []TraceObservationDimensionCoverage {
 	dimensions := make([]string, 0, len(byDimension))
 	for dimension := range byDimension {
 		dimensions = append(dimensions, dimension)
@@ -274,7 +281,7 @@ func traceObservationDimensionCoverageRows(byDimension map[string][]TraceObserva
 	for _, dimension := range dimensions {
 		records := append([]TraceObservationCoverageRecord(nil), byDimension[dimension]...)
 		sort.SliceStable(records, func(i, j int) bool {
-			return traceObservationCoverageRecordLess(records[i], records[j], coordinateOrder)
+			return traceObservationCoverageRecordLessYielded(records[i], records[j], coordinateOrder, yielded)
 		})
 		row := TraceObservationDimensionCoverage{
 			Dimension: dimension,
@@ -406,6 +413,17 @@ func traceObservationCoverageParseWindowEndpoint(raw string) (float64, bool, boo
 // coordinateOrder maps a record coordinate to its sort key
 // (TraceObservationPublicationOrder.SortKey); a coordinate without an entry
 // orders by itself, as every coordinate did before HMC376.
+// traceObservationCoverageRecordLessYielded orders every yielded-seat
+// disclosure behind every other record, and otherwise as
+// traceObservationCoverageRecordLess does. With no disclosure the order is
+// unchanged.
+func traceObservationCoverageRecordLessYielded(a, b TraceObservationCoverageRecord, coordinateOrder map[string]string, yielded map[string]bool) bool {
+	if ya, yb := yielded[a.ID], yielded[b.ID]; ya != yb {
+		return yb
+	}
+	return traceObservationCoverageRecordLess(a, b, coordinateOrder)
+}
+
 func traceObservationCoverageRecordLess(a, b TraceObservationCoverageRecord, coordinateOrder map[string]string) bool {
 	if traceObservationDimensionRank(a.Dimension) != traceObservationDimensionRank(b.Dimension) {
 		return traceObservationDimensionRank(a.Dimension) < traceObservationDimensionRank(b.Dimension)

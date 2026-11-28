@@ -821,6 +821,14 @@ func TestHMC378RecordedWaitPhraseHasOneSource(t *testing.T) {
 	// Sentences about a wait the kernel recorded, written before the phrase
 	// had a display word; they name another thing.
 	other := regexp.MustCompile(`(?i)kernel-recorded wait`)
+	// The finalizer's instruction text is the model face, not a reader cell:
+	// these declarations teach the model how to state a recorded wait (lane
+	// 047a L3, R-378-3 ②). Their bytes are pinned by the L3 teaching tests
+	// and by the request-fidelity declared-delta list; each must still exist.
+	modelFace := map[string]bool{
+		"../agent/answer_document_final_decision_boundary.go:traceFinalReaderMechanismScopeForNode": false,
+		"../agent/answer_document_trace_decision_handoff.go:traceDecisionRecordedWaitsTeaching":     false,
+	}
 	scanned := 0
 	fset := token.NewFileSet()
 	for _, path := range files {
@@ -832,23 +840,51 @@ func TestHMC378RecordedWaitPhraseHasOneSource(t *testing.T) {
 			t.Fatal(err)
 		}
 		scanned++
-		ast.Inspect(file, func(n ast.Node) bool {
-			lit, ok := n.(*ast.BasicLit)
-			if !ok || lit.Kind != token.STRING {
+		for _, decl := range file.Decls {
+			ast.Inspect(decl, func(n ast.Node) bool {
+				// A model-face declaration is skipped whole: a function, or one
+				// name of a constant or variable block.
+				switch d := n.(type) {
+				case *ast.FuncDecl:
+					if key := filepath.ToSlash(path) + ":" + d.Name.Name; hmc378ModelFaceListed(modelFace, key) {
+						modelFace[key] = true
+						return false
+					}
+				case *ast.ValueSpec:
+					for _, name := range d.Names {
+						if key := filepath.ToSlash(path) + ":" + name.Name; hmc378ModelFaceListed(modelFace, key) {
+							modelFace[key] = true
+							return false
+						}
+					}
+				}
+				lit, ok := n.(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					return true
+				}
+				if text := other.ReplaceAllString(lit.Value, ""); phrase.MatchString(text) {
+					t.Errorf("%s: a string spells the phrase itself: %s", fset.Position(lit.Pos()), lit.Value)
+				}
 				return true
-			}
-			if text := other.ReplaceAllString(lit.Value, ""); phrase.MatchString(text) {
-				t.Errorf("%s: a string spells the phrase itself: %s", fset.Position(lit.Pos()), lit.Value)
-			}
-			return true
-		})
+			})
+		}
 	}
 	if scanned < 50 {
 		t.Fatalf("scanned %d reader files; the scan lost its footing", scanned)
 	}
+	for key, seen := range modelFace {
+		if !seen {
+			t.Errorf("the model-face declaration %s is gone: drop it from the list or name its successor", key)
+		}
+	}
 	if _, err := os.Stat(filepath.Join("..", "tracefence", "display_tables.go")); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func hmc378ModelFaceListed(m map[string]bool, key string) bool {
+	_, ok := m[key]
+	return ok
 }
 
 // The priority word of a classified marker has no stance form because no

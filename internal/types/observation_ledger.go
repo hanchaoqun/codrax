@@ -367,6 +367,22 @@ func PrioritizeObservationRecords(records []ObservationRecord, rm *RequestModel,
 	if limit <= 0 || len(records) == 0 {
 		return nil
 	}
+	// A rank row that yielded its board seat is a disclosure
+	// (TraceObservationRankSeatYielded): the records listed without the
+	// disclosures are chosen first, exactly as they would be without them,
+	// and the disclosures only fill the slots left over.
+	listed, disclosures := partitionTraceRankSeatYielded(records)
+	out := prioritizeObservationRecords(listed, rm, contract, limit)
+	if room := limit - len(out); room > 0 && len(disclosures) > 0 {
+		out = append(out, prioritizeObservationRecords(disclosures, rm, contract, room)...)
+	}
+	return out
+}
+
+func prioritizeObservationRecords(records []ObservationRecord, rm *RequestModel, contract *AnswerContract, limit int) []ObservationRecord {
+	if limit <= 0 || len(records) == 0 {
+		return nil
+	}
 	out := append([]ObservationRecord(nil), records...)
 	var intent *AnswerIntentContract
 	if rm != nil {

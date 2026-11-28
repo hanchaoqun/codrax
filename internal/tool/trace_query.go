@@ -10059,6 +10059,15 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 					}
 				}
 			}
+			if item.YieldedSeatDisclosure() {
+				// HMC378 R1: the row yielded its board seat and is published
+				// without an ordinal, at the last record positions. The
+				// engine's decision travels with the record so every bounded
+				// consumer of the ledger can keep the disclosure behind the
+				// records it listed without it (never decided from a name, a
+				// claim key or a value downstream).
+				notes = append(notes, types.TraceNoteKeyRankSeatYielded+"=true")
+			}
 			role := types.AnswerAggregateRolePrincipalAnswer
 			grounding := types.ClaimGroundingHard
 			provenance := types.ObservationProvenanceObservedDirectCause
