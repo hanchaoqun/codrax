@@ -1122,7 +1122,17 @@ func ftraceSubmatches(line string, indexes []int) []string {
 	return match
 }
 
+// ftraceHeaderGrammarObserver is a test-only seam, nil in production. When a
+// test sets it, it is told the line of every execution of the anchored ftrace
+// header grammar (this function is the only caller of ftraceLineRE), so the
+// perf audit #21 tripwire can count header matches per physical line instead
+// of timing them. The same pattern as parseLineScanFn; it never decides.
+var ftraceHeaderGrammarObserver func(line string)
+
 func matchFtraceLineIndex(line string) []int {
+	if ftraceHeaderGrammarObserver != nil {
+		ftraceHeaderGrammarObserver(line)
+	}
 	match := ftraceLineRE.FindStringSubmatchIndex(line)
 	if len(match) < 4 {
 		return match
