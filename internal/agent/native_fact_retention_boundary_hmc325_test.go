@@ -360,6 +360,7 @@ func TestHMC325NativeRetentionFieldOwnershipInventory(t *testing.T) {
 			"private immutable witness":                           {"runtimeRawMeasurementPublication", "runtimeMeasurementFactIdentity", "aggregateKind", "runtimeSamplingPublication", "runtimeResourcePublication", "ioRequestIdentity"},
 			"explicit native wire plus private projection target": {"IORequestEndpoints"},
 			"generation-local native retention wire only":         {"TraceRankSubjects", "TracePriorityOverlap", "TraceOwnWorkAccount"},
+			"in-process caveat forms, private row witness":        {"TraceIntegrityCaveatForms"},
 		}},
 	} {
 		t.Run(reflect.TypeOf(shape.value).Name(), func(t *testing.T) {

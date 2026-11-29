@@ -117,6 +117,7 @@ type nativeFactRowWitness struct {
 	resource    *runtimeResourcePublicationWitness
 	ioIdentity  *traceIORequestIdentity
 	ioTarget    traceIOProjectionTarget
+	caveats     []TraceIntegrityCaveatForm
 }
 
 func nativeFactWireValue(result ToolResult) nativeFactWire {
@@ -242,6 +243,7 @@ func freezeNativeFact(result ToolResult, census *runtimeCurrentQueryCensus) *ret
 			raw: row.runtimeRawMeasurementPublication, measurement: row.runtimeMeasurementFactIdentity,
 			aggregate: row.aggregateKind, sampling: row.runtimeSamplingPublication,
 			resource: row.runtimeResourcePublication, ioIdentity: row.ioRequestIdentity,
+			caveats: cloneTraceIntegrityCaveatForms(row.TraceIntegrityCaveatForms),
 		}
 		if row.IORequestEndpoints != nil {
 			private.ioTarget = row.IORequestEndpoints.projectionTarget
@@ -268,6 +270,7 @@ func (f *retainedNativeFact) result() (ToolResult, bool) {
 		row.runtimeRawMeasurementPublication, row.runtimeMeasurementFactIdentity = private.raw, private.measurement
 		row.aggregateKind, row.runtimeSamplingPublication, row.runtimeResourcePublication = private.aggregate, private.sampling, private.resource
 		row.ioRequestIdentity, row.IORequestEndpoints = private.ioIdentity, wire.IOEndpoints[i]
+		row.TraceIntegrityCaveatForms = cloneTraceIntegrityCaveatForms(private.caveats)
 		if row.IORequestEndpoints != nil {
 			row.IORequestEndpoints.projectionTarget = private.ioTarget
 		}

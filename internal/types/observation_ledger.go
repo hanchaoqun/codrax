@@ -224,6 +224,13 @@ const TraceObservationUnitCompositeScore = "composite_score"
 // evidence remains the only lane that may become repo citations. The ledger
 // gives non-code facts an equally typed route to finalizer/reviewer consumers.
 type ObservationRecord struct {
+	// TraceIntegrityCaveatForms rides only the in-process native observation:
+	// the engine's typed forms of the integrity caveats this record itself
+	// publishes (TraceIntegrityCaveatFormsPublishedBy; empty on every record
+	// whose own caveat list holds none). Never serialized; it changes no
+	// published caveat, stored result, tool output or reader note.
+	TraceIntegrityCaveatForms []TraceIntegrityCaveatForm `json:"-"`
+
 	runtimeRawMeasurementPublication *runtimeRawMeasurementWitness
 	runtimeMeasurementFactIdentity   *runtimeMeasurementFactWitness
 
@@ -726,6 +733,7 @@ func CompileObservationLedger(input ObservationLedgerInput) ObservationLedger {
 			subjects := *record.TraceRankSubjects
 			record.TraceRankSubjects = &subjects
 		}
+		record.TraceIntegrityCaveatForms = cloneTraceIntegrityCaveatForms(record.TraceIntegrityCaveatForms)
 		if record.TraceOwnWorkAccount != nil {
 			account := *record.TraceOwnWorkAccount
 			record.TraceOwnWorkAccount = &account

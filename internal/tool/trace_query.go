@@ -10768,7 +10768,18 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 	out = traceQueryFilteredPerfMemberReceipts(result, out)
 	out = traceQuerySamplingMeasurementPublications(result, out)
 	out = traceQueryBusinessMeasurementPublications(result, out)
-	return traceQueryDiscoveredSpanMeasurementPublications(result, out, query...)
+	out = traceQueryDiscoveredSpanMeasurementPublications(result, out, query...)
+	// The engine's typed forms of the integrity caveats it published ride, in
+	// process only (never serialized), the record whose own caveat list holds
+	// them, so a request can state the caveats of one group once
+	// (types.TraceIntegrityCaveatFormsPublishedBy); every other record
+	// carries none.
+	if len(result.IntegrityCaveatForms) > 0 {
+		for i := range out {
+			out[i].TraceIntegrityCaveatForms = types.TraceIntegrityCaveatFormsPublishedBy(out[i], result.IntegrityCaveatForms)
+		}
+	}
+	return out
 }
 
 func traceQueryResultPrimaryPerfContext(result tracequery.Result) *tracequery.PerfContext {
