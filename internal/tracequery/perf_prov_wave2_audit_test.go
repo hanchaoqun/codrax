@@ -10,14 +10,13 @@ package tracequery
 // capability disclosure.
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 )
 
 // --- #21: shared-scan hot loop -------------------------------------------
@@ -180,64 +179,199 @@ func TestWindowedAuditLedgersSurviveSharedScan(t *testing.T) {
 }
 
 // TestWindowedColdBuildCostBoundedByLineScanFloor is the #21 regression
-// tripwire (复核 F2 rework: the earlier "windowed ≤ 3× full parse" ratio was a
-// false defense — the 29× regression inflated BOTH paths, so their ratio
-// stayed ≈1 and the pin passed on the broken tree). The anchor here is a
-// CALIBRATION floor the defended regression class cannot inflate: one
-// read+trim+single-header-match pass over the same file, measured in the same
-// run on the same machine. A cold windowed build legitimately pays ~1 header
-// match + 1 parseKV + 1 Event parse + tracker feeds per line ≈ 2.4× the
-// floor (measured 2026-07-11, M5 Max); the defended class — per-line REPEATED
-// header regexes / repeated Event parses across the five audits (the shipped
-// 29× shape measured ≈10× the floor) — lands at ≥4× and fails the bound.
-// A single accidental extra regex (≈3.2×) stays below it and is benchmark
-// territory, not tripwire territory.
+// tripwire, counted instead of timed. History: the first form ("windowed ≤ 3×
+// full parse") was a false defense (复核 F2: the 29× regression inflated both
+// paths); the second compared the cold windowed build's wall time with a
+// read+trim+single-header-match pass measured in the same run, and its verdict
+// moved with host load and GOMAXPROCS (R-378-6 ④). The floor's unit is kept and
+// counted: one execution of the anchored ftrace header grammar per physical
+// line. The defended class — per-line audits re-running the header grammar (up
+// to 4×) and the Event parse (2-3×), the shipped 29× shape — and its
+// super-linear relatives (a second full scan, a rescan per window or per anchor
+// interval) all multiply that unit on some physical row, so the pin counts it
+// per row of a cold windowed build: header-grammar executions through
+// ftraceHeaderGrammarObserver, Event parses through parseLineScanFn and
+// parseLineFn, split at the build's own phase seam
+// (traceIndexPhaseBeforeSchedulerHead):
+//   - main pass: every row pays the floor exactly once — one header match and
+//     at most one Event parse, however many consumers inspect it (the lineScan
+//     memo contract);
+//   - scheduler carry-in pass (populateWindowSchedulerHead): it reads only the
+//     rows up to the window start plus the one row that stops it, each paying
+//     at most two header matches (the row's timestamp, then the scheduler row's
+//     own memo) and at most one Event parse.
+//
+// The whole cold build therefore stays at ≤ 3 header matches and ≤ 2 Event
+// parses per physical row. Counts are exact: no host load, GOMAXPROCS or
+// repetition changes them.
 func TestWindowedColdBuildCostBoundedByLineScanFloor(t *testing.T) {
-	if testing.Short() {
-		t.Skip("timing tripwire skipped in -short")
-	}
-	path := writeSyntheticTrace(t, 60000)
-	measure := func(f func()) time.Duration {
-		best := time.Duration(1 << 62)
-		for i := 0; i < 3; i++ {
-			start := time.Now()
-			f()
-			if d := time.Since(start); d < best {
-				best = d
-			}
-		}
-		return best
-	}
-	floor := measure(func() {
-		f, err := os.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		r := bufio.NewReaderSize(f, 256*1024)
-		for {
-			line, err := r.ReadString('\n')
-			if len(line) > 0 {
-				trimmed := strings.TrimRight(line, "\r\n")
-				_ = ftraceLineRE.FindStringSubmatch(trimmed)
-			}
-			if err != nil {
-				break
-			}
-		}
-	})
-	late := 100.0 + float64(60000-2000)*0.0001
+	const rows = 60000
+	path := writeLineScanFloorTrace(t, rows)
+	late := 100.0 + float64(rows-2000)*0.0001
 	opts := BuildOptions{AllowWindowedParse: true, TimeStart: late, TimeStartSet: true, TimeEnd: late + 0.1, TimeEndSet: true}
-	windowed := measure(func() {
-		resetAnchorCaches()
-		if _, err := BuildIndexWithOptions(context.Background(), path, opts); err != nil {
-			t.Fatal(err)
+	// Rows at or before the window start, by the fixture's construction
+	// (row i carries 100 + i·0.0001 s), so no float comparison decides it.
+	const prefixRows = rows - 2000 + 1
+
+	type passCounts struct {
+		header map[string]int
+		parse  map[string]int
+	}
+	newPass := func() *passCounts {
+		return &passCounts{header: map[string]int{}, parse: map[string]int{}}
+	}
+	mainPass, carryIn := newPass(), newPass()
+	var mu sync.Mutex
+	current := mainPass
+	unattributed := 0
+	count := func(line string, parse bool) {
+		if !strings.Contains(line, lineScanFloorToken) {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		key, ok := lineScanFloorRowKey(line)
+		if !ok {
+			unattributed++
+			return
+		}
+		if parse {
+			current.parse[key]++
+		} else {
+			current.header[key]++
+		}
+	}
+	origScan, origLine := parseLineScanFn, parseLineFn
+	ftraceHeaderGrammarObserver = func(line string) { count(line, false) }
+	parseLineScanFn = func(s *lineScan, intern *stringInterner) (Event, bool) {
+		count(s.line, true)
+		return origScan(s, intern)
+	}
+	parseLineFn = func(lineNo int, line string, intern *stringInterner) (Event, bool) {
+		count(line, true)
+		return origLine(lineNo, line, intern)
+	}
+	defer func() {
+		ftraceHeaderGrammarObserver = nil
+		parseLineScanFn, parseLineFn = origScan, origLine
+	}()
+
+	resetAnchorCaches()
+	idx, err := buildIndexWithObserver(context.Background(), path, opts, func(phase traceIndexBuildPhase, _ parseCacheKey) {
+		if phase == traceIndexPhaseBeforeSchedulerHead {
+			mu.Lock()
+			current = carryIn
+			mu.Unlock()
 		}
 	})
-	t.Logf("line-scan floor=%v cold windowed=%v ratio=%.2f (budget 4.0)", floor, windowed, float64(windowed)/float64(floor))
-	if windowed > 4*floor {
-		t.Fatalf("cold windowed build %v exceeds 4× the single-header-match line-scan floor %v (ratio %.2f) — the per-line audits are re-running header matches or Event parses again (the #21 29× regression class)", windowed, floor, float64(windowed)/float64(floor))
+	if err != nil {
+		t.Fatal(err)
 	}
+
+	if unattributed != 0 {
+		t.Fatalf("%d header-grammar executions or Event parses ran on a fragment of a fixture row that does not carry its header timestamp — a new consumer; decide its per-row cost before re-basing this pin", unattributed)
+	}
+	total := func(m map[string]int) int {
+		sum := 0
+		for _, n := range m {
+			sum += n
+		}
+		return sum
+	}
+	headerTotal := total(mainPass.header) + total(carryIn.header)
+	parseTotal := total(mainPass.parse) + total(carryIn.parse)
+	t.Logf("rows=%d events=%d header matches: main pass %d, carry-in %d on %d rows, %.3f per row (floor 1, budget 3); Event parses: main pass %d, carry-in %d, %.3f per row (budget 2)",
+		rows, len(idx.Events), total(mainPass.header), total(carryIn.header), len(carryIn.header), float64(headerTotal)/rows,
+		total(mainPass.parse), total(carryIn.parse), float64(parseTotal)/rows)
+
+	// Not vacuous: a cold main pass reads every row and pays the floor on
+	// each, and every retained event was parsed.
+	if len(mainPass.header) != rows {
+		t.Fatalf("cold main pass matched the header of %d of %d fixture rows — the build was not cold or the header-grammar seam is not wired", len(mainPass.header), rows)
+	}
+	if total(mainPass.parse) < len(idx.Events) || len(idx.Events) == 0 {
+		t.Fatalf("main pass counted %d Event parses for %d retained events — the parse seam is not wired", total(mainPass.parse), len(idx.Events))
+	}
+	if over, worst, first := lineScanFloorOverBudget(mainPass.header, 1); over > 0 {
+		t.Fatalf("main pass ran the header grammar more than once on %d rows (up to %d×, first ts=%s) — a consumer bypasses the per-line memo or rescans (the #21 regression class)", over, worst, first)
+	}
+	if over, worst, first := lineScanFloorOverBudget(mainPass.parse, 1); over > 0 {
+		t.Fatalf("main pass parsed %d rows into an Event more than once (up to %d×, first ts=%s) — a consumer re-parses instead of reading the shared parse (the #21 regression class)", over, worst, first)
+	}
+	if len(carryIn.header) == 0 {
+		t.Fatal("cold windowed build read no row in the scheduler carry-in pass — the build was not cold, or the pass moved; re-decide its budget below")
+	}
+	if len(carryIn.header) > prefixRows+1 {
+		t.Fatalf("scheduler carry-in pass read %d rows, more than the %d rows up to the window start plus the one that stops it — it rescans past the window", len(carryIn.header), prefixRows)
+	}
+	if over, worst, first := lineScanFloorOverBudget(carryIn.header, 2); over > 0 {
+		t.Fatalf("scheduler carry-in pass ran the header grammar more than twice on %d rows (up to %d×, first ts=%s; budget: the row's timestamp and the scheduler row's memo)", over, worst, first)
+	}
+	if over, worst, first := lineScanFloorOverBudget(carryIn.parse, 1); over > 0 {
+		t.Fatalf("scheduler carry-in pass parsed %d rows into an Event more than once (up to %d×, first ts=%s)", over, worst, first)
+	}
+}
+
+// lineScanFloorOverBudget reports how many rows exceed budget, the largest
+// count, and the earliest such row (fixed-width timestamps sort in time order),
+// so a failure names the same row on every run.
+func lineScanFloorOverBudget(counts map[string]int, budget int) (over, worst int, first string) {
+	for key, n := range counts {
+		if n <= budget {
+			continue
+		}
+		over++
+		if n > worst {
+			worst = n
+		}
+		if first == "" || key < first {
+			first = key
+		}
+	}
+	return over, worst, first
+}
+
+// lineScanFloorToken names every task of the line-scan floor fixture, so the
+// tripwire counts only work done on its own file.
+const lineScanFloorToken = "lsfloor"
+
+// writeLineScanFloorTrace writes the three row shapes of writeSyntheticTrace
+// (sched_switch, sched_wakeup, a print counter) under task names carrying
+// lineScanFloorToken. Every row has its own header timestamp, the row key of
+// lineScanFloorRowKey.
+func writeLineScanFloorTrace(tb testing.TB, n int) string {
+	tb.Helper()
+	path := filepath.Join(tb.TempDir(), "line_scan_floor.systrace")
+	var b strings.Builder
+	b.WriteString("# tracer\n")
+	for i := 0; i < n; i++ {
+		ts := 100.0 + float64(i)*0.0001
+		switch i % 3 {
+		case 0:
+			fmt.Fprintf(&b, "  lsfloorwk-%d (1000) [00%d] .... %.6f: sched_switch: prev_comm=lsfloorwk prev_pid=%d prev_prio=120 prev_state=S ==> next_comm=lsfloorapp next_pid=42 next_prio=53\n",
+				1000+i%7, i%8, ts, 1000+i%7)
+		case 1:
+			fmt.Fprintf(&b, "  lsfloorapp-42 (42) [00%d] .... %.6f: sched_wakeup: comm=lsfloorwk pid=%d prio=120 target_cpu=00%d\n",
+				i%8, ts, 1000+i%7, i%8)
+		default:
+			fmt.Fprintf(&b, "  lsfloorapp-42 (42) [00%d] .... %.6f: print: C|42|Heap size (KB)|%d\n", i%8, ts, 150000+i)
+		}
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		tb.Fatal(err)
+	}
+	return path
+}
+
+// lineScanFloorRowKey returns the header timestamp text of a fixture row (or
+// of any prefix of it that still holds the header).
+func lineScanFloorRowKey(line string) (string, bool) {
+	_, rest, ok := strings.Cut(line, "] .... ")
+	if !ok {
+		return "", false
+	}
+	ts, _, ok := strings.Cut(rest, ":")
+	return ts, ok && ts != ""
 }
 
 // TestWindowGateKeepsInclusiveTimeStartBoundary pins the inclusive window
