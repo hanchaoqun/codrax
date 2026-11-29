@@ -8,7 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -126,6 +130,76 @@ func TestFinalizerRequestGroupsABundleCapturesCaveatsByFamilyWithTheChildAsSourc
 	}
 	if got := integrityCaveatExpandAll(t, notes); strings.Join(got, "\n") != strings.Join(published, "\n") {
 		t.Fatalf("round trip\n%q\nis not the published caveats\n%q", got, published)
+	}
+	integrityCaveatNoMemberWrittenAlone(t, request, published)
+	integrityCaveatTableNotesUntouched(t, ctx, published)
+}
+
+// integrityCaveatOrderCapture puts five malformed-delay markers of one thread
+// in an order that is neither their text order nor their time order: a
+// timestamp gains a digit (9.999990, then 10.000010), one instant has a
+// marker on cpu 9 and then on cpu 10, and the last row is earlier in time
+// than the one before it (a capture that is not strictly time-ordered).
+const integrityCaveatOrderCapture = "idle-0 (0) [004] .... 9.999000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=writer next_pid=101 next_prio=120\n" +
+	"writer-101 (101) [004] .... 9.999100: tracing_mark_write: B|101|compose\n" +
+	"kworker-20 (20) [003] .... 9.999990: sched_blocked_reason: pid=101 iowait=1 caller=f2fs_wait_on_block delay=-1\n" +
+	"kworker-21 (21) [003] .... 10.000010: sched_blocked_reason: pid=101 iowait=0 caller=f2fs_wait_on_block delay=-1\n" +
+	"kworker-22 (22) [009] .... 10.000020: sched_blocked_reason: pid=101 iowait=1 caller=f2fs_wait_on_block delay=-1\n" +
+	"kworker-23 (23) [010] .... 10.000020: sched_blocked_reason: pid=101 iowait=1 caller=f2fs_wait_on_block delay=-1\n" +
+	"kworker-24 (24) [002] .... 10.000015: sched_blocked_reason: pid=101 iowait=0 caller=f2fs_wait_on_block delay=-1\n" +
+	"writer-101 (101) [004] .... 10.000900: tracing_mark_write: E|101\n"
+
+var integrityCaveatMarkerCoordinates = regexp.MustCompile(`ts=(\S+) cpu=(-?\d+) line=(\d+)`)
+
+// At the real answer entry, from a real trace_query result: a group lists its
+// markers in the order the engine published them (its ledger's line order,
+// the order of the table's notes), not in the order of their text or their
+// time, and the group reads back into the published caveats in that order.
+func TestFinalizerRequestListsAGroupsMarkersInTheEnginesOrderNotTheirTextOrTime(t *testing.T) {
+	result := traceInventoryScopePublicQuery(t, integrityCaveatOrderCapture, 9.999, 10.001, map[string]any{"pid": 101})
+	published := integrityCaveatsPublishedBy(t, result)
+	if len(published) != 5 {
+		t.Fatalf("fixture must publish five per-marker caveats, got %d: %q", len(published), published)
+	}
+	var lead, source, tail string
+	var markers []string
+	var times []float64
+	for i, caveat := range published {
+		m := integrityCaveatGroup.FindStringSubmatch(caveat)
+		if m == nil || strings.Contains(m[2], ", ") {
+			t.Fatalf("published caveat %d is not one marker's caveat: %q", i, caveat)
+		}
+		if i == 0 {
+			lead, source, tail = m[1], m[3], m[4]
+		} else if m[1] != lead || m[3] != source || m[4] != tail {
+			t.Fatalf("fixture: caveat %d is not of the first caveat's group: %q", i, caveat)
+		}
+		c := integrityCaveatMarkerCoordinates.FindStringSubmatch(m[2])
+		if c == nil || c[3] != fmt.Sprint(i+3) {
+			t.Fatalf("fixture: the engine must publish in its ledger's line order (rows 3..7), caveat %d: %q", i, m[2])
+		}
+		ts, err := strconv.ParseFloat(c[1], 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		markers, times = append(markers, m[2]), append(times, ts)
+	}
+	if !strings.Contains(lead, "invalid=delay_invalid ") || slices.IsSorted(markers) || sort.Float64sAreSorted(times) ||
+		!strings.Contains(markers[2], " cpu=9 ") || !strings.Contains(markers[3], " cpu=10 ") {
+		t.Fatalf("fixture: the engine's order must differ from the text order and from the time order: %q", markers)
+	}
+	ctx := traceInventoryScopeContext(result, 9.999, 10.001)
+	request := integrityCaveatFinalizerRequest(t, ctx)
+	tables := integrityCaveatEventTableNotes(t, request)
+	if len(tables) != 1 {
+		t.Fatalf("want one native event table, got %d", len(tables))
+	}
+	notes := integrityCaveatNotesOf(tables[0])
+	if want := lead + strings.Join(markers, ", ") + source + tail; len(notes) != 1 || notes[0] != want {
+		t.Fatalf("the group does not list its markers in the engine's order:\n%q\nwant\n%q", notes, want)
+	}
+	if got := integrityCaveatExpandAll(t, notes); !reflect.DeepEqual(got, published) {
+		t.Fatalf("round trip\n%q\nis not the published caveats in their order\n%q", got, published)
 	}
 	integrityCaveatNoMemberWrittenAlone(t, request, published)
 	integrityCaveatTableNotesUntouched(t, ctx, published)

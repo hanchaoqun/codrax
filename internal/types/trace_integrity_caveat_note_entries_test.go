@@ -161,3 +161,53 @@ func TestRuntimeMeasurementContractCloneKeepsTheCaveatFormIndex(t *testing.T) {
 		t.Fatalf("clone: %q, original: %q", got, want)
 	}
 }
+
+// A written group lists its markers in the table's order, never in the order
+// of their text or of their coordinates. The table's order is the engine's
+// ledger (line) order; the text order differs from it whenever a timestamp
+// gains a digit inside one query (9.999990 s, then 10.000010 s) or one instant
+// has markers on cpu 9 then cpu 10, and the time order differs from it
+// wherever the capture is not strictly time-ordered. The round trip with the
+// producer's spans gives the table's notes in the table's order.
+func TestNoteEntriesListAGroupsMarkersInTableOrderNotTextOrder(t *testing.T) {
+	field := TraceIntegrityCaveatBlockedReasonFieldWithdrawn
+	a := testIntegrityCaveatForm(field, "delay_invalid", "/c.ftrace", 9.999990, 3, 100, 0)
+	b := testIntegrityCaveatForm(field, "delay_invalid", "/c.ftrace", 10.000010, 3, 101, 0)
+	c := testIntegrityCaveatForm(field, "delay_invalid", "/c.ftrace", 10.000020, 9, 102, 0)
+	d := testIntegrityCaveatForm(field, "delay_invalid", "/c.ftrace", 10.000020, 10, 103, 0)
+	if !(b.MarkerText < a.MarkerText) || !(d.MarkerText < c.MarkerText) {
+		t.Fatalf("fixture: table order must differ from text order: %q %q %q %q", a.MarkerText, b.MarkerText, c.MarkerText, d.MarkerText)
+	}
+	notes := []string{a.Text, b.Text, c.Text, d.Text}
+	entries := testCaveatFormContract(a, b, c, d).NoteEntries(notes)
+	if len(entries) != 1 {
+		t.Fatalf("want one group, got %d entries", len(entries))
+	}
+	want := a.Lead + strings.Join([]string{a.MarkerText, b.MarkerText, c.MarkerText, d.MarkerText}, ", ") + a.Source + a.Tail
+	if entries[0].Text != want {
+		t.Fatalf("group does not list its markers in table order:\n%q\nwant\n%q", entries[0].Text, want)
+	}
+	if !reflect.DeepEqual(entries[0].Members, notes) {
+		t.Fatalf("members %q", entries[0].Members)
+	}
+	if got := expandGroupNote(t, entries[0].Text); !reflect.DeepEqual(got, notes) {
+		t.Fatalf("round trip in table order\n%q\nwant\n%q", got, notes)
+	}
+
+	// A capture that is not strictly time-ordered: the row after d is earlier
+	// in time and on a lower cpu, so neither the text order nor the (time,
+	// cpu) order is the table's.
+	e := testIntegrityCaveatForm(field, "delay_invalid", "/c.ftrace", 10.000015, 2, 104, 0)
+	if !(e.Marker.Ts < d.Marker.Ts) || !(e.MarkerText < d.MarkerText) {
+		t.Fatalf("fixture: the late row must sort before d in time and in text: %q %q", d.MarkerText, e.MarkerText)
+	}
+	notes = []string{a.Text, b.Text, c.Text, d.Text, e.Text}
+	entries = testCaveatFormContract(e, d, c, b, a).NoteEntries(notes)
+	want = a.Lead + strings.Join([]string{a.MarkerText, b.MarkerText, c.MarkerText, d.MarkerText, e.MarkerText}, ", ") + a.Source + a.Tail
+	if len(entries) != 1 || entries[0].Text != want || !reflect.DeepEqual(entries[0].Members, notes) {
+		t.Fatalf("a not time-ordered table's group is not in table order:\n%q\nwant\n%q", entries, want)
+	}
+	if got := expandGroupNote(t, entries[0].Text); !reflect.DeepEqual(got, notes) {
+		t.Fatalf("round trip in table order\n%q\nwant\n%q", got, notes)
+	}
+}
