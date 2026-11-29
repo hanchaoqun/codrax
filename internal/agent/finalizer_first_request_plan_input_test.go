@@ -173,6 +173,59 @@ func TestFinalizerPlanMeasuresTheFirstRequestOnTheInputItsGuardReads(t *testing.
 	assertReceiptLines(t, stale.log, request.Receipt)
 }
 
+// The plan's other figures of the first request are figures of the request
+// its guard measures too, not only planned and planned schema: whatever the
+// previous dispatch left in the running buffer, the expanded request is the
+// request sent plus the savings of the shorter forms it carries, its smallest
+// form is the request sent less the savings of the shorter forms it does not
+// carry, and the headroom is the allocation less that smallest form. The
+// HMC320 state registers no shorter form, so both savings are zero here; the
+// roster state holds them where they are not
+// (TestFinalizerReceiptStatesTheSmallestFormAndTheFloorItIsHeldTo).
+func TestFinalizerPlanDerivesItsSmallestFormAndHeadroomFromTheRequestItsGuardMeasures(t *testing.T) {
+	base, path := hmc320BusinessFinalizer(t)
+	for _, tc := range []struct {
+		name     string
+		leftover bool
+	}{{"without a leftover", false}, {"with a leftover", true}} {
+		run := planInputFinalizer(t, base, path, tc.leftover, nil)
+		if run.capture.calls != 1 || !errors.Is(run.err, run.capture.stop) || len(run.seen) != 1 || run.seen[0].Refused {
+			t.Fatalf("%s: the first request was not sent once: calls=%d err=%v observed=%d", tc.name, run.capture.calls, run.err, len(run.seen))
+		}
+		request := run.seen[0]
+		var receipt struct {
+			Schema     int  `json:"schema_bytes"`
+			Allocation int  `json:"request_allocation_bytes"`
+			Saved      int  `json:"equivalent_bytes_saved"`
+			Expanded   *int `json:"expanded_request_bytes"`
+			Minimal    *int `json:"minimal_request_bytes"`
+			Headroom   *int `json:"headroom_bytes"`
+		}
+		if err := json.Unmarshal(request.Receipt, &receipt); err != nil {
+			t.Fatalf("%s: receipt %s: %v", tc.name, request.Receipt, err)
+		}
+		sent, sentSchema := llm.EstimateRequestBytes(run.capture.messages, run.capture.tools), llm.EstimateToolSchemasBytes(run.capture.tools)
+		// With the leftover, the schema the allocation charged is not the one
+		// the request carries; otherwise the two accounts could not differ.
+		if tc.leftover && receipt.Schema <= sentSchema {
+			t.Fatalf("fixture: the allocation charged %d schema bytes, the request carries %d; the leftover must give the construction's input more", receipt.Schema, sentSchema)
+		}
+		unused := 0
+		for _, unit := range request.DynamicUnits {
+			if unit.Shorter != "" {
+				unused += len(unit.Text) - len(unit.Shorter)
+			}
+		}
+		expanded := intField(t, "expanded_request_bytes", receipt.Expanded)
+		minimal := intField(t, "minimal_request_bytes", receipt.Minimal)
+		headroom := intField(t, "headroom_bytes", receipt.Headroom)
+		if expanded != sent+receipt.Saved || minimal != sent-unused || headroom != receipt.Allocation-minimal {
+			t.Fatalf("%s: sent %d bytes; expanded %d (want %d), smallest form %d (want %d), headroom %d (want %d)",
+				tc.name, sent, expanded, sent+receipt.Saved, minimal, sent-unused, headroom, receipt.Allocation-minimal)
+		}
+	}
+}
+
 // A dispatch withdrawn while it built its dynamic context never reaches its
 // loop: it leaves the running buffer as the previous dispatch left it, and
 // it still writes its plan's receipt once, with no guard figure.
