@@ -76,6 +76,22 @@ func (e *answerDocumentEvaluator) finalizerRequestObservation(messages []llm.Mes
 	return request
 }
 
+// finalizerFirstRequestPlan is the evaluator's side of the plan's account of
+// the dispatch's first request: closeFirstRequestPlan measures the tool
+// schema of the request the plan chose and writes the plan's receipt. The
+// dispatch calls it once, after it has built its dynamic context and, when
+// its loop is to run, reset its running tool-result buffer.
+type finalizerFirstRequestPlan interface {
+	closeFirstRequestPlan()
+}
+
+func (e *answerDocumentEvaluator) closeFirstRequestPlan() {
+	if e == nil {
+		return
+	}
+	e.promptBudget.closeFirstRequest()
+}
+
 // finalizerFirstRequestReceipt is the evaluator's side of the dispatch's byte
 // receipt: closeFirstRequestReceipt records the guard's figures for the first
 // request and writes the closed receipt.

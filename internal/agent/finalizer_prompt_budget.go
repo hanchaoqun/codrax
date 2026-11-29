@@ -70,8 +70,9 @@ type finalizerPromptBudget struct {
 	OutputTokens  int `json:"output_tokens"`
 	BytesPerToken int `json:"bytes_per_token"`
 	// PlannedRequestBytes is what the plan expects the byte guard to measure
-	// for the dispatch's first request: the static messages, the tool schema
-	// and the tails it charged, and the dynamic instruction in its message.
+	// for the dispatch's first request: the static messages and the tails it
+	// charged, the dynamic instruction in its message, and the tool schema of
+	// the request it chose (PlannedSchemaBytes).
 	// The guard's own figures are recorded at that guard, once, for the
 	// first request only: GuardRequestBytes is what it measured,
 	// GuardSchemaBytes the tool schema inside it, and PostPlanBytes the
@@ -106,9 +107,17 @@ type finalizerPromptBudget struct {
 	HeadroomBytes       int `json:"headroom_bytes"`
 	minimalSavingBytes  int
 	// PlannedSchemaBytes is the tool schema of the request the plan chose,
-	// measured once its decisions are made; schema_bytes stays the schema the
-	// allocation was computed with, before them.
+	// measured once its decisions are made, on the input the byte guard's
+	// request is built from: where the dispatch's loop builds the first
+	// request's tool schemas, after the dispatch has reset the running
+	// tool-result buffer that still holds the previous dispatch's results
+	// while the dynamic context is built. schema_bytes stays the schema the
+	// allocation was computed with: before the decisions, on the input the
+	// construction reads.
 	PlannedSchemaBytes int `json:"planned_schema_bytes"`
+	// plannedMessageBytes is the first request without its tool schema: the
+	// static messages, the tails and the dynamic instruction's message.
+	plannedMessageBytes int
 	// Identity counts what the trace-file unit states and what the rows of
 	// the committed units wrote in a compact spelling; nil when the dispatch
 	// has no identity table.
@@ -235,7 +244,8 @@ func (b *BaseAgent) initialFinalizerBudget(ctx *types.AgentContext, sk *skill.Co
 	// The answer schema is compiled from decisions the plan makes while it
 	// builds the dynamic context (whether the request lists the event tables'
 	// row IDs). The schema charged above is the one before those decisions;
-	// the plan measures the schema of the request it chose once they are made.
+	// the plan measures the schema of the request it chose once they are made,
+	// where the loop builds it (closeFirstRequest).
 	budget.measureFirstRequestSchema = func() int {
 		_, effective := b.firstRequestToolSchemas(ctx, sk)
 		return llm.EstimateToolSchemasBytes(effective)
@@ -466,9 +476,11 @@ func selectEquivalentFinalizerSections(full string, sections []finalizerEquivale
 //     equivalent shorter form are carried in it where the dynamic text is
 //     over its share less the repair reserve, largest saving first.
 //
-// Only a cancelled dispatch leaves a unit out; it is then named on the
-// receipt and nothing is sent. Offsets are builder positions, never markers
-// scanned from prose.
+// The account of the dynamic context closes here; the account of the first
+// request closes where the dispatch's loop builds that request's tool
+// schemas (closeFirstRequest). Only a cancelled dispatch leaves a unit out;
+// it is then named on the receipt and nothing is sent. Offsets are builder
+// positions, never markers scanned from prose.
 func (t *answerDocDynamicTrace) finishBudgeted(base string) string {
 	if t == nil || t.promptBudget == nil {
 		return base
@@ -556,7 +568,10 @@ func (t *answerDocDynamicTrace) chooseForms(expanded string, relocated []finaliz
 	return instruction
 }
 
-// closePlan writes the plan's account of the first request onto the receipt.
+// closePlan writes the plan's account of the dynamic context onto the
+// receipt. The account of the first request itself follows from the tool
+// schema that request carries, which the plan measures where the dispatch's
+// loop builds it (closeFirstRequest).
 func (t *answerDocDynamicTrace) closePlan(instruction string) {
 	p := t.promptBudget
 	p.DynamicPublishedBytes = len(instruction)
@@ -565,14 +580,33 @@ func (t *answerDocDynamicTrace) closePlan(instruction string) {
 	// The first request is the static messages, the dynamic instruction in a
 	// user message of its own when there is one, the tails and the schema of
 	// the request the plan chose.
+	p.plannedMessageBytes = p.StaticBytes + p.TailBytes
+	if instruction != "" {
+		p.plannedMessageBytes += len("user") + len(instruction)
+	}
+	p.FloorBytes = finalizerRequestFloorBytes(p.RequestAllocationBytes)
+	p.Units, p.BytesOutsideUnits = finalizerUnitAccounts(t.units), len(instruction)
+	for _, unit := range p.Units {
+		p.BytesOutsideUnits -= unit.Bytes
+	}
+}
+
+// closeFirstRequest completes the plan's account of the first request and
+// writes the plan's receipt. The dispatch calls it once, after its dynamic
+// context is built: where its loop builds the first request's tool schemas,
+// after the reset of the running tool-result buffer, so the schema the plan
+// measures is built from the input the byte guard's request is built from.
+// A dispatch withdrawn while it built its dynamic context never reaches its
+// loop; it closes its plan where it stopped.
+func (p *finalizerPromptBudget) closeFirstRequest() {
+	if p == nil {
+		return
+	}
 	p.PlannedSchemaBytes = p.SchemaBytes
 	if p.measureFirstRequestSchema != nil {
 		p.PlannedSchemaBytes = p.measureFirstRequestSchema()
 	}
-	p.PlannedRequestBytes = p.StaticBytes + p.PlannedSchemaBytes + p.TailBytes
-	if instruction != "" {
-		p.PlannedRequestBytes += len("user") + len(instruction)
-	}
+	p.PlannedRequestBytes = p.plannedMessageBytes + p.PlannedSchemaBytes
 	// Every unit in its expanded form: the request without the forms phase 5
 	// chose.
 	p.ExpandedRequestBytes = p.PlannedRequestBytes + p.EquivalentSavedBytes
@@ -580,12 +614,7 @@ func (t *answerDocDynamicTrace) closePlan(instruction string) {
 	// gate holds that form to: reporting only, the plan's target is still
 	// the allocation less the planned repair reserve.
 	p.MinimalRequestBytes = p.PlannedRequestBytes - p.minimalSavingBytes
-	p.FloorBytes = finalizerRequestFloorBytes(p.RequestAllocationBytes)
 	p.HeadroomBytes = p.RequestAllocationBytes - p.MinimalRequestBytes
-	p.Units, p.BytesOutsideUnits = finalizerUnitAccounts(t.units), len(instruction)
-	for _, unit := range p.Units {
-		p.BytesOutsideUnits -= unit.Bytes
-	}
 	p.writePlanReceipt()
 }
 

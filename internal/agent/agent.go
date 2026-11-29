@@ -2217,11 +2217,33 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 	// allocation or handed to the adapter. A cancellation that arrives after
 	// this point, while the first iteration builds its tool list, is stopped
 	// before the byte guard (see the check before the guard below).
+	var constructionStopped error
 	if builder, ok := b.eval.(interface{ dynamicContextStopped() error }); ok {
-		if err := builder.dynamicContextStopped(); err != nil {
-			logging.Info("[diag %s] phase=initial_messages dispatch cancelled while its dynamic context was built, no request is sent: %v", b.name, err)
-			return nil, err
-		}
+		constructionStopped = builder.dynamicContextStopped()
+	}
+
+	// Reset the per-dispatch running tool-result buffer so a fresh
+	// dispatch never inherits the previous one's read_file history.
+	// The buffer is what in-loop tools (notably emit_evidence's
+	// grounder) read to reconstruct the line index — bus.ToolResults
+	// alone is too late because applyStageOutput only flushes after
+	// ParseOutput. The reset comes after the initial messages, which
+	// were built while the buffer still held what the previous dispatch
+	// left in it, and before the loop builds its first request's tool
+	// schemas. A dispatch withdrawn while it built its dynamic context
+	// never reaches its loop and leaves the buffer as it found it.
+	if constructionStopped == nil && ctx != nil && ctx.Mutable != nil {
+		ctx.Mutable.ResetDispatchToolResults()
+	}
+	// The plan of the first request closes on the input its byte guard's
+	// request is built from: the messages above and the tool schemas the
+	// loop builds from here on.
+	if plan, ok := b.eval.(finalizerFirstRequestPlan); ok {
+		plan.closeFirstRequestPlan()
+	}
+	if constructionStopped != nil {
+		logging.Info("[diag %s] phase=initial_messages dispatch cancelled while its dynamic context was built, no request is sent: %v", b.name, constructionStopped)
+		return nil, constructionStopped
 	}
 
 	// DIAGNOSTIC — dump initial prompt (debug only).
@@ -2236,15 +2258,6 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 	var toolSurfaceState toolSurfaceTransition
 	mcpRenderSeen := map[string]struct{}{}
 
-	// Reset the per-dispatch running tool-result buffer so a fresh
-	// dispatch never inherits the previous one's read_file history.
-	// The buffer is what in-loop tools (notably emit_evidence's
-	// grounder) read to reconstruct the line index — bus.ToolResults
-	// alone is too late because applyStageOutput only flushes after
-	// ParseOutput.
-	if ctx != nil && ctx.Mutable != nil {
-		ctx.Mutable.ResetDispatchToolResults()
-	}
 	repositoryReadDelivery := newDispatchRepositoryReadDelivery(ctx)
 
 	// Loop-control state: snapshot the evaluator's LoopController
