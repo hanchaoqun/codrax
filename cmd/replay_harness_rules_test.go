@@ -714,7 +714,10 @@ func TestFirstRequestComparisonAccountsTheCaptureDeviceAndInodeByLength(t *testi
 // TestReplayReceiptComparisonRequiresTheFieldsAddedSinceTheRecording pins
 // how a replayed receipt is held to a recorded one when the receipt has
 // gained fields since the recording: every field the recording has is
-// compared as before, and every field it cannot have must be present.
+// compared as before, and every field it cannot have must be present. A
+// field added inside an object (native_ledger_plan's statement bytes) is
+// required in that object, whose other fields are still compared, and the
+// replayed receipt the report writes out keeps it.
 func TestReplayReceiptComparisonRequiresTheFieldsAddedSinceTheRecording(t *testing.T) {
 	// The guard's figures are written on the first request's closed receipt,
 	// not on the plan's line the recordings carry and the harness compares.
@@ -724,11 +727,34 @@ func TestReplayReceiptComparisonRequiresTheFieldsAddedSinceTheRecording(t *testi
 			t.Fatalf("%s is a figure of the closed receipt, which the plan's line does not carry", k)
 		}
 	}
-	recorded := map[string]any{"static_bytes": 100.0, "dynamic_allocated_bytes": 900.0, "dynamic_published_bytes": 50.0, "schema_bytes": 30.0}
+	// setField and deleteField reach a dotted name inside its object.
+	setField := func(m map[string]any, field string, v any) {
+		path := strings.Split(field, ".")
+		for _, k := range path[:len(path)-1] {
+			next, ok := m[k].(map[string]any)
+			if !ok {
+				next = map[string]any{}
+				m[k] = next
+			}
+			m = next
+		}
+		m[path[len(path)-1]] = v
+	}
+	deleteField := func(m map[string]any, field string) {
+		path := strings.Split(field, ".")
+		for _, k := range path[:len(path)-1] {
+			m, _ = m[k].(map[string]any)
+		}
+		delete(m, path[len(path)-1])
+	}
+	ledger := func() map[string]any {
+		return map[string]any{"inventory_published": false, "published_ledger_bytes": 200.0, "with_inventory_bytes": 260.0, "without_inventory_bytes": 200.0}
+	}
+	recorded := map[string]any{"static_bytes": 100.0, "dynamic_allocated_bytes": 900.0, "dynamic_published_bytes": 50.0, "schema_bytes": 30.0, "native_ledger_plan": ledger()}
 	replayed := func(edit func(map[string]any)) map[string]any {
-		out := map[string]any{"static_bytes": 99.0, "dynamic_allocated_bytes": 901.0, "dynamic_published_bytes": 50.0, "schema_bytes": 30.0}
+		out := map[string]any{"static_bytes": 99.0, "dynamic_allocated_bytes": 901.0, "dynamic_published_bytes": 50.0, "schema_bytes": 30.0, "native_ledger_plan": ledger()}
 		for _, k := range replayReceiptFieldsAddedSinceRecording {
-			out[k] = 1.0
+			setField(out, k, 1.0)
 		}
 		if edit != nil {
 			edit(out)
@@ -738,19 +764,48 @@ func TestReplayReceiptComparisonRequiresTheFieldsAddedSinceTheRecording(t *testi
 	if diffs := replayReceiptDifferences(recorded, replayed(nil), 1, 0); len(diffs) != 0 {
 		t.Fatalf("a replayed receipt that differs only by the static shift and the added fields compares equal, got %v", diffs)
 	}
+	nested := 0
 	for _, k := range replayReceiptFieldsAddedSinceRecording {
-		if diffs := replayReceiptDifferences(recorded, replayed(func(m map[string]any) { delete(m, k) }), 1, 0); len(diffs) != 1 || !strings.HasPrefix(diffs[0], k+":") {
+		if strings.Contains(k, ".") {
+			nested++
+		}
+		if diffs := replayReceiptDifferences(recorded, replayed(func(m map[string]any) { deleteField(m, k) }), 1, 0); len(diffs) != 1 || !strings.HasPrefix(diffs[0], k+":") {
 			t.Fatalf("a replayed receipt without %s must differ by that field alone, got %v", k, diffs)
 		}
+	}
+	if nested == 0 {
+		t.Fatal("fixture premise: the list names a field added inside an object")
 	}
 	if diffs := replayReceiptDifferences(recorded, replayed(func(m map[string]any) { m["schema_bytes"] = 31.0 }), 1, 0); len(diffs) != 1 {
 		t.Fatalf("a field the recording has is still compared, got %v", diffs)
 	}
+	moved := replayed(func(m map[string]any) { m["native_ledger_plan"].(map[string]any)["published_ledger_bytes"] = 199.0 })
+	if diffs := replayReceiptDifferences(recorded, moved, 1, 0); len(diffs) != 1 || !strings.HasPrefix(diffs[0], "native_ledger_plan:") {
+		t.Fatalf("a field the recording has inside the object holding an added field is still compared, got %v", diffs)
+	}
+	for _, k := range replayReceiptFieldsAddedSinceRecording {
+		path := strings.Split(k, ".")
+		if len(path) != 2 {
+			continue
+		}
+		if _, kept := moved[path[0]].(map[string]any)[path[1]]; !kept {
+			t.Fatalf("the comparison must not take %s out of the replayed receipt the report writes", k)
+		}
+	}
 	if diffs := replayReceiptDifferences(recorded, replayed(func(m map[string]any) { m["new_unlisted_field"] = 1.0 }), 1, 0); len(diffs) != 1 {
 		t.Fatalf("a field neither the recording nor the list has is a difference, got %v", diffs)
 	}
-	withAdded := map[string]any{"static_bytes": 100.0, "dynamic_allocated_bytes": 900.0, "dynamic_published_bytes": 50.0, "schema_bytes": 30.0, "window_tokens": 2.0}
+	if diffs := replayReceiptDifferences(recorded, replayed(func(m map[string]any) { m["native_ledger_plan"].(map[string]any)["new_unlisted_field"] = 1.0 }), 1, 0); len(diffs) != 1 || !strings.HasPrefix(diffs[0], "native_ledger_plan:") {
+		t.Fatalf("a field inside an object that neither the recording nor the list has is a difference, got %v", diffs)
+	}
+	withAdded := map[string]any{"static_bytes": 100.0, "dynamic_allocated_bytes": 900.0, "dynamic_published_bytes": 50.0, "schema_bytes": 30.0, "native_ledger_plan": ledger(), "window_tokens": 2.0}
 	if diffs := replayReceiptDifferences(withAdded, replayed(nil), 1, 0); len(diffs) != 1 || !strings.HasPrefix(diffs[0], "window_tokens:") {
 		t.Fatalf("an added field a later recording has is compared, got %v", diffs)
+	}
+	laterLedger := ledger()
+	laterLedger["with_inventory_statement_bytes"] = 2.0
+	withNested := map[string]any{"static_bytes": 100.0, "dynamic_allocated_bytes": 900.0, "dynamic_published_bytes": 50.0, "schema_bytes": 30.0, "native_ledger_plan": laterLedger}
+	if diffs := replayReceiptDifferences(withNested, replayed(nil), 1, 0); len(diffs) != 1 || !strings.HasPrefix(diffs[0], "native_ledger_plan:") {
+		t.Fatalf("an added field inside an object a later recording has is compared, got %v", diffs)
 	}
 }

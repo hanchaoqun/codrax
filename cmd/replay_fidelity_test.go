@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -94,24 +95,43 @@ var (
 // that the bytes the variable-length fields account for move with them:
 // staticDelta bytes (recorded minus replayed) out of the fixed part and into
 // the allocation of the rest, dynamicDelta bytes out of the published rest.
+// The fields of replayReceiptFieldsAddedSinceRecording the recording does not
+// have are required in the replayed receipt and left out of the comparison;
+// replayed itself is not changed.
 func replayReceiptDifferences(recorded, replayed map[string]any, staticDelta, dynamicDelta int) []string {
 	shift := map[string]int{"static_bytes": staticDelta, "dynamic_allocated_bytes": -staticDelta, "dynamic_published_bytes": dynamicDelta}
+	var out []string
+	replayed = maps.Clone(replayed)
+	for _, field := range replayReceiptFieldsAddedSinceRecording {
+		// A nested field is taken out of a copy of its object, so the
+		// object's other fields are still compared.
+		path := strings.Split(field, ".")
+		rec, rep := recorded, replayed
+		for _, k := range path[:len(path)-1] {
+			rec, _ = rec[k].(map[string]any)
+			next, _ := rep[k].(map[string]any)
+			if next != nil {
+				next = maps.Clone(next)
+				rep[k] = next
+			}
+			rep = next
+		}
+		leaf := path[len(path)-1]
+		if _, had := rec[leaf]; had {
+			continue
+		}
+		if _, has := rep[leaf]; !has {
+			out = append(out, fmt.Sprintf("%s: a field the receipt has gained since the recording, missing from the replayed receipt", field))
+			continue
+		}
+		delete(rep, leaf)
+	}
 	keys := map[string]bool{}
 	for k := range recorded {
 		keys[k] = true
 	}
 	for k := range replayed {
 		keys[k] = true
-	}
-	var out []string
-	for _, k := range replayReceiptFieldsAddedSinceRecording {
-		if _, had := recorded[k]; had {
-			continue
-		}
-		delete(keys, k)
-		if _, has := replayed[k]; !has {
-			out = append(out, fmt.Sprintf("%s: a field the receipt has gained since the recording, missing from the replayed receipt", k))
-		}
 	}
 	for k := range keys {
 		a, b := recorded[k], replayed[k]
@@ -133,15 +153,22 @@ func replayReceiptDifferences(recorded, replayed map[string]any, staticDelta, dy
 // replayReceiptFieldsAddedSinceRecording are the fields the plan's byte
 // receipt (the line written where the dispatch has built its dynamic context,
 // the line the recordings carry) has gained after the sealed recordings were
-// made. Every field a recording has keeps its name and meaning, so it is
+// made; a name with a dot is a field of the object the part before the dot
+// names. Every field a recording has keeps its name and meaning, so it is
 // compared as before; a field the recording cannot have is required in the
-// replayed receipt and not compared. The guard's own figures are written on
-// the first request's closed receipt, a line of its own the recordings do not
+// replayed receipt and not compared. Three of them are omitted when empty:
+// identity when the dispatch has no identity table (the answer-stage dispatch
+// with a byte plan has one), and the two statement-byte fields of
+// native_ledger_plan when the trace-file unit of that plan's alternative is
+// empty; the replayed first finalizer request of a recorded state carries all
+// three. The guard's own figures and the wire body size are written on the
+// first request's closed receipt, a line of its own the recordings do not
 // have; the first-request gate reads that one.
 var replayReceiptFieldsAddedSinceRecording = []string{
 	"window_tokens", "output_tokens", "bytes_per_token", "planned_request_bytes",
 	"expanded_request_bytes", "units", "bytes_outside_units",
 	"minimal_request_bytes", "floor_bytes", "headroom_bytes", "planned_schema_bytes",
+	"identity", "native_ledger_plan.with_inventory_statement_bytes", "native_ledger_plan.without_inventory_statement_bytes",
 }
 
 // replayFidelityReport is what one state's check writes out.

@@ -17,6 +17,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -183,46 +184,46 @@ func TestWindowedAuditLedgersSurviveSharedScan(t *testing.T) {
 }
 
 // TestWindowedColdBuildHeaderMatchesAndEventParsesPerRowStayAtTheLineScanFloor
-// is the #21 regression tripwire, counted instead of timed. History: the first
-// form ("windowed ≤ 3× full parse") was a false defense (复核 F2: the 29×
-// regression inflated both paths); the second compared the cold windowed
-// build's wall time with a read+trim+single-header-match pass measured in the
-// same run, and its verdict moved with host load and GOMAXPROCS (R-378-6 ④).
-// The floor's unit is kept and counted: one execution of the anchored ftrace
-// header grammar per physical line. The pin counts, per row of a cold windowed
-// build, the two units of that floor: header-grammar executions through
-// ftraceHeaderGrammarObserver (matchFtraceLineIndex, the grammar's one reader,
-// kept so by TestFtraceHeaderGrammarIsRunOnlyByTheCountedMatcher) and Event
-// parses through parseLineScanFn and parseLineFn, split at the build's own
-// phase seam (traceIndexPhaseBeforeSchedulerHead):
-//   - main pass: every row pays the floor exactly once — one header match and
-//     at most one Event parse, however many consumers inspect it (the lineScan
-//     memo contract);
-//   - scheduler carry-in pass (populateWindowSchedulerHead): it reads only the
-//     rows up to the window start plus the one row that stops it, each paying
-//     at most two header matches (the row's timestamp, then the scheduler row's
-//     own memo) and at most one Event parse.
+// is the #21 regression tripwire. It builds a cold windowed index of a
+// 60,000-row fixture and counts, per fixture row, the two units of the
+// line-scan floor, split at the build's phase seam
+// (traceIndexPhaseBeforeSchedulerHead):
+//   - executions of the anchored ftrace header grammar, told to
+//     ftraceHeaderGrammarObserver by matchFtraceLineIndex. That function is
+//     the grammar's only reader and runs it once per call
+//     (TestFtraceHeaderGrammarIsRunOnlyByTheCountedMatcher), and no other
+//     regexp the package compiles from a literal accepts a whole fixture row
+//     (TestOnlyTheHeaderGrammarAcceptsAWholeLineScanFloorRow);
+//   - Event parses through parseLineScanFn and parseLineFn, the only ways the
+//     package's own code reaches the two parse functions
+//     (TestEventParseIsRunOnlyThroughTheCountedSeams).
 //
-// The whole cold build therefore stays at ≤ 3 header matches and ≤ 2 Event
-// parses per physical row. Counts are exact: no host load, GOMAXPROCS or
-// repetition changes them. Work that re-runs either unit on a row fails here,
-// whatever its cost curve: the shipped 29× shape (per-line audits re-running
-// the header grammar up to 4× and the Event parse 2-3×; a direct call of the
-// grammar fails the one-reader pin instead), a second full scan, a rescan per
-// window or per anchor interval.
+// It asserts:
+//   - main pass: every fixture row is matched exactly once and parsed into an
+//     Event at most once, and the pass counts no fewer Event parses than the
+//     index retains events;
+//   - scheduler carry-in pass (populateWindowSchedulerHead): it reads at least
+//     one row and no more than the rows up to the window start plus the one
+//     that stops it; each row is matched at most twice (the budget: its
+//     timestamp, then the scheduler row's own memo) and parsed at most once;
+//   - no match or parse runs on a fragment of a fixture row that lacks the
+//     row's header timestamp.
 //
-// What it does not bound (a coverage loss of the count form against the timed
-// form, recorded for the batch owner with the increment-3a fix-up): CPU work
-// per row outside the two counted units leaves both counts as they are — a
-// tracker or audit loop over the rows it has already seen (super-linear in the
-// rows), a repeated key=value parse of a row's body, or the loose twin grammar
-// (loosePhysicalFtraceLineIndex, run for rows the anchored grammar rejects or
-// finds ambiguous; every fixture row is well formed). The allocation ratchets
-// (TestSparseSideTableAllocCost, TestNextInfoParseAllocRatchet) catch such
-// work only when it allocates on every row; work that allocates less than once
-// per row, such as a quadratic loop over the rows already seen, is caught by no
-// default-suite test. Its cost is measured outside the default suite, on an
-// idle host, by BenchmarkBuildIndexWindowedColdPrefix.
+// So the cold build stays at ≤ 3 header matches and ≤ 2 Event parses per row,
+// and work that runs either unit on a fixture row beyond these budgets fails
+// here, whatever its cost curve. The verdict reads counts only, never a clock.
+//
+// Declared residual (R-378-15 ②): work per row outside the two counted units
+// leaves both counts as they are and is not bounded here — a tracker or audit
+// loop over the rows already seen, a repeated key=value parse of a row's body,
+// a run of the loose twin grammar (loosePhysicalFtraceLineIndex). Such work
+// fails the allocation ratchets (TestSparseSideTableAllocCost,
+// TestNextInfoParseAllocRatchet) when it allocates per row. Work that does not
+// allocate per row and is super-linear in the rows — the WC2b class of the
+// increment-3a review, a loop over the rows already seen — is bounded by no
+// default-suite test. It is measured by the report-only row that runs
+// BenchmarkBuildIndexWindowedColdPrefix at base and head at each freeze, and
+// that row never gates.
 func TestWindowedColdBuildHeaderMatchesAndEventParsesPerRowStayAtTheLineScanFloor(t *testing.T) {
 	const rows = 60000
 	path := writeLineScanFloorTrace(t, rows)
@@ -396,13 +397,17 @@ func lineScanFloorRowKey(line string) (string, bool) {
 // TestFtraceHeaderGrammarIsRunOnlyByTheCountedMatcher keeps the header-grammar
 // count of the #21 tripwire complete. The tripwire sees an execution of the
 // anchored ftrace header grammar only through matchFtraceLineIndex, where its
-// observer seam sits. The shipped #21 regression ran
-// ftraceLineRE.FindStringSubmatch directly in each per-line audit; a direct
-// call (FindStringSubmatch, MatchString, ...) is invisible to that count, and
-// a non-allocating one to the allocation ratchets too. A scan of the package's
-// non-test sources therefore holds every reference to ftraceLineRE, besides
-// its declaration, inside matchFtraceLineIndex, and the grammar's pattern
-// written once, so no second compiled copy runs it either.
+// observer seam sits and is told one line per call. The shipped #21
+// regression ran ftraceLineRE.FindStringSubmatch directly in each per-line
+// audit; a direct call (FindStringSubmatch, MatchString, ...) is invisible to
+// that count, and a non-allocating one to the allocation ratchets too. A scan
+// of the package's non-test sources therefore holds every reference to
+// ftraceLineRE, besides its declaration, inside matchFtraceLineIndex, and the
+// grammar's pattern written once, so no second compiled copy runs it either.
+// Inside the matcher the grammar is named exactly once, outside any loop and
+// any function literal, so one call of the matcher runs it once: a second run
+// beside the counted one (a "cheap precheck", a repeat) is not told to the
+// observer.
 func TestFtraceHeaderGrammarIsRunOnlyByTheCountedMatcher(t *testing.T) {
 	const grammar, matcher = "ftraceLineRE", "matchFtraceLineIndex"
 	pattern := ftraceLineRE.String()
@@ -412,6 +417,7 @@ func TestFtraceHeaderGrammarIsRunOnlyByTheCountedMatcher(t *testing.T) {
 	}
 	fset := token.NewFileSet()
 	inMatcher, patternLiterals := 0, 0
+	var repeated []string
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
@@ -443,16 +449,30 @@ func TestFtraceHeaderGrammarIsRunOnlyByTheCountedMatcher(t *testing.T) {
 		})
 		for _, decl := range file.Decls {
 			fn, isFunc := decl.(*ast.FuncDecl)
+			inCountedMatcher := isFunc && fn.Recv == nil && fn.Name.Name == matcher
+			// enclosing holds the nodes from decl down to the one visited.
+			var enclosing []ast.Node
 			ast.Inspect(decl, func(n ast.Node) bool {
+				if n == nil {
+					enclosing = enclosing[:len(enclosing)-1]
+					return true
+				}
+				enclosing = append(enclosing, n)
 				id, ok := n.(*ast.Ident)
 				if !ok || id.Name != grammar || declared[id] {
 					return true
 				}
-				if isFunc && fn.Recv == nil && fn.Name.Name == matcher {
-					inMatcher++
+				if !inCountedMatcher {
+					t.Errorf("%s: %s is read outside %s; the header-grammar count of the #21 tripwire would not see this execution", fset.Position(id.Pos()), grammar, matcher)
 					return true
 				}
-				t.Errorf("%s: %s is read outside %s; the header-grammar count of the #21 tripwire would not see this execution", fset.Position(id.Pos()), grammar, matcher)
+				inMatcher++
+				for _, outer := range enclosing {
+					switch outer.(type) {
+					case *ast.ForStmt, *ast.RangeStmt, *ast.FuncLit:
+						repeated = append(repeated, fset.Position(id.Pos()).String())
+					}
+				}
 				return true
 			})
 		}
@@ -462,6 +482,168 @@ func TestFtraceHeaderGrammarIsRunOnlyByTheCountedMatcher(t *testing.T) {
 	}
 	if inMatcher == 0 {
 		t.Fatalf("%s no longer reads %s: re-wire ftraceHeaderGrammarObserver to the grammar's reader", matcher, grammar)
+	}
+	if inMatcher != 1 || len(repeated) != 0 {
+		t.Fatalf("%s names %s %d times (inside a loop or function literal at %v); its observer is told one line per call, so the grammar must run once per call", matcher, grammar, inMatcher, repeated)
+	}
+}
+
+// TestEventParseIsRunOnlyThroughTheCountedSeams keeps the Event-parse count of
+// the #21 tripwire complete. The tripwire sees an Event parse only through
+// parseLineScanFn and parseLineFn. A scan of the package's non-test sources
+// holds every read of the two parse functions to those seams' declarations,
+// and to ParseLine's own body (which runs the memoized parse for the line it
+// was given, under parseLineFn's count). The exported endpoint probe
+// ProbeMalformedPairingEndpoint parses directly too; it serves another
+// package, so the scan also holds that no source of this package reads it.
+func TestEventParseIsRunOnlyThroughTheCountedSeams(t *testing.T) {
+	allowed := map[string]map[string]bool{
+		"parseLineScan":                 {"var parseLineScanFn": true, "func ParseLine": true, "func ProbeMalformedPairingEndpoint": true},
+		"ParseLine":                     {"var parseLineFn": true},
+		"ProbeMalformedPairingEndpoint": {},
+	}
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	seen := map[string]int{}
+	check := func(n ast.Node, owner string) {
+		ast.Inspect(n, func(m ast.Node) bool {
+			id, ok := m.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			owners, watched := allowed[id.Name]
+			if !watched {
+				return true
+			}
+			if !owners[owner] {
+				t.Errorf("%s: %s is read in %q; the Event-parse count of the #21 tripwire would not see this parse", fset.Position(id.Pos()), id.Name, owner)
+				return true
+			}
+			seen[owner]++
+			return true
+		})
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(".", name), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				// The function's own name is not a read; its body is. A
+				// method is owned by no allowed name.
+				owner := "method " + d.Name.Name
+				if d.Recv == nil {
+					owner = "func " + d.Name.Name
+				}
+				if d.Body != nil {
+					check(d.Body, owner)
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					owner := "declaration"
+					if vs, ok := spec.(*ast.ValueSpec); ok && len(vs.Names) == 1 {
+						owner = "var " + vs.Names[0].Name
+					}
+					check(spec, owner)
+				}
+			}
+		}
+	}
+	if seen["var parseLineScanFn"] == 0 || seen["var parseLineFn"] == 0 {
+		t.Fatalf("the parse seams no longer read the parse functions: %v", seen)
+	}
+}
+
+// TestOnlyTheHeaderGrammarAcceptsAWholeLineScanFloorRow keeps the header
+// grammar's pattern from running beside the counted one under another
+// spelling. TestFtraceHeaderGrammarIsRunOnlyByTheCountedMatcher finds a second
+// copy written with the same text; a re-spelled copy (\d for [0-9], ...)
+// differs in text and not in what it accepts. So every regexp the package's
+// non-test sources compile from a string literal is run on each row shape of
+// the #21 tripwire's fixture, and only ftraceLineRE's may accept a whole row.
+func TestOnlyTheHeaderGrammarAcceptsAWholeLineScanFloorRow(t *testing.T) {
+	body, err := os.ReadFile(writeLineScanFloorTrace(t, 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []string
+	for _, line := range strings.Split(strings.TrimSuffix(string(body), "\n"), "\n") {
+		if !strings.HasPrefix(line, "#") {
+			rows = append(rows, line)
+		}
+	}
+	if len(rows) != 3 {
+		t.Fatalf("fixture premise: three row shapes, got %q", rows)
+	}
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	own, compiled := 0, 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(".", name), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) != 1 {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "regexp" {
+				return true
+			}
+			switch sel.Sel.Name {
+			case "MustCompile", "Compile", "MustCompilePOSIX", "CompilePOSIX":
+			default:
+				return true
+			}
+			lit, ok := call.Args[0].(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			text, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				t.Fatalf("%s: %v", fset.Position(lit.Pos()), err)
+			}
+			re, err := regexp.Compile(text)
+			if err != nil {
+				return true
+			}
+			compiled++
+			for _, row := range rows {
+				if loc := re.FindStringIndex(row); loc != nil && loc[0] == 0 && loc[1] == len(row) {
+					if text == ftraceLineRE.String() {
+						own++
+					} else {
+						t.Errorf("%s: a regexp other than ftraceLineRE accepts the whole fixture row %q; a run of it on every row is not counted by the #21 tripwire", fset.Position(lit.Pos()), row)
+					}
+					break
+				}
+			}
+			return true
+		})
+	}
+	if compiled == 0 || own != 1 {
+		t.Fatalf("scanned %d regexp literals; ftraceLineRE's literal accepted a fixture row %d times (want 1)", compiled, own)
 	}
 }
 

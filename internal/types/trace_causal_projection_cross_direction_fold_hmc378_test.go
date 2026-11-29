@@ -669,6 +669,28 @@ func TestHMC378FoldKeepsAPairEqualToTheSmallerRowsValueAtPrintedPrecision(t *tes
 			t.Fatalf("a fully contained ×N row keeps its pair at the printed precision (26.004 ms): total=%.3f ok=%v omitted=%d/%d work=%+v merged=%+v",
 				total, ok, work.CrossDirectionOverlapsOmitted, merged.CrossDirectionOverlapsOmitted, work.CrossDirectionOverlaps, merged.CrossDirectionOverlaps)
 		}
+		// The helper above rounds what it reads; the fold stores the pair at
+		// the printed precision itself, on both rows, so every reader of the
+		// stored entry reads 26.004 and not the members' float sum.
+		for _, side := range []struct {
+			row, partner *TraceCausalProjectionNode
+		}{{work, merged}, {merged, work}} {
+			stored := 0
+			for _, entry := range side.row.CrossDirectionOverlaps {
+				if entry.LineStart != side.partner.LineStart || entry.LineEnd != side.partner.LineEnd {
+					continue
+				}
+				stored++
+				if entry.OverlapMS != 26.004 {
+					t.Fatalf("the row at lines %d..%d stores the folded pair as %.17g ms, not at the printed precision 26.004: %+v",
+						side.row.LineStart, side.row.LineEnd, entry.OverlapMS, side.row.CrossDirectionOverlaps)
+				}
+			}
+			if stored == 0 {
+				t.Fatalf("the row at lines %d..%d stores no entry naming its partner at lines %d..%d: %+v",
+					side.row.LineStart, side.row.LineEnd, side.partner.LineStart, side.partner.LineEnd, side.row.CrossDirectionOverlaps)
+			}
+		}
 	})
 	t.Run("one printed unit above the smaller row: cut on both rows", func(t *testing.T) {
 		work, merged := fold(t, 26.003)
