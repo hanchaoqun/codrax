@@ -167,6 +167,10 @@ type RuntimeMeasurementContract struct {
 	// offers none; listed, each table only the IDs listed for it.
 	eventRowListing FinalizerEventRowListing
 	listedEventRows map[string]map[string]bool
+	// The engine's typed forms of the per-marker integrity caveats the
+	// request's native results published, by their exact text (NoteEntries).
+	// Display grouping only; never serialized, never a fact or count source.
+	integrityCaveatForms map[string]TraceIntegrityCaveatForm
 }
 
 // FinalizerEventRowListing is one answer request's decision whether it lists
@@ -234,7 +238,8 @@ func (c *RuntimeMeasurementContract) Clone() *RuntimeMeasurementContract {
 	if c == nil {
 		return nil
 	}
-	out := &RuntimeMeasurementContract{Tables: make([]RuntimeMeasurementTable, len(c.Tables)), eventRowListing: c.eventRowListing, listedEventRows: c.listedEventRows}
+	out := &RuntimeMeasurementContract{Tables: make([]RuntimeMeasurementTable, len(c.Tables)), eventRowListing: c.eventRowListing, listedEventRows: c.listedEventRows,
+		integrityCaveatForms: c.integrityCaveatForms}
 	out.displayDimensionIndices = append([]int(nil), c.displayDimensionIndices...)
 	out.nativeBusinessDiagramAnnotations = cloneNativeBusinessDiagramAnnotations(c.nativeBusinessDiagramAnnotations)
 	if c.answerDisplayIdentities != nil {

@@ -140,6 +140,7 @@ func BuildRuntimeMeasurementContract(input ObservationLedgerInput) *RuntimeMeasu
 		return nil
 	}
 	out.eventRowListing, out.listedEventRows = input.runtimeMeasurementPairConsumer.finalizerEventRowDecision()
+	out.integrityCaveatForms = traceIntegrityCaveatFormIndex(input)
 	out.nativeBusinessDiagramAnnotations = buildNativeBusinessDiagramAnnotations(input, &out)
 	return &out
 }

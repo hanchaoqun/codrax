@@ -149,7 +149,7 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 	seen := map[string]bool{}
 	previewed := map[string]bool{}
 	eventCatalogs := map[string]string{}
-	eventNotes := map[string]string{}
+	eventScopes := newAnswerDocEventScopeNotes(view.RuntimeMeasurementContract, choices)
 	measurementNotes := runtimeMeasurementNoteNavigation{}
 	samplingPreviews := map[string]samplingTablePreview{}
 	measurementPreviews := map[string]runtimeMeasurementPublishedPreview{}
@@ -197,7 +197,7 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 			}
 			continue
 		}
-		if table.EventData != nil {
+		if answerDocWritesEventScopeNotes(table) {
 			fields, _ := json.Marshal(table.EventData.Fields)
 			catalog := eventCatalogs[string(fields)]
 			if catalog == "" {
@@ -205,17 +205,11 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 				eventCatalogs[string(fields)] = catalog
 				fmt.Fprintf(&b, "- native_event_fields %s=%s\n", catalog, fields)
 			}
-			var scopeRefs []string
-			for _, note := range table.Notes {
-				ref := eventNotes[note]
-				if ref == "" {
-					ref = fmt.Sprintf("event-scope-%d", len(eventNotes)+1)
-					eventNotes[note] = ref
-					fmt.Fprintf(&b, "- %s: %s\n", ref, note)
-				}
-				scopeRefs = append(scopeRefs, ref)
-			}
-			fmt.Fprintf(&b, "- observation_id=%q view=%q label=%q; field_catalog=%s; retained_rows=%d; scope_refs=%s%s\n", table.ObservationID, table.View, table.Label, catalog, len(table.Rows), strings.Join(scopeRefs, ","), sourceTitle)
+			// Each distinct note is defined once; the engine's per-marker
+			// caveats of one typed group may be one note listing every marker
+			// (answerDocEventScopeNotes), only where that is smaller.
+			scopeRefs := eventScopes.write(&b, table.Notes)
+			fmt.Fprintf(&b, "- observation_id=%q view=%q label=%q; field_catalog=%s; retained_rows=%d; scope_refs=%s%s\n", table.ObservationID, table.View, table.Label, catalog, len(table.Rows), scopeRefs, sourceTitle)
 			continue
 		}
 		if witness := contentWitnesses[i]; witness.key != "" {
