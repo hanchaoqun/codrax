@@ -72,7 +72,8 @@ func writeBlockedReasonFormsCapture(t *testing.T, extra ...string) string {
 	return path
 }
 
-// Through the public engine entries: every per-marker caveat a result
+// Through the public engine entries (the four result assembly sites that
+// publish blocked-reason caveats): every per-marker caveat a result
 // publishes has its typed form on the result, in the order published; a
 // retained failure the query does not publish (here a marker outside the
 // window) has none; the forms of one malformed field and capture share one
@@ -94,7 +95,22 @@ func TestEngineResultsCarryTheTypedFormOfEveryBlockedReasonCaveatTheyPublishAndN
 		t.Fatalf("fixture must retain five failures, got %d", len(idx.blockedReasonIntegrityFailures))
 	}
 	ran := Run(idx, Query{View: "thread_timeline", PID: 562, TimeStart: 0.99, TimeEnd: 1.0001, Limit: 8})
-	for lane, res := range map[string]Result{"stream event_search": streamed, "indexed thread_timeline": ran} {
+	sweep, err := StreamWindowSweep(context.Background(), path, Query{View: ViewWindowSweep, PID: 562, TimeStart: 0.99, TimeStartSet: true, TimeEnd: 1.0001, TimeEndSet: true, BucketMs: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster, err := StreamStateCluster(context.Background(), path, Query{PID: 562, TimeStart: 0.99, TimeEnd: 1.0001, Limit: 8}, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The window sweep's scan index retains no blocked-reason failure, so it
+	// publishes no per-marker caveat and carries no form; the other three
+	// sites publish the four of the window.
+	for lane, tc := range map[string]struct {
+		res  Result
+		want int
+	}{"stream event_search": {streamed, 4}, "indexed thread_timeline": {ran, 4}, "stream window sweep": {sweep, 0}, "stream state cluster": {cluster, 4}} {
+		res := tc.res
 		var published []string
 		groups := map[types.TraceIntegrityCaveatGroup]int{}
 		for _, caveat := range res.Caveats {
@@ -102,8 +118,11 @@ func TestEngineResultsCarryTheTypedFormOfEveryBlockedReasonCaveatTheyPublishAndN
 				published = append(published, caveat)
 			}
 		}
-		if len(published) != 4 || len(res.IntegrityCaveatForms) != 4 {
-			t.Fatalf("%s: want four published per-marker caveats and four forms, got %d and %d: %v", lane, len(published), len(res.IntegrityCaveatForms), res.Caveats)
+		if len(published) != tc.want || len(res.IntegrityCaveatForms) != tc.want {
+			t.Fatalf("%s: want %d published per-marker caveats and as many forms, got %d and %d: %v", lane, tc.want, len(published), len(res.IntegrityCaveatForms), res.Caveats)
+		}
+		if tc.want == 0 {
+			continue
 		}
 		for i, form := range res.IntegrityCaveatForms {
 			if form.Text != published[i] {
@@ -189,8 +208,14 @@ func TestBlockedReasonCaveatFormsOfAListWithoutAPerMarkerCaveatAllocateNothing(t
 	if allocs := testing.AllocsPerRun(20, func() { _ = blockedReasonIntegrityCaveatFormsPublished(idx, published) }); allocs != 0 {
 		t.Fatalf("a list without a per-marker caveat allocated %.1f times", allocs)
 	}
-	// A list that repeats one caveat carries its form once.
+	// An index without a retained failure mints nothing either, even for a
+	// list that holds a per-marker caveat's text.
 	one := idx.blockedReasonIntegrityFailures[0].caveatForm().Text
+	empty := &Index{}
+	if allocs := testing.AllocsPerRun(20, func() { _ = blockedReasonIntegrityCaveatFormsPublished(empty, []string{one}) }); allocs != 0 {
+		t.Fatalf("an index without failures allocated %.1f times", allocs)
+	}
+	// A list that repeats one caveat carries its form once.
 	if forms := blockedReasonIntegrityCaveatFormsPublished(idx, []string{one, "x", one}); len(forms) != 1 || forms[0].Text != one {
 		t.Fatalf("a repeated caveat: %+v", forms)
 	}

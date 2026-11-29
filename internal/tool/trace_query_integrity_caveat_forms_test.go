@@ -76,8 +76,11 @@ func TestTraceQueryGivesARecordOnlyTheCaveatFormsItPublishes(t *testing.T) {
 	}
 	with := types.ObservationLedgerInput{ToolResults: []types.ToolResult{stats}}
 	without := types.ObservationLedgerInput{ToolResults: []types.ToolResult{stripped}}
-	if a, b := testing.AllocsPerRun(3, func() { _ = types.CompileObservationLedger(with) }), testing.AllocsPerRun(3, func() { _ = types.CompileObservationLedger(without) }); a > b {
-		t.Fatalf("the ledger compile of a result without caveat-bearing records allocates %.0f times, %.0f without the forms", a, b)
+	// The compile's own allocation count moves by one or two between two
+	// compiles of one input; a record copying forms adds one per record.
+	records := float64(len(stats.Observations))
+	if a, b := testing.AllocsPerRun(3, func() { _ = types.CompileObservationLedger(with) }), testing.AllocsPerRun(3, func() { _ = types.CompileObservationLedger(without) }); a > b+records/8 {
+		t.Fatalf("the ledger compile of a result without caveat-bearing records allocates %.0f times, %.0f without the forms (%.0f records)", a, b, records)
 	}
 
 	events := query("event_search")

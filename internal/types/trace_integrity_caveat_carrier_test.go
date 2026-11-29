@@ -59,6 +59,13 @@ func TestNativeFactRetentionKeepsTheTraceIntegrityCaveatForms(t *testing.T) {
 	if !ok || len(restored.Observations) != 1 || !reflect.DeepEqual(restored.Observations[0].TraceIntegrityCaveatForms, []TraceIntegrityCaveatForm{form}) {
 		t.Fatalf("retained copy lost or shares the forms: %+v", restored.Observations)
 	}
+	// Each restore is its own copy: a consumer that changes one leaves the
+	// retained witness, and so the next restore, as frozen.
+	restored.Observations[0].TraceIntegrityCaveatForms[0].Text = "mutated after restore"
+	again, ok := frozen.result()
+	if !ok || !reflect.DeepEqual(again.Observations[0].TraceIntegrityCaveatForms, []TraceIntegrityCaveatForm{form}) {
+		t.Fatalf("a restore shares the retained forms: %+v", again.Observations)
+	}
 }
 
 // The carrier rule: of the forms a result declared, a record carries exactly
@@ -96,6 +103,9 @@ func TestTraceIntegrityCaveatFormsRideOnlyTheRecordThatPublishesThem(t *testing.
 		if allocs := testing.AllocsPerRun(20, func() { _ = TraceIntegrityCaveatFormsPublishedBy(record, forms) }); allocs != 0 {
 			t.Errorf("%s: allocated %.1f times", name, allocs)
 		}
+	}
+	if allocs := testing.AllocsPerRun(20, func() { _ = TraceIntegrityCaveatFormsPublishedBy(inventory, nil) }); allocs != 0 {
+		t.Errorf("a result without forms: allocated %.1f times", allocs)
 	}
 }
 

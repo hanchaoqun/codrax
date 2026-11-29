@@ -133,6 +133,18 @@ func TestTraceIntegrityCaveatFormIndexReadsOnlySuccessfulTraceResults(t *testing
 			t.Errorf("%s: forms bound notes: %q", name, got)
 		}
 	}
+	// A record that carries a form inconsistent with its own text never
+	// displaces the consistent form of that text, in either order.
+	broken := b
+	broken.Tail = "; other"
+	for name, carried := range map[string][]TraceIntegrityCaveatForm{"consistent first": {a, b, broken}, "inconsistent first": {broken, a, b}} {
+		contract := &RuntimeMeasurementContract{integrityCaveatForms: traceIntegrityCaveatFormIndex(ObservationLedgerInput{ToolResults: []ToolResult{
+			{ToolName: "trace_query", Success: true, Observations: []ObservationRecord{{ID: "x", TraceIntegrityCaveatForms: carried[:1]}, {ID: "y", TraceIntegrityCaveatForms: carried[1:]}}},
+		}})}
+		if got := contract.NoteEntries([]string{a.Text, b.Text}); len(got) != 1 {
+			t.Errorf("%s: an inconsistent form displaced the consistent one: %q", name, got)
+		}
+	}
 	supplement := ObservationLedgerInput{SystemTraceSupplementResults: []ToolResult{{ToolName: "trace_query", Success: true, Observations: []ObservationRecord{{ID: "s", TraceIntegrityCaveatForms: []TraceIntegrityCaveatForm{a, b}}}}}}
 	if got := (&RuntimeMeasurementContract{integrityCaveatForms: traceIntegrityCaveatFormIndex(supplement)}).NoteEntries([]string{a.Text, b.Text}); len(got) != 1 {
 		t.Errorf("the system supplement's native results lost their forms: %q", got)

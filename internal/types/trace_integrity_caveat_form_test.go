@@ -79,15 +79,37 @@ func TestTraceIntegrityCaveatGroupTextStatesTheSharedSpansOnce(t *testing.T) {
 	sameKeyOtherTail := c
 	sameKeyOtherTail.Tail = "; other"
 	sameKeyOtherTail.Text = sameKeyOtherTail.Lead + sameKeyOtherTail.MarkerText + sameKeyOtherTail.Source + sameKeyOtherTail.Locus + sameKeyOtherTail.Tail
+	recompose := func(f TraceIntegrityCaveatForm) TraceIntegrityCaveatForm {
+		f.Text = f.Lead + f.MarkerText + f.Source + f.Locus + f.Tail
+		return f
+	}
+	noFamilyA, noFamilyB := a, c
+	noFamilyA.Group.Kind, noFamilyB.Group.Kind = "", ""
+	noMarkerA, noMarkerB := a, c
+	noMarkerA.MarkerText, noMarkerB.MarkerText = "", ""
+	noMarkerA, noMarkerB = recompose(noMarkerA), recompose(noMarkerB)
+	otherKey := c
+	otherKey.Group.Kind = TraceIntegrityCaveatBlockedReasonCandidateSetTruncated
+	otherLead := c
+	otherLead.Lead = "blocked_reason_integrity_degraded=true; blocked_reason_projection_incomplete invalid=delay_invalid  "
+	otherLead = recompose(otherLead)
+	otherClause := c
+	otherClause.Source = " source=/c.ftrace "
+	otherClause = recompose(otherClause)
 	for name, members := range map[string][]TraceIntegrityCaveatForm{
-		"none":                       nil,
-		"a source-local line":        {a, local},
-		"another source":             {a, otherSource},
-		"another field list":         {a, otherField},
-		"another family":             {a, truncated},
-		"spans not composing text":   {a, broken},
-		"one key with two tails":     {a, sameKeyOtherTail},
-		"a lone inconsistent caveat": {broken},
+		"no family":                       {noFamilyA, noFamilyB},
+		"no marker":                       {noMarkerA, noMarkerB},
+		"equal spans, another family key": {a, otherKey},
+		"one key with two leads":          {a, otherLead},
+		"one key with two source clauses": {a, otherClause},
+		"none":                            nil,
+		"a source-local line":             {a, local},
+		"another source":                  {a, otherSource},
+		"another field list":              {a, otherField},
+		"another family":                  {a, truncated},
+		"spans not composing text":        {a, broken},
+		"one key with two tails":          {a, sameKeyOtherTail},
+		"a lone inconsistent caveat":      {broken},
 	} {
 		if text, ok := TraceIntegrityCaveatGroupText(members); ok {
 			t.Errorf("%s: written as one group: %q", name, text)
