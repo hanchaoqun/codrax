@@ -624,6 +624,68 @@ func TestHMC378FoldKeepsAPairEqualToTheSmallerRowsValue(t *testing.T) {
 	}
 }
 
+// R4 at the printed precision (increment-3a code review, C-B2): the fold
+// rounds a folded pair to the engine's printed precision (%.3f), while the
+// bound it cuts against is a row's unrounded value — for the ×N row, the float
+// sum of its members. Members of 19 + 5.004 + 2 ms sum to 26.003999999999998
+// and fold to a pair of 26.004: the pair equals the smaller row's value at the
+// printed precision and is kept on both rows (the page-fault D inside class
+// verification R4 was written for). One printed unit above the smaller row —
+// the own-work row worth 26.003 ms — the same pair is cut on both rows and
+// counted.
+func TestHMC378FoldKeepsAPairEqualToTheSmallerRowsValueAtPrintedPrecision(t *testing.T) {
+	const a, b, c = 19.0, 5.004, 2.0
+	fold := func(t *testing.T, workMS float64) (work, merged *TraceCausalProjectionNode) {
+		t.Helper()
+		toWork := func(ms float64) TraceCausalProjectionCrossDirectionOverlap {
+			return hmc378Entry(ms, 2, 157, "self_workload", "semantic_member_intervals")
+		}
+		own := hmc378FoldWork(
+			hmc378Entry(a, 3, 159, "io_dependency", "dio_segment_intervals"),
+			hmc378Entry(b, 45, 167, "io_dependency", "dio_segment_intervals"),
+			hmc378Entry(c, 49, 171, "io_dependency", "dio_segment_intervals"),
+		)
+		own.ImpactMS, own.EffectiveImpactMS = workMS, workMS
+		out := TraceCausalProjection{OnChainCauses: []TraceCausalProjectionNode{
+			own,
+			hmc378FoldD(2, a, 3, 159, 10.011, toWork(a)),
+			hmc378FoldD(3, b, 45, 167, 10.060, toWork(b)),
+			hmc378FoldD(4, c, 49, 171, 10.070, toWork(c)),
+		}}
+		traceCausalProjectionAggregateForPresentation(&out)
+		work, merged = hmc378FoldRows(out)
+		if work == nil || merged == nil || merged.MergedCount != 3 {
+			t.Fatalf("fixture premise: one ×3 D row beside the own-work row: %+v", out.OnChainCauses)
+		}
+		if value := traceCausalProjectionDisplayValue(*merged); value >= 26.004 || math.Round(value*1000)/1000 != 26.004 {
+			t.Fatalf("fixture premise: the ×3 row's value lies just below its 3-decimal rounding 26.004, got %.17g", value)
+		}
+		return work, merged
+	}
+	t.Run("equal at the printed precision: kept", func(t *testing.T) {
+		work, merged := fold(t, 240)
+		total, ok := TraceCausalProjectionCrossDirectionPairOverlap(*work, *merged)
+		if !ok || total != 26.004 || work.CrossDirectionOverlapsOmitted != 0 || merged.CrossDirectionOverlapsOmitted != 0 {
+			t.Fatalf("a fully contained ×N row keeps its pair at the printed precision (26.004 ms): total=%.3f ok=%v omitted=%d/%d work=%+v merged=%+v",
+				total, ok, work.CrossDirectionOverlapsOmitted, merged.CrossDirectionOverlapsOmitted, work.CrossDirectionOverlaps, merged.CrossDirectionOverlaps)
+		}
+	})
+	t.Run("one printed unit above the smaller row: cut on both rows", func(t *testing.T) {
+		work, merged := fold(t, 26.003)
+		if _, ok := TraceCausalProjectionCrossDirectionPairOverlap(*work, *merged); ok || len(merged.CrossDirectionOverlaps) != 0 {
+			t.Fatalf("a pair 0.001 ms above the own-work row's value is cut: work=%+v merged=%+v", work.CrossDirectionOverlaps, merged.CrossDirectionOverlaps)
+		}
+		for _, entry := range work.CrossDirectionOverlaps {
+			if entry.LineStart == merged.LineStart && entry.LineEnd == merged.LineEnd {
+				t.Fatalf("and on the own-work row: %+v", work.CrossDirectionOverlaps)
+			}
+		}
+		if work.CrossDirectionOverlapsOmitted != 1 || merged.CrossDirectionOverlapsOmitted != 1 {
+			t.Fatalf("counted on both rows: own-work %d, merged %d", work.CrossDirectionOverlapsOmitted, merged.CrossDirectionOverlapsOmitted)
+		}
+	})
+}
+
 // R6 (L8 review, R-378-9 item 4): a row without a fix direction that still
 // sits at a member's place contests the member: the merge is not folded.
 func TestHMC378FoldDirectionlessRowAtAMembersPlaceContestsTheMerge(t *testing.T) {
