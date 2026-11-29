@@ -1252,6 +1252,14 @@ type ViewCancellation struct {
 }
 
 type Result struct {
+	// IntegrityCaveatForms is the typed form of every per-marker integrity
+	// caveat in Caveats, in that order (types.TraceIntegrityCaveatForm): a
+	// function of the published caveats and the producer's spans, whichever
+	// index served the query. In process only: never serialized, so the
+	// stored result, the tool output and every published caveat are unchanged
+	// by it.
+	IntegrityCaveatForms []types.TraceIntegrityCaveatForm `json:"-"`
+
 	PacketFlows     *tracewire.PacketFlowsResult     `json:"packet_flows,omitempty"`
 	PacketInventory *tracewire.PacketInventoryResult `json:"packet_inventory,omitempty"`
 

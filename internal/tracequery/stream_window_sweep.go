@@ -487,6 +487,7 @@ func StreamWindowSweep(ctx context.Context, path string, q Query) (Result, error
 	res.Caveats = append(res.Caveats, platformCaveats...)
 	res.Caveats = append(res.Caveats, resultCaveats(idx, q, res)...)
 	res.Caveats = dedupStrings(res.Caveats)
+	res.IntegrityCaveatForms = blockedReasonIntegrityCaveatFormsPublished(idx, res.Caveats)
 	return res, nil
 }
 

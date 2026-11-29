@@ -496,6 +496,7 @@ func StreamEventSearch(ctx context.Context, path string, q Query) (Result, error
 	res.Caveats = append(res.Caveats, flavorCaveats...)
 	res.Caveats = append(res.Caveats, platformCaveats...)
 	res.Caveats = append(res.Caveats, resultCaveats(idx, q, res)...)
+	res.IntegrityCaveatForms = blockedReasonIntegrityCaveatFormsPublished(idx, res.Caveats)
 	return res, nil
 }
 
@@ -1232,6 +1233,7 @@ func StreamStateCluster(ctx context.Context, path string, q Query, max int) (Res
 	if idx.UnparsedLines > 0 && idx.ScannedLineCount > 0 && float64(idx.UnparsedLines) > unparsedLineCaveatRatio*float64(idx.ScannedLineCount) {
 		caveats = append(caveats, fmt.Sprintf("%d of %d scanned lines did not match any known trace format; coverage may be incomplete", idx.UnparsedLines, idx.ScannedLineCount))
 	}
+	published := dedupStrings(caveats)
 	return Result{
 		View:                        "window_stats",
 		SourcePath:                  path,
@@ -1261,7 +1263,8 @@ func StreamStateCluster(ctx context.Context, path string, q Query, max int) (Res
 		TimeStart:                   q.TimeStart,
 		TimeEnd:                     q.TimeEnd,
 		WindowStats:                 &stats,
-		Caveats:                     dedupStrings(caveats),
+		Caveats:                     published,
+		IntegrityCaveatForms:        blockedReasonIntegrityCaveatFormsPublished(idx, published),
 	}, nil
 }
 

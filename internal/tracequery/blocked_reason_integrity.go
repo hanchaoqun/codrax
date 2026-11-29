@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/hanchaoqun/codrax/internal/types"
 )
 
 // blockedReasonIntegrityFailure records a field-local malformed
@@ -69,6 +71,81 @@ func (f *blockedReasonIntegrityFailure) reason() string {
 		reason += witnessLocalLineSuffix(f.Line, f.LocalLine)
 	}
 	return reason
+}
+
+// Shared text of a per-marker blocked-reason caveat; the marker's own
+// coordinates sit between the lead (the prefix and the field list) and the
+// source clause.
+const (
+	blockedReasonCaveatLeadPrefix            = "blocked_reason_integrity_degraded=true; blocked_reason_projection_incomplete invalid="
+	blockedReasonCaveatFieldWithdrawnTail    = "; only the affected blocked-reason field projection was withdrawn"
+	blockedReasonCaveatCandidateSetTruncated = "; blocked_reason_pid_candidate_set_truncated=true affected_pid_scope=all; canonical PID candidate inventory exceeded its deterministic bound, so D/IO/caller interval refinement fails closed while base scheduler states remain available"
+)
+
+// caveatForm is the typed form of this failure's published caveat: its group
+// key, its marker and the spans its text is written from (Text is exactly the
+// caveat blockedReasonIntegrityCaveats publishes for it). A request may state
+// the caveats of one group once with every marker listed
+// (types.TraceIntegrityCaveatForm); nothing here changes the caveat itself.
+func (f *blockedReasonIntegrityFailure) caveatForm() types.TraceIntegrityCaveatForm {
+	fields := strings.Join(f.Fields, ",")
+	form := types.TraceIntegrityCaveatForm{
+		Group:      types.TraceIntegrityCaveatGroup{Kind: types.TraceIntegrityCaveatBlockedReasonFieldWithdrawn, InvalidFields: fields, SourcePath: f.SourcePath},
+		Marker:     types.TraceIntegrityCaveatMarker{Ts: f.Ts, CPU: f.CPU, Line: f.Line, LocalLine: f.LocalLine},
+		Lead:       blockedReasonCaveatLeadPrefix + fields + " ",
+		MarkerText: fmt.Sprintf("ts=%.6f cpu=%d line=%d", f.Ts, f.CPU, f.Line),
+		Tail:       blockedReasonCaveatFieldWithdrawnTail,
+	}
+	if f.SourcePath != "" {
+		form.Source = " source=" + f.SourcePath
+		form.Locus = witnessLocalLineSuffix(f.Line, f.LocalLine)
+	}
+	if f.PIDCandidateSetTruncated {
+		form.Group.Kind = types.TraceIntegrityCaveatBlockedReasonCandidateSetTruncated
+		form.Tail = blockedReasonCaveatCandidateSetTruncated
+	}
+	form.Text = form.Lead + form.MarkerText + form.Source + form.Locus + form.Tail
+	return form
+}
+
+// blockedReasonIntegrityCaveatFormsPublished is the typed form of every
+// per-marker caveat in published (a result's own caveat list), in that
+// list's order, each once. It is a function of the published bytes and the
+// producer's spans only: a full and a windowed index that publish the same
+// caveats give the same forms, and a list that holds no per-marker caveat
+// costs nothing.
+func blockedReasonIntegrityCaveatFormsPublished(idx *Index, published []string) []types.TraceIntegrityCaveatForm {
+	if idx == nil || len(idx.blockedReasonIntegrityFailures) == 0 {
+		return nil
+	}
+	// Every per-marker caveat begins with the shared lead prefix, so a list
+	// without one holds no form's text and no form is written for it.
+	holds := false
+	for _, caveat := range published {
+		if strings.HasPrefix(caveat, blockedReasonCaveatLeadPrefix) {
+			holds = true
+			break
+		}
+	}
+	if !holds {
+		return nil
+	}
+	byText := make(map[string]types.TraceIntegrityCaveatForm, len(idx.blockedReasonIntegrityFailures))
+	for i := range idx.blockedReasonIntegrityFailures {
+		form := idx.blockedReasonIntegrityFailures[i].caveatForm()
+		byText[form.Text] = form
+	}
+	var out []types.TraceIntegrityCaveatForm
+	seen := map[string]bool{}
+	for _, caveat := range published {
+		form, ok := byText[caveat]
+		if !ok || seen[caveat] {
+			continue
+		}
+		seen[caveat] = true
+		out = append(out, form)
+	}
+	return out
 }
 
 func blockedReasonIntegrityRawCandidate(line string) bool {
@@ -559,11 +636,7 @@ func blockedReasonIntegrityCaveats(idx *Index, q Query, onlyPID int) []string {
 	}
 	out := make([]string, 0, len(failures)+1)
 	for i := range failures {
-		if failures[i].PIDCandidateSetTruncated {
-			out = append(out, "blocked_reason_integrity_degraded=true; "+failures[i].reason()+"; blocked_reason_pid_candidate_set_truncated=true affected_pid_scope=all; canonical PID candidate inventory exceeded its deterministic bound, so D/IO/caller interval refinement fails closed while base scheduler states remain available")
-		} else {
-			out = append(out, "blocked_reason_integrity_degraded=true; "+failures[i].reason()+"; only the affected blocked-reason field projection was withdrawn")
-		}
+		out = append(out, failures[i].caveatForm().Text)
 	}
 	if capped {
 		if blockedReasonRefinementCappedForQuery(idx, q, onlyPID) {

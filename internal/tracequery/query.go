@@ -968,6 +968,7 @@ func Run(idx *Index, q Query) Result {
 	res.Caveats = append(res.Caveats, spanCaveats...)
 	res.Caveats = append(res.Caveats, resultCaveats(idx, q, res)...)
 	res.Caveats = dedupStrings(res.Caveats)
+	res.IntegrityCaveatForms = blockedReasonIntegrityCaveatFormsPublished(idx, res.Caveats)
 	if spanCompaction != nil {
 		res.Compactions = append(res.Compactions, *spanCompaction)
 	}
