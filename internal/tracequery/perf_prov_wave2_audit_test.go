@@ -12,8 +12,12 @@ package tracequery
 import (
 	"context"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -178,21 +182,19 @@ func TestWindowedAuditLedgersSurviveSharedScan(t *testing.T) {
 	}
 }
 
-// TestWindowedColdBuildCostBoundedByLineScanFloor is the #21 regression
-// tripwire, counted instead of timed. History: the first form ("windowed ≤ 3×
-// full parse") was a false defense (复核 F2: the 29× regression inflated both
-// paths); the second compared the cold windowed build's wall time with a
-// read+trim+single-header-match pass measured in the same run, and its verdict
-// moved with host load and GOMAXPROCS (R-378-6 ④). The floor's unit is kept and
-// counted: one execution of the anchored ftrace header grammar per physical
-// line. The defended class — per-line audits re-running the header grammar (up
-// to 4×) and the Event parse (2-3×), the shipped 29× shape — and its
-// super-linear relatives (a second full scan, a rescan per window or per anchor
-// interval) all multiply that unit on some physical row, so the pin counts it
-// per row of a cold windowed build: header-grammar executions through
-// ftraceHeaderGrammarObserver, Event parses through parseLineScanFn and
-// parseLineFn, split at the build's own phase seam
-// (traceIndexPhaseBeforeSchedulerHead):
+// TestWindowedColdBuildHeaderMatchesAndEventParsesPerRowStayAtTheLineScanFloor
+// is the #21 regression tripwire, counted instead of timed. History: the first
+// form ("windowed ≤ 3× full parse") was a false defense (复核 F2: the 29×
+// regression inflated both paths); the second compared the cold windowed
+// build's wall time with a read+trim+single-header-match pass measured in the
+// same run, and its verdict moved with host load and GOMAXPROCS (R-378-6 ④).
+// The floor's unit is kept and counted: one execution of the anchored ftrace
+// header grammar per physical line. The pin counts, per row of a cold windowed
+// build, the two units of that floor: header-grammar executions through
+// ftraceHeaderGrammarObserver (matchFtraceLineIndex, the grammar's one reader,
+// kept so by TestFtraceHeaderGrammarIsRunOnlyByTheCountedMatcher) and Event
+// parses through parseLineScanFn and parseLineFn, split at the build's own
+// phase seam (traceIndexPhaseBeforeSchedulerHead):
 //   - main pass: every row pays the floor exactly once — one header match and
 //     at most one Event parse, however many consumers inspect it (the lineScan
 //     memo contract);
@@ -203,8 +205,25 @@ func TestWindowedAuditLedgersSurviveSharedScan(t *testing.T) {
 //
 // The whole cold build therefore stays at ≤ 3 header matches and ≤ 2 Event
 // parses per physical row. Counts are exact: no host load, GOMAXPROCS or
-// repetition changes them.
-func TestWindowedColdBuildCostBoundedByLineScanFloor(t *testing.T) {
+// repetition changes them. Work that re-runs either unit on a row fails here,
+// whatever its cost curve: the shipped 29× shape (per-line audits re-running
+// the header grammar up to 4× and the Event parse 2-3×; a direct call of the
+// grammar fails the one-reader pin instead), a second full scan, a rescan per
+// window or per anchor interval.
+//
+// What it does not bound (a coverage loss of the count form against the timed
+// form, recorded for the batch owner with the increment-3a fix-up): CPU work
+// per row outside the two counted units leaves both counts as they are — a
+// tracker or audit loop over the rows it has already seen (super-linear in the
+// rows), a repeated key=value parse of a row's body, or the loose twin grammar
+// (loosePhysicalFtraceLineIndex, run for rows the anchored grammar rejects or
+// finds ambiguous; every fixture row is well formed). The allocation ratchets
+// (TestSparseSideTableAllocCost, TestNextInfoParseAllocRatchet) catch such
+// work only when it allocates on every row; work that allocates less than once
+// per row, such as a quadratic loop over the rows already seen, is caught by no
+// default-suite test. Its cost is measured outside the default suite, on an
+// idle host, by BenchmarkBuildIndexWindowedColdPrefix.
+func TestWindowedColdBuildHeaderMatchesAndEventParsesPerRowStayAtTheLineScanFloor(t *testing.T) {
 	const rows = 60000
 	path := writeLineScanFloorTrace(t, rows)
 	late := 100.0 + float64(rows-2000)*0.0001
@@ -372,6 +391,78 @@ func lineScanFloorRowKey(line string) (string, bool) {
 	}
 	ts, _, ok := strings.Cut(rest, ":")
 	return ts, ok && ts != ""
+}
+
+// TestFtraceHeaderGrammarIsRunOnlyByTheCountedMatcher keeps the header-grammar
+// count of the #21 tripwire complete. The tripwire sees an execution of the
+// anchored ftrace header grammar only through matchFtraceLineIndex, where its
+// observer seam sits. The shipped #21 regression ran
+// ftraceLineRE.FindStringSubmatch directly in each per-line audit; a direct
+// call (FindStringSubmatch, MatchString, ...) is invisible to that count, and
+// a non-allocating one to the allocation ratchets too. A scan of the package's
+// non-test sources therefore holds every reference to ftraceLineRE, besides
+// its declaration, inside matchFtraceLineIndex, and the grammar's pattern
+// written once, so no second compiled copy runs it either.
+func TestFtraceHeaderGrammarIsRunOnlyByTheCountedMatcher(t *testing.T) {
+	const grammar, matcher = "ftraceLineRE", "matchFtraceLineIndex"
+	pattern := ftraceLineRE.String()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	inMatcher, patternLiterals := 0, 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(".", name), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		declared := map[*ast.Ident]bool{}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.ValueSpec:
+				for _, id := range node.Names {
+					declared[id] = true
+				}
+			case *ast.BasicLit:
+				if node.Kind != token.STRING {
+					break
+				}
+				if text, err := strconv.Unquote(node.Value); err == nil && text == pattern {
+					patternLiterals++
+					if patternLiterals > 1 {
+						t.Errorf("%s: the header grammar's pattern is written again; a second compiled copy runs the grammar where the #21 tripwire's count does not see it", fset.Position(node.Pos()))
+					}
+				}
+			}
+			return true
+		})
+		for _, decl := range file.Decls {
+			fn, isFunc := decl.(*ast.FuncDecl)
+			ast.Inspect(decl, func(n ast.Node) bool {
+				id, ok := n.(*ast.Ident)
+				if !ok || id.Name != grammar || declared[id] {
+					return true
+				}
+				if isFunc && fn.Recv == nil && fn.Name.Name == matcher {
+					inMatcher++
+					return true
+				}
+				t.Errorf("%s: %s is read outside %s; the header-grammar count of the #21 tripwire would not see this execution", fset.Position(id.Pos()), grammar, matcher)
+				return true
+			})
+		}
+	}
+	if patternLiterals == 0 {
+		t.Fatalf("the header grammar's pattern %q is not written in the package's sources: the scan no longer sees its declaration", pattern)
+	}
+	if inMatcher == 0 {
+		t.Fatalf("%s no longer reads %s: re-wire ftraceHeaderGrammarObserver to the grammar's reader", matcher, grammar)
+	}
 }
 
 // TestWindowGateKeepsInclusiveTimeStartBoundary pins the inclusive window
