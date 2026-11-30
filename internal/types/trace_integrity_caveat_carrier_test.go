@@ -147,8 +147,11 @@ func TestLedgerCompileAllocatesTheFormsOfTheRecordsThatCarryThemOnly(t *testing.
 	if carrying != 1 {
 		t.Fatalf("%d compiled records carry forms, want the inventory alone", carrying)
 	}
-	a := testing.AllocsPerRun(5, func() { _ = CompileObservationLedger(with) })
-	b := testing.AllocsPerRun(5, func() { _ = CompileObservationLedger(without) })
+	// Race builds randomly discard formatting pool entries. Keep the same
+	// two-allocation ceiling, but average enough compiles that this measures
+	// the carrier's single copy rather than that unrelated pool noise.
+	a := testing.AllocsPerRun(1000, func() { _ = CompileObservationLedger(with) })
+	b := testing.AllocsPerRun(1000, func() { _ = CompileObservationLedger(without) })
 	if a-b > 2 {
 		t.Fatalf("the compile allocates %.0f times with the forms and %.0f without: more than the one record's copy", a, b)
 	}

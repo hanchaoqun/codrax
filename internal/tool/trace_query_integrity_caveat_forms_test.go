@@ -76,10 +76,12 @@ func TestTraceQueryGivesARecordOnlyTheCaveatFormsItPublishes(t *testing.T) {
 	}
 	with := types.ObservationLedgerInput{ToolResults: []types.ToolResult{stats}}
 	without := types.ObservationLedgerInput{ToolResults: []types.ToolResult{stripped}}
-	// The compile's own allocation count moves by one or two between two
-	// compiles of one input; a record copying forms adds one per record.
+	// Race builds randomly discard sync.Pool entries used by the compile's
+	// formatting paths. Three compiles sample that unrelated pool noise rather
+	// than the per-record carrier cost. Average enough compiles to retain the
+	// same per-record ceiling in both normal and race builds.
 	records := float64(len(stats.Observations))
-	if a, b := testing.AllocsPerRun(3, func() { _ = types.CompileObservationLedger(with) }), testing.AllocsPerRun(3, func() { _ = types.CompileObservationLedger(without) }); a > b+records/8 {
+	if a, b := testing.AllocsPerRun(1000, func() { _ = types.CompileObservationLedger(with) }), testing.AllocsPerRun(1000, func() { _ = types.CompileObservationLedger(without) }); a > b+records/8 {
 		t.Fatalf("the ledger compile of a result without caveat-bearing records allocates %.0f times, %.0f without the forms (%.0f records)", a, b, records)
 	}
 

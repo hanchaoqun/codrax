@@ -1,0 +1,13 @@
+# Whole original: Donghu 105 / NetEase Cloud Music / container-restart cold start / capture 5.
+# SHA256: 45e304445ea5f661a21c36df65b87863e48142e26e82bfab2fc5a9d582a408f8; 95407103 bytes.
+# Natural question already used by the registered scrEvalA replay; no answer or mechanism hints.
+# Smoke checks do not replace the raw-source and complete human acceptance audit.
+ID="donghu_v105_netease_container_long_frame"
+NAME="Whole NetEase Cloud Music container-restart cold start — main-thread long frame"
+QUESTION="请分析这份网易云音乐容器重启后冷启动的采集：2151.959183 到 2152.225413 秒之间，主线程（tid 42477）出现了一次卡顿。这段时间主线程的时间主要花在了哪里？能定位到哪些具体原因，各自影响多久？请按影响大小排序说明。"
+: "${CODRAX_HMC376_NETEASE_CONTAINER_FRAME:?set CODRAX_HMC376_NETEASE_CONTAINER_FRAME to the pinned complete capture}"
+HTRACE_FILE="$CODRAX_HMC376_NETEASE_CONTAINER_FRAME"
+FIXTURE="eval/fixtures/stub_repo"
+N_DEFAULT=1
+EXPECT_SUCCESSFUL_TOOL_RESULTS="trace_query"
+EXPECT_PRIMARY_CONTAINS="42477"
