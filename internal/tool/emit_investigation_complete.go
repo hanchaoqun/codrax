@@ -149,8 +149,8 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 			},
 			"result_kind": {
 				"type": "string",
-				"enum": ["resolved", "absence"],
-				"description": "Structured terminal disposition for this investigation. Use 'resolved' when the collected evidence is sufficient to write an honest positive/citable answer. It means the investigation can close; it does NOT claim that every requested relation, participant, source, or optional detail was proved. Structured completion caveats recorded after bounded convergence carry any still-unproven boundary downstream; do not invent a bridge to make 'resolved' look exhaustive. Use 'absence' only when the honest terminal answer is zero / no-such-target / nothing found and you are also providing absence_justification."
+				"enum": ["resolved", "absence", "unresolved"],
+				"description": "Structured terminal disposition for this investigation. Use 'resolved' when the evidence supports an honest positive/citable answer. Optional details can remain unproven and should retain their caveats. Use 'absence' only for a supported zero / no-such-target / nothing-found answer with absence_justification. Use 'unresolved' only when the single-frame dominant-sleep completion check identifies a missing wait/completion link after focused follow-up; name that gap in reason."
 			},
 			"absence_justification": {
 				"type": "string",
@@ -753,7 +753,7 @@ func aggregateFactCompatValueString(value any) (string, bool) {
 var completionReasonFieldStartRe = regexp.MustCompile(`(?m)(?:^|[\n,;]\s*)("?(confidence|result_kind|aggregate_facts|absence_justification)"?\s*[:=])`)
 var completionReasonBareKeyRe = regexp.MustCompile(`(?m)(^|[,\{\s])"?(confidence|result_kind|aggregate_facts|absence_justification)"?\s*[:=]`)
 var completionReasonBareConfidenceRe = regexp.MustCompile(`(?i)("confidence"\s*:\s*)(high|medium)\b`)
-var completionReasonBareResultKindRe = regexp.MustCompile(`(?i)("result_kind"\s*:\s*)(resolved|absence)\b`)
+var completionReasonBareResultKindRe = regexp.MustCompile(`(?i)("result_kind"\s*:\s*)(resolved|absence|unresolved)\b`)
 
 func extractMisplacedCompletionFieldsFromReason(reason string) (string, map[string]json.RawMessage, bool) {
 	reason = strings.TrimSpace(reason)
@@ -862,7 +862,7 @@ func completionConfidenceValid(value string) bool {
 
 func completionResultKindValid(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "resolved", "absence":
+	case "resolved", "absence", "unresolved":
 		return true
 	default:
 		return false
@@ -2281,12 +2281,12 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		}, nil
 	}
 	resultKind := strings.ToLower(strings.TrimSpace(p.ResultKind))
-	if resultKind != "resolved" && resultKind != "absence" {
+	if !completionResultKindValid(resultKind) {
 		return types.ToolResult{
 			ToolName: t.Name(),
 			Summary: fmt.Sprintf(
 				"emit_investigation_complete rejected: result_kind=%q is not accepted. "+
-					"Use 'resolved' for ordinary positive/citable answers or 'absence' for honest zero / no-such-target answers.",
+					"Use 'resolved' for positive/citable answers, 'absence' for supported zero/no-such-target answers, or 'unresolved' when the dominant-sleep check identifies a missing link after follow-up.",
 				p.ResultKind),
 			Success:   false,
 			Timestamp: time.Now(),
@@ -2301,6 +2301,13 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 			Success:   false,
 			Timestamp: time.Now(),
 		}, nil
+	}
+	dominantSleepGap, dominantSleepRejection := dominantSleepCompletion(ctx, resultKind)
+	if dominantSleepRejection != "" {
+		return types.ToolResult{ToolName: t.Name(), Summary: "emit_investigation_complete rejected: " + dominantSleepRejection, Timestamp: time.Now()}, nil
+	}
+	if resultKind == "unresolved" && dominantSleepGap == "" {
+		return types.ToolResult{ToolName: t.Name(), Summary: "emit_investigation_complete rejected: unresolved is reserved for a checked dominant-sleep wait/completion gap", Timestamp: time.Now()}, nil
 	}
 	if ctx.AnalysisIR != nil && ctx.AnalysisIR.RequestModel.ToolDocumentationRequest != nil {
 		if err := types.ValidateToolDocumentationRequest(&ctx.AnalysisIR.RequestModel); err != nil {
@@ -2319,11 +2326,9 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 			Timestamp: time.Now(),
 		}, nil
 	}
-	if resultKind == "resolved" || resultKind == "absence" {
-		if repair := ctx.Mutable.PendingTraceEventSelectionRepair(ctx.Mutable.DispatchToolResults()); repair != nil {
-			return types.ToolResult{ToolName: t.Name(), Success: false, Timestamp: time.Now(), Repair: repair,
-				Summary: "emit_investigation_complete rejected: " + repair.Hint}, nil
-		}
+	if repair := ctx.Mutable.PendingTraceEventSelectionRepair(ctx.Mutable.DispatchToolResults()); repair != nil {
+		return types.ToolResult{ToolName: t.Name(), Success: false, Timestamp: time.Now(), Repair: repair,
+			Summary: "emit_investigation_complete rejected: " + repair.Hint}, nil
 	}
 	aggregateStart := time.Now()
 	earlyDowngradeConverged := false
@@ -3363,6 +3368,9 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		businessRef = &ref
 	}
 	reason = normalizeLogSourceDriftCompletionReason(ctx, reason)
+	if dominantSleepGap != "" {
+		reason += " | " + dominantSleepGap
+	}
 	// This writes a pending decision with the completion generation, not
 	// executable focus. Only successful exploration dispatch can promote it.
 	// Recheck the physical receipt before any accepted handoff is published.

@@ -168,6 +168,10 @@ func executeAnswerDocumentV2(toolName string, ctx *types.BusContext, raw json.Ra
 		logging.Debug("[emit_answer_document] normalized flat runtime_work_binding object")
 		raw = repaired
 	}
+	if repaired, ok := normalizeFlatAnswerSummary(raw); ok {
+		logging.Info("[emit_answer_document] moved an unambiguous flat summary block into blocks[]")
+		raw = repaired
+	}
 	var recovery answerDocumentRecoveryReport
 	if paths := answerDocumentPayloadOwnershipPaths(raw, answerDocumentFullEmitQuarantineProfile); len(paths) > 0 {
 		preserveAnswerDocumentOwnershipDraft(ctx, raw)
@@ -504,6 +508,10 @@ func executeAnswerDocumentV2(toolName string, ctx *types.BusContext, raw json.Ra
 		droppedRuntimeArtifactCitations = preEmitCtx.citationsDroppedRuntimeArtifact
 		droppedPseudoObservationCitations = preEmitCtx.citationsDroppedPseudoObservation
 		if hints := runPreEmitChecksWithContext(doc, view, preEmitOracleFromCtx(ctx), preEmitCtx); len(hints) > 0 {
+			if summaries, edges := repairTraceAnswerPresentation(doc, view, ctx, hints); summaries+edges > 0 {
+				logging.Info("[emit_answer_document] repaired Trace presentation locally: supplemental_sections=%d unsupported_call_arrows_removed=%d", summaries, edges)
+				hints = runPreEmitChecksWithContext(doc, view, preEmitOracleFromCtx(ctx), preEmitCtx)
+			}
 			if fixed := materializeRequiredCaveatWhenOnlyMissing(doc, view, hints, ctx); fixed > 0 {
 				logging.Warning("[emit_answer_document] materialized %d required caveat block(s) from uncertainty contract", fixed)
 				hints = runPreEmitChecksWithContext(doc, view, preEmitOracleFromCtx(ctx), preEmitCtx)

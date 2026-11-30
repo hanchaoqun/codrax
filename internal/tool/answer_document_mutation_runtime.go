@@ -179,8 +179,13 @@ func persistMergedAnswerDocumentWithAttachmentPolicy(
 	if relationErr := validateModelAuthoredAnswerRelationClaims(ctx, merged); relationErr != nil {
 		return failEmit(toolName, now, "%v", relationErr)
 	}
-	// OWN4 red line: keep this snapshot immediately after the only permitted
-	// runtime namespace normalization. Every subsequent typed supplement may
+	if ctx.AnalysisIR != nil && UsesCompactNativeFactHandoff(ctx) {
+		if _, _, _, single := types.KnownSingleFrameTraceTarget(&ctx.AnalysisIR.RequestModel); single {
+			moveFrameThreadTimelinesToDetails(merged)
+		}
+	}
+	// Freeze the model-owned subsequence after namespace and lead placement
+	// normalization. Every subsequent typed supplement may
 	// add system-marked siblings, but may not mutate the model-owned subsequence.
 	modelBlocksBeforeTrace, snapshotErr := modelOwnedAnswerBlockWire(merged)
 	if snapshotErr != nil {

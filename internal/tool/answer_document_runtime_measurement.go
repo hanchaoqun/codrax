@@ -256,3 +256,24 @@ func bindRuntimeMeasurementReceipts(doc *types.AnswerDocumentV2, view *types.Ans
 	}
 	return nil
 }
+
+// moveFrameThreadTimelinesToDetails preserves the order and content of the
+// narrative and the full producer-owned thread timelines within each group.
+func moveFrameThreadTimelinesToDetails(doc *types.AnswerDocumentV2) {
+	var body, timelines []types.AnswerBlock
+	for i, block := range doc.Blocks {
+		receipt := block.RuntimeMeasurement
+		if block.Kind == types.BlockTable && receipt != nil && receipt.View == types.RuntimeMeasurementTimeline &&
+			strings.HasSuffix(receipt.ObservationID, "#"+TraceThreadTimelinePredicate) {
+			if len(timelines) == 0 {
+				body = append(make([]types.AnswerBlock, 0, len(doc.Blocks)), doc.Blocks[:i]...)
+			}
+			timelines = append(timelines, block)
+		} else if len(timelines) > 0 {
+			body = append(body, block)
+		}
+	}
+	if len(timelines) > 0 {
+		doc.Blocks = append(body, timelines...)
+	}
+}
