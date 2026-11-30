@@ -74,10 +74,33 @@ func traceQueryComparisonMeasurements(result tracequery.Result, ref types.Observ
 			}
 			if v := duration(s.ActualStartTs, *s.ActualEndTs); v != nil {
 				add(types.TraceComparisonMarkerName(s.Name), "closed_sync_span", "complete", s.Thread.PID, s.StartLine, s.EndLine, s.ActualStartTs, *s.ActualEndTs, v)
+				acc := s.Inclusive
+				if acc == nil || acc.States == nil || acc.States.Coverage != "complete" || acc.States.Values == nil ||
+					math.Abs(acc.DurationMs-float64(*v)/1e6) > 0.000001 {
+					continue
+				}
+				states := acc.States.Values
+				for _, state := range []struct {
+					metric string
+					ms     float64
+				}{
+					{"thread.running_wall_time", states.RunningMs},
+					{"thread.sleep_wall_time", states.SleepMs},
+					{"thread.runnable_wall_time", states.RunnableMs},
+					{"thread.d_state_excluding_io_wall_time", states.DStateMs},
+					{"thread.scheduler_marked_io_wait_wall_time", states.IOWaitMs},
+				} {
+					if ns, ok := types.TraceComparisonTimeNS(state.ms / 1000); ok {
+						add(state.metric, types.TracePhaseStateCaliber, "complete", s.Thread.PID, s.StartLine, s.EndLine, s.ActualStartTs, *s.ActualEndTs, &ns)
+					}
+				}
 			}
 		}
 	}
 	if s := traceQueryTargetWindowStatesAccount(result); s != nil && s.Window.EndTs > s.Window.StartTs && s.WindowMs > 0 && math.Abs(s.WindowMs-s.TotalMs) < 0.000001 {
+		if value := duration(s.Window.StartTs, s.Window.EndTs); value != nil {
+			add("frame.window_duration", "target_thread_state_partition", "complete", s.Thread.PID, s.LineStart, s.LineEnd, s.Window.StartTs, s.Window.EndTs, value)
+		}
 		for _, m := range []struct {
 			name string
 			ms   float64

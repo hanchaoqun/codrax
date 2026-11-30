@@ -16,13 +16,27 @@ import (
 // different scope or any new query parameter still runs the normal view.
 func reuseTraceFrameBundleView(ctx *types.BusContext, p traceQueryParams, path, sourceLabel string, replay json.RawMessage) (types.ToolResult, bool) {
 	view := tracequery.CanonicalViewName(p.View)
-	if sourceLabel != "attached_trace" || (view != "window_stats" && view != "root_cause_rank" && view != "wakeup_chain") ||
-		ctx == nil || ctx.PipelineStage != types.StageExplore || ctx.Mutable == nil || !ctx.AttachedTraceMaterial.SinglePhysicalSource() ||
+	if (view != "window_stats" && view != "root_cause_rank" && view != "wakeup_chain") ||
+		ctx == nil || ctx.PipelineStage != types.StageExplore || ctx.Mutable == nil ||
 		ctx.Mutable.SystemTraceSupplementInProgress() || contextFromBus(ctx).Err() != nil {
 		return types.ToolResult{}, false
 	}
-	pid, start, end, known := types.KnownSingleFrameTraceTarget(ctx.Mutable.RequestModel())
-	if !known || p.PID.Int() != pid || p.TimeStart.Seconds() != start || p.TimeEnd.Seconds() != end {
+	pid, start, end := p.PID.Int(), p.TimeStart.Seconds(), p.TimeEnd.Seconds()
+	var previousResults []types.ToolResult
+	switch {
+	case sourceLabel == "attached_trace" && ctx.AttachedTraceMaterial.SinglePhysicalSource():
+		target, lo, hi, known := types.KnownSingleFrameTraceTarget(ctx.Mutable.RequestModel())
+		if !known || pid != target || start != lo || end != hi {
+			return types.ToolResult{}, false
+		}
+		previousResults = ctx.Mutable.DispatchToolResults()
+	case p.Source == "path":
+		previous, ok := PreparedFrameMeasurement(ctx.Mutable)
+		if !ok {
+			return types.ToolResult{}, false
+		}
+		previousResults = previous.RuntimeMeasurementPair.FrameBundleReplays()
+	default:
 		return types.ToolResult{}, false
 	}
 	var wanted map[string]json.RawMessage
@@ -35,7 +49,7 @@ func reuseTraceFrameBundleView(ctx *types.BusContext, p traceQueryParams, path, 
 	}
 	delete(wanted, "view")
 	delete(wanted, "path") // Compared using the current native identity below.
-	for _, previous := range ctx.Mutable.DispatchToolResults() {
+	for _, previous := range previousResults {
 		if !slices.Contains(previous.TraceFrameBundleCoveredViews, view) {
 			continue
 		}

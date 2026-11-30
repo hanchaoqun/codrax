@@ -3,12 +3,66 @@ package agent
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/hanchaoqun/codrax/internal/llm"
 	"github.com/hanchaoqun/codrax/internal/tool"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
+
+func TestExplorerSchemaMeasurementRejectionRepairsOnlyRejectedSelection(t *testing.T) {
+	ctx := nativeFactHandoffContextHMC247(t, true)
+	bus := types.ToolBusContext(ctx, types.AgentExplorer)
+	choices := tool.NativeFactHandoffChoices(bus)
+	if len(choices) < 2 {
+		t.Fatalf("need separate valid and replacement views, got %v", choices)
+	}
+	keep, replacement := tool.NativeFactMeasurementRef(choices[0]), tool.NativeFactMeasurementRef(choices[1])
+	raw, _ := json.Marshal(map[string]any{
+		"reason": "the investigation was completed", "confidence": "high", "result_kind": "resolved",
+		"native_fact_handoff": map[string]any{
+			"interpretation":   "The root-cause mechanism is unverified.",
+			"measurement_refs": []string{keep, "unpublished-observation|summary"},
+		},
+	})
+	call := llm.ToolCall{Name: explorerCompletionToolName, Params: raw,
+		ParamSchemaValidationPath: "$.native_fact_handoff.measurement_refs[1]"}
+	rejected := toolParamsSchemaInvalidResult(call, "value is not one of the schema enum members")
+	p := newExplorerMeasurementPatch(bus, call, *rejected)
+	if p == nil || p.message.Content == "" {
+		t.Fatal("entry rejection did not enter the existing compact lane")
+	}
+	for alias, ref := range p.refs {
+		if ref == keep {
+			t.Fatal("patch should not offer already selected measurements")
+		}
+		if ref != replacement {
+			continue
+		}
+		reply, _ := json.Marshal(map[string][]string{"measurement_refs": {alias}})
+		var before, after struct {
+			Reason  string
+			Handoff struct {
+				Interpretation string
+				Refs           []string `json:"measurement_refs"`
+			} `json:"native_fact_handoff"`
+		}
+		if err := json.Unmarshal(raw, &before); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(p.expand(reply), &after); err != nil {
+			t.Fatal(err)
+		}
+		if after.Reason != before.Reason || after.Handoff.Interpretation != before.Handoff.Interpretation ||
+			!slices.Equal(after.Handoff.Refs, []string{keep, replacement}) {
+			t.Fatalf("patch modified unaffected content: %+v", after)
+		}
+		return
+	}
+	t.Fatal("published replacement is missing")
+}
 
 func nativeFactHandoffContextHMC247(t *testing.T, sampling bool) *types.AgentContext {
 	t.Helper()

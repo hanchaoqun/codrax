@@ -33,6 +33,8 @@ func (t *TraceQuery) finishFrameCatalogMatch(ctx *types.BusContext, inputs [2]ty
 	}
 	var investigation json.RawMessage
 	var investigationUnavailable string
+	var measurement types.ToolResult
+	out.NativeFrameSelection = &types.NativeFrameSelection{Status: result.Status}
 	if result.SelectedID != "" {
 		frames := [2]tracequery.FrameCatalogEntry{result.Candidates[0].Frame, result.Target}
 		var scope *types.RuntimeArtifactScopeProfile
@@ -53,12 +55,25 @@ func (t *TraceQuery) finishFrameCatalogMatch(ctx *types.BusContext, inputs [2]ty
 			}
 		}
 		if investigationUnavailable == "" {
-			investigation, err = json.Marshal(map[string]traceMeasurementPairParams{
-				"comparison": {Baseline: frameInvestigationSide(inputs[0].Request, frames[0]), Current: frameInvestigationSide(inputs[1].Request, frames[1])},
-			})
+			selected := types.TraceFramePair{
+				Baseline:        types.TraceFrameAnchor{ID: frames[0].Vsync, TID: frames[0].TID, StartNS: int64(frames[0].StartNS), EndNS: int64(frames[0].EndNS)},
+				Current:         types.TraceFrameAnchor{ID: frames[1].Vsync, TID: frames[1].TID, StartNS: int64(frames[1].StartNS), EndNS: int64(frames[1].EndNS)},
+				SelectionStatus: result.Status,
+			}
+			out.NativeFrameSelection.Pair = &selected
+			pair := traceMeasurementPairParams{Baseline: frameInvestigationSide(inputs[0].Request, selected.Baseline, "window_stats"), Current: frameInvestigationSide(inputs[1].Request, selected.Current, "window_stats")}
+			investigation, err = json.Marshal(map[string]traceMeasurementPairParams{"comparison": pair})
 			if err != nil {
 				out.Summary = err.Error()
 				return out
+			}
+			if ctx != nil && ctx.AnalysisIR != nil {
+				requested, paired := ctx.AnalysisIR.RequestModel.RequestedTraceFramePair()
+				if paired && !requested.BaselineSpecified && requested.SelectionStatus == "" && requested.Current.ID == targetVsync &&
+					(!requested.Current.HasWindow() || requested.Current.MatchesWindow(selected.Current.TID, selected.Current.StartNS, selected.Current.EndNS)) {
+					measurement, _ = t.executeMeasurementPair(ctx, investigation, &pair)
+					out.RuntimeMeasurementPair = measurement.RuntimeMeasurementPair.WithSelectedFrames(selected)
+				}
 			}
 		}
 	}
@@ -79,7 +94,9 @@ func (t *TraceQuery) finishFrameCatalogMatch(ctx *types.BusContext, inputs [2]ty
 		fmt.Fprintf(&summary, "rank=%d id=%s vsync=%d tid=%d start_ns=%d end_ns=%d score=%.4f window_agrees=%t evidence=%v\n",
 			i+1, frame.ID, frame.Vsync, frame.TID, frame.StartNS, frame.EndNS, candidate.Score, candidate.WindowAgrees, candidate.Evidence)
 	}
-	if len(investigation) != 0 {
+	if measurement.Success {
+		fmt.Fprintf(&summary, "Prepared frame windows (reuse the native measurements below; query only specific gaps):\n%s\n%s", investigation, measurement.Summary)
+	} else if len(investigation) != 0 {
 		fmt.Fprintf(&summary, "For a requested investigation, call trace_query with this prepared pair of frame windows:\n%s\n", investigation)
 	} else if investigationUnavailable != "" {
 		fmt.Fprintf(&summary, "No prepared frame investigation: %s.\n", investigationUnavailable)
@@ -91,7 +108,7 @@ func (t *TraceQuery) finishFrameCatalogMatch(ctx *types.BusContext, inputs [2]ty
 
 // The selectors have already been validated by executeMeasurementPair. Carry
 // only capture and preparation parameters into the exact-thread frame query.
-func frameInvestigationSide(request json.RawMessage, frame tracequery.FrameCatalogEntry) json.RawMessage {
+func frameInvestigationSide(request json.RawMessage, frame types.TraceFrameAnchor, view string) json.RawMessage {
 	var source map[string]json.RawMessage
 	_ = json.Unmarshal(request, &source)
 	side := make(map[string]json.RawMessage)
@@ -100,7 +117,7 @@ func frameInvestigationSide(request json.RawMessage, frame tracequery.FrameCatal
 			side[name] = value
 		}
 	}
-	side["view"] = json.RawMessage(`"window_stats"`)
+	side["view"], _ = json.Marshal(view)
 	side["pid"] = json.RawMessage(fmt.Sprint(frame.TID))
 	side["time_start"] = json.RawMessage(fmt.Sprintf("%d.%09d", frame.StartNS/1_000_000_000, frame.StartNS%1_000_000_000))
 	side["time_end"] = json.RawMessage(fmt.Sprintf("%d.%09d", frame.EndNS/1_000_000_000, frame.EndNS%1_000_000_000))

@@ -9,6 +9,7 @@ import (
 
 	"github.com/hanchaoqun/codrax/internal/attachment"
 	"github.com/hanchaoqun/codrax/internal/logging"
+	"github.com/hanchaoqun/codrax/internal/render"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -19,7 +20,7 @@ type traceMeasurementPairParams struct {
 }
 
 // Registration is by producer capability, not metric names or question text.
-var traceMeasurementPairViews = []string{"window_stats", "cpu_state_frequency", "process_measurements", "preferred_frame_rate", "measurements"}
+var traceMeasurementPairViews = []string{"window_stats", "frame_root_cause_bundle", "cpu_state_frequency", "process_measurements", "preferred_frame_rate", "measurements"}
 
 var traceMeasurementPairFields = []string{"source", "path", "archive_member", "view", "time_start", "time_end", "line_start", "line_end", "pid", "thread", "target_scope", "bucket_ms", "limit", "trace_flavor", "platform", "core_topology"}
 
@@ -53,8 +54,8 @@ func traceQueryMeasurementPairSchema(raw json.RawMessage) json.RawMessage {
 	sideProperties["view"] = map[string]any{"type": "string", "enum": views, "description": "Native measurement producer view; each side retains its own population, units and interval policy. For target_frame_vsync, both sides use frame_catalog."}
 	side := map[string]any{"type": "object", "properties": sideProperties, "required": []string{"source", "view"}, "additionalProperties": false}
 	properties["comparison"] = map[string]any{"type": "object", "properties": map[string]any{"baseline": side, "current": side,
-		"target_frame_vsync": map[string]any{"type": "integer", "minimum": 0, "description": "Select this frame number from the current capture only and rank locally enumerated baseline frames. Both sides use frame_catalog with their own operation scope. If the baseline thread is omitted, search its catalog on the exact application thread label discovered on the current capture."}}, "additionalProperties": false,
-		"description": "Query two captures independently in one call. Each side uses ordinary source/path/view/window selectors and the same automatic binary preparation. In frame selection mode, use target_frame_vsync and two frame_catalog sides to acquire and rank a reference from the original traces. Otherwise this publishes separate native tables and a two-side status table, not differences, clock alignment or causality. Omit an unknown measurement side rather than invent a path; failed or absent sides retain their own status. Do not combine comparison with outer single-source fields."}
+		"target_frame_vsync": map[string]any{"type": "integer", "minimum": 0, "description": "Select this frame number from the current capture only and rank locally enumerated baseline frames. Requires both current and baseline with view=frame_catalog and their own operation scopes. If the baseline thread is omitted, search its catalog on the exact application thread label discovered on the current capture."}}, "additionalProperties": false,
+		"description": "Query captures independently in one call. Each side uses ordinary source/path/view/window selectors and the same automatic binary preparation. Frame selection (target_frame_vsync set) requires both original captures, current and baseline, each with view=frame_catalog. For ordinary measurement comparison (target_frame_vsync omitted), provide at least one side and omit an unknown side rather than invent a path. This publishes separate native tables and a two-side status table, not differences, clock alignment or causality; failed or absent sides retain their own status. Do not combine comparison with outer single-source fields."}
 	var out bytes.Buffer
 	encoder := json.NewEncoder(&out)
 	encoder.SetEscapeHTML(false)
@@ -139,7 +140,22 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 				// ordinary preparation through its equivalent local spelling.
 				child.Path = types.RuntimeArtifactComparisonLocalPath(child.Path, ctx.RepoRoot)
 				fields["path"], _ = json.Marshal(child.Path)
+				if pair.TargetFrameVsync == nil {
+					locked, repair := traceQueryBindLockedFrame(ctx, &child, nil)
+					if repair != nil {
+						inputs[i].Result = *repair
+						continue
+					}
+					if locked {
+						fields["time_start"], _ = json.Marshal(child.TimeStart.Seconds())
+						fields["time_end"], _ = json.Marshal(child.TimeEnd.Seconds())
+						if child.PID.Int() > 0 {
+							fields["pid"], _ = json.Marshal(child.PID.Int())
+						}
+					}
+				}
 				request, _ = json.Marshal(fields)
+				inputs[i].Request = request
 			}
 		}
 		if err := contextFromBus(ctx).Err(); err != nil {
@@ -153,6 +169,10 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 			sideCtx = &side
 		}
 		childTool := *t
+		childTool.collectFrameLockWork = false
+		if (child.View == "frame_root_cause_bundle" || child.View == "window_stats") && ctx != nil && ctx.AnalysisIR != nil {
+			_, childTool.collectFrameLockWork = ctx.AnalysisIR.RequestModel.RequestedTraceFramePair()
+		}
 		if child.View == "window_stats" && !t.skipNativeMeasurementMemo {
 			selector, _ := json.Marshal(fields)
 			childTool.pairWindowStatsSelector = [...]string{"baseline", "current"}[i] + "\x00" + string(selector)
@@ -164,6 +184,7 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 			// a new permission minted from cached values. Re-read once locally;
 			// leave ordinary query memo behavior and all failure paths intact.
 			fresh := *t
+			fresh.collectFrameLockWork = childTool.collectFrameLockWork
 			fresh.skipNativeMeasurementMemo = true
 			result, err = fresh.Execute(sideCtx, request)
 		}
@@ -182,13 +203,23 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 	}
 	receipt := types.NewNativeMeasurementPair(owner, inputs)
 	report, _ := receipt.Report()
+	result := types.ToolResult{ToolName: t.Name(), Success: true, Timestamp: now, RuntimeMeasurementPair: receipt}
+	frame := buildTraceFrameComparison(ctx, result, inputs)
 	publishStarted := time.Now()
-	encoded, _ := json.MarshalIndent(report, "", "  ")
+	encoded, _ := json.MarshalIndent(struct {
+		types.RuntimeMeasurementPairReport
+		FrameEvidence *traceFrameComparisonEvidence `json:"frame_evidence,omitempty"`
+	}{report, frame}, "", "  ")
 	ref := StoreBlobArtifact(ctxWorkDir(ctx), t.Name(), "trace-measurement-pair.json", string(encoded))
 	logging.TraceTiming(contextFromBus(ctx), "phase=pair_publish baseline=%q current=%q bytes=%d elapsed=%s",
 		report.Sides[0].Status, report.Sides[1].Status, len(encoded), time.Since(publishStarted))
 	var summary strings.Builder
 	fmt.Fprintf(&summary, "Independent native measurements: baseline=%s; current=%s. %s\n", report.Sides[0].Status, report.Sides[1].Status, report.Boundary)
+	if frame != nil {
+		summary.WriteString(render.RenderPairedFrameSpans(frame.SpanDeltas, frame.LockWaits, ctx.Language))
+		writeTraceFrameComparison(&summary, frame)
+		summary.WriteString(render.RenderTraceLockWorkComparisons(frame.LockWork, ctx.Language))
+	}
 	for i, side := range report.Sides {
 		if side.Status != "available" {
 			continue
@@ -211,11 +242,12 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 		}
 	}
 	if ref != "" {
-		fmt.Fprintf(&summary, "Full report: %s\nRead the existing report by observation_id and line range for details from these same selectors.", ref)
+		fmt.Fprintf(&summary, "Full structured report: %s\nUse it for specific missing detail by observation_id and line range.", ref)
 	}
 	// Composition succeeded even if a side failed. The explicit side statuses,
 	// not this wrapper transport flag, report acquisition success.
-	return types.ToolResult{ToolName: t.Name(), Success: true, Summary: summary.String(), RawRef: ref, Timestamp: now, RuntimeMeasurementPair: receipt}, nil
+	result.RawRef, result.Summary = ref, summary.String()
+	return result, nil
 }
 
 func traceMeasurementPairMaterial(ctx *types.BusContext, result types.ToolResult) *attachment.TraceMaterial {

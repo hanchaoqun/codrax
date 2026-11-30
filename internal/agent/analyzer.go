@@ -127,6 +127,11 @@ func (e *analyzerEvaluator) BuildInitialInstruction(ctx *types.AgentContext, sk 
 			limit = tool.CurrentAnalysisLimits().MaxPrescanRounds
 		}
 		ctx.Mutable.SetPrescanRoundLimit(limit)
+		if selection := ctx.Mutable.PreparedNativeFrameSelection(); selection != nil && selection.Pair != nil {
+			pair := selection.Pair
+			instruction := fmt.Sprintf("## Native frame comparison already selected\n\nCurrent: %s. Baseline: %s. Match status: %s. Plan one investigation of these two sides together. Current behavior, baseline behavior, causal uncertainties and the differences are evidence dimensions in that investigation. Do not split the sides into independent sub_topics or recopy the host-bound source paths and windows. The selected baseline is not a user-explicit runtime target. Classify the requested analysis with emit_analysis now.\n\n", pair.Current, pair.Baseline, selection.Status)
+			return prependEmitRetryDirective(ctx, prependAnswerPitfalls(ctx, instruction+renderAnalyzerPeerErrorClassificationBoundary(ctx)))
+		}
 	}
 
 	if observationOnlyRuntimeArtifactForAnalyzer(ctx) {

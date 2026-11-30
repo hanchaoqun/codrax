@@ -104,6 +104,32 @@ func expandEvidenceNodes(rm types.RequestModel, spec EvidenceNodeSpec) []types.T
 	if evCount <= 0 {
 		evCount = TmplEvidenceCountLow
 	}
+	if _, paired := rm.RequestedTraceFramePair(); paired {
+		pairObjective := "Investigate one frame pair together: current behavior and causes, baseline behavior, and same-caliber differences. Reuse existing native evidence and investigate only specific missing evidence."
+		independent := make([]types.SubTopic, 0, len(rm.SubTopics))
+		for _, topic := range rm.SubTopics {
+			// Without a declared independent scope, synthesis for a trace-only
+			// request belongs to the pair even if it omits the literal frame IDs.
+			if topic.FramePairRole != "" || len(topic.Scopes) == 0 && rm.ExternalObservationPolicy.ExcludesCurrentSource() {
+				pairObjective += "\n- " + topic.Summary
+			} else {
+				independent = append(independent, topic)
+			}
+		}
+		nodes := []types.TaskNode{{
+			ID: spec.IDPrefix, Type: types.NodeEvidence, Objective: pairObjective, TraceFramePair: true,
+			Inputs: spec.Inputs, Outputs: spec.Outputs, SearchHints: spec.Hints, MaxRetries: TmplEvidenceMaxRetries,
+			SuccessCriteria: []types.Criterion{{Kind: types.CritEvidenceCount, Expr: ">=" + strconv.Itoa(evCount)}},
+		}}
+		for i, topic := range independent {
+			nodes = append(nodes, types.TaskNode{
+				ID: fmt.Sprintf("%s_t%d", spec.IDPrefix, i), Type: types.NodeEvidence, Objective: topic.Summary,
+				Inputs: spec.Inputs, Outputs: spec.Outputs, SearchHints: types.SearchHints{EntityIDs: topic.Entities}, MaxRetries: TmplEvidenceMaxRetries,
+				SuccessCriteria: nodes[0].SuccessCriteria,
+			})
+		}
+		return nodes
+	}
 	if len(rm.SubTopics) <= 1 {
 		return []types.TaskNode{{
 			ID:          spec.IDPrefix,

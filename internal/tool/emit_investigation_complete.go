@@ -117,6 +117,7 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 		).Replace(`{
 		"type": "object",
 		"properties": {
+			"missing_frame_measurement_sides": {"type":"array","maxItems":2,"items":{"type":"string","enum":["baseline","current"]},"description":"For the locked frame pair only, name each side that the native measurement producer confirmed unavailable and explain the verified gaps in absence_justification."},
 			"native_fact_handoff": {
 				"type":"object", "additionalProperties":false,
 				"description":"Optional separated handoff for native measurements. Select existing runtime_measurement observation_id/view pairs instead of restating their values. Put every independent diagnosis, hypothesis, negative finding, source explanation and scope caveat in interpretation_units or legacy interpretation; both stay advisory, never causal evidence. With this contract reason is lifecycle rationale only. After this completion is accepted and its references rebind to current sources, the separated interpretation alone owns the current analysis narrative; units take precedence over the legacy string, and reason stays in lifecycle audit. Interpretation truncation and native-view publication completeness are disclosed separately, never repaired by replaying reason. Other investigation notes are preserved. This does not waive any completion or evidence requirement.",
@@ -321,6 +322,7 @@ func joinPrincipalSpanWaiverReasons() string {
 }
 
 type emitInvestigationCompleteParams struct {
+	MissingFrameMeasurementSides []string                                `json:"missing_frame_measurement_sides,omitempty"`
 	NativeFactHandoff            *completionNativeFactHandoff            `json:"native_fact_handoff,omitempty"`
 	RuntimeMeasurementMemberSets []types.AnswerRuntimeMeasurementReceipt `json:"runtime_measurement_member_sets,omitempty"`
 	BusinessSpanRef              string                                  `json:"business_span_ref,omitempty"`
@@ -337,6 +339,7 @@ type emitInvestigationCompleteParams struct {
 }
 
 type emitInvestigationCompleteRawParams struct {
+	MissingFrameMeasurementSides []string                                `json:"missing_frame_measurement_sides,omitempty"`
 	NativeFactHandoff            *completionNativeFactHandoff            `json:"native_fact_handoff,omitempty"`
 	RuntimeMeasurementMemberSets []types.AnswerRuntimeMeasurementReceipt `json:"runtime_measurement_member_sets,omitempty"`
 	BusinessSpanRef              string                                  `json:"business_span_ref,omitempty"`
@@ -410,6 +413,7 @@ func (p *emitInvestigationCompleteParams) loadFromRaw(raw emitInvestigationCompl
 		raw.AbsenceJustification = decodeMisplacedStringField(misplaced, "absence_justification")
 	}
 	*p = emitInvestigationCompleteParams{
+		MissingFrameMeasurementSides: raw.MissingFrameMeasurementSides,
 		NativeFactHandoff:            raw.NativeFactHandoff,
 		RuntimeMeasurementMemberSets: raw.RuntimeMeasurementMemberSets,
 		// Execution focus is selected only by the top-level typed field.
@@ -2014,12 +2018,27 @@ func completionAggregateFactIsCountKind(kind types.AnswerAggregateKind) bool {
 
 func decodeEmitInvestigationCompleteParamsStrict(ctx *types.BusContext, name string, params json.RawMessage, schema json.RawMessage) (emitInvestigationCompleteParams, *types.ToolResult, error) {
 	normalized := applyStructuredPayloadCompat(name, params, schema)
-	if UsesCompactNativeFactHandoff(ctx) {
+	paired := false
+	if ctx != nil && ctx.AnalysisIR != nil {
+		_, paired = ctx.AnalysisIR.RequestModel.RequestedTraceFramePair()
+	}
+	if UsesCompactNativeFactHandoff(ctx) || paired {
 		// Accept the same explicit selection if a prepared-frame caller put
 		// it beside the handoff. Scope and all receipt checks stay unchanged.
 		var fields, handoff map[string]json.RawMessage
 		if json.Unmarshal(normalized, &fields) == nil {
 			changed := false
+			if paired && fields["runtime_measurements"] != nil {
+				if json.Unmarshal(fields["native_fact_handoff"], &handoff) != nil || handoff == nil {
+					handoff = map[string]json.RawMessage{"interpretation": fields["reason"]}
+				}
+				if handoff["runtime_measurements"] == nil && handoff["measurement_refs"] == nil {
+					handoff["runtime_measurements"] = fields["runtime_measurements"]
+					fields["native_fact_handoff"], _ = json.Marshal(handoff)
+					delete(fields, "runtime_measurements")
+					changed = true
+				}
+			}
 			if json.Unmarshal(fields["native_fact_handoff"], &handoff) == nil && handoff != nil {
 				handoffChanged := false
 				if fields["measurement_refs"] != nil && handoff["measurement_refs"] == nil && handoff["runtime_measurements"] == nil {
@@ -2612,7 +2631,7 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 	if measurementMemberSetErr != nil {
 		return types.ToolResult{ToolName: t.Name(), Summary: measurementMemberSetErr.Error(), Success: false, Timestamp: time.Now()}, nil
 	}
-	nativeFactHandoff, nativeFactHandoffErr := completionNativeFactHandoffSelection(ctx, p.NativeFactHandoff)
+	nativeFactHandoff, nativeFactHandoffErr := completionNativeFactHandoffSelection(ctx, p.NativeFactHandoff, reason)
 	if nativeFactHandoffErr != nil {
 		return types.ToolResult{ToolName: t.Name(), Summary: nativeFactHandoffErr.Error(), Repair: managedDeliveryNativeHandoffRepair(nativeFactHandoffErr), Success: false, Timestamp: time.Now()}, nil
 	}
@@ -3330,6 +3349,9 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		}
 	}
 	recordToolRuntimeTiming(&runtimeTimings, "pre_complete_gate_chain", preCompleteStart, len(preflight.Evidence))
+	if failure := traceFramePairCompletionFailure(ctx, nativeFactHandoff, justification, p.MissingFrameMeasurementSides...); failure != nil {
+		return *failure, nil
+	}
 
 	stateWriteStart := time.Now()
 	var businessRef *types.TraceBusinessSpanRef
@@ -12111,6 +12133,14 @@ func principalSupportMaterializationRequired(ctx *types.BusContext, view *types.
 	}
 	switch view.Family {
 	case types.QFConfigPrecedence, types.QFRoleLookup, types.QFEnumeration, types.QFArchitecture:
+		if rm.ExternalObservationPolicy.ExcludesCurrentSource() {
+			if _, paired := rm.RequestedTraceFramePair(); paired {
+				ids := types.BuildRuntimeComparisonCatalog(ctx).FrameWindowObservationIDs()
+				if ids[0] != "" && ids[1] != "" {
+					return false
+				}
+			}
+		}
 		return true
 	default:
 		return false

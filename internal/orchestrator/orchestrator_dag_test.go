@@ -211,6 +211,52 @@ func TestRunTaskGraph_ProbeCompletionCannotEraseRequiredMultiTopicEvidence(t *te
 	}
 }
 
+func TestTraceFramePairDoesNotReopenAfterAcceptedProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		independent bool
+		system      bool
+		wantPair    nodeStatus
+		wantScoped  bool
+	}{
+		{"pair only", false, false, nodeDone, false},
+		{"independent question", true, false, nodeDone, true},
+		{"system fallback", true, true, nodePending, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ir := &types.AnalysisIR{RequestModel: types.RequestModel{
+				RawRequest: "目标帧 doFrame 1689",
+				RuntimeArtifactScopeProfile: &types.RuntimeArtifactScopeProfile{Comparison: &types.RuntimeArtifactComparisonScope{
+					Baseline: types.RuntimeArtifactComparisonSide{Path: "baseline.ftrace", RuntimeArtifactTimeWindow: types.RuntimeArtifactTimeWindow{SourceQuote: "baseline.ftrace"}},
+					Current:  types.RuntimeArtifactComparisonSide{Path: "target.ftrace", RuntimeArtifactTimeWindow: types.RuntimeArtifactTimeWindow{SourceQuote: "target.ftrace"}},
+				}},
+			}}
+			ir.TaskGraph.Nodes = []types.TaskNode{{ID: "probe", Type: types.NodeProbe}, {ID: "pair", Type: types.NodeEvidence, TraceFramePair: true}}
+			if tc.independent {
+				ir.RequestModel.SubTopics = []types.SubTopic{{Summary: "independent question"}}
+				ir.TaskGraph.Nodes = append(ir.TaskGraph.Nodes, types.TaskNode{ID: "other", Type: types.NodeEvidence})
+			}
+			state := newGraphState(ir.TaskGraph)
+			state.markDone("probe")
+			mutable := types.NewMutableState("compare")
+			o := &Orchestrator{busCtx: &types.BusContext{Mutable: mutable, AnalysisIR: ir}, emit: func(render.Event) {}}
+			if tc.system {
+				mutable.SetInvestigationComplete("system fallback")
+			} else {
+				ticket := mutable.BeginTraceBusinessFocusDispatch()
+				mutable.AcceptInvestigationCompleteWithBusinessSpanRef("accepted paired coverage", nil)
+				mutable.SettleTraceBusinessFocusDispatch(ticket, true)
+			}
+			if scoped := o.acceptedCompletionMustRemainWindowScoped(state, ir); scoped != tc.wantScoped || state.nodeStatus("pair") != tc.wantPair {
+				t.Fatalf("scoped=%t, pair=%v", scoped, state.nodeStatus("pair"))
+			}
+			if tc.independent && state.nodeStatus("other") != nodePending {
+				t.Fatal("the independent lane must remain pending")
+			}
+		})
+	}
+}
+
 func TestRunTaskGraph_DegradedFinalizerSkipsStructuredAnswerChecks(t *testing.T) {
 	var finalizeCalls int
 	ir := dagIR(types.AnswerContract{

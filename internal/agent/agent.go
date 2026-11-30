@@ -2171,9 +2171,20 @@ func compactEvidenceCheckpointLabel(item types.EvidenceItem) string {
 // debug-gated logging so the same trace can be reproduced on demand by
 // running with `-log-level debug` without polluting normal runs.
 func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOutput, error) {
+	if b.name == types.AgentAnalyzer && ctx != nil && ctx.Mutable != nil && ctx.Mode == types.ModeRead && ctx.Mutable.PreparedNativeFrameSelection() == nil {
+		if selection := tool.PrepareNativeFrameSelection(b.buildToolBusContext(ctx), types.StripConversationPrefix(ctx.Objective)); selection != nil {
+			ctx.Mutable.SetPreparedNativeFrameSelection(selection)
+		}
+	}
 	if b.name == types.AgentFinalizer {
 		if err := prepareTraceFindingContract(ctx); err != nil {
 			return nil, err
+		}
+	}
+	var allToolResults []types.ToolResult
+	if b.name == types.AgentExplorer && ctx != nil && ctx.Mutable != nil {
+		if result, ok := tool.MeasurePreparedFramePair(b.buildToolBusContext(ctx)); ok {
+			allToolResults = append(allToolResults, result)
 		}
 	}
 	// Pre-flight watchdog around the first schema build — kept here
@@ -2199,7 +2210,6 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 			b.name, m.Role, len(m.Content), m.Content)
 	}
 
-	var allToolResults []types.ToolResult
 	var pendingMeasurementPatch *explorerMeasurementPatch
 	var pendingAnalyzerPatch *analyzerDecisionPatch
 	var pendingRuntimeReceiptPatch *finalizerRuntimeReceiptPatch
@@ -2216,6 +2226,9 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 	// ParseOutput.
 	if ctx != nil && ctx.Mutable != nil {
 		ctx.Mutable.ResetDispatchToolResults()
+		for _, result := range allToolResults {
+			ctx.Mutable.AppendDispatchToolResult(result)
+		}
 	}
 	repositoryReadDelivery := newDispatchRepositoryReadDelivery(ctx)
 
@@ -4211,6 +4224,7 @@ func (b *BaseAgent) normalizeToolCallParamsWithContext(ctx *types.AgentContext, 
 				}
 				out[i].ParamSchemaFingerprint = fingerprint
 				out[i].ParamSchemaValidationError = ""
+				out[i].ParamSchemaValidationPath = ""
 			}
 			continue
 		}
@@ -4286,6 +4300,10 @@ func (b *BaseAgent) normalizeOneToolCallParams(call llm.ToolCall, schema json.Ra
 	if err := toolparam.ValidateRepairs(current, schema, schemaReport); err != nil {
 		out.ParamSchemaFingerprint = ""
 		out.ParamSchemaValidationError = err.Error()
+		var violation *toolparam.SchemaViolation
+		if errors.As(err, &violation) {
+			out.ParamSchemaValidationPath = violation.Path
+		}
 	}
 	if restoreRootCauseParams != nil {
 		out.Params = restoreRootCauseParams(current)

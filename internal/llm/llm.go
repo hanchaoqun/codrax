@@ -32,6 +32,7 @@ type ToolCall struct {
 	// call prevents a broader registry schema from laundering a dynamic-schema
 	// violation before execution. It is never serialized to providers/history.
 	ParamSchemaValidationError string `json:"-"`
+	ParamSchemaValidationPath  string `json:"-"`
 }
 
 // TokenUsage tracks token consumption.

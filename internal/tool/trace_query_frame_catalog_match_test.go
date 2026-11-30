@@ -104,4 +104,26 @@ func TestTraceQuerySelectsFromBothFrameCatalogs(t *testing.T) {
 		strings.Contains(clipped.Summary, "prepared pair of frame windows") {
 		t.Fatalf("frame selection should retain its result without preparing an out-of-scope investigation: %v, %s", err, clipped.Summary)
 	}
+
+	raw := fmt.Sprintf("目标 Trace 裁片：%s\n基线 Trace 裁片：%s\n目标帧 doFrame 12：线程号 7，时间范围 [1100000000, 1103000000) ns。\n目标 current：time_start=1.0，time_end=1.2。\n基线 baseline：time_start=2.0，time_end=2.2。\n目标帧 doFrame 12：comparison.target_frame_vsync=12，目标 current.pid=7（TID）。", current, baseline)
+	ctx.AnalysisIR = nil
+	prepared := PrepareNativeFrameSelection(ctx, raw)
+	if prepared == nil || prepared.Pair == nil || prepared.Pair.Baseline.ID != 102 || prepared.Status != "reference_only" {
+		t.Fatalf("pre-analysis selection did not retain the native reference: %+v", prepared)
+	}
+	ctx.Mutable.ResetTurnAArtifacts()
+	ctx.AnalysisIR = &types.AnalysisIR{RequestModel: types.RequestModel{RawRequest: raw,
+		RuntimeArtifactScopeProfile: prepared.Scope, NativeFrameSelection: prepared}}
+	measured, ok = MeasurePreparedFramePair(ctx)
+	if !ok {
+		t.Fatalf("selected measurements missing in Explorer generation: %s", measured.Summary)
+	}
+	ctx.Mutable.AppendDispatchToolResult(measured)
+	pair, _, found := types.BuildRuntimeComparisonCatalog(ctx).FramePairState()
+	if !found || pair.Current.ID != 12 || pair.Baseline.ID != 102 || pair.SelectionStatus != "reference_only" {
+		t.Fatalf("Explorer did not retain prepared frame pair: %+v", pair)
+	}
+	if _, repeated := MeasurePreparedFramePair(ctx); repeated {
+		t.Fatal("an Explorer redispatch repeated the prepared measurement")
+	}
 }

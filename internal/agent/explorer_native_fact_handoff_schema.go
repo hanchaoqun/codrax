@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/llm"
@@ -17,6 +18,8 @@ type explorerMeasurementPatch struct {
 	schema         llm.ToolSchema
 	message        llm.Message
 	refs           map[string]string
+	selectedRefs   []string
+	rejectedRefs   []int
 	rowRepair      *explorerNativeRowRepair
 	traceBatch     []llm.ToolCall
 }
@@ -27,16 +30,21 @@ func newExplorerMeasurementPatch(ctx *types.BusContext, call llm.ToolCall, resul
 		repair != nil && repair.Code == tool.TraceQueryBusinessWindowConflict {
 		return newExplorerTraceScopePatch(call, repair, types.StripConversationPrefix(ctx.Mutable.Objective()))
 	}
-	if result.Success || result.ToolName != explorerCompletionToolName || call.Name != explorerCompletionToolName || repair == nil ||
-		(repair.Code != "native_fact_handoff" && repair.Code != "managed_delivery_native_handoff") {
+	if result.Success || result.ToolName != explorerCompletionToolName || call.Name != explorerCompletionToolName || repair == nil {
 		return nil
 	}
 	var issues []struct {
 		Field string `json:"field"`
 		Code  string `json:"code"`
 	}
-	if json.Unmarshal([]byte(repair.Metadata["native_fact_handoff_violations"]), &issues) != nil || len(issues) != 1 {
-		return nil
+	schemaRejection := repair.Code == toolRepairCodeToolParamsSchemaInvalid
+	if !schemaRejection {
+		if repair.Code != "native_fact_handoff" && repair.Code != "managed_delivery_native_handoff" {
+			return nil
+		}
+		if json.Unmarshal([]byte(repair.Metadata["native_fact_handoff_violations"]), &issues) != nil || len(issues) != 1 {
+			return nil
+		}
 	}
 	patch := &explorerMeasurementPatch{refs: make(map[string]string)}
 	if json.Unmarshal(call.Params, &patch.draft) != nil ||
@@ -45,17 +53,56 @@ func newExplorerMeasurementPatch(ctx *types.BusContext, call llm.ToolCall, resul
 		return nil
 	}
 	var choices []types.AnswerRuntimeMeasurementReceipt
-	if json.Unmarshal([]byte(repair.Metadata["current_runtime_measurements"]), &choices) != nil || len(choices) == 0 {
+	if schemaRejection {
+		choices = tool.NativeFactHandoffChoices(ctx)
+	} else if json.Unmarshal([]byte(repair.Metadata["current_runtime_measurements"]), &choices) != nil {
+		return nil
+	}
+	if len(choices) == 0 {
 		return nil
 	}
 	view := types.BuildAnswerSemanticViewForBusContext(ctx)
 	if view == nil {
 		return nil
 	}
-	if issues[0].Field == "native_fact_handoff.interpretation_units.native_refs" && issues[0].Code == "not_current_selected_native_row_address" {
+	if !schemaRejection && issues[0].Field == "native_fact_handoff.interpretation_units.native_refs" && issues[0].Code == "not_current_selected_native_row_address" {
 		return prepareExplorerNativeRowRepair(patch, call.Name, repair, choices, view.RuntimeMeasurementContract)
 	}
-	if issues[0].Field != "native_fact_handoff.measurement_refs" || issues[0].Code != "select_current_refs_or_native_rows" ||
+	const field = "native_fact_handoff.measurement_refs"
+	if schemaRejection || issues[0].Code == "unknown_current_ref" {
+		path := strings.TrimPrefix(call.ParamSchemaValidationPath, "$.")
+		if !schemaRejection {
+			path = issues[0].Field
+		}
+		indexText, indexed := strings.CutPrefix(path, field+"[")
+		index, err := strconv.Atoi(strings.TrimSuffix(indexText, "]"))
+		if !indexed || !strings.HasSuffix(indexText, "]") || err != nil ||
+			json.Unmarshal(patch.handoff["measurement_refs"], &patch.selectedRefs) != nil ||
+			index < 0 || index >= len(patch.selectedRefs) || len(patch.selectedRefs) > 16 {
+			return nil
+		}
+		current := make(map[string]bool, len(choices))
+		for _, choice := range choices {
+			current[tool.NativeFactMeasurementRef(choice)] = true
+		}
+		if current[patch.selectedRefs[index]] {
+			return nil
+		}
+		seen := make(map[string]bool, len(patch.selectedRefs))
+		for i, ref := range patch.selectedRefs {
+			if !current[ref] {
+				patch.rejectedRefs = append(patch.rejectedRefs, i)
+				continue
+			}
+			if seen[ref] {
+				return nil
+			}
+			seen[ref] = true
+		}
+		choices = slices.DeleteFunc(choices, func(choice types.AnswerRuntimeMeasurementReceipt) bool {
+			return seen[tool.NativeFactMeasurementRef(choice)]
+		})
+	} else if issues[0].Field != field || issues[0].Code != "select_current_refs_or_native_rows" ||
 		len(patch.handoff["measurement_refs"]) != 0 {
 		return nil
 	}
@@ -89,18 +136,30 @@ func newExplorerMeasurementPatch(ctx *types.BusContext, call llm.ToolCall, resul
 	if len(aliases) == 0 {
 		return nil
 	}
+	minItems, maxItems := 1, 16
+	instruction := "The investigation completion was rejected because native_fact_handoff.measurement_refs is missing. Select the whole-frame anchors that support the saved findings: the target thread timeline, one summary per applicable scheduling measurement, and the business marker whose identity matches the requested frame. When a summary is available, do not select its other views as duplicates. The original interpretation keeps its detailed phase and other thread citations, so do not add their tables unless an independent principal finding depends on that table. Preserve exact subject, window and scope. Return only the short refs."
+	if len(patch.rejectedRefs) > 0 {
+		minItems, maxItems = len(patch.rejectedRefs), len(patch.rejectedRefs)
+		rejected := make([]string, 0, len(patch.rejectedRefs))
+		for _, index := range patch.rejectedRefs {
+			rejected = append(rejected, patch.selectedRefs[index])
+		}
+		values, _ := json.Marshal(rejected)
+		instruction = "Replace only these rejected measurement references, in order: " + string(values) +
+			". Keep the existing findings, exact subject and window. Select one current view per rejected reference when it supports the saved finding. If the evidence cannot be matched, leave this patch unresolved rather than selecting unrelated evidence. Return only the short refs."
+	}
 	param, _ := json.Marshal(map[string]any{
 		"type": "object",
 		"properties": map[string]any{"measurement_refs": map[string]any{
-			"type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+			"type": "array", "minItems": minItems, "maxItems": maxItems, "uniqueItems": true,
 			"items": map[string]any{"type": "string", "enum": aliases},
 		}},
 		"required":             []string{"measurement_refs"},
 		"additionalProperties": false,
 	})
-	patch.schema = llm.ToolSchema{Name: call.Name, Description: "Supply just the missing measurement references for the existing investigation.", Parameters: param}
+	patch.schema = llm.ToolSchema{Name: call.Name, Description: "Supply only the missing or rejected measurement references for the existing investigation.", Parameters: param}
 	evidence, _ := json.Marshal(roster)
-	patch.message = llm.Message{Role: "user", Content: "The investigation completion was rejected because native_fact_handoff.measurement_refs is missing. Select the whole-frame anchors that support the saved findings: the target thread timeline, one summary per applicable scheduling measurement, and the business marker whose identity matches the requested frame. When a summary is available, do not select its other views as duplicates. The original interpretation keeps its detailed phase and other thread citations, so do not add their tables unless an independent principal finding depends on that table. Preserve exact subject, window and scope. Return only the short refs.\nSaved interpretation units: " +
+	patch.message = llm.Message{Role: "user", Content: instruction + "\nSaved interpretation units: " +
 		string(patch.handoff["interpretation_units"]) + "\nSaved interpretation: " + string(patch.handoff["interpretation"]) + "\nCurrent typed views: " + string(evidence)}
 	return patch
 }
@@ -125,6 +184,16 @@ func (p *explorerMeasurementPatch) expand(raw json.RawMessage) json.RawMessage {
 			return json.RawMessage(`{"measurement_refs":null}`)
 		}
 		refs = append(refs, ref)
+	}
+	if len(p.rejectedRefs) > 0 {
+		if len(refs) != len(p.rejectedRefs) {
+			return json.RawMessage(`{"measurement_refs":null}`)
+		}
+		merged := slices.Clone(p.selectedRefs)
+		for i, index := range p.rejectedRefs {
+			merged[index] = refs[i]
+		}
+		refs = merged
 	}
 	handoff := maps.Clone(p.handoff)
 	draft := maps.Clone(p.draft)
@@ -193,7 +262,7 @@ func projectExplorerNativeFactHandoffSchema(ctx *types.AgentContext, schemas []l
 			fields["measurement_refs"], _ = json.Marshal(map[string]any{
 				"type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
 				"description": "Select existing measurement reference strings exactly as shown for any additional whole tables. Each native_refs row citation already selects its verified table. Supply measurement_refs when no row is cited. Do not add row indices or values to these strings.",
-				"items":       map[string]any{"type": "string", "enum": refs},
+				"items":       map[string]any{"type": "string", "enum": refs, "x-codrax-bind-observation-view": true},
 			})
 			delete(fields, "runtime_measurements")
 			handoffRequired = slices.DeleteFunc(handoffRequired, func(name string) bool { return name == "runtime_measurements" })

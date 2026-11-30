@@ -864,8 +864,9 @@ func (e *explorerEvaluator) BuildInitialInstruction(ctx *types.AgentContext, sk 
 
 	writeExplorationPrefix := renderExplorerWriteExplorationRequest(ctx)
 	dimensionEvidenceOwnershipGuide := renderExplorerRequestedDimensionEvidenceOwnershipGuide(ctx)
+	framePairGuide := renderExplorerTraceFramePairGuide(ctx)
 	composeInitialInstruction := func(body string) string {
-		return joinExplorerInstructionSections(writeExplorationPrefix, dimensionEvidenceOwnershipGuide, explorerCompletionNarrativeOwnership, e.renderNamedInputNavigation(ctx), body)
+		return joinExplorerInstructionSections(writeExplorationPrefix, dimensionEvidenceOwnershipGuide, explorerCompletionNarrativeOwnership, framePairGuide, e.renderNamedInputNavigation(ctx), body)
 	}
 	if explorerDurableProgressContinuationActive(ctx) {
 		e.phase = 1
@@ -3812,6 +3813,37 @@ func (e *explorerEvaluator) buildCapabilityFocusedStartInstruction(ctx *types.Ag
 	b.WriteString("- `[CONDITIONAL] symbol line N: <what narrower helper subset or validator does>`\n")
 	b.WriteString("- `[ABSENT] <what is not exposed on the stage capability surface>`\n\n")
 	b.WriteString("Read the authority files now and emit evidence before widening.\n")
+	return b.String()
+}
+
+func renderExplorerTraceFramePairGuide(ctx *types.AgentContext) string {
+	rm := requestModelFromContext(ctx)
+	if rm == nil {
+		return ""
+	}
+	pair, paired := rm.RequestedTraceFramePair()
+	if !paired {
+		if rm.NativeFrameSelection != nil {
+			return "## Native frame selection completed\n\nNo usable baseline frame was selected. Keep frame correspondence unknown and investigate the separately bounded evidence requested by the user.\n"
+		}
+		return ""
+	}
+	sources := rm.RuntimeArtifactScopeProfile.Comparison
+	var b strings.Builder
+	fmt.Fprintf(&b, "## Frame comparison investigation\n\n- Investigate the current behavior, baseline behavior and their same-caliber differences in one evidence pass. Current source %q: %s. Baseline source %q.\n", sources.Current.Path, pair.Current, sources.Baseline.Path)
+	if pair.SelectionStatus != "" {
+		fmt.Fprintf(&b, "- Native selection already completed before planning. Baseline %s, match status %s. This is the result of the requested frame_catalog step. Reuse this receipt and do not enumerate or rematch the frames. Query only missing evidence. If exact-frame state totals have not already been published, use one paired window_stats call on these captures with their respective TIDs and intervals.\n", pair.Baseline, pair.SelectionStatus)
+		fmt.Fprintf(&b, "- The declared analysis interval is %s. It is a contextual range. Use the two native closed intervals for comparable per-frame quantities.\n", rm.NativeFrameSelection.AnalysisWindow)
+	} else if pair.BaselineSpecified && pair.Baseline.HasWindow() && pair.Current.HasWindow() {
+		fmt.Fprintf(&b, "- The baseline is fixed: %s. Start with `trace_query` using this exact argument object: `{\"comparison\":{\"baseline\":{\"source\":\"path\",\"path\":%q,\"view\":\"window_stats\",\"pid\":%d},\"current\":{\"source\":\"path\",\"path\":%q,\"view\":\"window_stats\",\"pid\":%d}}}`. Omit time_start and time_end in all full-frame views. The host supplies exact seconds. Pass a narrower literal interval in seconds for a specific drill-down only. The input's frame IDs and nanosecond intervals have been bound already.\n", pair.Baseline, sources.Baseline.Path, pair.Baseline.TID, sources.Current.Path, pair.Current.TID)
+		b.WriteString("- For a causal comparison, get one root_cause_rank per side. If the input names a render thread, get its full-frame window_stats by passing the render TID on its own capture and omitting timestamps. Separate render state totals, marker-local work, and the main-thread account. Retain paired business phase markers, raw wake or blocking edges that explain an observed wait, and other independent findings with their original row references. Reuse existing evidence for every axis already covered.\n")
+	} else if !pair.BaselineSpecified {
+		b.WriteString("- Use trace_query comparison with target_frame_vsync and two frame_catalog sides to lock a native reference. Reuse its exact frame windows and native statistics throughout this pass.\n")
+	}
+	if measurement, ok := tool.PreparedFrameMeasurement(ctx.Mutable); ok && measurement.Success {
+		fmt.Fprintf(&b, "- Start with the bound comparison evidence below. Reuse its phases, states, and source references. When those answer the requested axes, close now. If a necessary fact is uncovered, query that fact only. The host hands the receipts to Finalizer directly.\n%s\n", measurement.Summary)
+	}
+	b.WriteString("- Check each requested comparison axis on both sides. Keep independent causal findings and their original row references. Repair only missing evidence or describe a verified measurement gap in absence_justification.\n")
 	return b.String()
 }
 

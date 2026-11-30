@@ -36,6 +36,7 @@ type TraceQuery struct {
 	// source receipts. This flag belongs to a call-local tool value only.
 	skipNativeMeasurementMemo bool
 	pairWindowStatsSelector   string
+	collectFrameLockWork      bool
 }
 
 const tracePairWindowStatsMemo = "trace_query_pair_window_stats"
@@ -500,6 +501,10 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 	// on its own lane; the old re-record was masked only by the dedupe key
 	// happening to collide).
 	explicitTargetParams := p
+	lockedFrame, frameRepair := traceQueryBindLockedFrame(ctx, &p, nil)
+	if frameRepair != nil {
+		return *frameRepair, nil
+	}
 	var targetCaveat string
 	if !tracequery.IsPacketView(p.View) {
 		p, targetCaveat = traceQueryApplyRequestModelTarget(ctx, p)
@@ -576,7 +581,15 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 	// a supplement window that a later healthy trace call could accidentally
 	// consume.
 	var requestWindowCaveat string
-	p, requestWindowCaveat = traceQueryApplyRequestWindow(ctx, p, path, sourceLabel)
+	if !lockedFrame {
+		lockedFrame, frameRepair = traceQueryBindLockedFrame(ctx, &p, material)
+		if frameRepair != nil {
+			return *frameRepair, nil
+		}
+	}
+	if !lockedFrame {
+		p, requestWindowCaveat = traceQueryApplyRequestWindow(ctx, p, path, sourceLabel)
+	}
 	if tracequery.CanonicalViewName(p.View) == "event_search" {
 		eventSelectionParams = traceQueryEventSelectionScopeParams(p)
 	}
@@ -599,7 +612,7 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 	if tracequery.CanonicalViewName(p.View) == tracequery.ViewFrameCatalog {
 		return t.streamFrameCatalog(ctx, p, path, window), nil
 	}
-	if reused, ok := reuseTraceFrameBundleView(ctx, p, path, sourceLabel, windowReplayParams); ok {
+	if reused, ok := reuseTraceFrameBundleView(ctx, p, path, sourceLabel, windowReplayParams); ok && t.pairWindowStatsSelector == "" && !t.skipNativeMeasurementMemo {
 		reuse = "frame_bundle"
 		return reused, nil
 	}
@@ -725,6 +738,7 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 		logging.Debug("[trace_query] phase=build_index view=%s path=%s done elapsed=%s events=%d lines=%d windowed=%v index_window=%.6f..%.6f line_window=%d..%d heap_alloc_bytes=%d heap_sys_bytes=%d gc_count=%d",
 			p.View, path, time.Since(buildStart), len(idx.Events), idx.ScannedLineCount, idx.Windowed, idx.IndexTimeStart, idx.IndexTimeEnd, idx.IndexLineStart, idx.IndexLineEnd, heapAlloc, heapSys, gcCount)
 		q := traceQueryBuildQuery(ctx, p, sourceLabel, path, window.RequestedStart, window.RequestedEnd).WithRawPerfRecordBinding(rawRecordBinding)
+		q.CollectPairedFrameSpans = t.collectFrameLockWork
 		if ctx != nil && ctx.Mutable != nil && ctx.PipelineStage == types.StageExplore {
 			q = q.WithRunContext(traceQueryIndexContext(ctx))
 		}
@@ -743,6 +757,14 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 			result.Caveats = append(result.Caveats, hint)
 		}
 		result = traceQueryPriorityResultForPublication(result)
+		var frameSpans []types.TraceFrameSpanSample
+		if q.CollectPairedFrameSpans {
+			frameSpans = tracequery.CollectPairedFrameSpans(idx, q, result)
+		}
+		var lockWork []types.TraceLockWorkWindow
+		if t.collectFrameLockWork && result.FrameRootCauseBundle != nil && result.ViewCancellation == nil {
+			lockWork = tracequery.CollectFrameLockWork(idx, q, result.FrameRootCauseBundle)
+		}
 		storeStart := time.Now()
 		payload, marshalFailure := traceQueryMarshalPayload(t.Name(), result)
 		logging.TraceTiming(timingCtx, "phase=serialize view=%q attachment=%q bytes=%d elapsed=%s", q.View, sourceID, len(payload), time.Since(storeStart))
@@ -778,6 +800,8 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 			TraceQuerySourceRead:         traceQuerySourceReadCandidate(result),
 			TraceQueryWindowReplay:       traceQueryIntervalNavigationCandidate(result),
 			TraceFrameBundleCoveredViews: traceFrameBundleCoveredViews(result, p),
+			TraceFrameSpanSamples:        frameSpans,
+			TraceFrameLockWork:           lockWork,
 			TraceStatistics:              traceQueryStatisticsCandidate(result),
 			TraceBusinessSpanCandidates:  traceQueryBusinessSpanCandidates(p, result),
 			TraceViewCancellation:        traceQueryToolViewCancellation(result),
@@ -787,6 +811,9 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 		}, result, q), nil
 	}
 	if key, ok := traceQueryMemoKey(ctx, p, path, sourceLabel, callCaveat); ok && !t.skipNativeMeasurementMemo {
+		if t.collectFrameLockWork {
+			key += "\x00frame-lock-work"
+		}
 		if rawRecordBinding != nil {
 			// The same bundle opened without the original preparation must not
 			// borrow cached original-byte references. This is a separate input
@@ -10538,8 +10565,8 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 				ProvenanceLane:  types.ObservationProvenanceArtifactSpan,
 				SourceRef:       ref,
 				Span: types.ObservationSpan{
-					StartTs: pair.FirstTs,
-					EndTs:   pair.LastTs,
+					StartTs: pair.FirstTs, EndTs: pair.LastTs,
+					LineStart: pair.FirstLine, LineEnd: pair.LastLine,
 				},
 				ClaimKey:  fmt.Sprintf("wakeup_edge_census:%s->%s", waker, wakee),
 				Subject:   waker,
@@ -10569,7 +10596,7 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 					{types.TraceNoteKeyWakeupEdgeCensusOverflowEdges, traceQueryTypedCount(wakeCensusOverflowEdges)},
 					{types.TraceNoteKeySelectedWindow, traceQuerySelectedWindowNoteValue(result.WakeupChain.Window)},
 				}),
-				SupportRefs: traceQueryObservationSupportRefs(ref, 0, 0),
+				SupportRefs: traceQueryObservationSupportRefs(ref, pair.FirstLine, pair.LastLine),
 				ObservedAt:  at,
 				Confidence:  0.85,
 			})

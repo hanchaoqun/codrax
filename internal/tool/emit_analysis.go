@@ -156,8 +156,9 @@ type emitRequiredFileParam struct {
 }
 
 type emitAnalysisSubTopic struct {
-	Summary  string   `json:"summary"`
-	Entities []string `json:"entities,omitempty"`
+	Summary       string   `json:"summary"`
+	Entities      []string `json:"entities,omitempty"`
+	FramePairRole string   `json:"frame_pair_role,omitempty"`
 }
 
 type emitRuntimeSelectionProfileParam struct {
@@ -173,8 +174,9 @@ func emitAnalysisSubTopics(in []emitAnalysisSubTopic) []types.SubTopic {
 	out := make([]types.SubTopic, 0, len(in))
 	for _, st := range in {
 		out = append(out, types.SubTopic{
-			Summary:  st.Summary,
-			Entities: append([]string(nil), st.Entities...),
+			Summary:       st.Summary,
+			Entities:      append([]string(nil), st.Entities...),
+			FramePairRole: st.FramePairRole,
 		})
 	}
 	return out
@@ -511,12 +513,13 @@ func buildEmitAnalysisSchema() {
 			"language":      stringProp{Type: "string", Enum: []string{"zh", "en"}},
 			"sub_topics": map[string]any{
 				"type":        "array",
-				"description": "Independent planning scopes from the user's question. Empty for single-topic questions. Do NOT split topics with causal dependencies, and do not put derived quantities or provisional conclusions in the summary.",
+				"description": "Planning scopes from the user's question. Keep independent questions separate. For one explicit target frame and its baseline reference, tag any decomposed paired questions with frame_pair_role so they share one evidence pass. Do not put derived quantities or provisional conclusions in the summary.",
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"summary":  map[string]string{"type": "string", "description": "One-sentence planning topic/question, not an answer or evidence claim"},
-						"entities": map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "description": "Code entities for this sub-topic"},
+						"summary":         map[string]string{"type": "string", "description": "One-sentence planning topic/question, not an answer or evidence claim"},
+						"entities":        map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "description": "Code entities for this sub-topic"},
+						"frame_pair_role": map[string]any{"type": "string", "enum": []string{"current", "baseline", "difference"}, "description": "Set only for a question answered specifically from the same target and baseline frame pair. Omit for any independent question, even if it uses the same Trace."},
 					},
 					"required": []string{"summary"},
 				},
@@ -1904,7 +1907,37 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 		}
 	}
 	verifiedFrameBound := bindPreparedFrameRequest(ctx, raw, &p)
-	runtimeArtifactScopeProfile, runtimeArtifactScopeErr, runtimeArtifactScopeWarnings := parseRuntimeArtifactScopeProfile(raw, runtimeArtifactCarrier, p.RuntimeArtifactScopeProfile)
+	runtimeArtifactScopeProfile, boundPair := bindInputTraceFramePair(raw, ctx.RepoRoot)
+	nativeFrameSelection := ctx.Mutable.PreparedNativeFrameSelection()
+	if nativeFrameSelection != nil {
+		runtimeArtifactScopeProfile = nativeFrameSelection.Scope
+		if nativeFrameSelection.Pair != nil {
+			boundPair = *nativeFrameSelection.Pair
+		}
+	}
+	inputBoundFramePair := runtimeArtifactScopeProfile != nil
+	var runtimeArtifactScopeErr string
+	var runtimeArtifactScopeWarnings []string
+	if inputBoundFramePair {
+		logging.Info("[emit_analysis] bound input trace frame pair baseline=%s current=%s", boundPair.Baseline, boundPair.Current)
+		for i := range p.RuntimeTargets {
+			target := &p.RuntimeTargets[i]
+			if target.PID == nil || target.Kind != string(types.RuntimeTargetKindThread) || target.Source != "user_explicit" {
+				continue
+			}
+			for _, anchor := range [2]types.TraceFrameAnchor{boundPair.Baseline, boundPair.Current} {
+				if *target.PID == anchor.TID && strings.Contains(anchor.Marker, " ") && strings.EqualFold(strings.TrimSpace(target.Thread), anchor.Marker) {
+					// The request already identifies this frame marker separately
+					// from its TID. Its instance number is not a second TID.
+					target.Thread = ""
+					logging.Debug("[emit_analysis] removed frame marker from paired runtime thread name tid=%d", *target.PID)
+					break
+				}
+			}
+		}
+	} else {
+		runtimeArtifactScopeProfile, runtimeArtifactScopeErr, runtimeArtifactScopeWarnings = parseRuntimeArtifactScopeProfile(raw, runtimeArtifactCarrier, p.RuntimeArtifactScopeProfile)
+	}
 	runtimeArtifactWorkProfile, runtimeArtifactWorkErr := parseRuntimeArtifactWorkProfile(raw, p.RuntimeArtifactWorkProfile)
 	runtimeTargets, runtimeTargetWarnings, runtimeTargetErr := parseRuntimeTargets(p.RuntimeTargets)
 	runtimeThreadLookups, runtimeThreadLookupWarnings, runtimeThreadLookupErr := parseRuntimeThreadLookupsForFrame(raw, p.RuntimeThreadLookups, verifiedFrameBound)
@@ -1923,24 +1956,51 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 		// doing so would add a synthetic "missing target" error that cannot be
 		// acted on independently. The other runtime profiles remain independent
 		// and are still censused below.
-		runtimeTargetProfile, runtimeTargetProfileErr, runtimeTargetProfileWarnings = parseRuntimeTargetProfile(raw, runtimeRequestDeclared, p.RuntimeTargetProfile, runtimeTargets)
+		targetProfileParam := p.RuntimeTargetProfile
+		if inputBoundFramePair {
+			targetProfileParam = bindTraceFramePairTargetQuote(raw, boundPair, targetProfileParam, runtimeTargets)
+			if targetProfileParam != p.RuntimeTargetProfile {
+				logging.Debug("[emit_analysis] repaired paired frame target source_quote from the two input declarations")
+			}
+		}
+		runtimeTargetProfile, runtimeTargetProfileErr, runtimeTargetProfileWarnings = parseRuntimeTargetProfile(raw, runtimeRequestDeclared, targetProfileParam, runtimeTargets)
 	}
 	runtimeRequestDeclared = runtimeRequestDeclared ||
 		(runtimeTargetProfileErr == "" && runtimeTargetProfile != nil && runtimeTargetProfile.Declaration != types.RuntimeTargetDeclarationNotApplicable)
+	questionParam := p.RuntimeQuestionProfile
+	if inputBoundFramePair && boundPair.Baseline.HasWindow() && boundPair.Current.HasWindow() &&
+		questionParam != nil && requestedAnswerDimensions != nil && strings.TrimSpace(questionParam.Scope) == "specified" && len(questionParam.FactFamilies) > 0 &&
+		intent == types.IntentExplain && !predicates.IsDiagnosticQuestion && !diagnosticProfile.RequiresDiagnosticRootCause() &&
+		!requestedAnswerDimensionsRequireCausalDimension(requestedAnswerDimensions) && !requestedAnswerDimensionsRequireTargetEffectVerdict(requestedAnswerDimensions) &&
+		(scenario == types.ScenarioRootCause || scenario == types.ScenarioGeneric) {
+		for _, dim := range requestedAnswerDimensions.Dimensions {
+			if dim.Required && dim.Role == types.RequestedAnswerDimensionComparisonAxis {
+				profile := *questionParam
+				profile.Scope = string(types.RuntimeQuestionScopeBoundedFactSet)
+				questionParam, scenario = &profile, types.ScenarioGeneric
+				logging.Info("[emit_analysis] reconciled invalid runtime scope with the bound comparison and its declared fact families")
+				break
+			}
+		}
+	}
 	runtimeQuestionProfile, runtimeQuestionProfileErr, runtimeQuestionProfileWarnings := parseRuntimeQuestionProfileWithClassifiers(
 		raw,
 		runtimeRequestDeclared,
-		p.RuntimeQuestionProfile,
+		questionParam,
 		requestedAnswerDimensions,
 		intent, scenario,
 	)
+	questionConsistencyErr := ""
+	if runtimeQuestionProfileErr == "" {
+		questionConsistencyErr = validateRuntimeQuestionProfileConsistency(runtimeQuestionProfile, requestedAnswerDimensions, intent, scenario, predicates, diagnosticProfile)
+	}
 	// MERGE-AUDIT T6-2: these profiles are independent request-authority
 	// declarations. Returning after the first bad declaration made a single
 	// payload with several local defects consume one retry per profile. Census
 	// every independently actionable error in schema order. This is not a
 	// semantic cascade collector: the target declaration is deliberately
-	// skipped when its target roster failed, and cross-profile consistency
-	// remains below after all individual profiles are valid.
+	// skipped when its target roster failed. The paired question-and-dimension
+	// check is independent of the TID roster and can be reported alongside it.
 	runtimeProfileErrors := trimNonEmptyStrings([]string{
 		runtimeArtifactScopeErr,
 		runtimeArtifactWorkErr,
@@ -1950,6 +2010,9 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 		runtimeQuestionProfileErr,
 	})
 	if len(runtimeProfileErrors) > 0 {
+		if inputBoundFramePair && questionConsistencyErr != "" {
+			runtimeProfileErrors = append(runtimeProfileErrors, questionConsistencyErr)
+		}
 		summary := "emit_analysis rejected: runtime profile validation failed: " + strings.Join(runtimeProfileErrors, "; ")
 		if len(runtimeProfileErrors) > 1 {
 			summary += "\nRepair every independently listed error in the same COMPLETE model-owned object. Each canonical field target applies only to its own diagnostic; it does not exempt other listed errors. Preserve unrelated model-owned decisions and required dimensions."
@@ -1984,13 +2047,11 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 		logging.Warning("[emit_analysis] %s", warning)
 		val.Warnings = append(val.Warnings, warning)
 	}
-	if issue := validateRuntimeQuestionProfileConsistency(
-		runtimeQuestionProfile, requestedAnswerDimensions, intent, scenario, predicates, diagnosticProfile,
-	); issue != "" {
+	if questionConsistencyErr != "" {
 		return types.ToolResult{
 			ToolName:  t.Name(),
 			Success:   false,
-			Summary:   emitAnalysisWithDimensionDiagnostics("emit_analysis rejected: "+issue, requestedAnswerDimensionsWarnings),
+			Summary:   emitAnalysisWithDimensionDiagnostics("emit_analysis rejected: "+questionConsistencyErr, requestedAnswerDimensionsWarnings),
 			Timestamp: time.Now(),
 		}, nil
 	}
@@ -2065,6 +2126,20 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 			Summary:   "emit_analysis rejected: " + completenessErr,
 			Timestamp: time.Now(),
 		}, nil
+	}
+	if inputBoundFramePair && predicates.HasPerMemberTable && !predicates.IsCategoryEnumeration &&
+		enumerationBoundary == nil && !completenessObligation.IsActive() && !sourceInventoryProfile.Active() &&
+		requestedAnswerDimensions.Active() {
+		hasRoster := false
+		for _, dimension := range requestedAnswerDimensions.Dimensions {
+			hasRoster = hasRoster || dimension.Required && dimension.Role == types.RequestedAnswerDimensionMemberSet
+		}
+		if !hasRoster {
+			// The frame pair owns two fixed operands. A tabular comparison of
+			// those measurements does not create a separate member universe.
+			predicates.HasPerMemberTable = false
+			logging.Debug("[emit_analysis] removed unowned member-set requirement from paired frame comparison")
+		}
 	}
 	buckets, bucketsErr, bucketsWarn := parseQuestionBuckets(raw, p.Buckets)
 	if bucketsErr != "" {
@@ -2391,6 +2466,9 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 	// per-topic row as "## Prior conversation ..." text. Sanitize
 	// every summary before it reaches downstream consumers.
 	sanitizedSubTopics := sanitizeSubTopics(subTopics)
+	if inputBoundFramePair {
+		bindTraceFramePairSubTopics(sanitizedSubTopics, boundPair)
+	}
 
 	requiredFileHints := validateAndBuildRequiredFileHintsWithContext(ctx, p.RequiredFiles, &val)
 	requiredFileHints = normalizeRequiredFileDimensionOwnership(requiredFileHints, requestedAnswerDimensions, &val)
@@ -2432,6 +2510,7 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 		FieldValueProfile:               fieldValueProfile,
 		RuntimeArtifactValueProfile:     runtimeArtifactValueProfile,
 		RuntimeArtifactScopeProfile:     runtimeArtifactScopeProfile,
+		NativeFrameSelection:            nativeFrameSelection,
 		RuntimeArtifactWorkProfile:      runtimeArtifactWorkProfile,
 		RuntimeTargets:                  runtimeTargets,
 		RuntimeThreadLookups:            runtimeThreadLookups,
@@ -8296,6 +8375,10 @@ func sanitizeSubTopics(in []types.SubTopic) []types.SubTopic {
 		out[i] = types.SubTopic{
 			Summary:  sanitizeSubTopicSummary(st.Summary, st.Entities),
 			Entities: st.Entities,
+		}
+		switch st.FramePairRole {
+		case "current", "baseline", "difference":
+			out[i].FramePairRole = st.FramePairRole
 		}
 	}
 	return out

@@ -24,14 +24,26 @@ func NativeFactMeasurementRef(receipt types.AnswerRuntimeMeasurementReceipt) str
 	return receipt.ObservationID + "|" + string(receipt.View)
 }
 
-func completionNativeFactHandoffSelection(ctx *types.BusContext, p *completionNativeFactHandoff) (*types.InvestigationNativeFactHandoff, error) {
+func completionNativeFactHandoffSelection(ctx *types.BusContext, p *completionNativeFactHandoff, reason ...string) (*types.InvestigationNativeFactHandoff, error) {
 	required := ManagedDeliveryRequiresNativeFactHandoff(ctx)
 	compact := UsesCompactNativeFactHandoff(ctx)
+	var frameCatalog *types.RuntimeComparisonCatalog
+	if ctx != nil && ctx.AnalysisIR != nil && !required {
+		if _, paired := ctx.AnalysisIR.RequestModel.RequestedTraceFramePair(); paired {
+			frameCatalog = types.BuildRuntimeComparisonCatalog(ctx)
+		}
+	}
+	frameIDs := frameCatalog.FrameWindowObservationIDs()
+	auto := frameIDs[0] != "" && frameIDs[1] != ""
 	if p == nil {
 		if required {
 			return nil, managedDeliveryNativeHandoffError{required: true, compact: compact, violations: []nativeFactHandoffViolation{{"native_fact_handoff", "missing_handoff"}}, choices: NativeFactHandoffChoices(ctx)}
 		}
-		return nil, nil
+		if !auto || len(reason) == 0 {
+			return nil, nil
+		}
+		text, _ := json.Marshal(reason[0])
+		p = &completionNativeFactHandoff{Interpretation: text, InterpretationRole: types.InvestigationIndependentAnalysis}
 	}
 	fail := func(issues ...nativeFactHandoffViolation) (*types.InvestigationNativeFactHandoff, error) {
 		choices := NativeFactHandoffChoices(ctx)
@@ -70,6 +82,10 @@ func completionNativeFactHandoffSelection(ctx *types.BusContext, p *completionNa
 	view := types.BuildAnswerSemanticViewForBusContext(ctx)
 	if view == nil {
 		return fail(nativeFactHandoffViolation{"native_fact_handoff.runtime_measurements", "no_current_contract"})
+	}
+	if auto && bindFrameCompletionHandoff(h, frameCatalog, frameIDs, view.RuntimeMeasurementContract, nativeAnswerDisplayRequest(ctx)) {
+		logging.Info("[emit_investigation_complete] bound native frame measurements directly")
+		return h.Clone(), nil
 	}
 	fromRows := compact && p.RuntimeMeasurements == nil
 	if p.MeasurementRefs != nil || fromRows {
