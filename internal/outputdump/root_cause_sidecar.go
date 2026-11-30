@@ -17,6 +17,7 @@ import (
 type DefaultRootCauseArtifact struct {
 	types.TraceRootCauseReportV2
 	Status           string                       `json:"status"`
+	AssessmentStatus string                       `json:"assessment_status"`
 	ReasonCode       string                       `json:"reason_code,omitempty"`
 	ComparisonReport *types.TraceComparisonReport `json:"comparison_report,omitempty"`
 }
@@ -27,7 +28,8 @@ func defaultRootCauseArtifact(report *types.TraceRootCauseReportV2, reason strin
 			SchemaVersion: types.TraceRootCauseReportSchemaVersion,
 			RootCauses:    []*types.TraceRootCauseItemV2{},
 		},
-		Status: ExplicitRootCauseStatusUnavailable,
+		Status:           ExplicitRootCauseStatusUnavailable,
+		AssessmentStatus: rootCauseAssessmentStatus(report, reason),
 	}
 	if report != nil {
 		artifact.TraceRootCauseReportV2 = *report
@@ -42,6 +44,22 @@ func defaultRootCauseArtifact(report *types.TraceRootCauseReportV2, reason strin
 		}
 	}
 	return artifact
+}
+
+func rootCauseAssessmentStatus(report *types.TraceRootCauseReportV2, reason string) string {
+	if report != nil && len(report.RootCauses) > 0 {
+		return "candidates_selected"
+	}
+	switch strings.TrimSpace(reason) {
+	case RootCauseReasonNoSelectableCandidates:
+		return "insufficient_evidence"
+	case RootCauseReasonValidSelectionUnavailable, RootCauseReasonSelectionRejected:
+		return "candidates_unselected"
+	}
+	if report != nil {
+		return "candidates_unselected"
+	}
+	return "not_evaluated"
 }
 
 func writeDefaultRootCauseSidecar(a Args, markdownPath string) Result {

@@ -7,20 +7,20 @@ import (
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/logging"
+	"github.com/hanchaoqun/codrax/internal/tracefence"
 	"github.com/hanchaoqun/codrax/internal/tracequery"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
 var (
-	traceClaimClause        = regexp.MustCompile(`[^。；！？\r\n|]+`)
-	traceHolderClaim        = regexp.MustCompile(`(?i)持(?:有者(?:是|为|长时间不释放)|锁[方者](?:是|为|在|执行)|锁阻塞|有的.{0,12}锁)|锁的持有方|占着锁|(?:the )?(?:lock )?holder (?:is|was|held)`)
-	traceWaiterClaim        = regexp.MustCompile(`(?i)阻塞等待方|等待方(?:是|为)|(?:列为|标为).{0,8}等待方|(?:the )?(?:lock )?waiter (?:is|was)`)
-	traceFrameCauseLead     = regexp.MustCompile(`(?i)真正(?:压住|拖长|耽误|卡住).{0,12}?(?:的[，,]?\s*是|的是)|what actually (?:delayed|blocked) the frame was`)
-	traceFrameAttribution   = regexp.MustCompile(`(?i)共同拉长|直接导致.{0,12}掉帧|拖长(?:了)?(?:本|这[一]?)帧|(?:使|令)(?:本|这[一]?)帧(?:从|.{0,45}(?:延迟|耗时|横跨|掉帧))|directly caused (?:this |the )?frame (?:delay|miss)`)
-	traceWaitClaim          = regexp.MustCompile(`(?i)(?:等待|等着).{0,90}(?:完成|释放)|(?:被|由).{0,55}(?:阻塞|拖着等|卡住)|唤醒(?:依赖|关系).{0,12}(?:导致|造成|撑起)|超支主要来自.{0,40}等待链|(?:waited|waiting) for .{1,80}(?:finish|complete|release)|(?:was |were )?blocked by`)
-	traceOverlapClaim       = regexp.MustCompile(`(?i)(?:重叠|重合|overlap).{0,85}(?:导致|造成|证明|指向|caused|proves?|establishes?).{0,60}(?:阻塞|掉帧|持锁|持有者|等待|block|jank|wait|holder)`)
-	traceClaimQualification = regexp.MustCompile(`(?i)不证明|不能证明|不足以证明|无法(?:证明|确认)|没有.{0,12}(?:证据|直接绑定)|未证实|未验证|仍待|未确认|尚未|不能说|可能是|(?:does|do|did) not (?:prove|establish)|unproven|not established|no (?:direct )?evidence`)
-	traceOwnerLiteral       = regexp.MustCompile(`(?i)owner\s+tid\s*[:=]?\s*(\d+)`)
+	traceClaimClause          = regexp.MustCompile(`[^。；！？\r\n|]+`)
+	traceWaiterClaim          = regexp.MustCompile(`(?i)阻塞等待方|等待方(?:是|为)|(?:列为|标为).{0,8}等待方|(?:the )?(?:lock )?waiter (?:is|was)`)
+	traceFrameCauseLead       = regexp.MustCompile(`(?i)真正(?:压住|拖长|耽误|卡住).{0,12}?(?:的[，,]?\s*是|的是)|(?:丢帧|掉帧|迟到|(?:目标|基线)(?:侧|帧)).{0,16}?(?:主因|根因)(?:是|为|落在|来自|在于)|what actually (?:delayed|blocked) the frame was`)
+	traceWaitClaim            = regexp.MustCompile(`(?i)(?:等待|等着).{0,90}(?:完成|释放)|(?:被|由).{0,55}(?:阻塞|拖着等|卡住)|唤醒(?:依赖|关系).{0,12}(?:导致|造成|撑起)|超支主要来自.{0,40}等待链|(?:waited|waiting) for .{1,80}(?:finish|complete|release)|(?:was |were )?blocked by`)
+	traceOverlapClaim         = regexp.MustCompile(`(?i)(?:重叠|重合|overlap).{0,85}(?:导致|造成|证明|指向|caused|proves?|establishes?).{0,60}(?:阻塞|掉帧|持锁|持有者|等待|block|jank|wait|holder)`)
+	tracePairedWaitDependency = regexp.MustCompile(`(?i)(?:等待|等)(?:渲染线程|渲染侧|渲染).{0,12}(?:完成|收尾)|(?:等待|等).{0,24}线程.{0,12}(?:被调度|拿到 CPU)|(?:waited|waiting) for (?:the )?(?:render thread|rendering) to (?:complete|finish)|(?:waited|waiting) for .{0,32}(?:to be scheduled|to get CPU)`)
+	traceClaimQualification   = regexp.MustCompile(`(?i)不证明|不能证明|不足以证明|无法(?:证明|确认)|没有.{0,12}(?:证据|直接绑定)|未证实|未验证|仍待|未确认|尚未|不能说|可能是|(?:does|do|did) not (?:prove|establish)|unproven|not established|no (?:direct )?evidence`)
+	traceOwnerLiteral         = regexp.MustCompile(`(?i)owner\s+tid\s*[:=]?\s*(\d+)`)
 )
 
 type traceAnswerLockWitness struct {
@@ -46,14 +46,15 @@ func projectTraceCausalProse(ctx *types.AgentContext, doc *types.AnswerDocumentV
 	scope := rm.RuntimeArtifactScopeProfile
 	start, end, bounded := scope.ExplicitTimeWindow()
 	frameQuestion := rm.RuntimeQuestionProfile != nil && rm.RuntimeQuestionProfile.FrameCausalityRequested
-	if scope != nil && scope.Comparison != nil || !frameQuestion && ctx.TraceRootCauseBoard == "" {
+	pair, paired := rm.RequestedTraceFramePair()
+	if scope != nil && scope.Comparison != nil && !paired || !frameQuestion && ctx.TraceRootCauseBoard == "" {
 		return doc, 0
 	}
 	source := ctx.AttachedHitraceSource
 	if ctx.AttachedTraceMaterial != nil {
 		source = ctx.AttachedTraceMaterial.QueryPath()
 	}
-	if source == "" && ctx.TraceRootCauseBoard == "" {
+	if !paired && source == "" && ctx.TraceRootCauseBoard == "" {
 		return doc, 0
 	}
 	if bounded && len(rm.RuntimeTargets) > 1 {
@@ -71,68 +72,95 @@ func projectTraceCausalProse(ctx *types.AgentContext, doc *types.AnswerDocumentV
 	}
 	ledger := answerDocObservationLedger(ctx)
 	ledger.Records, _ = answerDocSelectedWindowObservationRecords(ctx, ledger.Records)
-	rows := make([]types.ObservationRecord, 0, len(ledger.Records))
-	for _, record := range ledger.Records {
-		if bounded && source != "" && len(rm.RuntimeTargets) == 1 &&
-			types.RuntimeArtifactComparisonPathEqual(record.SourceRef.Path, source, ctx.RepoRoot) {
-			rows = append(rows, record)
+	wakers := map[string]bool{}
+	type evidenceScope struct {
+		path       string
+		start, end float64
+		request    *types.RequestModel
+	}
+	scopes := []evidenceScope{{source, start, end, rm}}
+	if paired {
+		scopes = scopes[:0]
+		for _, side := range []struct {
+			anchor types.TraceFrameAnchor
+			path   string
+		}{{pair.Current, scope.Comparison.Current.Path}, {pair.Baseline, scope.Comparison.Baseline.Path}} {
+			if !side.anchor.HasWindow() {
+				continue
+			}
+			target := *rm
+			target.RuntimeTargets = []types.RuntimeTarget{{Kind: types.RuntimeTargetKindThread, PID: side.anchor.TID}}
+			lo, hi := side.anchor.Seconds()
+			target.RuntimeArtifactScopeProfile = nil // the capture and interval are scoped below
+			scopes = append(scopes, evidenceScope{side.path, lo, hi, &target})
 		}
 	}
-	ledger.Records = rows
-	wakers := map[string]bool{}
-	for _, edge := range types.BuildTraceWakeupEdgeRoleAuthorities(ledger, rm) {
-		wakers[edge.Waker] = true
-	}
-	logging.Debug("[finalizer] trace causal projection frame=%t window=%t targets=%d scoped_records=%d wakers=%d",
-		frameQuestion, bounded, len(rm.RuntimeTargets), len(rows), len(wakers))
 	var locks []traceAnswerLockWitness
-	for _, record := range ledger.Records {
-		if record.Predicate != "critical_blocking" || record.Origin != types.AnswerEvidenceOriginRuntimeArtifact ||
-			!types.RuntimeObservationProducerIsDeterministicQuery(record.Producer) || record.GroundingPolicy != types.ClaimGroundingHard ||
-			!types.ObservationRecordMatchesUserRuntimeTarget(record, rm) ||
-			record.Span.EndTs <= record.Span.StartTs || record.Span.StartTs < start || record.Span.EndTs > end {
+	for _, side := range scopes {
+		if side.path == "" || side.end <= side.start || len(side.request.RuntimeTargets) != 1 {
 			continue
 		}
-		notes := make(map[string]string)
-		consistent := true
-		for _, note := range record.RichNotes {
-			if key, value, ok := strings.Cut(note, "="); ok {
-				if existing, seen := notes[key]; !seen || existing == value {
-					notes[key] = value
-				} else {
-					consistent = false
-				}
+		scoped := types.ObservationLedger{}
+		for _, record := range ledger.Records {
+			if types.RuntimeArtifactComparisonPathEqual(record.SourceRef.Path, side.path, ctx.RepoRoot) &&
+				(!paired || record.Span.StartTs >= side.start && record.Span.EndTs <= side.end) {
+				scoped.Records = append(scoped.Records, record)
 			}
 		}
-		switch notes[types.TraceNoteKeyBlockingKind] {
-		case "monitor_contention", "lock_contention":
-		default:
-			continue
+		for _, edge := range types.BuildTraceWakeupEdgeRoleAuthorities(scoped, side.request) {
+			wakers[edge.Waker] = true
 		}
-		origin := notes[types.TraceNoteKeyHolderSource]
-		locks = append(locks, traceAnswerLockWitness{
-			owner: notes[types.TraceNoteKeyOwnerTidRaw], peer: record.Object,
-			start: record.Span.StartTs, end: record.Span.EndTs,
-			confirmed: consistent && (origin == tracequery.CounterpartSourceContentionPayload ||
-				(origin == tracequery.CounterpartSourceNsSpanDerivation && notes[types.TraceNoteKeyHolderNsUnification] != "")) &&
-				notes[types.TraceNoteKeyHolderHandoff] == "" && notes[types.TraceNoteKeyHolderSelfContradiction] == "",
-		})
+		for _, record := range scoped.Records {
+			if record.Predicate != "critical_blocking" || record.Origin != types.AnswerEvidenceOriginRuntimeArtifact ||
+				!types.RuntimeObservationProducerIsDeterministicQuery(record.Producer) || record.GroundingPolicy != types.ClaimGroundingHard ||
+				!types.ObservationRecordMatchesUserRuntimeTarget(record, side.request) ||
+				record.Span.EndTs <= record.Span.StartTs || record.Span.StartTs < side.start || record.Span.EndTs > side.end {
+				continue
+			}
+			notes := make(map[string]string)
+			consistent := true
+			for _, note := range record.RichNotes {
+				if key, value, ok := strings.Cut(note, "="); ok {
+					if existing, seen := notes[key]; !seen || existing == value {
+						notes[key] = value
+					} else {
+						consistent = false
+					}
+				}
+			}
+			switch notes[types.TraceNoteKeyBlockingKind] {
+			case "monitor_contention", "lock_contention":
+			default:
+				continue
+			}
+			origin := notes[types.TraceNoteKeyHolderSource]
+			locks = append(locks, traceAnswerLockWitness{
+				owner: notes[types.TraceNoteKeyOwnerTidRaw], peer: record.Object,
+				start: record.Span.StartTs, end: record.Span.EndTs,
+				confirmed: consistent && (origin == tracequery.CounterpartSourceContentionPayload ||
+					(origin == tracequery.CounterpartSourceNsSpanDerivation && notes[types.TraceNoteKeyHolderNsUnification] != "")) &&
+					notes[types.TraceNoteKeyHolderHandoff] == "" && notes[types.TraceNoteKeyHolderSelfContradiction] == "",
+			})
+		}
 	}
+	logging.Debug("[finalizer] trace causal projection frame=%t paired=%t evidence_scopes=%d wakers=%d",
+		frameQuestion, paired, len(scopes), len(wakers))
 	zh := strings.HasPrefix(strings.ToLower(lang), "zh")
 	count := 0
 	project := func(text string, verifiedFrameWork *types.AnswerRuntimeWorkRelationReceipt) string {
 		lockContext := strings.Contains(text, "锁") || strings.Contains(strings.ToLower(text), "lock")
 		return traceClaimClause.ReplaceAllStringFunc(text, func(clause string) string {
-			holder := tracePositiveClaim(traceHolderClaim, clause)
+			holder := tracefence.PositiveLockHolderAssertion(clause)
 			waiter := tracePositiveClaim(traceWaiterClaim, clause) &&
 				(lockContext || strings.Contains(clause, "阻塞等待方"))
 			wait := tracePositiveClaim(traceWaitClaim, clause)
+			pairedWait := paired && verifiedFrameWork == nil && tracePositiveClaim(tracePairedWaitDependency, clause)
 			overlap := tracePositiveClaim(traceOverlapClaim, clause)
 			frameLead := tracePositiveClaim(traceFrameCauseLead, clause)
-			frame := frameLead || tracePositiveClaim(traceFrameAttribution, clause)
+			frame := frameLead || tracefence.PositiveFrameCausalAssertion(clause)
 			span := (strings.Contains(clause, "阻塞跨度") || strings.Contains(clause, "的锁竞争片段")) &&
 				!traceClaimQualification.MatchString(clause)
-			if !(holder || waiter || wait || overlap || frame || span) {
+			if !(holder || waiter || wait || pairedWait || overlap || frame || span) {
 				return clause
 			}
 			var actor string
@@ -192,7 +220,7 @@ func projectTraceCausalProse(ctx *types.AgentContext, doc *types.AnswerDocumentV
 				}
 				return "The observed work remains a candidate; direct frame causality is unverified"
 			}
-			if wait && namedWaker {
+			if wait && namedWaker || pairedWait {
 				count++
 				if actor == "" {
 					if zh {
@@ -228,6 +256,10 @@ func projectTraceCausalProse(ctx *types.AgentContext, doc *types.AnswerDocumentV
 			provenWork = work
 		}
 		block.Title, block.Text = project(block.Title, provenWork), project(block.Text, provenWork)
+		if receipt := block.RuntimeComparison; receipt != nil && receipt.Bound != nil && receipt.Bound.Explanation != block.Text {
+			block.RuntimeComparison = receipt.Clone()
+			block.RuntimeComparison.Bound.Explanation = block.Text
+		}
 		block.Items = slices.Clone(block.Items)
 		for j := range block.Items {
 			item := &block.Items[j]

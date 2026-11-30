@@ -4515,7 +4515,7 @@ func buildRuntimeTraceProjectionSeatAuthorityIndex(input types.ObservationLedger
 }
 
 func runtimeTraceProjectionLeadFrameCausalityUnproven(projection types.TraceCausalProjection, model runtimeTraceProjTreeModel, authority runtimeTraceProjectionSeatAuthorityIndex) bool {
-	if !authority.Applicable || len(authority.Index) == 0 {
+	if !authority.Applicable {
 		return false
 	}
 	lead, lane := runtimeTraceProjLeadSelect(projection, model)
@@ -4528,24 +4528,14 @@ func runtimeTraceProjectionLeadFrameCausalityUnproven(projection types.TraceCaus
 	// the tree lead's display-fold superset (a same-subject facet absorbed by
 	// a tool-level fold must not flip the headline while the sidecar keeps
 	// the candidate's own verdict; §40.28 ② 两面同真值).
-	ids := runtimeTraceProjRawNodeEvidenceIDs(projection, lead)
-	for _, id := range ids {
-		if authority.Index[strings.TrimSpace(id)] {
-			logging.Debug("[answer_document] crown lead %q frame-unproven via evidence %q (lead ids=%v)", lead.Subject, id, ids)
-			return true
-		}
-	}
-	logging.Debug("[answer_document] crown lead %q frame-proven (lead ids=%v)", lead.Subject, ids)
-	return false
+	node := runtimeTraceProjRawNode(projection, lead)
+	return tracefinding.SeatFrameCausalityAuthority(authority).NodeQualifier(*node) == types.TraceCausalQualifierFrameUnproven
 }
 
 // runtimeTraceProjRawNodeEvidenceIDs resolves the compiled projection node
 // behind a tree lead by its EvidenceID and returns that node's evidence set;
 // a lead with no compiled twin (tree-only fold rows) falls back to its own ids.
-func runtimeTraceProjRawNodeEvidenceIDs(projection types.TraceCausalProjection, lead *types.TraceCausalProjectionNode) []string {
-	if lead == nil {
-		return nil
-	}
+func runtimeTraceProjRawNode(projection types.TraceCausalProjection, lead *types.TraceCausalProjectionNode) *types.TraceCausalProjectionNode {
 	want := strings.TrimSpace(lead.EvidenceID)
 	lanes := [][]types.TraceCausalProjectionNode{
 		projection.PrimaryRootCauses, projection.RankedSeats, projection.OnChainCauses,
@@ -4558,17 +4548,11 @@ func runtimeTraceProjRawNodeEvidenceIDs(projection types.TraceCausalProjection, 
 				if strings.TrimSpace(lane[i].EvidenceID) != want {
 					continue
 				}
-				ids := make([]string, 0, 1+len(lane[i].MergedEvidenceIDs))
-				ids = append(ids, lane[i].EvidenceID)
-				ids = append(ids, lane[i].MergedEvidenceIDs...)
-				return ids
+				return &lane[i]
 			}
 		}
 	}
-	ids := make([]string, 0, 1+len(lead.MergedEvidenceIDs))
-	ids = append(ids, lead.EvidenceID)
-	ids = append(ids, lead.MergedEvidenceIDs...)
-	return ids
+	return lead
 }
 
 type runtimeTraceCoverageAuthorityBoundary struct {

@@ -71,6 +71,7 @@ const (
 type ExplicitRootCauseArtifact struct {
 	ArtifactSchemaVersion int                           `json:"artifact_schema_version"`
 	Status                string                        `json:"status"`
+	AssessmentStatus      string                        `json:"assessment_status"`
 	TraceRootCauses       *types.TraceRootCauseReportV2 `json:"trace_root_causes,omitempty"`
 	ComparisonReport      *types.TraceComparisonReport  `json:"comparison_report,omitempty"`
 	ReasonCode            string                        `json:"reason_code,omitempty"`
@@ -205,6 +206,7 @@ func writeExplicitRootCauseArtifact(r ExplicitReport, report *types.TraceRootCau
 	artifact := ExplicitRootCauseArtifact{
 		ArtifactSchemaVersion: ExplicitRootCauseArtifactSchemaVersion,
 		Status:                ExplicitRootCauseStatusAvailable,
+		AssessmentStatus:      rootCauseAssessmentStatus(report, unavailableReason),
 		TraceRootCauses:       report,
 		ComparisonReport:      comparison,
 	}

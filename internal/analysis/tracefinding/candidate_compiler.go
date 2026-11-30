@@ -222,7 +222,7 @@ func compileCandidate(projection types.TraceCausalProjection, node types.TraceCa
 	// (the exact provider the crown face consults) — never a session
 	// aggregate; QUALGATE-1: not_applicable when the typed request gate is
 	// closed.
-	qualifier := authority.SeatQualifier(append([]string{node.EvidenceID}, node.MergedEvidenceIDs...)...)
+	qualifier := authority.NodeQualifier(mechanismNode)
 	status := types.TraceCausalSupportedCandidate
 	if qualifier != types.TraceCausalQualifierFrameUnproven && candidateCausalityExplicitlyProven(node.Causality) {
 		status = types.TraceCausalProven
