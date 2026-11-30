@@ -123,10 +123,15 @@ func TestLedgerCompileAllocatesTheFormsOfTheRecordsThatCarryThemOnly(t *testing.
 	}
 	input := func(carry bool) ObservationLedgerInput {
 		records := make([]ObservationRecord, 0, 513)
+		// Native records already carry their query identity. Supply it here
+		// too: synthesizing a missing ToolCallID formats one string per row
+		// through sync.Pool, which randomly drops entries in race builds and
+		// is unrelated to the private caveat carrier's allocation cost.
+		source := ObservationSourceRef{ToolCallID: "trace_query[0]"}
 		for i := 0; i < 512; i++ {
-			records = append(records, ObservationRecord{ID: fmt.Sprintf("row-%d", i), Origin: AnswerEvidenceOriginRuntimeArtifact, Producer: "trace_query", Subject: fmt.Sprintf("thread-%d", i), Value: "1"})
+			records = append(records, ObservationRecord{ID: fmt.Sprintf("row-%d", i), Origin: AnswerEvidenceOriginRuntimeArtifact, Producer: "trace_query", SourceRef: source, Subject: fmt.Sprintf("thread-%d", i), Value: "1"})
 		}
-		inventory := ObservationRecord{ID: "inv", Origin: AnswerEvidenceOriginRuntimeArtifact, Producer: "trace_query", EventSearchInventory: &TraceEventSearchInventory{Caveats: caveats}}
+		inventory := ObservationRecord{ID: "inv", Origin: AnswerEvidenceOriginRuntimeArtifact, Producer: "trace_query", SourceRef: source, EventSearchInventory: &TraceEventSearchInventory{Caveats: caveats}}
 		if carry {
 			inventory.TraceIntegrityCaveatForms = TraceIntegrityCaveatFormsPublishedBy(inventory, forms)
 		}
