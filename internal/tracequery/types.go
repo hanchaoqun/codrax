@@ -1089,6 +1089,7 @@ type Index struct {
 }
 
 type Query struct {
+	CollectPairedFrameSpans bool
 	// Current prepared original only. Native programmatic calls without it
 	// can read derived samples but cannot publish original record positions.
 	rawPerfRecordBinding *attachment.RawPerfRecordBinding
@@ -6382,6 +6383,8 @@ type WakeupEdgeCensusPair struct {
 	OtherExitCount int     `json:"other_or_unclassified_exit_count,omitempty"`
 	FirstTs        float64 `json:"first_ts,omitempty"`
 	LastTs         float64 `json:"last_ts,omitempty"`
+	FirstLine      int     `json:"first_line,omitempty"`
+	LastLine       int     `json:"last_line,omitempty"`
 }
 
 type WakeupCausalImpact struct {

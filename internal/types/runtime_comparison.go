@@ -18,6 +18,7 @@ type TraceComparisonMeasurement struct {
 	Source       string `json:"source_ref"`
 	Query        string `json:"query_ref"`
 	Generation   string `json:"source_generation"`
+	Observation  string `json:"observation_id,omitempty"`
 	Metric       string `json:"metric"`
 	Caliber      string `json:"caliber"`
 	Coverage     string `json:"coverage"`
@@ -68,6 +69,7 @@ func (r *AnswerRuntimeComparisonReceipt) Clone() *AnswerRuntimeComparisonReceipt
 type TraceComparisonFact struct {
 	ID             string                      `json:"comparison_id"`
 	Metric         string                      `json:"metric"`
+	EvidenceRole   string                      `json:"evidence_role,omitempty"`
 	QuantityKind   string                      `json:"quantity_kind"`
 	Baseline       *TraceComparisonMeasurement `json:"baseline"`
 	Current        *TraceComparisonMeasurement `json:"current"`
@@ -84,9 +86,10 @@ type TraceComparisonFact struct {
 }
 
 type TraceComparisonReport struct {
-	SchemaVersion int                    `json:"schema_version"`
-	Status        string                 `json:"status"`
-	Comparisons   []*TraceComparisonFact `json:"comparisons"`
+	SchemaVersion    int                           `json:"schema_version"`
+	Status           string                        `json:"status"`
+	Comparisons      []*TraceComparisonFact        `json:"comparisons"`
+	VerifiedEvidence *TraceFrameComparisonEvidence `json:"verified_evidence,omitempty"`
 }
 
 func cloneTraceComparisonJSON[T any](in *T) *T {
@@ -141,14 +144,23 @@ func TraceComparisonMarkerName(name string) string {
 }
 
 type RuntimeComparisonCatalog struct {
-	Baseline map[string]TraceComparisonMeasurement
-	Current  map[string]TraceComparisonMeasurement
+	measurementObservations map[string]string
+	frameObservationQueries map[string]string
+	Baseline                map[string]TraceComparisonMeasurement
+	Current                 map[string]TraceComparisonMeasurement
+	framePairObservations   map[string]bool
+	framePair               *TraceFramePair
+	framePairUnavailable    [2]bool
+	frameRelations          map[traceComparisonRelationKey]TraceComparisonRelation
+	frameLockWork           [2][]TraceLockWorkWindow
+	frameSpanInventories    [2]traceFrameSpanInventory
 }
 
 // BuildRuntimeComparisonCatalog accepts only current native producer results
 // whose original capture matches the request's explicit side ownership.
-func BuildRuntimeComparisonCatalog(bus *BusContext) *RuntimeComparisonCatalog {
+func BuildRuntimeComparisonCatalog(bus *BusContext, currentResults ...ToolResult) *RuntimeComparisonCatalog {
 	input := ObservationLedgerInputFromBusContext(bus, 0)
+	input.ToolResults = append(input.ToolResults, currentResults...)
 	if input.RequestModel == nil || input.RequestModel.RuntimeArtifactScopeProfile == nil {
 		return nil
 	}
@@ -156,7 +168,14 @@ func BuildRuntimeComparisonCatalog(bus *BusContext) *RuntimeComparisonCatalog {
 	if !profile.Comparison.Valid() {
 		return nil
 	}
-	out := &RuntimeComparisonCatalog{map[string]TraceComparisonMeasurement{}, map[string]TraceComparisonMeasurement{}}
+	out := &RuntimeComparisonCatalog{Baseline: map[string]TraceComparisonMeasurement{}, Current: map[string]TraceComparisonMeasurement{}, measurementObservations: map[string]string{}}
+	pair, unavailable, paired := resolveTraceFramePair(input.RequestModel, input.ToolResults, input.runtimeMeasurementPairConsumer)
+	if paired {
+		out.framePair, out.framePairUnavailable = &pair, unavailable
+		out.framePairObservations = make(map[string]bool)
+		out.frameObservationQueries = make(map[string]string)
+		out.frameRelations = make(map[traceComparisonRelationKey]TraceComparisonRelation)
+	}
 	add := func(result ToolResult) {
 		hasOperands := false
 		for _, row := range result.Observations {
@@ -165,14 +184,14 @@ func BuildRuntimeComparisonCatalog(bus *BusContext) *RuntimeComparisonCatalog {
 				break
 			}
 		}
-		if !hasOperands {
+		if !hasOperands && !paired {
 			return
 		}
 		if _, ok := nativeFactCurrentPublication(input.runtimeMeasurementPairConsumer, result); !ok {
 			return
 		}
 		for _, row := range result.Observations {
-			if len(row.TraceComparisonMeasurements) == 0 {
+			if len(row.TraceComparisonMeasurements) == 0 && !paired {
 				continue
 			}
 			original, replay := runtimeMeasurementOriginalSourceReplay(input, result, row.SourceRef)
@@ -180,10 +199,52 @@ func BuildRuntimeComparisonCatalog(bus *BusContext) *RuntimeComparisonCatalog {
 				continue
 			}
 			side := out.Current
+			anchor := pair.Current
+			role := "current"
 			if RuntimeArtifactComparisonPathEqual(original, profile.Comparison.Baseline.Path, input.RepoRoot) {
 				side = out.Baseline
+				anchor = pair.Baseline
+				role = "baseline"
 			} else if !RuntimeArtifactComparisonPathEqual(original, profile.Comparison.Current.Path, input.RepoRoot) {
 				continue
+			}
+			if paired && anchor.HasWindow() {
+				frameStart, frameEnd := anchor.Seconds()
+				lo, hi, known := TraceObservationContinuousQueryWindow(row.SourceRef)
+				inFrame := known && TraceCausalProjectionPrincipalValueWindowContains(frameStart, frameEnd, lo, hi)
+				out.framePairObservations[row.ID] = inFrame
+				if !inFrame {
+					continue
+				}
+				out.frameObservationQueries[row.ID] = row.SourceRef.QueryScopeID
+				out.addFrameRelation(role, original, row, frameStart, frameEnd)
+				if len(result.TraceFrameSpanSamples) > 0 && len(row.TraceComparisonMeasurements) > 0 && lo == frameStart && hi == frameEnd {
+					i := 1
+					if role == "baseline" {
+						i = 0
+					}
+					out.frameSpanInventories[i] = traceFrameSpanInventory{source: original, samples: result.TraceFrameSpanSamples}
+				}
+				if len(result.TraceFrameLockWork) > 0 && lo == frameStart && hi == frameEnd &&
+					(row.Predicate == "critical_blocking" || row.TraceRankSubjects != nil) {
+					kind := traceCausalProjectionRichNoteValue(row.RichNotes, TraceNoteKeyBlockingKind)
+					i := 1
+					if role == "baseline" {
+						i = 0
+					}
+					for _, window := range result.TraceFrameLockWork {
+						if window.Kind != kind || window.WaiterTID != anchor.TID ||
+							window.Lock.LineStart != row.Span.LineStart || window.Lock.LineEnd != row.Span.LineEnd {
+							continue
+						}
+						if !slices.ContainsFunc(out.frameLockWork[i], func(prior TraceLockWorkWindow) bool {
+							return prior.Lock.LineStart == window.Lock.LineStart && prior.Lock.LineEnd == window.Lock.LineEnd
+						}) {
+							window.Source, window.Observation = original, row.ID
+							out.frameLockWork[i] = append(out.frameLockWork[i], window)
+						}
+					}
+				}
 			}
 			for _, measurement := range row.TraceComparisonMeasurements {
 				end := measurement.EndNS
@@ -204,10 +265,13 @@ func BuildRuntimeComparisonCatalog(bus *BusContext) *RuntimeComparisonCatalog {
 				// observations. Retain one full query witness for the chosen instance.
 				key := measurement
 				key.Query = ""
+				key.Observation = ""
 				key.QueryStartNS, key.QueryEndNS = nil, nil
 				measurement.ID = traceComparisonID(key)
+				measurement.Observation = row.ID
 				if _, exists := side[measurement.ID]; !exists {
 					side[measurement.ID] = measurement
+					out.measurementObservations[measurement.ID] = row.ID
 				}
 			}
 		}
@@ -278,6 +342,7 @@ func (c *RuntimeComparisonCatalog) Bind(id, explanation string, r *AnswerRuntime
 	if (b != nil || t != nil) && r.MissingMetric != "" {
 		return nil, fmt.Errorf("missing_metric is only for two missing operands")
 	}
+	b, t = c.alignFrameStateOperands(b, t)
 	return buildTraceComparisonFact(id, explanation, r.MissingMetric, b, t), nil
 }
 
@@ -290,6 +355,7 @@ func (c *RuntimeComparisonCatalog) Revalidate(id, explanation string, r *AnswerR
 		b, _ = comparisonOperand(r.Baseline, c.Baseline)
 		t, _ = comparisonOperand(r.Current, c.Current)
 	}
+	b, t = c.alignFrameStateOperands(b, t)
 	return buildTraceComparisonFact(id, explanation, r.Bound.Metric, b, t), nil
 }
 
@@ -349,8 +415,54 @@ func AnswerRuntimeComparisonSnapshot(doc *AnswerDocumentV2, bus *BusContext) *An
 		current := &snapshot.Blocks[i]
 		current.RuntimeComparison.Bound, _ = catalog.Revalidate(current.ID, current.Text, current.RuntimeComparison)
 	}
+	if catalog == nil && bus != nil && bus.AnalysisIR != nil {
+		if _, paired := bus.AnalysisIR.RequestModel.RequestedTraceFramePair(); paired {
+			catalog = BuildRuntimeComparisonCatalog(bus)
+		}
+	}
+	pair, _, paired := catalog.FramePairState()
+	if paired {
+		operands := catalog.FrameWindowOperands(pair)
+		if operands[0] != "" && operands[1] != "" {
+			current := doc
+			if snapshot != nil {
+				current = snapshot
+			}
+			alreadyBound := slices.ContainsFunc(current.Blocks, func(block AnswerBlock) bool {
+				return block.RuntimeComparison != nil && block.RuntimeComparison.Bound != nil &&
+					block.RuntimeComparison.Bound.Baseline.ID == operands[0] && block.RuntimeComparison.Bound.Current.ID == operands[1]
+			})
+			if !alreadyBound {
+				const id = "locked-frame-window-comparison"
+				selection := &AnswerRuntimeComparisonReceipt{
+					Baseline: &RuntimeComparisonOperand{MeasurementID: operands[0]},
+					Current:  &RuntimeComparisonOperand{MeasurementID: operands[1]},
+				}
+				explanation := "The two locked frame windows use independent native thread-state measurements."
+				if strings.HasPrefix(strings.ToLower(bus.Language), "zh") {
+					explanation = "两侧帧时长取自各自锁定帧窗的原生线程状态量测。"
+				}
+				if fact, err := catalog.Bind(id, explanation, selection); err == nil {
+					if snapshot == nil {
+						snapshot = cloneAnswerDocumentV2(doc)
+					}
+					selection.Bound = fact
+					snapshot.Blocks = append(snapshot.Blocks, AnswerBlock{ID: id, Kind: BlockSection, Text: explanation,
+						SystemGeneratedKind: AnswerSystemGeneratedEvidenceSupplement, RuntimeComparison: selection})
+				}
+			}
+		}
+		if snapshot == nil {
+			snapshot = cloneAnswerDocumentV2(doc)
+		}
+	}
 	if snapshot != nil {
 		appendFrameComparisonEvidence(snapshot, catalog, bus.Language)
+		if paired {
+			snapshot.FrameComparisonLead = nil
+			snapshot.VerifiedTraceComparison = catalog.VerifiedFrameComparison()
+			reconcileBoundFrameClaims(snapshot)
+		}
 		return snapshot
 	}
 	return doc
@@ -376,7 +488,36 @@ func appendFrameComparisonEvidence(doc *AnswerDocumentV2, catalog *RuntimeCompar
 		frame = fact
 	}
 	if frame == nil {
-		return
+		pair, _, locked := catalog.FramePairState()
+		if !locked {
+			return
+		}
+		exact := func(side map[string]TraceComparisonMeasurement, anchor TraceFrameAnchor) string {
+			var id string
+			for _, m := range side {
+				if m.Metric != "Choreographer#doFrame" || m.Caliber != "closed_sync_span" ||
+					!anchor.MatchesWindow(m.ThreadID, m.StartNS, m.EndNS) {
+					continue
+				}
+				if id != "" {
+					return ""
+				}
+				id = m.ID
+			}
+			return id
+		}
+		b, t := exact(catalog.Baseline, pair.Baseline), exact(catalog.Current, pair.Current)
+		if b == "" || t == "" {
+			return
+		}
+		var err error
+		frame, err = catalog.Bind("locked-frame-phase-parent", "", &AnswerRuntimeComparisonReceipt{
+			Baseline: &RuntimeComparisonOperand{MeasurementID: b},
+			Current:  &RuntimeComparisonOperand{MeasurementID: t},
+		})
+		if err != nil || frame.Status != "available" {
+			return
+		}
 	}
 	appendEvidence := func(id, explanation string, receipt *AnswerRuntimeComparisonReceipt) *TraceComparisonFact {
 		for {

@@ -4,7 +4,8 @@ package tracequery
 // causal chain. Its totals are computed before the independent display bounds.
 // A root is only a root of the observed stack, never proof of a program root.
 type TraceMarkerTreeStats struct {
-	Window TraceMarkerTreeWindow `json:"window"`
+	pairedFrameNodes []TraceMarkerTreeNode
+	Window           TraceMarkerTreeWindow `json:"window"`
 	// A line-only query has no determined continuous time window. Its nodes
 	// still own exact physical/query-clipped interval sets, but zero query
 	// placeholders must not be presented as real clock endpoints.

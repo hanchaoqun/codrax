@@ -195,10 +195,11 @@ type MutableState struct {
 	// to carry prior-conversation scaffolding. This is run-scoped state: do not
 	// read a reused Orchestrator's cross-turn setter directly when writing
 	// artifacts.
-	outputTranscriptRequest string
-	requestModel            *RequestModel
-	multiRepoFocusDecision  *MultiRepoFocusDecision
-	emittedEvidence         []EvidenceItem
+	outputTranscriptRequest      string
+	requestModel                 *RequestModel
+	preparedNativeFrameSelection *NativeFrameSelection
+	multiRepoFocusDecision       *MultiRepoFocusDecision
+	emittedEvidence              []EvidenceItem
 	// emittedEvidenceSuperseded* are per-fork mutation events, not a second
 	// evidence store. They let MergeExploreFork apply explicit model-owned
 	// wrong-fact replacements to the parent before unioning the fork snapshot;
@@ -8153,18 +8154,19 @@ type ToolEnumerationAuthority struct {
 }
 
 type ToolResult struct {
-	ToolName            string                      `json:"tool_name"`
-	Summary             string                      `json:"summary"`
-	Repair              *ToolRepair                 `json:"repair,omitempty"`
-	Refinement          *ToolRefinementHint         `json:"refinement,omitempty"`
-	Handoff             *ToolHandoffCarrier         `json:"handoff,omitempty"`
-	RawRef              string                      `json:"raw_ref,omitempty"`
-	PathDiscovery       *ToolPathDiscovery          `json:"path_discovery,omitempty"`
-	CommandMeasurement  *ToolCommandMeasurement     `json:"command_measurement,omitempty"`
-	VCSHistory          *ToolVCSHistory             `json:"vcs_history,omitempty"`
-	ReadCoverage        *ToolReadCoverage           `json:"read_coverage,omitempty"`
-	RuntimeArtifactRead *ToolRuntimeArtifactRead    `json:"runtime_artifact_read,omitempty"`
-	SourceInventory     *SourceInventoryObservation `json:"source_inventory,omitempty"`
+	NativeFrameSelection *NativeFrameSelection       `json:"-"`
+	ToolName             string                      `json:"tool_name"`
+	Summary              string                      `json:"summary"`
+	Repair               *ToolRepair                 `json:"repair,omitempty"`
+	Refinement           *ToolRefinementHint         `json:"refinement,omitempty"`
+	Handoff              *ToolHandoffCarrier         `json:"handoff,omitempty"`
+	RawRef               string                      `json:"raw_ref,omitempty"`
+	PathDiscovery        *ToolPathDiscovery          `json:"path_discovery,omitempty"`
+	CommandMeasurement   *ToolCommandMeasurement     `json:"command_measurement,omitempty"`
+	VCSHistory           *ToolVCSHistory             `json:"vcs_history,omitempty"`
+	ReadCoverage         *ToolReadCoverage           `json:"read_coverage,omitempty"`
+	RuntimeArtifactRead  *ToolRuntimeArtifactRead    `json:"runtime_artifact_read,omitempty"`
+	SourceInventory      *SourceInventoryObservation `json:"source_inventory,omitempty"`
 
 	// Run-local producer navigation only. Historical JSON/replay snapshots
 	// intentionally lose this ticket rather than reconstructing authority.
@@ -8175,7 +8177,9 @@ type ToolResult struct {
 	// Historical JSON never grants permission to repeat an old query.
 	TraceQueryWindowReplay TraceQueryWindowReplayRef `json:"-"`
 	// Exact-window view families supplied by a current native frame bundle.
-	TraceFrameBundleCoveredViews []string `json:"-"`
+	TraceFrameBundleCoveredViews []string               `json:"-"`
+	TraceFrameSpanSamples        []TraceFrameSpanSample `json:"-"`
+	TraceFrameLockWork           []TraceLockWorkWindow  `json:"-"`
 	// Investigation-local native execution/repair identity; never model-restorable.
 	TraceEventSelectionAcquisition TraceEventSelectionAcquisitionRef `json:"-"`
 	// Native statistical availability, not answer completeness or source rights.

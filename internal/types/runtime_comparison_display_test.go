@@ -35,3 +35,43 @@ func TestRuntimeComparisonDisplayCorrectsConflictingBaselineLabel(t *testing.T) 
 		t.Fatalf("unexpected display rows: %+v", items)
 	}
 }
+
+func TestPairedFrameReportUsesBoundDurationAndPreservesExplanations(t *testing.T) {
+	b, c := int64(200_242_000), int64(282_418_000)
+	base := TraceComparisonMeasurement{ID: "base", Source: "baseline", Metric: "measure", Caliber: "closed_sync_span", Value: &b}
+	current := TraceComparisonMeasurement{ID: "current", Source: "target", Metric: "measure", Caliber: base.Caliber, Value: &c}
+	catalog := &RuntimeComparisonCatalog{
+		Baseline: map[string]TraceComparisonMeasurement{base.ID: base},
+		Current:  map[string]TraceComparisonMeasurement{current.ID: current},
+	}
+	receipt := &AnswerRuntimeComparisonReceipt{
+		Baseline: &RuntimeComparisonOperand{MeasurementID: base.ID},
+		Current:  &RuntimeComparisonOperand{MeasurementID: current.ID},
+	}
+	const correct = "measure 差值 +82.18 ms，等待对象待核实。"
+	const phase = "目标侧已有阶段分账，因此增量主要来自睡眠等待段的拉长；基线侧缺少该阶段分账。"
+	const reconciledPhase = "目标侧已有阶段分账，该阶段的睡眠增量缺少两侧同区间量测；基线侧缺少该阶段分账。"
+	original := "measure 在两侧都是帧内最长的业务子阶段，但目标侧并未变长。差值 -82.176 ms。" + correct + phase
+	var err error
+	receipt.Bound, err = catalog.Bind("phase", original, receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := &AnswerDocumentV2{Blocks: []AnswerBlock{
+		{ID: "phase", Kind: BlockSection, Text: original, RuntimeComparison: receipt},
+		{Kind: BlockTable, Columns: []string{"阶段", "基线帧", "目标帧", "差值"}, Items: []AnswerBlockItem{
+			{Cells: []string{"measure", "282.418 ms", "200.242 ms", "-82.176 ms"}},
+			{Cells: []string{"layout", "无", "无", "无"}},
+		}},
+	}}
+	reconcilePairedFrameReport(doc)
+	if got := doc.Blocks[0].Text; got != correct+reconciledPhase || receipt.Bound.Explanation != got {
+		t.Fatalf("published explanation differs from report prose: %q", got)
+	}
+	if got := strings.Join(doc.Blocks[1].Items[0].Cells, " | "); got != "measure | 200.242 ms | 282.418 ms | +82.176 ms" {
+		t.Fatalf("wrong table row: %q", got)
+	}
+	if got := doc.Blocks[1].Items[1].Cells[2]; got != "无" {
+		t.Fatalf("unbound number was rewritten: %q", got)
+	}
+}

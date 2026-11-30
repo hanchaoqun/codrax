@@ -23,6 +23,27 @@ type RuntimeMeasurementPairRef struct {
 	// These decoded values are never exposed or reconstructed from JSON.
 	publications      [2][]RuntimeMeasurementPublication
 	comparisonResults [2]*ToolResult
+	selectedFrames    *TraceFramePair
+}
+
+// WithSelectedFrames records the frame catalog producer's selection alongside
+// the current, independently revalidatable native measurements.
+func (r RuntimeMeasurementPairRef) WithSelectedFrames(frames TraceFramePair) RuntimeMeasurementPairRef {
+	r.selectedFrames = &frames
+	return r
+}
+
+// FrameBundleReplays carries only the producer-approved views and their
+// replay receipts. A consumer must still resolve the current source version.
+func (r RuntimeMeasurementPairRef) FrameBundleReplays() []ToolResult {
+	var out []ToolResult
+	for _, child := range r.comparisonResults {
+		if child != nil && len(child.TraceFrameBundleCoveredViews) > 0 {
+			out = append(out, ToolResult{RawRef: child.RawRef, TraceQueryWindowReplay: child.TraceQueryWindowReplay,
+				TraceFrameBundleCoveredViews: append([]string(nil), child.TraceFrameBundleCoveredViews...)})
+		}
+	}
+	return out
 }
 
 // NativeMeasurementPairSide is an internal producer input, not a model schema.

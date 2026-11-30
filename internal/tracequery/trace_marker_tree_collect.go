@@ -165,6 +165,9 @@ func (c *traceMarkerTreeCollector) build(idx *Index, q Query, schedulerSafe bool
 	// Keep the full all-owner census and completed accounts. Only the bounded
 	// display prioritizes an explicitly selected physical thread; a process
 	// selector or a name alone must not silently become a scheduler-TID filter.
+	if q.CollectPairedFrameSpans {
+		out.pairedFrameNodes = pairedFrameNodes(out.Nodes, q)
+	}
 	targetPID := 0
 	if q.PID > 0 && normalizedTargetScope(q.TargetScope) == TargetScopeThread {
 		targetPID = q.PID

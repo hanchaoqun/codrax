@@ -1,12 +1,65 @@
 package types
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestPairedFrameRetainedPhaseArchiveReplay(t *testing.T) {
+	logPath, reportPath := os.Getenv("CODRAX_PAIRED_PHASE_LOG"), os.Getenv("CODRAX_PAIRED_PHASE_REPORT")
+	if logPath == "" || reportPath == "" {
+		t.Skip("set the paired-frame draft log and retained measurement JSON")
+	}
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, raw, ok := strings.Cut(string(log), "tool=emit_answer_document params=")
+	draft, _, _ := strings.Cut(raw, "\n")
+	var doc AnswerDocumentV2
+	if !ok || json.Unmarshal([]byte(draft), &doc) != nil || !strings.Contains(draft, "没有同名的 measure") {
+		t.Fatal("archived first draft does not contain the false missing-measure claim")
+	}
+	data, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var archive struct {
+		Report TraceComparisonReport `json:"comparison_report"`
+	}
+	if err := json.Unmarshal(data, &archive); err != nil {
+		t.Fatal(err)
+	}
+	catalog := &RuntimeComparisonCatalog{Baseline: map[string]TraceComparisonMeasurement{}, Current: map[string]TraceComparisonMeasurement{}, framePair: &TraceFramePair{}}
+	for _, f := range archive.Report.Comparisons {
+		if f.Status != "available" || f.Metric != "measure" && f.Metric != "Choreographer#doFrame" {
+			continue
+		}
+		catalog.Baseline[f.Baseline.ID], catalog.Current[f.Current.ID] = *f.Baseline, *f.Current
+		if f.Metric == "Choreographer#doFrame" {
+			catalog.framePair.Baseline = TraceFrameAnchor{TID: f.Baseline.ThreadID, StartNS: f.Baseline.StartNS, EndNS: f.Baseline.EndNS}
+			catalog.framePair.Current = TraceFrameAnchor{TID: f.Current.ThreadID, StartNS: f.Current.StartNS, EndNS: f.Current.EndNS}
+		}
+	}
+	appendFrameComparisonEvidence(&doc, catalog, "zh")
+	reconcilePairedFrameReport(&doc)
+	if doc.FrameComparisonLead == nil || *doc.FrameComparisonLead.Delta != 22_376_000 {
+		t.Fatal("missing exact paired measure difference from archived evidence")
+	}
+	for _, block := range doc.Blocks {
+		if strings.Contains(block.Text, "没有同名的 measure") {
+			t.Fatalf("false missing-measure claim remains in %q", block.ID)
+		}
+	}
+}
 
 func TestRuntimeComparisonBinding(t *testing.T) {
 	ptr := func(n int64) *int64 { return &n }
 	baseline := TraceComparisonMeasurement{ID: "b", Source: "baseline.trace", Metric: "thread.runnable_wall_time", Caliber: "target_thread_state_partition", Value: ptr(15)}
 	current := TraceComparisonMeasurement{ID: "c", Source: "current.trace", Metric: baseline.Metric, Caliber: baseline.Caliber, Value: ptr(40)}
-	c := &RuntimeComparisonCatalog{map[string]TraceComparisonMeasurement{"b": baseline}, map[string]TraceComparisonMeasurement{"c": current}}
+	c := &RuntimeComparisonCatalog{Baseline: map[string]TraceComparisonMeasurement{"b": baseline}, Current: map[string]TraceComparisonMeasurement{"c": current}}
 	b, r := &RuntimeComparisonOperand{MeasurementID: "b"}, &RuntimeComparisonOperand{MeasurementID: "c"}
 	receipt := &AnswerRuntimeComparisonReceipt{Baseline: b, Current: r}
 	assert := func(want int64) {
@@ -68,6 +121,41 @@ func TestRuntimeComparisonEndpointOwnership(t *testing.T) {
 	}
 }
 
+func TestRuntimeComparisonRepairsMixedMainAndRenderThreadOperands(t *testing.T) {
+	const metric = "thread.running_wall_time"
+	baseline := TraceFrameAnchor{TID: 10536, StartNS: 150_787_067_000, EndNS: 150_789_427_000}
+	current := TraceFrameAnchor{TID: 11469, StartNS: 154_244_691_000, EndNS: 154_245_677_000}
+	account := func(id, path string, anchor TraceFrameAnchor, tid int, value int64) TraceComparisonMeasurement {
+		return TraceComparisonMeasurement{
+			ID: id, Source: path, Metric: metric, Caliber: "target_thread_state_partition", Coverage: "complete",
+			ThreadID: tid, StartLine: 10, EndLine: 100, StartNS: anchor.StartNS, EndNS: anchor.EndNS,
+			QueryStartNS: &anchor.StartNS, QueryEndNS: &anchor.EndNS, Value: &value,
+		}
+	}
+	catalog := &RuntimeComparisonCatalog{
+		framePair: &TraceFramePair{Baseline: baseline, Current: current},
+		Baseline: map[string]TraceComparisonMeasurement{
+			"base-main":   account("base-main", "baseline", baseline, 10536, 1_646_000),
+			"base-render": account("base-render", "baseline", baseline, 10860, 1_023_000),
+		},
+		Current: map[string]TraceComparisonMeasurement{"current-main": account("current-main", "current", current, 11469, 586_000)},
+	}
+	receipt := &AnswerRuntimeComparisonReceipt{
+		Baseline: &RuntimeComparisonOperand{MeasurementID: "base-render"},
+		Current:  &RuntimeComparisonOperand{MeasurementID: "current-main"},
+	}
+	fact, err := catalog.Bind("running", "基线主线程运行时间更长。", receipt)
+	if err != nil || fact.Delta == nil || *fact.Delta != -1_060_000 || fact.Baseline.ID != "base-main" {
+		t.Fatalf("comparison did not use the locked main threads: %+v %v", fact, err)
+	}
+	receipt.Bound = fact
+	delete(catalog.Baseline, "base-main")
+	fact, err = catalog.Revalidate("running", "", receipt)
+	if err != nil || fact.Delta != nil || fact.Baseline.Status != "unavailable" {
+		t.Fatalf("missing main-thread evidence must not compare against the render thread: %+v %v", fact, err)
+	}
+}
+
 func TestRuntimeComparisonAddsUniqueFrameMeasure(t *testing.T) {
 	span := func(id, source, metric string, tid, from, to int) TraceComparisonMeasurement {
 		value := int64(to - from)
@@ -115,6 +203,16 @@ func TestRuntimeComparisonAddsUniqueFrameMeasure(t *testing.T) {
 	}
 	if doc.FrameComparisonLead != measure {
 		t.Fatal("the lead must reference the exact published measure comparison")
+	}
+	catalog.framePair = &TraceFramePair{
+		Baseline: TraceFrameAnchor{TID: bFrame.ThreadID, StartNS: bFrame.StartNS, EndNS: bFrame.EndNS},
+		Current:  TraceFrameAnchor{TID: tFrame.ThreadID, StartNS: tFrame.StartNS, EndNS: tFrame.EndNS},
+	}
+	lockedOnly := &AnswerDocumentV2{Blocks: []AnswerBlock{{Kind: BlockSummary, Text: "基线没有同名 measure 阶段可供相减。"}}}
+	appendFrameComparisonEvidence(lockedOnly, catalog, "zh-CN")
+	reconcilePairedFrameReport(lockedOnly)
+	if lockedOnly.FrameComparisonLead == nil || *lockedOnly.FrameComparisonLead.Delta != 20 || lockedOnly.Blocks[0].Text != "" {
+		t.Fatalf("locked frame did not publish its unique phase or suppressed the measured phase: %+v", lockedOnly)
 	}
 	if submission.Status != "unavailable" || submission.Delta != nil {
 		t.Fatalf("unexpected submission result: %+v", submission)
