@@ -112,7 +112,11 @@ func (b *BaseAgent) initialFinalizerBudget(ctx *types.AgentContext, sk *skill.Co
 			tails = append(tails, llm.Message{Role: "user", Content: nudge})
 		}
 	}
-	p := measureContextRequestPressure(b.deps.LLM, messages, effective)
+	return b.finalizerBudget(messages, effective, tails)
+}
+
+func (b *BaseAgent) finalizerBudget(messages []llm.Message, tools []llm.ToolSchema, tails []llm.Message) *finalizerPromptBudget {
+	p := measureContextRequestPressure(b.deps.LLM, messages, tools)
 	if p.WindowBytes <= 0 {
 		return nil
 	}

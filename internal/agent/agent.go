@@ -2171,6 +2171,11 @@ func compactEvidenceCheckpointLabel(item types.EvidenceItem) string {
 // debug-gated logging so the same trace can be reproduced on demand by
 // running with `-log-level debug` without polluting normal runs.
 func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOutput, error) {
+	return b.execute(ctx, sk, nil)
+}
+
+// The explicit first-request hook is used by the Finalizer prototype replay.
+func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFinalizerRequest func() ([]llm.Message, []llm.ToolSchema, error)) (*StageOutput, error) {
 	if b.name == types.AgentAnalyzer && ctx != nil && ctx.Mutable != nil && ctx.Mode == types.ModeRead && ctx.Mutable.PreparedNativeFrameSelection() == nil {
 		if selection := tool.PrepareNativeFrameSelection(b.buildToolBusContext(ctx), types.StripConversationPrefix(ctx.Objective)); selection != nil {
 			ctx.Mutable.SetPreparedNativeFrameSelection(selection)
@@ -2194,14 +2199,28 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 	// gates inside buildToolSchemas (notably
 	// answerDocumentPatchBaseAvailable) flip ON as ctx.Mutable
 	// accumulates state.
-	stopPreflight := b.startPreflightWatchdog(ctx, "tool_schemas")
-	_ = b.buildToolSchemas(sk, ctx)
-	stopPreflight()
-
-	// Initialize message history
-	stopPreflight = b.startPreflightWatchdog(ctx, "initial_messages")
-	messages, repairTeaching := b.buildInitialMessagesAndRepairTeaching(ctx, sk)
-	stopPreflight()
+	var messages []llm.Message
+	var repairTeaching *finalizerRepairTeaching
+	var firstTools []llm.ToolSchema
+	if firstFinalizerRequest == nil {
+		stopPreflight := b.startPreflightWatchdog(ctx, "tool_schemas")
+		_ = b.buildToolSchemas(sk, ctx)
+		stopPreflight()
+		stopPreflight = b.startPreflightWatchdog(ctx, "initial_messages")
+		messages, repairTeaching = b.buildInitialMessagesAndRepairTeaching(ctx, sk)
+		stopPreflight()
+	} else {
+		stopPreflight := b.startPreflightWatchdog(ctx, "prototype_first_request")
+		var err error
+		messages, firstTools, err = firstFinalizerRequest()
+		stopPreflight()
+		if err != nil {
+			return nil, err
+		}
+		e := b.eval.(*answerDocumentEvaluator)
+		e.resetInitialInstruction(ctx)
+		e.promptBudget = b.finalizerBudget(messages, firstTools, nil)
+	}
 
 	// DIAGNOSTIC — dump initial prompt (debug only).
 	// Full content goes to the log file (unlimited); stdout mirror gets truncated.
@@ -2354,7 +2373,11 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 		// once a rejected draft exists, and a ToolSchemaFilter (T2)
 		// can then narrow the surface confident the alternative tool
 		// is actually present.
-		iterToolSchemas := b.buildToolSchemas(sk, ctx)
+		projectedFirst := i == 0 && firstFinalizerRequest != nil
+		iterToolSchemas := firstTools
+		if !projectedFirst {
+			iterToolSchemas = b.buildToolSchemas(sk, ctx)
+		}
 		effectiveTools := iterToolSchemas
 		if filter, ok := b.eval.(ToolSchemaFilter); ok {
 			effectiveTools = filter.FilterToolSchemas(ctx, iterToolSchemas)
@@ -2389,6 +2412,10 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 		// normalization still requires the complete canonical tree: its schema
 		// walker does not resolve wire-only $defs/$ref references.
 		canonicalEffectiveTools := effectiveTools
+		if projectedFirst {
+			// The prototype adapter expands compact arguments into the native call.
+			canonicalEffectiveTools = nil
+		}
 		effectiveTools = llm.CompactToolSchemas(effectiveTools)
 
 		requestMessages := messages
@@ -3384,7 +3411,7 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 	// request, but it can be non-trivial on large evidence pools. Keep
 	// the same watchdog shape as prompt preflight so stalls are
 	// diagnosable and Ctrl+C/cancel checkpoints have a visible owner.
-	stopPreflight = b.startPreflightWatchdog(ctx, "parse_output")
+	stopPreflight := b.startPreflightWatchdog(ctx, "parse_output")
 	output, err := b.eval.ParseOutput(ctx, messages, allToolResults, allMCPResponses)
 	stopPreflight()
 	if err != nil {
