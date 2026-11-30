@@ -4,11 +4,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hanchaoqun/codrax/internal/analysis/tracefinding"
 	"github.com/hanchaoqun/codrax/internal/llm"
 	"github.com/hanchaoqun/codrax/internal/logging"
 	"github.com/hanchaoqun/codrax/internal/types"
+)
+
+const (
+	// The archived Yuanbao run took about 83 seconds from patch settlement
+	// through final contract checks, rendering and artifact publication.
+	postEmitPublishReserve = 90 * time.Second
+	postEmitMinPatchTime   = 5 * time.Second
+	postEmitMaxPatchTime   = 30 * time.Second
 )
 
 // answer_document_post_emit_advisory.go — V3-3 (§40.51): the finalizer's
@@ -137,12 +146,6 @@ func traceRootCauseSelectionOpportunity(ctx *types.AgentContext, lang string) (s
 	if contract == nil || !contract.RootCauseReportEnabled || len(tracefinding.SelectableRootCauseCandidates(contract)) == 0 {
 		return "", false
 	}
-	if _, _, _, knownFrame := types.KnownSingleFrameTraceTarget(mu.RequestModel()); knownFrame {
-		if postEmitAdvisoryLangIsZH(lang) {
-			return "根因决定尚未通过校验。请在这次 `emit_answer_document_patch` 用 `replace_trace_root_causes` 提交与正文一致的完整有序选择，使用候选清单中的准确 ID。证据不足时提交 `{\"schema_version\":2,\"root_causes\":[]}`。用 `unchanged_block_ids` 保留无需修改的正文块。", true
-		}
-		return "The structured root-cause decision is still missing. In this `emit_answer_document_patch`, submit `replace_trace_root_causes` with the complete ordered selection of exact IDs consistent with the prose, or `{\"schema_version\":2,\"root_causes\":[]}` if no cause is supported. Preserve unaffected blocks with `unchanged_block_ids`.", true
-	}
 	if postEmitAdvisoryLangIsZH(lang) {
 		state := "尚未收到你提交的根因选择。"
 		if mu.TraceRootCauseSelectorRejected() {
@@ -169,6 +172,7 @@ func (e *answerDocumentEvaluator) postEmitAdvisorySignal(ctx *types.AgentContext
 	if e == nil || e.postEmitAdvisoryDelivered || doc == nil {
 		return LoopSignal{}
 	}
+	doc = types.AnswerRuntimeComparisonSnapshot(doc, types.ToolBusContext(ctx, types.AgentFinalizer))
 	lang := e.language
 	if strings.TrimSpace(lang) == "" {
 		lang = extractAnswerDocLang(ctx)
@@ -182,6 +186,7 @@ func (e *answerDocumentEvaluator) postEmitAdvisorySignal(ctx *types.AgentContext
 		}
 		kinds = append(kinds, lane.kind)
 		sections = append(sections, body)
+		e.postEmitNeedsDimensions = e.postEmitNeedsDimensions || lane.kind == postEmitAdvisoryRequestedDimensions
 	}
 	if len(sections) == 0 {
 		return LoopSignal{}
@@ -189,11 +194,10 @@ func (e *answerDocumentEvaluator) postEmitAdvisorySignal(ctx *types.AgentContext
 	e.postEmitAdvisoryDelivered = true
 	e.postEmitRootCauseOnly = len(kinds) == 1 && kinds[0] == postEmitAdvisoryTraceRootCauseSelection
 	logging.Debug("[diag finalizer] post_emit_advisory lanes=%v", kinds)
-	_, _, _, knownFrame := types.KnownSingleFrameTraceTarget(requestModelFromContext(ctx))
 	return LoopSignal{
 		HintRequested:  true,
 		HintKey:        postEmitAdvisoryHintKey,
-		Hint:           renderPostEmitAdvisoryHint(sections, kinds, lang, knownFrame),
+		Hint:           renderPostEmitAdvisoryHint(sections, kinds, lang),
 		Progress:       true,
 		BypassThrottle: true,
 		BypassBudget:   true,
@@ -257,13 +261,16 @@ func (e *answerDocumentEvaluator) compactRejectedRootCausePatch(ctx *types.Agent
 	}
 	patch := &rootCauseIDPatch{invalidIndex: -1}
 	var selection struct {
-		Version int             `json:"schema_version"`
+		Version json.RawMessage `json:"schema_version"`
 		Entries json.RawMessage `json:"root_causes"`
 	}
 	entries := base.Selection
 	if json.Unmarshal(base.Selection, &selection) == nil {
-		if selection.Version != types.TraceRootCauseReportSchemaVersion {
-			return nil
+		if len(selection.Version) != 0 {
+			var version int
+			if json.Unmarshal(selection.Version, &version) != nil || version != types.TraceRootCauseReportSchemaVersion {
+				return nil
+			}
 		}
 		entries = selection.Entries
 	}
@@ -335,7 +342,7 @@ func postEmitAdvisoryLangIsZH(lang string) bool {
 // items the cross-item constraint is stated once: model_block_order cannot
 // ride a patch that adds or removes blocks, so the other items should prefer
 // replace/local edits over add/remove where possible.
-func renderPostEmitAdvisoryHint(sections []string, kinds []postEmitAdvisoryLaneKind, lang string, knownFrame bool) string {
+func renderPostEmitAdvisoryHint(sections []string, kinds []postEmitAdvisoryLaneKind, lang string) string {
 	zh := postEmitAdvisoryLangIsZH(lang)
 	hasOrder, hasSelection := false, false
 	for _, kind := range kinds {
@@ -348,9 +355,7 @@ func renderPostEmitAdvisoryHint(sections []string, kinds []postEmitAdvisoryLaneK
 	}
 	var b strings.Builder
 	if zh {
-		if hasSelection && knownFrame {
-			b.WriteString("正文已保留。请用同一次 `emit_answer_document_patch` 补交根因决定并完成所需修订。保留已经核实的结论、数值和引用。\n")
-		} else if hasSelection {
+		if hasSelection {
 			b.WriteString("你的 `emit_answer_document` 已经落地。以下建议合并在本次可选补充机会中：最多只调用一次 `emit_answer_document_patch`，合并你决定采纳的补充；根因选择仍由你决定，可以继续省略。不要重新搜索、编造内容或为填满 JSON 改写已有结论、正文、图和引用；不采纳任何补充时，可用 `unchanged_block_ids` 原样保留已有块。不要写工具外散文。\n")
 		} else {
 			b.WriteString("你的 `emit_answer_document` 已经落地。下面列出的每一项都只是答案展示面的修订：请只调用一次 `emit_answer_document_patch`，在同一个 patch 里覆盖全部修订项；不要重新搜索或编造没有证据的内容；保留已有结论和引用；不要写工具外散文。\n")
@@ -363,9 +368,7 @@ func renderPostEmitAdvisoryHint(sections []string, kinds []postEmitAdvisoryLaneK
 		}
 		return b.String()
 	}
-	if hasSelection && knownFrame {
-		b.WriteString("The answer is retained. Submit the missing structured decision and any repairs in one `emit_answer_document_patch`. Preserve the grounded conclusions, values, and citations.\n")
-	} else if hasSelection {
+	if hasSelection {
 		b.WriteString("Your `emit_answer_document` call landed. These suggestions share this optional follow-up: submit at most ONE `emit_answer_document_patch` combining the additions you choose to make; root-cause selection remains yours and may still be omitted. Do not re-open searches, invent content, or rewrite existing conclusions, prose, diagrams or citations just to fill the JSON report. If you decline every addition, preserve the existing blocks with `unchanged_block_ids`. Do not write prose outside the tool call.\n")
 	} else {
 		b.WriteString("Your `emit_answer_document` call landed. Every item below is a surface-only revision: submit ONE `emit_answer_document_patch` that covers all of the items together; do not re-open searches or invent unsupported content; preserve existing conclusions and citations; do not write prose outside the tool call.\n")

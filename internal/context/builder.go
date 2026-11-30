@@ -645,7 +645,6 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 			Content: formatBulletList(prohibitionList),
 		})
 	}
-
 	// User sections — task-specific context. RetryHint comes first
 	// so the LLM cannot ignore it; if the previous dispatch of this
 	// same stage flagged itself as insufficient, the corrective
@@ -853,7 +852,14 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 			})
 		}
 	}
-	if section := strings.TrimSpace(formatRuntimeArtifactSelection(ac) + "\n" + formatTraceCatalogs(ac)); section != "" {
+	runtimeArtifacts := types.RuntimeArtifactSelectionViewFromAgentContext(ac)
+	if ac.Stage == types.StageFinalize && runtimeArtifacts.TraceCount > 0 {
+		pc.SystemSections = append(pc.SystemSections, types.PromptSection{
+			Title:   "Writing the Trace analysis",
+			Content: TraceAnalysisWritingGuidance,
+		})
+	}
+	if section := strings.TrimSpace(formatRuntimeArtifactSelection(ac, runtimeArtifacts) + "\n" + formatTraceCatalogs(ac)); section != "" {
 		section = sanitiseSectionForLLM(section, ac)
 		pc.UserSections = append(pc.UserSections, types.PromptSection{
 			Title:   SectionRuntimeArtifactChoice,
@@ -1516,8 +1522,7 @@ func shouldSuppressPerfTriageResidueInPrompt(ac *types.AgentContext) bool {
 	return ledger.HasDeterministicRuntimeQueryObservation()
 }
 
-func formatRuntimeArtifactSelection(ac *types.AgentContext) string {
-	view := types.RuntimeArtifactSelectionViewFromAgentContext(ac)
+func formatRuntimeArtifactSelection(ac *types.AgentContext, view types.RuntimeArtifactSelectionView) string {
 	if !view.ShouldRender() {
 		return ""
 	}
@@ -1584,6 +1589,13 @@ func formatRuntimeArtifactSelection(ac *types.AgentContext) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// TraceAnalysisWritingGuidance applies to both full and compact Trace requests.
+const TraceAnalysisWritingGuidance = "Use the user's scenario to state the most important supported finding in the first sentence, before listing figures or identifiers. " +
+	"Put the measurements next to the judgment they support, with their scope. Use the supplied values and differences where available. " +
+	"Organize the body around findings, with competing explanations and missing evidence where they affect a judgment. " +
+	"Attribute scheduler states to a mechanism only when the evidence establishes the link. A wakeup edge identifies a waker; it does not verify a lock holder or a blocking mechanism. " +
+	"Put frame IDs, timestamps, full thread timelines and raw lines in the supporting detail."
 
 func renderSystemSections(sections []types.PromptSection) string {
 	var systemParts []string

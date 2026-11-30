@@ -2293,6 +2293,19 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 				return nil, err
 			}
 		}
+		requestCtx := ctx.Context()
+		var optionalPatchDeadline time.Time
+		if evaluator, ok := b.eval.(*answerDocumentEvaluator); ok &&
+			requestCtx.Err() == nil && !evaluator.postEmitNeedsDimensions && evaluator.keepAcceptedAnswerUnderPressure(ctx) {
+			optionalPatchDeadline = time.Now().Add(postEmitMaxPatchTime)
+			if deadline, ok := requestCtx.Deadline(); ok && deadline.Add(-postEmitPublishReserve).Before(optionalPatchDeadline) {
+				optionalPatchDeadline = deadline.Add(-postEmitPublishReserve)
+			}
+			if time.Until(optionalPatchDeadline) < postEmitMinPatchTime {
+				logging.Info("[finalizer] optional post-emit patch skipped: insufficient time before publication deadline")
+				break
+			}
+		}
 		// Prune older "tool" role messages in-place so cumulative tool
 		// output never blows the model's context window on long
 		// investigations. Runs every iteration because a single late
@@ -2452,7 +2465,7 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 		}
 		if evaluator, ok := b.eval.(*answerDocumentEvaluator); ok {
 			if len(receiptChoices) == 0 {
-				rootCausePatch = evaluator.compactRejectedRootCausePatch(ctx, messages, canonicalEffectiveTools)
+				rootCausePatch = evaluator.compactRejectedRootCausePatch(ctx, messages, effectiveTools)
 			}
 			if rootCausePatch != nil {
 				requestMessages = rootCausePatch.messages
@@ -2497,6 +2510,16 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 		}
 
 		// Reason — call LLM
+		if !optionalPatchDeadline.IsZero() {
+			if !effectiveToolNames["emit_answer_document_patch"] {
+				logging.Info("[finalizer] optional post-emit patch skipped: patch tool unavailable")
+				break
+			}
+			if time.Until(optionalPatchDeadline) < postEmitMinPatchTime {
+				logging.Info("[finalizer] optional post-emit patch skipped: insufficient time before publication deadline")
+				break
+			}
+		}
 		if guard, ok := b.eval.(interface {
 			finalizerRequestByteError(*types.AgentContext, []llm.Message, []llm.ToolSchema) error
 		}); ok && b.finalizerContentBudget {
@@ -2624,7 +2647,11 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 		streamActivity := &llmStreamActivityTracker{}
 		stopLLMRequestWatchdog := b.startLLMRequestWatchdog(ctx, i, telemetry, streamActivity)
 		readDeliverySnapshot := repositoryReadDelivery.snapshot(requestMessages)
-		resp, err := llm.ChatWithRequestBudget(ctx.Context(), b.deps.LLM, requestMessages, effectiveTools, llm.ChatOptions{
+		cancelRequest := func() {}
+		if !optionalPatchDeadline.IsZero() {
+			requestCtx, cancelRequest = context.WithDeadline(requestCtx, optionalPatchDeadline)
+		}
+		resp, err := llm.ChatWithRequestBudget(requestCtx, b.deps.LLM, requestMessages, effectiveTools, llm.ChatOptions{
 			ToolChoice:       toolChoice,
 			OnContentDelta:   streamBuf.onDelta,
 			OnReasoningDelta: streamBuf.onDelta,
@@ -2633,6 +2660,10 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 			OnRetry:          onRetry,
 			OnFallback:       onFallback,
 		}, requestTimeout)
+		if !optionalPatchDeadline.IsZero() && err == nil {
+			err = requestCtx.Err()
+		}
+		cancelRequest()
 		stopLLMRequestWatchdog()
 		streamBuf.flush()
 		// Flush any throttled-out summary preview chunks before the
@@ -2652,6 +2683,10 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 			UsageOutputTokens: resp.Usage.OutputTokens,
 		})
 		if err != nil {
+			if !optionalPatchDeadline.IsZero() && ctx.Context().Err() == nil {
+				logging.Warning("[finalizer] optional post-emit patch request failed; publishing accepted answer: %v", err)
+				break
+			}
 			// Salvage accumulated side-effects before bubbling the LLM
 			// error. Without this, an upstream 429 / 5xx / context-length
 			// spike in the middle of a long explore window erases every

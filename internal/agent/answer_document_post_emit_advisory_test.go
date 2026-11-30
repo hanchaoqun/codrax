@@ -76,6 +76,23 @@ func TestPostEmitAdvisory_MergesAllLanesIntoOneRound(t *testing.T) {
 	}
 }
 
+func TestPostEmitAdvisory_PairedFrameKeepsDimensionsWithoutSingleCaptureHeadline(t *testing.T) {
+	e, ctx, _ := postEmitAdvisoryTwoLaneFixture(t)
+	rm := &ctx.AnalysisIR.RequestModel
+	rm.RawRequest = "target frame doFrame 88: tid 10, window [1000000000, 1100000000) ns.\nbaseline frame doFrame 12: tid 20, window [2000000000, 2100000000) ns."
+	rm.RuntimeArtifactScopeProfile = &types.RuntimeArtifactScopeProfile{Comparison: &types.RuntimeArtifactComparisonScope{
+		Baseline: types.RuntimeArtifactComparisonSide{Path: "baseline.ftrace", RuntimeArtifactTimeWindow: types.RuntimeArtifactTimeWindow{SourceQuote: "baseline.ftrace"}},
+		Current:  types.RuntimeArtifactComparisonSide{Path: "target.ftrace", RuntimeArtifactTimeWindow: types.RuntimeArtifactTimeWindow{SourceQuote: "target.ftrace"}},
+	}}
+	if _, paired := rm.RequestedTraceFramePair(); !paired {
+		t.Fatal("fixture did not activate the paired renderer")
+	}
+	observed := e.Observe(ctx, LoopObservation{Phase: PhaseMidLoop})
+	if !observed.HintRequested || !e.postEmitNeedsDimensions || !strings.Contains(observed.Hint, "涉及线程清单") || strings.Contains(observed.Hint, "hmfs_discard-5876") {
+		t.Fatalf("wrong advisory for the paired draft: %+v", observed)
+	}
+}
+
 func TestPostEmitAdvisory_NeverChargesHardRejectBudgets(t *testing.T) {
 	e, ctx, _ := postEmitAdvisoryTwoLaneFixture(t)
 	budget := e.rejectHintBudget()
