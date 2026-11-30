@@ -112,13 +112,23 @@ func markMissingFrameSubmissionComparison(doc *types.AnswerDocumentV2, catalog *
 	doc.Blocks = append(doc.Blocks, types.AnswerBlock{
 		ID: id, Kind: types.BlockSection, Text: explanation,
 		SystemGeneratedKind: types.AnswerSystemGeneratedEvidenceSupplement,
-		RuntimeComparison: &types.AnswerRuntimeComparisonReceipt{MissingMetric: metric},
+		RuntimeComparison:   &types.AnswerRuntimeComparisonReceipt{MissingMetric: metric},
 	})
 }
 
 func bindAnswerRuntimeComparisons(doc *types.AnswerDocumentV2, ctx *types.BusContext) error {
 	var catalog *types.RuntimeComparisonCatalog
-	loaded := false
+	var verified *types.TraceFrameComparisonEvidence
+	if ctx != nil && ctx.AnalysisIR != nil {
+		if _, paired := ctx.AnalysisIR.RequestModel.RequestedTraceFramePair(); paired {
+			catalog = types.BuildRuntimeComparisonCatalog(ctx)
+			verified = catalog.VerifiedFrameComparison()
+		}
+	}
+	loaded := catalog != nil
+	if err := validatePairedLockWaitClaims(doc, verified); err != nil {
+		return err
+	}
 	for i := range doc.Blocks {
 		block := &doc.Blocks[i]
 		receipt := block.RuntimeComparison
@@ -205,7 +215,7 @@ func projectAnswerRuntimeComparison(raw json.RawMessage, ctx *types.BusContext, 
 func runtimeComparisonChoices(operands map[string]types.TraceComparisonMeasurement, markers bool) []types.TraceComparisonMeasurement {
 	choices := make([]types.TraceComparisonMeasurement, 0, len(operands))
 	for _, item := range operands {
-		if (item.Value == nil) == markers {
+		if item.Caliber != types.TracePhaseStateCaliber && (item.Value == nil) == markers {
 			choices = append(choices, item)
 		}
 	}
@@ -279,10 +289,28 @@ func renderRuntimeComparisonChoices(catalog *types.RuntimeComparisonCatalog) str
 		return rows
 	}
 	b, c := matchingChoices(baseline, current), matchingChoices(current, baseline)
-	if len(b) == 0 || len(c) == 0 {
-		return ""
+	var verified strings.Builder
+	evidence := catalog.VerifiedFrameComparison()
+	verified.WriteString(renderRequiredPairedLockWaits(evidence))
+	if evidence != nil && len(evidence.Phases) > 0 {
+		verified.WriteString("## Verified phase differences\n\nExplain the largest internal-phase differences first and distinguish phase states from whole-window states. The report automatically publishes these native facts, so no extra tool blocks are needed to export them. Nested phases share time. Wakeups and overlaps alone leave frame causality and the wait dependency unproven.\n")
+		for _, phase := range evidence.Phases[:min(3, len(evidence.Phases))] {
+			fmt.Fprintf(&verified, "- %s\n", phase.Duration.Summary)
+			for _, state := range phase.States {
+				if *state.Delta != 0 {
+					fmt.Fprintf(&verified, "  - Within %s: %s\n", phase.Duration.Metric, state.Summary)
+				}
+			}
+			if len(phase.Missing) > 0 {
+				fmt.Fprintf(&verified, "  - Within-phase state breakdown incomplete: %s.\n", strings.Join(phase.Missing, ", "))
+			}
+		}
+		verified.WriteString("\n")
 	}
-	return "## Bound Trace comparison measurements\n\n" +
+	if len(b) == 0 || len(c) == 0 {
+		return verified.String()
+	}
+	return verified.String() + "## Bound Trace comparison measurements\n\n" +
 		"For each reported quantitative difference supported by these measurements, put the matching baseline and current measurement_id in runtime_comparison on a section block. Preserve the measurement IDs and move the comparison to a section if a summary count repair is needed. " +
 		"Use measurements of the same business phase within the relevant frame on each side. Matching names alone do not establish frame correspondence or causality. " +
 		"The renderer computes the difference. For a frame comparison, if the submission interval lacks a verified endpoint or an admitted interval on either side, report insufficient evidence without a numeric delta. Use missing_metric alone when neither side can bind the interval.\n\n" +
