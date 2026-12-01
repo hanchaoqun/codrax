@@ -5693,7 +5693,7 @@ contractFailureBreak:
 		// exact dispatch. A forced dispatch with the same evidence cannot
 		// recover a local byte allocation failure.
 		o.busCtx.Mutable.SetResult("")
-		o.busCtx.TaskState.LastError = forcedFinalizeFailureMessage(finalizeBudgetError, o.busCtx.Language)
+		o.busCtx.TaskState.LastError = forcedFinalizeFailureMessage(finalizeBudgetError, finalizeRefusalOf(o.busCtx), o.busCtx.Language)
 		return stepsUsed
 	}
 	if lastFinalize == nil {
