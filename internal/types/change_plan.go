@@ -1110,6 +1110,9 @@ type ChangeReport struct {
 	// ExistingTestExecutions are bounded, tool-owned native invocation receipts
 	// for explicit run_existing_test requirements in the pinned request IR.
 	ExistingTestExecutions []ExistingTestExecutionReceipt `json:"existing_test_executions,omitempty"`
+	// At most MaxRegisteredSourceComparisons. Tool-owned, no source bytes or
+	// model-supplied observations; older reports have no retained-file witness.
+	RegisteredSourceComparisons []RegisteredSourceComparison `json:"registered_source_comparisons,omitempty"`
 
 	// WorktreeAudit is the git-owned before/after integrity audit for the
 	// verification command surface. It is deliberately independent from the

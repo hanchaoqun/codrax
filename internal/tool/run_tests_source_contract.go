@@ -2,7 +2,9 @@ package tool
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,14 +45,21 @@ const postApplySourceContractMaxLineBytes = 1 << 20
 //     line → post_apply_source_text_present / post_apply_source_text_absent
 //     (replan hint only; an executed probe or project test must observe it).
 func postApplySourceContractConfidenceRecords(repoRoot, baseSHA string, baseDirtyPaths []string, plan *types.ChangePlan) []types.VerificationConfidenceRecord {
+	return postApplySourceContractRecords(repoRoot, baseSHA, baseDirtyPaths, plan, nil, nil)
+}
+
+func postApplySourceContractRecords(repoRoot, baseSHA string, baseDirtyPaths []string, plan *types.ChangePlan, retained map[string]types.RegisteredSourceFile, report *types.ChangeReport) []types.VerificationConfidenceRecord {
 	if plan == nil || strings.TrimSpace(repoRoot) == "" {
 		return nil
 	}
 	owned := postApplySourceContractOwnedPaths(plan)
-	if len(owned) == 0 {
+	if len(owned) == 0 && len(retained) == 0 {
 		return nil
 	}
 	binder := newPostApplySourceContractBinder(repoRoot, baseSHA, baseDirtyPaths)
+	// Cache only the bounded snapshot whose digest was checked, and read the
+	// selected line from those exact bytes (never reopen the path for it).
+	retainedBytes := map[string][]byte{}
 	var out []types.VerificationConfidenceRecord
 	for _, contract := range types.ChangePlanVerificationBehaviorContracts(plan) {
 		if !postApplySourceContractEligible(contract) {
@@ -61,7 +70,9 @@ func postApplySourceContractConfidenceRecords(repoRoot, baseSHA string, baseDirt
 			continue
 		}
 		rel, ok := postApplySourceContractRepoPath(surface.File)
-		if !ok || !owned[rel] {
+		file, registered := retained[rel]
+		fromRegistration := !owned[rel]
+		if !ok || fromRegistration && (!registered || surface.File != rel || !types.RegisteredSourceLiteralContract(contract)) {
 			continue
 		}
 		id := strings.TrimSpace(contract.ID)
@@ -82,12 +93,37 @@ func postApplySourceContractConfidenceRecords(repoRoot, baseSHA string, baseDirt
 			unresolved(postApplySourceContractUnresolvedDetail(binding.Status))
 			continue
 		}
-		line, ok := readPostApplySourceContractLine(repoRoot, binding.Path, binding.Line)
+		var line string
+		if fromRegistration {
+			if binding.Path != rel {
+				continue // A registration names one physical file, not its successor.
+			}
+			data, loaded := retainedBytes[rel]
+			if !loaded {
+				current, err := readPythonTargetSource(repoRoot, rel)
+				if err == nil && pythonTargetSHA(current) == file.SHA256 {
+					data = current
+				}
+				retainedBytes[rel] = data
+			}
+			if data == nil {
+				continue
+			}
+			line, ok = scanPostApplySourceContractLine(bytes.NewReader(data), binding.Line)
+		} else {
+			line, ok = readPostApplySourceContractLine(repoRoot, binding.Path, binding.Line)
+		}
 		if !ok {
 			unresolved("the bound post-apply line could not be read")
 			continue
 		}
 		matched := postApplySourceContractMatches(contract.Operator, line, contract.Expected)
+		if fromRegistration {
+			if report != nil && len(report.RegisteredSourceComparisons) < types.MaxRegisteredSourceComparisons {
+				report.RegisteredSourceComparisons = append(report.RegisteredSourceComparisons, file.Comparison(id, matched))
+			}
+			continue // Only the independent comparison receipt can grant this result.
+		}
 		if types.WriteBehaviorWitnessSatisfies(contract.Kind, types.WriteBehaviorWitnessSourceText) {
 			status := "satisfied"
 			severity := "info"
@@ -377,7 +413,11 @@ func readPostApplySourceContractLine(repoRoot, rel string, lineNumber int) (stri
 		return "", false
 	}
 	defer file.Close()
-	scanner := bufio.NewScanner(file)
+	return scanPostApplySourceContractLine(file, lineNumber)
+}
+
+func scanPostApplySourceContractLine(r io.Reader, lineNumber int) (string, bool) {
+	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 4096), postApplySourceContractMaxLineBytes)
 	for current := 1; scanner.Scan(); current++ {
 		if current == lineNumber {

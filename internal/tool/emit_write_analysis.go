@@ -475,7 +475,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 						},
 						"expected": map[string]any{
 							"type":        "string",
-							"description": "Exact observable value for exact operators, or concise soft behavior text for operator=satisfies. Text under operator=satisfies is not a hard exact-value target.",
+							"description": "The operand, not the reason for checking it: contains/not_contains take the literal substring; equals/not_equals take the observable value. For satisfies, describe the behavior instead of supplying an exact value.",
 						},
 						"transition": map[string]any{
 							"type": "object",
@@ -554,7 +554,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 								},
 								"expected": map[string]any{
 									"type":        "string",
-									"description": "Observable value or behavior of the comparator surface.",
+									"description": "The comparator's operand; use the same expected-value rule as the main contract.",
 								},
 								"relation": map[string]any{
 									"type":        "string",

@@ -452,10 +452,16 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 			verificationConfidenceRecordsFromReport(authorityPlan, report),
 		)
 		if !dryRunProbe && ctx.Context().Err() == nil {
+			var retained map[string]types.RegisteredSourceFile
+			if authorityPlan != nil && authorityPlan.NativeTestRegistration != nil &&
+				ctx.Mutable.NativeTestRegistrationExecutionAuthorized(authorityPlan, repositoryReadPhysicalIdentity(ctx.RepoRoot)) {
+				retained = types.SuccessfulRegisteredSourceFiles(authorityPlan, report)
+			}
 			report.VerificationConfidence = mergeVerificationConfidenceRecords(
 				report.VerificationConfidence,
-				postApplySourceContractConfidenceRecords(ctx.RepoRoot, ctx.WorktreeBaseSHA, ctx.WorktreeBaseDirtyPaths, authorityPlan),
+				postApplySourceContractRecords(ctx.RepoRoot, ctx.WorktreeBaseSHA, ctx.WorktreeBaseDirtyPaths, authorityPlan, retained, report),
 			)
+			report.VerificationConfidence = mergeVerificationConfidenceRecords(report.VerificationConfidence, types.RegisteredSourceComparisonConfidence(authorityPlan, report))
 		}
 		if !report.Passed && strings.TrimSpace(report.FailureReasonCode) == "" {
 			report.FailureReasonCode = failureReasonCodeFromExecutedCommandsForKind(report.ExecutedCommands, report.FailureKind)
