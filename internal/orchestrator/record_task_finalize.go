@@ -34,6 +34,22 @@ func (o *Orchestrator) recordTaskFinalize(out *agent.StageOutput) {
 	// This existing terminal record point follows all exploration/recovery.
 	// Delivery executes through the agent, never as a scheduler tool call.
 	surfaces := o.finalAnswerRenderedSurfaces(answer)
+	if surfaces == nil || surfaces.ComparisonReport == nil || surfaces.ComparisonReport.VerifiedEvidence == nil {
+		catalog := types.BuildRuntimeComparisonCatalog(o.busCtx)
+		if verified := catalog.VerifiedFrameComparison(); verified != nil {
+			evidence := render.RenderAnswerDocumentSurfaces(&types.AnswerDocumentV2{VerifiedTraceComparison: verified}, o.language)
+			answer = strings.TrimSpace(answer + "\n\n" + evidence.Answer)
+			if surfaces == nil {
+				surfaces = &types.AnswerRenderedSurfaces{}
+			}
+			if report := surfaces.ComparisonReport; report != nil {
+				for _, fact := range report.Comparisons {
+					evidence.ComparisonReport.Add(fact)
+				}
+			}
+			surfaces.ComparisonReport = evidence.ComparisonReport
+		}
+	}
 	answer = agent.FinalizeTraceCatalogExports(promptctx.BuildAgentContext(o.busCtx, types.AgentFinalizer, types.StageFinalize), answer, o.language)
 	if surfaces != nil {
 		surfaces.Answer = answer

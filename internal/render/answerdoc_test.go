@@ -7,7 +7,7 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
-func TestRenderV2_FrameComparisonLeadUsesPublishedDifference(t *testing.T) {
+func TestRenderV2_FrameComparisonEvidenceFollowsAuthoredConclusion(t *testing.T) {
 	baseline, current, delta := int64(4_781_000), int64(27_157_000), int64(22_376_000)
 	fact := &types.TraceComparisonFact{
 		Metric: "measure", Status: "available", CausalStatus: "unresolved", Delta: &delta,
@@ -21,9 +21,9 @@ func TestRenderV2_FrameComparisonLeadUsesPublishedDifference(t *testing.T) {
 	}}
 	got := RenderAnswerDocumentSurfaces(doc, "zh-CN")
 	want := "**目标侧 `measure` 区间耗时增加 22.376 ms**，基线为 4.781 ms，目标为 27.157 ms。"
-	if !strings.HasPrefix(got.Answer, want) || !strings.Contains(got.Answer, "差异原因尚未证实") ||
-		!strings.Contains(got.Answer, "Existing model summary.") || !strings.Contains(got.Answer, fact.Summary) {
-		t.Fatalf("leading comparison or original report text missing: %q", got.Answer)
+	if !strings.HasPrefix(got.Answer, doc.Blocks[0].Text) || !strings.Contains(got.Answer, want) ||
+		!strings.Contains(got.Answer, "差异原因尚未证实") || !strings.Contains(got.Answer, fact.Summary) {
+		t.Fatalf("authored conclusion or comparison evidence missing: %q", got.Answer)
 	}
 	doc.FrameComparisonLead = nil
 	withoutLead := RenderAnswerDocumentSurfaces(doc, "zh-CN")

@@ -50,9 +50,6 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 
 	renderAnswerDocV2ExactResolution(&b, doc.ExactResolution, docLang)
 	primary.WriteString(b.String())
-	if lead := doc.FrameComparisonLead; lead != nil {
-		renderFrameComparisonLead(&b, lead, docLang)
-	}
 	renderedScopeDisclosures := map[types.ScopeDisclosureKind]bool{}
 	var renderedConceptualReceipts []*types.AnswerConceptualTerminalResolutionReceipt
 	comparison := types.TraceComparisonReport{VerifiedEvidence: doc.VerifiedTraceComparison}
@@ -73,11 +70,17 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 		}
 	}
 	if evidence := comparison.VerifiedEvidence; evidence != nil {
+		renderVerifiedTraceComparison(&b, evidence, docLang)
 		renderTraceLockWorkLead(&b, evidence.LockWork, docLang)
 		b.WriteString(RenderPairedFrameSpans(evidence.SpanDeltas, evidence.LockWaits, lang))
-		renderVerifiedTraceComparison(&b, evidence, docLang)
+		facts := []*types.TraceComparisonFact{evidence.Window}
 		for _, phase := range evidence.Phases {
-			f := phase.Duration
+			facts = append(facts, phase.Duration)
+		}
+		for _, f := range facts {
+			if f == nil {
+				continue
+			}
 			found := false
 			for _, existing := range comparison.Comparisons {
 				if existing.Baseline.ID == f.Baseline.ID && existing.Current.ID == f.Current.ID {
@@ -89,6 +92,9 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 				comparison.Add(f)
 			}
 		}
+	}
+	if lead := doc.FrameComparisonLead; lead != nil {
+		renderFrameComparisonLead(&b, lead, docLang)
 	}
 
 	if len(doc.MissingRequestedRoles) > 0 {
@@ -123,6 +129,33 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 }
 
 func renderVerifiedTraceComparison(b *strings.Builder, evidence *types.TraceFrameComparisonEvidence, lang answerDocLang) {
+	if window := evidence.Window; window != nil {
+		if lang == answerDocLangZH {
+			b.WriteString("\n### 已核验的帧窗量测\n\n")
+			fmt.Fprintf(b, "- 基线帧 %s，%.3f ms\n- 目标帧 %s，%.3f ms\n- 目标减基线 %+.3f ms\n\n", evidence.Pair.Baseline, float64(*window.Baseline.Value)/1e6, evidence.Pair.Current, float64(*window.Current.Value)/1e6, float64(*window.Delta)/1e6)
+		} else {
+			b.WriteString("\n### Verified frame window measurements\n\n")
+			fmt.Fprintf(b, "- Baseline %s, %.3f ms\n- Target %s, %.3f ms\n- Target minus baseline %+.3f ms\n\n", evidence.Pair.Baseline, float64(*window.Baseline.Value)/1e6, evidence.Pair.Current, float64(*window.Current.Value)/1e6, float64(*window.Delta)/1e6)
+		}
+	}
+	if evidence.SelectionGrade == "reference_only" {
+		if lang == answerDocLangZH {
+			b.WriteString("\n所选基线可作对照，逐帧对应关系仍未确认。\n\n")
+		} else {
+			b.WriteString("\nThe selected baseline is a reference. Frame correspondence remains unconfirmed.\n\n")
+		}
+	}
+	if len(evidence.States) > 0 {
+		if lang == answerDocLangZH {
+			b.WriteString("\n### 整帧调度状态变化\n\n")
+		} else {
+			b.WriteString("\n### Whole-frame scheduler state changes\n\n")
+		}
+		for _, state := range evidence.States {
+			fmt.Fprintf(b, "- `%s` %.3f ms → %.3f ms (%+.3f ms)\n", state.Metric, float64(*state.Baseline.Value)/1e6, float64(*state.Current.Value)/1e6, float64(*state.Delta)/1e6)
+		}
+		b.WriteString("\n")
+	}
 	b.WriteString(renderTraceLockWorkComparisons(evidence.LockWork, lang))
 	if len(evidence.Phases) == 0 {
 		return

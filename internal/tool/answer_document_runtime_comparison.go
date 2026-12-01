@@ -326,9 +326,24 @@ func renderRuntimeComparisonChoices(catalog *types.RuntimeComparisonCatalog) str
 	b, c := matchingChoices(baseline, current), matchingChoices(current, baseline)
 	var verified strings.Builder
 	evidence := catalog.VerifiedFrameComparison()
+	if pair, _, active := catalog.FramePairState(); active && pair.Baseline.HasWindow() && pair.Current.HasWindow() {
+		fmt.Fprintf(&verified, "## Selected Trace frames\n\nBaseline: %s. Current: %s.\n", pair.Baseline, pair.Current)
+		if pair.SelectionStatus != "" {
+			fmt.Fprintf(&verified, "Native selection grade: %s. If the grade is reference_only, describe the comparison as a reference and leave equivalence unconfirmed.\n", pair.SelectionStatus)
+		}
+		verified.WriteString("These identities supersede preanalysis frame suggestions. Refer to the target and baseline by role in the analysis. The report publishes the frame IDs, threads, windows and verified differences directly from these receipts. Use only exact selected-window measurements for whole-frame totals.\n")
+		if evidence != nil {
+			fmt.Fprintf(&verified, "- %s\n", evidence.Window.Summary)
+			verified.WriteString("Lead the explanation of the difference with the whole-frame scheduler state changes below. Use the largest contributors in the direction of the frame duration difference. Show opposing changes as offsets.\n")
+			for _, state := range evidence.States {
+				fmt.Fprintf(&verified, "- %s\n", state.Summary)
+			}
+		}
+		verified.WriteString("\n")
+	}
 	verified.WriteString(renderRequiredPairedLockWaits(evidence))
 	if evidence != nil && len(evidence.Phases) > 0 {
-		verified.WriteString("## Verified phase differences\n\nExplain the largest internal-phase differences first and distinguish phase states from whole-window states. The report automatically publishes these native facts, so no extra tool blocks are needed to export them. Nested phases share time. Wakeups and overlaps alone leave frame causality and the wait dependency unproven.\n")
+		verified.WriteString("## Verified phase differences\n\nUse internal phases to locate the main scheduler state changes. Distinguish phase states from whole-window states. The report automatically publishes these native facts. Nested phases share time. Wakeups and overlaps alone leave frame causality and the wait dependency unproven.\n")
 		for _, phase := range evidence.Phases[:min(3, len(evidence.Phases))] {
 			fmt.Fprintf(&verified, "- %s\n", phase.Duration.Summary)
 			for _, state := range phase.States {
@@ -346,7 +361,8 @@ func renderRuntimeComparisonChoices(catalog *types.RuntimeComparisonCatalog) str
 		return verified.String()
 	}
 	return verified.String() + "## Bound Trace comparison measurements\n\n" +
-		"For each reported quantitative difference supported by these measurements, put the matching baseline and current measurement_id in runtime_comparison on a section block. Preserve the measurement IDs and move the comparison to a section if a summary count repair is needed. " +
+		"Open with the user's scenario and the main finding. Use quantitative evidence where it supports that finding. " +
+		"For an additional quantitative difference that the report does not already publish, select the matching baseline and current measurement_id in runtime_comparison on a section block. Preserve the measurement IDs and move the comparison to a section if a summary count repair is needed. " +
 		"Use measurements of the same business phase within the relevant frame on each side. Matching names alone do not establish frame correspondence or causality. " +
 		"The renderer computes the difference. For a frame comparison, if the submission interval lacks a verified endpoint or an admitted interval on either side, report insufficient evidence without a numeric delta. Use missing_metric alone when neither side can bind the interval.\n\n" +
 		"### Baseline\n" + strings.Join(b, "\n") + "\n\n### Current\n" + strings.Join(c, "\n") + "\n\n"

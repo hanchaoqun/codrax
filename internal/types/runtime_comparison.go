@@ -437,41 +437,9 @@ func AnswerRuntimeComparisonSnapshot(doc *AnswerDocumentV2, bus *BusContext) *An
 			catalog = BuildRuntimeComparisonCatalog(bus)
 		}
 	}
-	pair, _, paired := catalog.FramePairState()
-	if paired {
-		operands := catalog.FrameWindowOperands(pair)
-		if operands[0] != "" && operands[1] != "" {
-			current := doc
-			if snapshot != nil {
-				current = snapshot
-			}
-			alreadyBound := slices.ContainsFunc(current.Blocks, func(block AnswerBlock) bool {
-				return block.RuntimeComparison != nil && block.RuntimeComparison.Bound != nil &&
-					block.RuntimeComparison.Bound.Baseline.ID == operands[0] && block.RuntimeComparison.Bound.Current.ID == operands[1]
-			})
-			if !alreadyBound {
-				const id = "locked-frame-window-comparison"
-				selection := &AnswerRuntimeComparisonReceipt{
-					Baseline: &RuntimeComparisonOperand{MeasurementID: operands[0]},
-					Current:  &RuntimeComparisonOperand{MeasurementID: operands[1]},
-				}
-				explanation := "The two locked frame windows use independent native thread-state measurements."
-				if strings.HasPrefix(strings.ToLower(bus.Language), "zh") {
-					explanation = "两侧帧时长取自各自锁定帧窗的原生线程状态量测。"
-				}
-				if fact, err := catalog.Bind(id, explanation, selection); err == nil {
-					if snapshot == nil {
-						snapshot = cloneAnswerDocumentV2(doc)
-					}
-					selection.Bound = fact
-					snapshot.Blocks = append(snapshot.Blocks, AnswerBlock{ID: id, Kind: BlockSection, Text: explanation,
-						SystemGeneratedKind: AnswerSystemGeneratedEvidenceSupplement, RuntimeComparison: selection})
-				}
-			}
-		}
-		if snapshot == nil {
-			snapshot = cloneAnswerDocumentV2(doc)
-		}
+	_, _, paired := catalog.FramePairState()
+	if paired && snapshot == nil {
+		snapshot = cloneAnswerDocumentV2(doc)
 	}
 	if snapshot != nil {
 		appendFrameComparisonEvidence(snapshot, catalog, bus.Language)
