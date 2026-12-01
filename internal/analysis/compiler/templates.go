@@ -104,8 +104,8 @@ func expandEvidenceNodes(rm types.RequestModel, spec EvidenceNodeSpec) []types.T
 	if evCount <= 0 {
 		evCount = TmplEvidenceCountLow
 	}
-	if _, paired := rm.RequestedTraceFramePair(); paired {
-		pairObjective := "Investigate one frame pair together: current behavior and causes, baseline behavior, and same-caliber differences. Reuse existing native evidence and investigate only specific missing evidence."
+	if _, paired := rm.RequestedTraceFramePair(); paired || rm.NativeFrameSelection != nil {
+		pairObjective := "Investigate both Trace sources in one evidence pass. Reuse available measurements and investigate specific gaps. Use a same-caliber difference when both operands are supported. Where frame correspondence remains unresolved, report the observations that each source supports."
 		independent := make([]types.SubTopic, 0, len(rm.SubTopics))
 		for _, topic := range rm.SubTopics {
 			// Without a declared independent scope, synthesis for a trace-only

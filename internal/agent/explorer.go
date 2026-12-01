@@ -3826,7 +3826,7 @@ func renderExplorerTraceFramePairGuide(ctx *types.AgentContext) string {
 	pair, paired := rm.RequestedTraceFramePair()
 	if !paired {
 		if rm.NativeFrameSelection != nil {
-			return "## Native frame selection completed\n\nNo usable baseline frame was selected. Keep frame correspondence unknown and investigate the separately bounded evidence requested by the user.\n"
+			return "## Native frame selection completed\n\nFrame correspondence is unknown. Retain this selection outcome and use one evidence pass for the requested observations within each source's admitted window. Close when both sides' supported observations and specific evidence gaps are recorded.\n"
 		}
 		return ""
 	}

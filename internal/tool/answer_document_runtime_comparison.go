@@ -116,7 +116,7 @@ func markMissingFrameSubmissionComparison(doc *types.AnswerDocumentV2, catalog *
 	})
 }
 
-func bindAnswerRuntimeComparisons(doc *types.AnswerDocumentV2, ctx *types.BusContext) error {
+func bindAnswerRuntimeComparisons(doc *types.AnswerDocumentV2, ctx *types.BusContext) (error, *types.ToolRepair) {
 	var catalog *types.RuntimeComparisonCatalog
 	var verified *types.TraceFrameComparisonEvidence
 	if ctx != nil && ctx.AnalysisIR != nil {
@@ -127,7 +127,7 @@ func bindAnswerRuntimeComparisons(doc *types.AnswerDocumentV2, ctx *types.BusCon
 	}
 	loaded := catalog != nil
 	if err := validatePairedLockWaitClaims(doc, verified); err != nil {
-		return err
+		return err, nil
 	}
 	for i := range doc.Blocks {
 		block := &doc.Blocks[i]
@@ -136,7 +136,7 @@ func bindAnswerRuntimeComparisons(doc *types.AnswerDocumentV2, ctx *types.BusCon
 			continue
 		}
 		if block.Kind != types.BlockSummary && block.Kind != types.BlockSection {
-			return fmt.Errorf("block %q: runtime_comparison requires a summary or section", block.ID)
+			return fmt.Errorf("block %q: runtime_comparison requires a summary or section", block.ID), nil
 		}
 		if !loaded {
 			catalog = types.BuildRuntimeComparisonCatalog(ctx)
@@ -151,11 +151,43 @@ func bindAnswerRuntimeComparisons(doc *types.AnswerDocumentV2, ctx *types.BusCon
 			fact, err = catalog.Revalidate(block.ID, block.Text, receipt)
 		}
 		if err != nil {
-			return fmt.Errorf("block %q runtime_comparison: %w", block.ID, err)
+			var repair *types.ToolRepair
+			if operandErr, ok := err.(*types.TraceComparisonOperandError); ok {
+				repair = runtimeComparisonOperandRepair(block.ID, catalog, receipt, operandErr.Side)
+			}
+			return fmt.Errorf("block %q runtime_comparison: %w", block.ID, err), repair
 		}
 		receipt.Bound = fact
 	}
-	return nil
+	return nil, nil
+}
+
+func runtimeComparisonOperandRepair(id string, catalog *types.RuntimeComparisonCatalog, receipt *types.AnswerRuntimeComparisonReceipt, side string) *types.ToolRepair {
+	choices, other := catalog.Baseline, catalog.Current
+	operand, counterpart := receipt.Baseline, receipt.Current
+	if side == "current" {
+		choices, other = catalog.Current, catalog.Baseline
+		operand, counterpart = receipt.Current, receipt.Baseline
+	}
+	markers := operand.StartID != "" || operand.EndID != ""
+	var metric types.TraceComparisonMeasurement
+	if counterpart != nil && !markers {
+		metric = other[counterpart.MeasurementID]
+	}
+	var candidates []string
+	for _, choice := range runtimeComparisonChoices(choices, markers) {
+		if metric.ID == "" || choice.Metric == metric.Metric && choice.Caliber == metric.Caliber {
+			candidates = append(candidates, describeRuntimeComparisonChoice(choice))
+		}
+		if len(candidates) == 4 {
+			break
+		}
+	}
+	hint := fmt.Sprintf("Repair block %q on the %s side only. Preserve any valid operand and unrelated blocks. Choose a current same-caliber operand or omit the unavailable side.", id, side)
+	if len(candidates) > 0 {
+		hint += " Current candidates: " + strings.Join(candidates, " | ")
+	}
+	return &types.ToolRepair{Code: "answer_runtime_comparison_operand", Hint: hint, Fields: []string{"runtime_comparison." + side}, Metadata: map[string]string{"block_id": id, "side": side}}
 }
 
 func projectAnswerRuntimeComparison(raw json.RawMessage, ctx *types.BusContext, arrays ...string) json.RawMessage {
@@ -190,7 +222,7 @@ func projectAnswerRuntimeComparison(raw json.RawMessage, ctx *types.BusContext, 
 	}
 	props, _ := root["properties"].(map[string]any)
 	comparison := map[string]any{"type": "object", "additionalProperties": false,
-		"description": "Use a section for a standalone quantitative Trace comparison. Keep the existing measurement IDs when moving a comparison out of a surplus summary. Select the same metric and business role on both sides. Each side uses one measurement_id or two ordered marker IDs on the same thread. Omit a missing side. If both sides lack the requested metric, provide missing_metric alone. Put explanation in block.text; program renders both values and the difference. Do not repeat unbound comparison numbers in prose. A comparison alone does not establish a cause.",
+		"description": "Use a section for a standalone quantitative Trace comparison. Put the explanation in block.text and omit items and other structured payloads from that block. Preserve the existing measurement IDs when repairing block shape. Select the same metric and business role on both sides. Each side uses one measurement_id or two ordered marker IDs on the same thread. Omit a missing side. If both sides lack the requested metric, provide missing_metric alone. The renderer displays both values and the difference. Do not repeat unbound comparison numbers in prose. A comparison alone does not establish a cause.",
 		"properties":  map[string]any{"baseline": operandSchema(catalog.Baseline), "current": operandSchema(catalog.Current), "missing_metric": map[string]any{"type": "string", "maxLength": 192}}}
 	for _, name := range arrays {
 		array, _ := props[name].(map[string]any)
@@ -268,6 +300,9 @@ func RenderRuntimeComparisonChoices(ctx *types.AgentContext) string {
 func renderRuntimeComparisonChoices(catalog *types.RuntimeComparisonCatalog) string {
 	if catalog == nil {
 		return ""
+	}
+	if catalog.UnresolvedFrameSelection {
+		return "## Trace frame correspondence\n\nThe native selector did not establish a baseline frame. Report each capture's supported observations separately and state that a frame difference is unavailable.\n\n"
 	}
 	baseline := runtimeComparisonChoices(catalog.Baseline, false)
 	current := runtimeComparisonChoices(catalog.Current, false)

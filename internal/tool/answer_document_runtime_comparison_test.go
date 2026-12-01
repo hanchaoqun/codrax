@@ -8,6 +8,23 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+func TestRuntimeComparisonRepairPublishesOnlyMatchingSideChoices(t *testing.T) {
+	value := int64(100)
+	catalog := &types.RuntimeComparisonCatalog{
+		Baseline: map[string]types.TraceComparisonMeasurement{"anchor": {ID: "anchor", Metric: "measure", Caliber: "closed_sync_span", Value: &value}},
+		Current: map[string]types.TraceComparisonMeasurement{
+			"target": {ID: "target", Metric: "measure", Caliber: "closed_sync_span", Value: &value},
+			"other":  {ID: "other", Metric: "layout", Caliber: "closed_sync_span", Value: &value},
+		},
+	}
+	receipt := &types.AnswerRuntimeComparisonReceipt{Baseline: &types.RuntimeComparisonOperand{MeasurementID: "anchor"}, Current: &types.RuntimeComparisonOperand{MeasurementID: "stale"}}
+	repair := runtimeComparisonOperandRepair("comparison-block", catalog, receipt, "current")
+	if repair.Metadata["block_id"] != "comparison-block" || repair.Metadata["side"] != "current" ||
+		!strings.Contains(repair.Hint, "target measure") || strings.Contains(repair.Hint, "other layout") || strings.Contains(repair.Hint, "anchor measure") {
+		t.Fatalf("bad operand repair: %+v", repair)
+	}
+}
+
 func TestRuntimeComparisonPromptKeepsBothFrameMeasurements(t *testing.T) {
 	catalog := &types.RuntimeComparisonCatalog{
 		Baseline: map[string]types.TraceComparisonMeasurement{},
@@ -40,11 +57,11 @@ func TestRuntimeComparisonSummaryRepairPreservesScalarSelection(t *testing.T) {
 	base, target := int64(4_781_000), int64(27_157_000)
 	catalog := &types.RuntimeComparisonCatalog{
 		Baseline: map[string]types.TraceComparisonMeasurement{
-			"b": {ID: "b", Source: "baseline", Metric: "measure", Caliber: "closed_sync_span", Value: &base},
+			"b":  {ID: "b", Source: "baseline", Metric: "measure", Caliber: "closed_sync_span", Value: &base},
 			"bf": {Metric: "Choreographer#doFrame"},
 		},
 		Current: map[string]types.TraceComparisonMeasurement{
-			"t": {ID: "t", Source: "target", Metric: "measure", Caliber: "closed_sync_span", Value: &target},
+			"t":  {ID: "t", Source: "target", Metric: "measure", Caliber: "closed_sync_span", Value: &target},
 			"tf": {Metric: "Choreographer#doFrame"},
 		},
 	}
@@ -52,11 +69,11 @@ func TestRuntimeComparisonSummaryRepairPreservesScalarSelection(t *testing.T) {
 		{ID: "lead", Kind: types.BlockSummary, Text: "Main answer"},
 		{ID: "comparison", Kind: types.BlockSummary, Text: "An explanation for the conflicting endpoint selection", RuntimeComparison: &types.AnswerRuntimeComparisonReceipt{
 			Baseline: &types.RuntimeComparisonOperand{MeasurementID: "b", StartID: "a", EndID: "z"},
-			Current: &types.RuntimeComparisonOperand{MeasurementID: "t", StartID: "c", EndID: "y"},
+			Current:  &types.RuntimeComparisonOperand{MeasurementID: "t", StartID: "c", EndID: "y"},
 		}},
 		{ID: "invalid", Kind: types.BlockSummary, RuntimeComparison: &types.AnswerRuntimeComparisonReceipt{
 			Baseline: &types.RuntimeComparisonOperand{MeasurementID: "b", StartID: "a", EndID: "z"},
-			Current: &types.RuntimeComparisonOperand{MeasurementID: "unknown"},
+			Current:  &types.RuntimeComparisonOperand{MeasurementID: "unknown"},
 		}},
 	}}
 	if n := moveComparisonSummariesToSections(doc, 0, catalog); n != 1 {

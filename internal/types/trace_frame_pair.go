@@ -244,9 +244,7 @@ func (c *RuntimeComparisonCatalog) frameStateOperands(pair TraceFramePair, metri
 	for i, side := range [2]map[string]TraceComparisonMeasurement{c.Baseline, c.Current} {
 		anchor := [2]TraceFrameAnchor{pair.Baseline, pair.Current}[i]
 		for id, m := range side {
-			if m.Metric == metric && m.Caliber == "target_thread_state_partition" && m.Coverage == "complete" &&
-				m.StartLine > 0 && m.EndLine >= m.StartLine && m.Value != nil && anchor.MatchesWindow(m.ThreadID, m.StartNS, m.EndNS) &&
-				m.QueryStartNS != nil && m.QueryEndNS != nil && *m.QueryStartNS == anchor.StartNS && *m.QueryEndNS == anchor.EndNS &&
+			if m.Metric == metric && matchesFrameStateAccount(anchor, m) &&
 				(operands[i] == "" || id < operands[i]) {
 				operands[i] = id
 			}
@@ -255,30 +253,44 @@ func (c *RuntimeComparisonCatalog) frameStateOperands(pair TraceFramePair, metri
 	return operands
 }
 
+func matchesFrameStateAccount(anchor TraceFrameAnchor, m TraceComparisonMeasurement) bool {
+	return m.Caliber == "target_thread_state_partition" && m.Coverage == "complete" &&
+		m.StartLine > 0 && m.EndLine >= m.StartLine && m.Value != nil && anchor.MatchesWindow(m.ThreadID, m.StartNS, m.EndNS) &&
+		m.QueryStartNS != nil && m.QueryEndNS != nil && *m.QueryStartNS == anchor.StartNS && *m.QueryEndNS == anchor.EndNS
+}
+
 // If one operand is the locked main-thread state account, its counterpart
 // must use the other locked main thread and full frame window.
 func (c *RuntimeComparisonCatalog) alignFrameStateOperands(b, t *TraceComparisonMeasurement) (*TraceComparisonMeasurement, *TraceComparisonMeasurement) {
 	pair, _, paired := c.FramePairState()
-	if !paired || b == nil || t == nil || b.Metric != t.Metric ||
+	if !paired || !pair.Baseline.HasWindow() || !pair.Current.HasWindow() || b == nil || t == nil || b.Metric != t.Metric ||
 		b.Caliber != "target_thread_state_partition" || t.Caliber != b.Caliber {
 		return b, t
 	}
-	baseExact := pair.Baseline.MatchesWindow(b.ThreadID, b.StartNS, b.EndNS)
-	targetExact := pair.Current.MatchesWindow(t.ThreadID, t.StartNS, t.EndNS)
-	if baseExact == targetExact {
+	baseExact := matchesFrameStateAccount(pair.Baseline, *b)
+	targetExact := matchesFrameStateAccount(pair.Current, *t)
+	// Coordinates alone are insufficient: a clipped result can look like an
+	// exact frame while having been acquired in another query window.
+	frameMetric := b.Metric == "frame.window_duration" ||
+		pair.Baseline.MatchesWindow(b.ThreadID, b.StartNS, b.EndNS) ||
+		pair.Current.MatchesWindow(t.ThreadID, t.StartNS, t.EndNS)
+	if !frameMetric || baseExact && targetExact {
 		return b, t
 	}
 	ids := c.frameStateOperands(pair, b.Metric)
 	if !baseExact {
 		value, ok := c.Baseline[ids[0]]
-		if !ok {
-			return nil, t
+		b = nil
+		if ok {
+			b = &value
 		}
-		return &value, t
 	}
-	value, ok := c.Current[ids[1]]
-	if !ok {
-		return b, nil
+	if !targetExact {
+		value, ok := c.Current[ids[1]]
+		t = nil
+		if ok {
+			t = &value
+		}
 	}
-	return b, &value
+	return b, t
 }

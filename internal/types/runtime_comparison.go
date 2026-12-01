@@ -144,16 +144,17 @@ func TraceComparisonMarkerName(name string) string {
 }
 
 type RuntimeComparisonCatalog struct {
-	measurementObservations map[string]string
-	frameObservationQueries map[string]string
-	Baseline                map[string]TraceComparisonMeasurement
-	Current                 map[string]TraceComparisonMeasurement
-	framePairObservations   map[string]bool
-	framePair               *TraceFramePair
-	framePairUnavailable    [2]bool
-	frameRelations          map[traceComparisonRelationKey]TraceComparisonRelation
-	frameLockWork           [2][]TraceLockWorkWindow
-	frameSpanInventories    [2]traceFrameSpanInventory
+	measurementObservations  map[string]string
+	frameObservationQueries  map[string]string
+	Baseline                 map[string]TraceComparisonMeasurement
+	Current                  map[string]TraceComparisonMeasurement
+	UnresolvedFrameSelection bool
+	framePairObservations    map[string]bool
+	framePair                *TraceFramePair
+	framePairUnavailable     [2]bool
+	frameRelations           map[traceComparisonRelationKey]TraceComparisonRelation
+	frameLockWork            [2][]TraceLockWorkWindow
+	frameSpanInventories     [2]traceFrameSpanInventory
 }
 
 // BuildRuntimeComparisonCatalog accepts only current native producer results
@@ -169,6 +170,9 @@ func BuildRuntimeComparisonCatalog(bus *BusContext, currentResults ...ToolResult
 		return nil
 	}
 	out := &RuntimeComparisonCatalog{Baseline: map[string]TraceComparisonMeasurement{}, Current: map[string]TraceComparisonMeasurement{}, measurementObservations: map[string]string{}}
+	if selection := input.RequestModel.NativeFrameSelection; selection != nil {
+		out.UnresolvedFrameSelection = selection.Pair == nil
+	}
 	pair, unavailable, paired := resolveTraceFramePair(input.RequestModel, input.ToolResults, input.runtimeMeasurementPairConsumer)
 	if paired {
 		out.framePair, out.framePairUnavailable = &pair, unavailable
@@ -269,7 +273,8 @@ func BuildRuntimeComparisonCatalog(bus *BusContext, currentResults ...ToolResult
 				key.QueryStartNS, key.QueryEndNS = nil, nil
 				measurement.ID = traceComparisonID(key)
 				measurement.Observation = row.ID
-				if _, exists := side[measurement.ID]; !exists {
+				previous, exists := side[measurement.ID]
+				if !exists || paired && matchesFrameStateAccount(anchor, measurement) && !matchesFrameStateAccount(anchor, previous) {
 					side[measurement.ID] = measurement
 					out.measurementObservations[measurement.ID] = row.ID
 				}
@@ -324,17 +329,24 @@ func comparisonOperand(selection *RuntimeComparisonOperand, catalog map[string]T
 	return &start, nil
 }
 
+type TraceComparisonOperandError struct {
+	Side string
+	Err  error
+}
+
+func (e *TraceComparisonOperandError) Error() string { return e.Side + ": " + e.Err.Error() }
+
 func (c *RuntimeComparisonCatalog) Bind(id, explanation string, r *AnswerRuntimeComparisonReceipt) (*TraceComparisonFact, error) {
 	if c == nil {
 		return nil, fmt.Errorf("runtime_comparison requires request-owned baseline and current Trace sources")
 	}
 	b, err := comparisonOperand(r.Baseline, c.Baseline)
 	if err != nil {
-		return nil, fmt.Errorf("baseline: %w", err)
+		return nil, &TraceComparisonOperandError{Side: "baseline", Err: err}
 	}
 	t, err := comparisonOperand(r.Current, c.Current)
 	if err != nil {
-		return nil, fmt.Errorf("current: %w", err)
+		return nil, &TraceComparisonOperandError{Side: "current", Err: err}
 	}
 	if b == nil && t == nil && (strings.TrimSpace(r.MissingMetric) == "" || len(r.MissingMetric) > 192) {
 		return nil, fmt.Errorf("select observed operands or specify the missing metric")
@@ -342,8 +354,11 @@ func (c *RuntimeComparisonCatalog) Bind(id, explanation string, r *AnswerRuntime
 	if (b != nil || t != nil) && r.MissingMetric != "" {
 		return nil, fmt.Errorf("missing_metric is only for two missing operands")
 	}
-	b, t = c.alignFrameStateOperands(b, t)
-	return buildTraceComparisonFact(id, explanation, r.MissingMetric, b, t), nil
+	metric := r.MissingMetric
+	if b != nil {
+		metric = b.Metric
+	}
+	return c.buildTraceComparisonFact(id, explanation, metric, b, t), nil
 }
 
 func (c *RuntimeComparisonCatalog) Revalidate(id, explanation string, r *AnswerRuntimeComparisonReceipt) (*TraceComparisonFact, error) {
@@ -355,11 +370,11 @@ func (c *RuntimeComparisonCatalog) Revalidate(id, explanation string, r *AnswerR
 		b, _ = comparisonOperand(r.Baseline, c.Baseline)
 		t, _ = comparisonOperand(r.Current, c.Current)
 	}
-	b, t = c.alignFrameStateOperands(b, t)
-	return buildTraceComparisonFact(id, explanation, r.Bound.Metric, b, t), nil
+	return c.buildTraceComparisonFact(id, explanation, r.Bound.Metric, b, t), nil
 }
 
-func buildTraceComparisonFact(id, explanation, metric string, b, t *TraceComparisonMeasurement) *TraceComparisonFact {
+func (c *RuntimeComparisonCatalog) buildTraceComparisonFact(id, explanation, metric string, b, t *TraceComparisonMeasurement) *TraceComparisonFact {
+	b, t = c.alignFrameStateOperands(b, t)
 	f := &TraceComparisonFact{ID: id, QuantityKind: "measured_duration", Baseline: b, Current: t, Operation: "current_minus_baseline", Unit: "ns", Status: "unavailable", Explanation: explanation, CausalStatus: "unresolved"}
 	switch {
 	case b == nil && t == nil:
@@ -368,6 +383,8 @@ func buildTraceComparisonFact(id, explanation, metric string, b, t *TraceCompari
 		f.Metric, f.Reason = t.Metric, "baseline_measurement_unavailable"
 	case t == nil:
 		f.Metric, f.Reason = b.Metric, "current_measurement_unavailable"
+	case c != nil && c.UnresolvedFrameSelection:
+		f.Metric, f.Status, f.Reason = t.Metric, "not_comparable", "unresolved_frame_correspondence"
 	case b.Source == t.Source || b.Metric != t.Metric || b.Caliber != t.Caliber:
 		f.Metric, f.Status, f.Reason = t.Metric, "not_comparable", "incompatible_measurement"
 	default:

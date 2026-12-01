@@ -154,7 +154,10 @@ func persistMergedAnswerDocumentWithAttachmentPolicy(
 	if err := bindRuntimeMeasurementReceipts(merged, view); err != nil {
 		return failEmit(toolName, now, "%v", err)
 	}
-	if err := bindAnswerRuntimeComparisons(merged, ctx); err != nil {
+	if err, repair := bindAnswerRuntimeComparisons(merged, ctx); err != nil {
+		if repair != nil {
+			return failEmitWithRepair(toolName, now, repair, "%v\n%s", err, repair.Hint)
+		}
 		return failEmit(toolName, now, "%v", err)
 	}
 	if view != nil {

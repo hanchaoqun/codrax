@@ -22,7 +22,7 @@ var (
 	frameComparisonMissing     = regexp.MustCompile("(?i)(?:基线|目标).{0,25}没有同名.{0,65}(?:可供相减|缺对照)|(?:baseline|current).{0,24}(?:no matching|lacks a matched).{0,45}(?:phase|span|measurement)")
 	framePhaseSleepAttribution = regexp.MustCompile("(?i)(?:因此|所以)?(?:该)?(?:增量|差异)?主要来自(?:其中)?(?:睡眠等待|sleep)[^；。！？\\r\\n]*")
 	frameRoleThread            = regexp.MustCompile(`(?i)(目标|基线|target|baseline)(侧|帧| side| frame)?([ \t]*(?:的?[ \t]*(?:主线程|线程|tid)[:：=]?[ \t]*)?)([0-9]+)\b`)
-	frameRoleLabel             = regexp.MustCompile(`(?i)目标帧|基线帧|target frame|baseline frame`)
+	frameRoleLabel             = regexp.MustCompile(`(?i)(?:目标|基线)(?:(?:参考)?帧|[ \t]+)|(?:target|current|baseline)[ \t]+(?:reference[ \t]+)?frame`)
 	frameReportID              = regexp.MustCompile(`\b[0-9]+\b`)
 	frameReportThread          = regexp.MustCompile(`(?i)((?:线程|tid)[ \t]*[:：=]?[ \t]*)([0-9]+)\b`)
 	frameReportInterval        = regexp.MustCompile(`([\[\(]?)([0-9]+(?:\.[0-9]+)?)([ \t]*(?:–|—|～|~|\.\.|,|，)[ \t]*)([0-9]+(?:\.[0-9]+)?)([\]\)]?)([ \t]*(?:ns|s)\b)?`)
@@ -134,11 +134,16 @@ func reconcileBoundFrameProse(text string, own *TraceComparisonFact, e *TraceFra
 			part = part[:boundary[0]]
 		}
 		frame, value := e.Pair.Current, e.Window.Current
-		if label := text[at[0]:at[1]]; label == "基线帧" || strings.EqualFold(label, "baseline frame") {
+		if label := strings.ToLower(text[at[0]:at[1]]); strings.HasPrefix(label, "基线") || strings.HasPrefix(label, "baseline") {
 			frame, value = e.Pair.Baseline, e.Window.Baseline
 		}
-		leadingID := frameReportID.FindString(part)
-		if leadingID != strconv.FormatUint(frame.ID, 10) {
+		leadingID := frameReportID.FindStringIndex(part)
+		if leadingID == nil || part[leadingID[0]:leadingID[1]] != strconv.FormatUint(frame.ID, 10) {
+			continue
+		}
+		prefix := strings.Trim(strings.TrimSpace(part[:leadingID[0]]), "`# ")
+		marker, _, _ := strings.Cut(frame.Marker, " ")
+		if prefix != "" && !strings.EqualFold(prefix, marker) && !strings.EqualFold(prefix, "doFrame") {
 			continue
 		}
 		local := frameReportThread.ReplaceAllString(part, fmt.Sprintf("${1}%d", frame.TID))

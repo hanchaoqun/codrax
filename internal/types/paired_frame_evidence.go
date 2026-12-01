@@ -144,7 +144,7 @@ func (c *RuntimeComparisonCatalog) VerifiedFrameComparison() *TraceFrameComparis
 				continue
 			}
 			id := "native-phase-state-" + traceComparisonID([2]string{bm.ID, tm.ID})
-			phase.States = append(phase.States, buildTraceComparisonFact(id, "", metric, &bm, &tm))
+			phase.States = append(phase.States, c.buildTraceComparisonFact(id, "", metric, &bm, &tm))
 		}
 		var parent *TraceComparisonFact
 		for _, candidate := range phases {

@@ -9,11 +9,13 @@ import (
 )
 
 func TestHMC224ComparisonScopePublicBinding(t *testing.T) {
-	const request = "Compare `/captures/a.data` from 1 to 2 seconds and `/captures/b.data` from 4 to 4.5 seconds."
+	const baselineQuote = "基线 Trace 裁片：/captures/a.data from 1 to 2 seconds"
+	const currentQuote = "Current Trace: /captures/b.data from 4 to 4.5 seconds"
+	const request = baselineQuote + "\n" + currentQuote
 	ctx := &types.BusContext{Mutable: types.NewMutableState(request)}
 	scope := map[string]any{"requested_scope": "explicit_time_window", "confidence": 1, "comparison": map[string]any{
-		"baseline": map[string]any{"path": "/captures/a.data", "time_start": 1, "time_end": 2, "source_quote": "`/captures/a.data` from 1 to 2 seconds"},
-		"current":  map[string]any{"path": "/captures/b.data", "time_start": 4, "time_end": 4.5, "source_quote": "`/captures/b.data` from 4 to 4.5 seconds"},
+		"baseline": map[string]any{"path": "/captures/a.data", "time_start": 1, "time_end": 2, "source_quote": baselineQuote},
+		"current":  map[string]any{"path": "/captures/b.data", "time_start": 4, "time_end": 4.5, "source_quote": currentQuote},
 	}}
 	out, err := (&EmitAnalysis{}).Execute(ctx, boundedScopeAuthorityPublicParams(t, scope, request))
 	if err != nil || !out.Success {

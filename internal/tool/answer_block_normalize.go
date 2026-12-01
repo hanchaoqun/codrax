@@ -135,7 +135,7 @@ func NormalizeEmitAnswerBlock(raw emitAnswerBlockV2, fieldPath string, contracts
 			return types.AnswerBlock{}, fmt.Errorf("%s.runtime_comparison requires a summary or section", fieldPath)
 		}
 		if len(raw.Items) != 0 || raw.RuntimeMeasurement != nil || raw.RuntimeWorkRelation != nil || raw.ConceptualTerminalResolution != nil {
-			return types.AnswerBlock{}, fmt.Errorf("%s.runtime_comparison owns its block payload; use text for the explanation", fieldPath)
+			return types.AnswerBlock{}, fmt.Errorf("%s.runtime_comparison owns its block payload; keep its operands and block.text, move items or any other structured payload to a separate block", fieldPath)
 		}
 		blk.RuntimeComparison = raw.RuntimeComparison.Clone()
 		blk.RuntimeComparison.Bound = nil

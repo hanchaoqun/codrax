@@ -7,6 +7,21 @@ import (
 	"testing"
 )
 
+func TestRuntimeComparisonRetainsOperandsWithoutResolvedFrameMatch(t *testing.T) {
+	base, target := int64(11), int64(17)
+	catalog := &RuntimeComparisonCatalog{
+		UnresolvedFrameSelection: true,
+		Baseline:                 map[string]TraceComparisonMeasurement{"b": {ID: "b", Source: "baseline", Metric: "work", Value: &base}},
+		Current:                  map[string]TraceComparisonMeasurement{"t": {ID: "t", Source: "target", Metric: "work", Value: &target}},
+	}
+	selection := &AnswerRuntimeComparisonReceipt{Baseline: &RuntimeComparisonOperand{MeasurementID: "b"}, Current: &RuntimeComparisonOperand{MeasurementID: "t"}}
+	fact, err := catalog.Bind("work", "", selection)
+	if err != nil || fact.Delta != nil || fact.Status != "not_comparable" || fact.Reason != "unresolved_frame_correspondence" ||
+		*fact.Baseline.Value != base || *fact.Current.Value != target {
+		t.Fatalf("unresolved selection did not retain independent measurements: %+v %v", fact, err)
+	}
+}
+
 func TestPairedFrameRetainedPhaseArchiveReplay(t *testing.T) {
 	logPath, reportPath := os.Getenv("CODRAX_PAIRED_PHASE_LOG"), os.Getenv("CODRAX_PAIRED_PHASE_REPORT")
 	if logPath == "" || reportPath == "" {
@@ -153,6 +168,15 @@ func TestRuntimeComparisonRepairsMixedMainAndRenderThreadOperands(t *testing.T) 
 	fact, err = catalog.Revalidate("running", "", receipt)
 	if err != nil || fact.Delta != nil || fact.Baseline.Status != "unavailable" {
 		t.Fatalf("missing main-thread evidence must not compare against the render thread: %+v %v", fact, err)
+	}
+	clipped := account("base-main", "baseline", baseline, baseline.TID, 1_646_000)
+	outside := baseline.StartNS - 1
+	clipped.QueryStartNS = &outside
+	catalog.Baseline[clipped.ID] = clipped
+	receipt.Baseline.MeasurementID = clipped.ID
+	fact, err = catalog.Bind("running", "", receipt)
+	if err != nil || fact.Delta != nil || fact.Baseline.Status != "unavailable" {
+		t.Fatalf("an exact coordinate from a different acquisition window is not a frame receipt: %+v %v", fact, err)
 	}
 }
 

@@ -29,14 +29,14 @@ func TestBoundFrameClaimsUsePhysicalFrameAndComparison(t *testing.T) {
 	baseNS, currentNS := base.EndNS-base.StartNS, current.EndNS-current.StartNS
 	b := &TraceComparisonMeasurement{Source: "baseline", ThreadID: base.TID, Metric: "frame.window_duration", Value: &baseNS}
 	c := &TraceComparisonMeasurement{Source: "current", ThreadID: current.TID, Metric: b.Metric, Value: &currentNS}
-	fact := buildTraceComparisonFact("window", "", b.Metric, b, c)
+	fact := (&RuntimeComparisonCatalog{}).buildTraceComparisonFact("window", "", b.Metric, b, c)
 	doc := &AnswerDocumentV2{VerifiedTraceComparison: &TraceFrameComparisonEvidence{Pair: TraceFramePair{Baseline: base, Current: current}, Window: fact}, Blocks: []AnswerBlock{
-		{Kind: BlockSummary, Text: "目标帧 94（线程 128，[2001000000, 2005000000) ns）5.000 ms。基线 327 为 4.000 ms；目标 128 为 7.000 ms。"},
+		{Kind: BlockSummary, Text: "目标帧 94（线程 128，[2001000000, 2005000000) ns）5.000 ms。基线参考帧 doFrame 91（线程 327）7.000 ms。基线 327 为 4.000 ms；目标 128 为 7.000 ms。"},
 		{Kind: BlockSection, Text: "整帧窗口差值 -2.900 ms。", RuntimeComparison: &AnswerRuntimeComparisonReceipt{Bound: fact}},
 		{Kind: BlockTable, Columns: []string{"指标", "基线 327 窗口 7.000 ms", "目标 128 窗口 4.000 ms"}},
 	}}
 	reconcileBoundFrameClaims(doc)
-	for _, want := range []string{"线程 327", "[2000000000, 2004000000)", "目标 327 为 4.000 ms", "基线 128 为 7.000 ms"} {
+	for _, want := range []string{"目标帧 94（线程 327", "基线参考帧 doFrame 91（线程 128）", "[2000000000, 2004000000)", "目标 327 为 4.000 ms", "基线 128 为 7.000 ms"} {
 		if !strings.Contains(doc.Blocks[0].Text, want) {
 			t.Errorf("missing %q in %q", want, doc.Blocks[0].Text)
 		}
