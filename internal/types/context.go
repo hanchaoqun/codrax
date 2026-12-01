@@ -3026,6 +3026,8 @@ func (m *MutableState) TraceQueryBlobRefs() []string {
 // NUL, so distinct (tool, memoKey) pairs can never collide.
 func toolResultMemoKey(tool, key string) string { return tool + "\x00" + key }
 
+const TraceFrameCatalogMemoPrefix = "frame_catalog\x00"
+
 // ToolResultMemo reports whether an identical pure call (same tool, same
 // purity fingerprint) already executed during the current task, returning
 // a copy of the stored result on a hit. Callers own the returned value —
@@ -5726,7 +5728,13 @@ func (m *MutableState) ResetTurnAArtifacts() {
 	m.artifactReadNavigationGeneration = &artifactReadNavigationGeneration{}
 	m.artifactReadNavigationPublished = nil
 	m.artifactReadNavigation = nil
-	m.toolResultMemo = nil
+	// A frame catalog is a pure artifact, keyed by file version and effective
+	// selector. Its blob carries no native measurement or observation authority.
+	for key := range m.toolResultMemo {
+		if !strings.HasPrefix(key, toolResultMemoKey("trace_query", TraceFrameCatalogMemoPrefix)) {
+			delete(m.toolResultMemo, key)
+		}
+	}
 	m.preReadSourceLines = nil
 	m.preReadSourceRevision++
 	m.traceQueryCallWindows = nil

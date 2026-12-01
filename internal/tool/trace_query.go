@@ -610,6 +610,13 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 			view, sourceID, selector, p.PID.Int(), window.RequestedStart, window.RequestedEnd, p.LineStart.Int(), p.LineEnd.Int())
 	}
 	if tracequery.CanonicalViewName(p.View) == tracequery.ViewFrameCatalog {
+		if key, ok := traceQueryMemoKey(ctx, p, path, sourceLabel, requestWindowCaveat); ok && !t.skipNativeMeasurementMemo {
+			if identity, err := filegeneration.FromPath(path); err == nil {
+				return RunPureToolMemo(ctx, t.Name(), types.TraceFrameCatalogMemoPrefix+key+"\x00"+identity.CacheToken(), func() (types.ToolResult, error) {
+					return t.streamFrameCatalog(ctx, p, path, window), nil
+				})
+			}
+		}
 		return t.streamFrameCatalog(ctx, p, path, window), nil
 	}
 	if reused, ok := reuseTraceFrameBundleView(ctx, p, path, sourceLabel, windowReplayParams); ok && t.pairWindowStatsSelector == "" && !t.skipNativeMeasurementMemo {

@@ -45,6 +45,27 @@ func TestTraceQuerySelectsFromBothFrameCatalogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := &types.BusContext{Ctx: t.Context(), RepoRoot: dir, WorkDir: dir, Mutable: types.NewMutableState("select frame")}
+	catalogArgs, err := json.Marshal(selector(current, 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := query.Execute(ctx, catalogArgs)
+	if err != nil || !first.Success || first.RawRef == "" {
+		t.Fatalf("initial frame catalog failed: %v, %s", err, first.Summary)
+	}
+	ctx.Mutable.ResetTurnAArtifacts()
+	reused, err := query.Execute(ctx, catalogArgs)
+	if err != nil || !reused.ReusedFromRunMemo || reused.RawRef != first.RawRef {
+		t.Fatalf("identical selector did not reuse its catalog: %v, %s", err, reused.Summary)
+	}
+	otherArgs, err := json.Marshal(selector(current, 8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := query.Execute(ctx, otherArgs)
+	if err != nil || !other.Success || other.ReusedFromRunMemo {
+		t.Fatalf("a different thread selector borrowed the catalog: %v, %s", err, other.Summary)
+	}
 	out, err := query.Execute(ctx, args)
 	if err != nil || !out.Success {
 		t.Fatalf("frame selection failed: %v, %s", err, out.Summary)
@@ -105,7 +126,7 @@ func TestTraceQuerySelectsFromBothFrameCatalogs(t *testing.T) {
 		t.Fatalf("frame selection should retain its result without preparing an out-of-scope investigation: %v, %s", err, clipped.Summary)
 	}
 
-	raw := fmt.Sprintf("目标 Trace 裁片：%s\n基线 Trace 裁片：%s\n目标帧 doFrame 12：线程号 7，时间范围 [1100000000, 1103000000) ns。\n目标 current：time_start=1.0，time_end=1.2。\n基线 baseline：time_start=2.0，time_end=2.2。\n目标帧 doFrame 12：comparison.target_frame_vsync=12，目标 current.pid=7（TID）。", current, baseline)
+	raw := fmt.Sprintf("目标 Trace 裁片：%s\n基线 Trace 裁片：%s\n目标帧 doFrame 12：线程号 7，时间范围 [1100000000, 1103000000) ns。\n基线帧 doFrame 100：线程号 8，时间范围 [2000000000, 2003000000) ns。\n目标 current：time_start=1.0，time_end=1.2。\n基线 baseline：time_start=2.0，time_end=2.2。\n目标帧 doFrame 12：comparison.target_frame_vsync=12，目标 current.pid=7（TID）。", current, baseline)
 	ctx.AnalysisIR = nil
 	prepared := PrepareNativeFrameSelection(ctx, raw)
 	if prepared == nil || prepared.Pair == nil || prepared.Pair.Baseline.ID != 102 || prepared.Status != "reference_only" {

@@ -2,6 +2,28 @@ package types
 
 import "testing"
 
+func TestTraceFramePairNativeSelectorPrecedence(t *testing.T) {
+	const declarations = "target frame doFrame 41: tid 7, window [10, 30) ns.\nbaseline frame doFrame 23: tid 8, window [40, 75) ns.\n"
+	const selector = "target frame doFrame 41: comparison.target_frame_vsync=41, current.pid=7"
+	for _, tc := range []struct {
+		name, raw       string
+		valid, selected bool
+	}{
+		{"declared pair", declarations, true, false},
+		{"native selector", declarations + selector, true, true},
+		{"wrong selector", declarations + "target frame doFrame 42: comparison.target_frame_vsync=42", false, false},
+		{"inconsistent selector", declarations + "target frame doFrame 41: comparison.target_frame_vsync=42", false, false},
+		{"two selectors", declarations + selector + "\n" + selector, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pair, ok := ParseTraceFramePair(tc.raw)
+			if ok != tc.valid || ok && (pair.NativeSelectionRequested != tc.selected || pair.BaselineSpecified == tc.selected || pair.Current.ID != 41) {
+				t.Fatalf("frame pair = %+v, ok = %t", pair, ok)
+			}
+		})
+	}
+}
+
 func TestTraceFramePairWindowOperands(t *testing.T) {
 	baseline := TraceFrameAnchor{ID: 1812, TID: 64884, StartNS: 10, EndNS: 30}
 	current := TraceFrameAnchor{ID: 1689, TID: 56888, StartNS: 40, EndNS: 70}

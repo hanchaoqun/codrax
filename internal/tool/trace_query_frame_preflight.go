@@ -2,7 +2,6 @@ package tool
 
 import (
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -57,8 +56,7 @@ func PrepareNativeFrameSelection(ctx *types.BusContext, raw string) *types.Nativ
 		return nil
 	}
 	pair, ok := types.ParseTraceFramePair(raw)
-	if !ok || pair.BaselineSpecified || !pair.Current.HasWindow() ||
-		!strings.Contains(raw, fmt.Sprintf("comparison.target_frame_vsync=%d，", pair.Current.ID)) {
+	if !ok || !pair.NativeSelectionRequested || !pair.Current.HasWindow() {
 		return nil
 	}
 	sides, ok := traceFrameCaptureSides(raw)

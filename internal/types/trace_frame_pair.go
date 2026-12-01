@@ -19,11 +19,12 @@ type TraceFrameAnchor struct {
 }
 
 type TraceFramePair struct {
-	Baseline          TraceFrameAnchor `json:"baseline"`
-	Current           TraceFrameAnchor `json:"current"`
-	BaselineSpecified bool             `json:"-"`
-	SourceQuote       string           `json:"-"`
-	SelectionStatus   string           `json:"-"`
+	Baseline                 TraceFrameAnchor `json:"baseline"`
+	Current                  TraceFrameAnchor `json:"current"`
+	BaselineSpecified        bool             `json:"-"`
+	NativeSelectionRequested bool             `json:"-"`
+	SourceQuote              string           `json:"-"`
+	SelectionStatus          string           `json:"-"`
 }
 
 // NativeFrameSelection is the typed output of the pre-analysis selector.
@@ -49,6 +50,8 @@ func (m *MutableState) SetPreparedNativeFrameSelection(selection *NativeFrameSel
 
 var traceFrameAnchorLine = regexp.MustCompile(`(?mi)^(目标帧|基线帧|target frame|baseline frame) ((?:[^\r\n:：]+? )?([0-9]+))(?:[：:] ?(?:线程号|tid) ([0-9]+)[，,] ?(?:时间范围|window) \[([0-9]+), ?([0-9]+)\) ns[。.]?)?\r?$`)
 
+var traceFrameSelectorLine = regexp.MustCompile(`(?mi)^(?:目标帧|target frame) (?:[^\r\n:：]+? )?([0-9]+)[：:][ \t]*comparison\.target_frame_vsync=([0-9]+)(?:[，,].*|[ \t]*)\r?$`)
+
 // RequestedTraceFramePair binds the Workbench frame declarations to the
 // independently admitted comparison paths. Preanalysis prose is advisory.
 func (rm RequestModel) RequestedTraceFramePair() (pair TraceFramePair, ok bool) {
@@ -67,6 +70,19 @@ func (rm RequestModel) RequestedTraceFramePair() (pair TraceFramePair, ok bool) 
 // ParseTraceFramePair reads only literal frame declarations, before paths are
 // bound by the request entry point. It grants no capture authority by itself.
 func ParseTraceFramePair(raw string) (pair TraceFramePair, ok bool) {
+	selectors := traceFrameSelectorLine.FindAllStringSubmatch(raw, 2)
+	var selectorID uint64
+	if len(selectors) > 0 {
+		if len(selectors) != 1 || selectors[0][1] != selectors[0][2] {
+			return TraceFramePair{}, false
+		}
+		var err error
+		selectorID, err = strconv.ParseUint(selectors[0][1], 10, 64)
+		if err != nil {
+			return TraceFramePair{}, false
+		}
+		pair.NativeSelectionRequested = true
+	}
 	var current, baseline bool
 	var quoteStart, quoteEnd int
 	for i, match := range traceFrameAnchorLine.FindAllStringSubmatchIndex(raw, -1) {
@@ -78,6 +94,11 @@ func ParseTraceFramePair(raw string) (pair TraceFramePair, ok bool) {
 		anchor := &pair.Current
 		seen := &current
 		if group(1) == "基线帧" || strings.EqualFold(group(1), "baseline frame") {
+			// The Workbench may include a preanalysis baseline alongside its
+			// selector. The selector, when present, decides which frame to use.
+			if pair.NativeSelectionRequested {
+				continue
+			}
 			anchor, seen = &pair.Baseline, &baseline
 		}
 		if *seen {
@@ -99,6 +120,9 @@ func ParseTraceFramePair(raw string) (pair TraceFramePair, ok bool) {
 				return TraceFramePair{}, false
 			}
 		}
+	}
+	if pair.NativeSelectionRequested && (!current || pair.Current.ID != selectorID) {
+		return TraceFramePair{}, false
 	}
 	pair.BaselineSpecified = baseline
 	if current && baseline {

@@ -178,11 +178,10 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 			childTool.pairWindowStatsSelector = [...]string{"baseline", "current"}[i] + "\x00" + string(selector)
 		}
 		result, err := childTool.Execute(sideCtx, request)
-		if err == nil && result.Success && result.ReusedFromRunMemo && result.TraceViewCancellation == nil && contextFromBus(ctx).Err() == nil {
-			// Pure results are memoized before Execute's source/replay stamps.
-			// A comparison needs independently current read credentials, not
-			// a new permission minted from cached values. Re-read once locally;
-			// leave ordinary query memo behavior and all failure paths intact.
+		if pair.TargetFrameVsync == nil && err == nil && result.Success && result.ReusedFromRunMemo && result.TraceViewCancellation == nil && contextFromBus(ctx).Err() == nil {
+			// Measurement operands need current read credentials, which the
+			// pure memo cannot mint. Frame selection consumes catalogs only and
+			// acquires its measurements separately at the selected windows.
 			fresh := *t
 			fresh.collectFrameLockWork = childTool.collectFrameLockWork
 			fresh.skipNativeMeasurementMemo = true
