@@ -1,0 +1,13 @@
+# Whole Donghu capture: 105 / 抖音极速版 / 容器重启后冷启动 / capture 1.
+# SHA256 68e0dacd638740e8290a26d898a42b899548d268bce1c03245559656e9aab6fd.
+# Frame and subject only in QUESTION. Evaluate factual scope and relations against
+# raw switch/wakeup records, not against the wording or membership of a preview.
+ID="donghu_v105_douyin_container_startup_wakeups"
+NAME="Whole Douyin Lite container cold start — main-thread work and waits"
+QUESTION="请分析这份抖音极速版容器重启后的冷启动采集。2668.791192 到 2669.545857 秒内，主线程（TID 64884）主要在做什么、在哪里等？请按影响说明有证据的原因和涉及的线程，区分等待结束与真正开始运行的时刻。"
+: "${CODRAX_HMC379_DOUYIN_CONTAINER:?set CODRAX_HMC379_DOUYIN_CONTAINER to the pinned whole capture}"
+HTRACE_FILE="$CODRAX_HMC379_DOUYIN_CONTAINER"
+FIXTURE="eval/fixtures/stub_repo"
+N_DEFAULT=1
+EXPECT_SUCCESSFUL_TOOL_RESULTS="trace_query"
+EXPECT_PRIMARY_CONTAINS="64884"
