@@ -215,8 +215,8 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 	var summary strings.Builder
 	fmt.Fprintf(&summary, "Independent native measurements: baseline=%s; current=%s. %s\n", report.Sides[0].Status, report.Sides[1].Status, report.Boundary)
 	if frame != nil {
-		summary.WriteString(render.RenderPairedFrameSpans(frame.SpanDeltas, frame.LockWaits, ctx.Language))
 		writeTraceFrameComparison(&summary, frame)
+		summary.WriteString(render.RenderPairedFrameSpans(frame.SpanDeltas, frame.LockWaits, ctx.Language))
 		summary.WriteString(render.RenderTraceLockWorkComparisons(frame.LockWork, ctx.Language))
 	}
 	for i, side := range report.Sides {

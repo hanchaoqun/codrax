@@ -3816,6 +3816,8 @@ func (e *explorerEvaluator) buildCapabilityFocusedStartInstruction(ctx *types.Ag
 	return b.String()
 }
 
+const traceSchedulerStateDrilldown = "Sleep — wakeup_chain and the observed wait dependency. Runnable — scheduler_latency_stats/root_cause_rank with same-CPU competitors. Running — perf, compute supply and semantic span work. D-state or marked I/O wait — critical_blocking_calls and window_stats I/O resources. Apply the same state-first check to on-chain peer threads."
+
 func renderExplorerTraceFramePairGuide(ctx *types.AgentContext) string {
 	rm := requestModelFromContext(ctx)
 	if rm == nil {
@@ -3829,21 +3831,24 @@ func renderExplorerTraceFramePairGuide(ctx *types.AgentContext) string {
 		return ""
 	}
 	sources := rm.RuntimeArtifactScopeProfile.Comparison
+	measurement, prepared := tool.PreparedFrameMeasurement(ctx.Mutable)
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Frame comparison investigation\n\n- Investigate the current behavior, baseline behavior and their same-caliber differences in one evidence pass. Current source %q: %s. Baseline source %q.\n", sources.Current.Path, pair.Current, sources.Baseline.Path)
 	if pair.SelectionStatus != "" {
-		fmt.Fprintf(&b, "- Native selection already completed before planning. Baseline %s, match status %s. This is the result of the requested frame_catalog step. Reuse this receipt and do not enumerate or rematch the frames. Query only missing evidence. If exact-frame state totals have not already been published, use one paired window_stats call on these captures with their respective TIDs and intervals.\n", pair.Baseline, pair.SelectionStatus)
+		fmt.Fprintf(&b, "- The requested frame_catalog selection is complete. Use baseline %s (match status %s) and the current frame above. Continue to specific measurement gaps without repeating frame_catalog or rematching the selected pair.\n", pair.Baseline, pair.SelectionStatus)
 		fmt.Fprintf(&b, "- The declared analysis interval is %s. It is a contextual range. Use the two native closed intervals for comparable per-frame quantities.\n", rm.NativeFrameSelection.AnalysisWindow)
 	} else if pair.BaselineSpecified && pair.Baseline.HasWindow() && pair.Current.HasWindow() {
-		fmt.Fprintf(&b, "- The baseline is fixed: %s. Start with `trace_query` using this exact argument object: `{\"comparison\":{\"baseline\":{\"source\":\"path\",\"path\":%q,\"view\":\"window_stats\",\"pid\":%d},\"current\":{\"source\":\"path\",\"path\":%q,\"view\":\"window_stats\",\"pid\":%d}}}`. Omit time_start and time_end in all full-frame views. The host supplies exact seconds. Pass a narrower literal interval in seconds for a specific drill-down only. The input's frame IDs and nanosecond intervals have been bound already.\n", pair.Baseline, sources.Baseline.Path, pair.Baseline.TID, sources.Current.Path, pair.Current.TID)
-		b.WriteString("- For a causal comparison, get one root_cause_rank per side. If the input names a render thread, get its full-frame window_stats by passing the render TID on its own capture and omitting timestamps. Separate render state totals, marker-local work, and the main-thread account. Retain paired business phase markers, raw wake or blocking edges that explain an observed wait, and other independent findings with their original row references. Reuse existing evidence for every axis already covered.\n")
+		fmt.Fprintf(&b, "- The baseline is fixed: %s. For full-frame queries on either capture, omit time_start and time_end to use the bound interval. Pass a narrower literal interval for a specific drill-down.\n", pair.Baseline)
 	} else if !pair.BaselineSpecified {
 		b.WriteString("- Use trace_query comparison with target_frame_vsync and two frame_catalog sides to lock a native reference. Reuse its exact frame windows and native statistics throughout this pass.\n")
 	}
-	if measurement, ok := tool.PreparedFrameMeasurement(ctx.Mutable); ok && measurement.Success {
+	b.WriteString("- Start the comparison with the measured target-minus-baseline scheduler state changes over the complete frame windows. Follow the largest contributors in the direction of the frame duration change. Use internal phases to locate those changes, then investigate only missing causal evidence. " + traceSchedulerStateDrilldown + "\n")
+	if prepared {
 		fmt.Fprintf(&b, "- Start with the bound comparison evidence below. Reuse its phases, states, and source references. When those answer the requested axes, close now. If a necessary fact is uncovered, query that fact only. The host hands the receipts to Finalizer directly.\n%s\n", measurement.Summary)
+	} else if pair.Current.HasWindow() && pair.Baseline.HasWindow() {
+		b.WriteString("- Start with one paired window_stats query for the capture paths, frame TIDs and intervals above.\n")
 	}
-	b.WriteString("- Check each requested comparison axis on both sides. Keep independent causal findings and their original row references. Repair only missing evidence or describe a verified measurement gap in absence_justification.\n")
+	b.WriteString("- Check each requested comparison axis on both sides. Keep thread totals and marker-local work separate. Retain independent causal findings and their original row references. Repair only missing evidence or describe a verified measurement gap in absence_justification.\n")
 	return b.String()
 }
 
@@ -3884,9 +3889,9 @@ func (e *explorerEvaluator) buildExplicitRuntimeTracePathStartInstruction(ctx *t
 	if explorerRuntimeQuestionAllowsCausalRoster(ctx) {
 		if bundleFirst {
 			b.WriteString("- If a continuous sleep takes most of the frame and its chain only identifies a waker, follow the dominant on-chain wait upstream. Inspect what the waiter entered just before sleep (use the actual entry if the frame clips it), what the waker did until the handoff, and which trace record completes that same wait. Use the focused event_search calls returned by the completion check. Preserve the observed work and exact missing links. After those searches, use result_kind=unresolved if the wait/completion link is still missing. Scheduler wakeups alone establish who notified whom.\n")
-			b.WriteString("- When the bundle leaves the target state partition unmeasured, use bounded `window_stats` or consume the stream_state_cluster rows from the OOM guard. For remaining gaps, use the target thread's state priority: sleep -> wakeup_chain, runnable -> scheduler_latency_stats/root_cause_rank with same-CPU competitors, running -> perf/compute-supply/semantic span work, D-state/IO -> critical_blocking_calls plus window_stats IO resources. Apply the same state-first check to on-chain peer threads before promoting or dismissing them.\n")
+			b.WriteString("- When the bundle leaves the target state partition unmeasured, use bounded `window_stats` or consume the stream_state_cluster rows from the OOM guard. For remaining gaps, use the target thread's state priority. " + traceSchedulerStateDrilldown + "\n")
 		} else {
-			b.WriteString("- When the target frame/thread/time window is already fixed, first establish the target thread's state priority with `trace_query(view=\"window_stats\", pid=..., time_start=..., time_end=...)` or the stream_state_cluster rows returned by an OOM guard. Rank dominant and secondary states before drilling down: sleep -> wakeup_chain, runnable -> scheduler_latency_stats/root_cause_rank with same-CPU competitors, running -> perf/compute-supply/semantic span work, D-state/IO -> critical_blocking_calls plus window_stats IO resources. Apply the same state-first check to on-chain peer threads before promoting or dismissing them.\n")
+			b.WriteString("- When the target frame/thread/time window is already fixed, first establish the target thread's state priority with `trace_query(view=\"window_stats\", pid=..., time_start=..., time_end=...)` or the stream_state_cluster rows returned by an OOM guard. Rank dominant and secondary states before drilling down. " + traceSchedulerStateDrilldown + "\n")
 		}
 		b.WriteString("- When `window_stats` or `root_cause_rank` reports `state_churn` / `fragmented_*`, preserve the cumulative fragmented-state signal: use `dominant_state`, `impact`, and `cumulative_impact_ms` to describe raw occupancy, retain `running/runnable/sleep/d_state/io_wait` totals, fragment count, max/p95 segment, and follow the rendered `next_step` instead of looking only for one long continuous interval. The dominant state participates only through its closed-matrix effective attribution, not its cumulative occupancy alone; retain significant unpriced business/semantic work as a separate raw-occupancy finding and follow-up direction.\n")
 	}

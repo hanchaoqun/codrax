@@ -6,6 +6,24 @@ import (
 	"testing"
 )
 
+func TestFrameStateDifferencesRankContributorsBeforeOffsets(t *testing.T) {
+	for _, tc := range []struct {
+		window int64
+		want   []int64
+	}{{5, []int64{7, 5, -8, -2, 0}}, {-5, []int64{-8, -2, 7, 5, 0}}, {0, []int64{-8, 7, 5, -2, 0}}} {
+		var states []*TraceComparisonFact
+		for _, delta := range []int64{0, 5, -2, 7, -8} {
+			states = append(states, &TraceComparisonFact{Delta: &delta})
+		}
+		rankFrameStateDifferences(states, tc.window)
+		for i, want := range tc.want {
+			if got := *states[i].Delta; got != want {
+				t.Fatalf("window delta %d, state %d: got %d, want %d", tc.window, i, got, want)
+			}
+		}
+	}
+}
+
 func TestBoundFrameClaimsUsePhysicalFrameAndComparison(t *testing.T) {
 	base, current := TraceFrameAnchor{ID: 91, TID: 128, StartNS: 1_000_000_000, EndNS: 1_007_000_000}, TraceFrameAnchor{ID: 94, TID: 327, StartNS: 2_000_000_000, EndNS: 2_004_000_000}
 	baseNS, currentNS := base.EndNS-base.StartNS, current.EndNS-current.StartNS

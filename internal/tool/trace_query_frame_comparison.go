@@ -102,8 +102,11 @@ func writeTraceFrameComparison(b *strings.Builder, evidence *traceFrameCompariso
 		b.WriteString("Window accounting only:\n")
 		writeFact(evidence.Window)
 	}
-	for _, f := range evidence.States {
-		writeFact(f)
+	if len(evidence.States) > 0 {
+		b.WriteString("Whole-frame scheduler state differences, in investigation order. The first changes account for the direction of the frame duration difference. Opposing changes offset it. Locate these changes before widening to other phases or relationships.\n")
+		for _, f := range evidence.States {
+			writeFact(f)
+		}
 	}
 	if len(evidence.SpanDeltas) == 0 {
 		for _, f := range evidence.Phases[:min(6, len(evidence.Phases))] {

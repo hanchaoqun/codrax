@@ -220,12 +220,31 @@ func (c *RuntimeComparisonCatalog) FrameComparisonEvidence() (window *TraceCompa
 		}
 	}
 	if window != nil {
+		rankFrameStateDifferences(states, *window.Delta)
 		phases = pairedFrameCandidatePhases(c, window)
 	}
 	if len(phases) == 0 {
 		missing = append(missing, "paired: unique closed internal phase")
 	}
 	return window, states, phases, missing
+}
+
+// Sort measured changes in the direction of the frame duration difference
+// first, then display opposing changes as offsets. Equal windows use magnitude.
+func rankFrameStateDifferences(states []*TraceComparisonFact, windowDelta int64) {
+	contribution := func(delta int64) bool {
+		return windowDelta > 0 && delta > 0 || windowDelta < 0 && delta < 0
+	}
+	slices.SortStableFunc(states, func(a, b *TraceComparisonFact) int {
+		aDelta, bDelta := *a.Delta, *b.Delta
+		if aFirst, bFirst := contribution(aDelta), contribution(bDelta); aFirst != bFirst {
+			if aFirst {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(comparisonDeltaMagnitude(bDelta), comparisonDeltaMagnitude(aDelta))
+	})
 }
 
 func pairedFrameCandidatePhases(catalog *RuntimeComparisonCatalog, frame *TraceComparisonFact) []*TraceComparisonFact {
