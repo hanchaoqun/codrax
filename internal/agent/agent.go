@@ -2832,8 +2832,14 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 		})
 		if err != nil {
 			if !optionalPatchDeadline.IsZero() && ctx.Context().Err() == nil {
-				logging.Warning("[finalizer] optional post-emit patch request failed; publishing accepted answer: %v", err)
-				break
+				rm := requestModelFromContext(ctx)
+				workbenchFrame := rm != nil && rm.NativeFrameSelection != nil && rm.NativeFrameSelection.Workbench != nil
+				// A locally expired publication budget or an explicit frame request can
+				// deliver its accepted answer. Other provider failures reach the caller.
+				if requestCtx.Err() == context.DeadlineExceeded || workbenchFrame || firstFinalizerRequest != nil {
+					logging.Warning("[finalizer] optional post-emit patch request failed; publishing accepted answer: %v", err)
+					break
+				}
 			}
 			// Salvage accumulated side-effects before bubbling the LLM
 			// error. Without this, an upstream 429 / 5xx / context-length
