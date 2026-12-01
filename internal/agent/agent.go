@@ -2246,7 +2246,6 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 		}
 		e := b.eval.(*answerDocumentEvaluator)
 		e.resetInitialInstruction(ctx)
-		e.promptBudget = b.finalizerBudget(messages, firstTools, nil)
 	}
 
 	// A dispatch cancelled while it built its dynamic context has no request:
@@ -2277,7 +2276,7 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 	// The plan of the first request closes on the input its byte guard's
 	// request is built from: the messages above and the tool schemas the
 	// loop builds from here on.
-	if plan, ok := b.eval.(finalizerFirstRequestPlan); ok {
+	if plan, ok := b.eval.(finalizerFirstRequestPlan); ok && firstFinalizerRequest == nil {
 		plan.closeFirstRequestPlan()
 	}
 	if constructionStopped != nil {
@@ -2492,6 +2491,16 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 		}
 		if b.name == types.AgentExplorer && effectiveToolNames[explorerCompletionToolName] && explorerFrameBundleFollowups(ctx) {
 			requestMessages = append(requestMessages, llm.Message{Role: "user", Content: "Before calling emit_investigation_complete, fill native_fact_handoff.measurement_refs with one or more relevant exact strings from that tool's current enum, or supply native_refs with exact row addresses. support_refs and business-span tokens alone do not select a measurement. Then give the independent findings once and keep reason to one short lifecycle sentence."})
+		}
+		if projectedFirst {
+			// The explicit frame request already contains its evidence. Price its
+			// messages, projected schema and appended tails before the pressure check.
+			e := b.eval.(*answerDocumentEvaluator)
+			e.promptBudget = b.finalizerBudget(messages, effectiveTools, requestMessages[len(messages):])
+			if p := e.promptBudget; p != nil {
+				p.plannedMessageBytes = p.StaticBytes + p.TailBytes
+				p.closeFirstRequest()
+			}
 		}
 		if repairTeaching != nil {
 			requestMessages = repairTeaching.project(ctx, b.eval, requestMessages, effectiveTools)
