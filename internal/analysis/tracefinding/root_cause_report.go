@@ -126,6 +126,16 @@ func BindRootCauseReportSelectionWithAdvisories(in *types.TraceRootCauseReportV2
 		if note := rootCauseDescriptionCaliberNote(description, item.ImpactCaliber, field); note != "" {
 			advisories = append(advisories, RootCauseSelectionAdvisory{Kind: RootCauseAdvisoryNote, Field: field, Reason: note})
 		}
+		if item.CausalQualifier == types.TraceCausalQualifierFrameUnproven && tracefence.PositiveFrameCausalAssertion(description) {
+			// The public description must agree with the typed causal ceiling.
+			// Its measured work and original evidence stay on the same item.
+			description = types.TraceCausalQualifierFrameUnprovenSuffixZH
+		}
+		if item.Category == types.TraceRootCauseLockContention && tracefence.PositiveLockHolderAssertion(description) {
+			// A lock contention seat identifies a resource and measures its
+			// wait. The sidecar seat carries no lock-holder identity witness.
+			description = "锁持有者身份未证实"
+		}
 		item.Description = description
 		seen[candidateID] = true
 		bound.RootCauses = append(bound.RootCauses, item)

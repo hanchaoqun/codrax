@@ -620,10 +620,6 @@ func (e *answerDocumentEvaluator) rejectHintBudget() int {
 // are a known footgun, so this evaluator deliberately never
 // repeats the skill's contract text.
 func (e *answerDocumentEvaluator) BuildInitialInstruction(ctx *types.AgentContext, sk *skill.Config) string {
-	e.postEmitAdvisoryDelivered = false
-	e.followUpPublishedOperations = nil
-	e.postEmitAdvisoryKinds = nil
-	e.followUpReceiptRecorded = false
 	resolve := e.pendingPromptBudget
 	e.pendingPromptBudget = nil
 	return e.buildInitialInstruction(ctx, sk, resolve)
@@ -637,7 +633,11 @@ func (e *answerDocumentEvaluator) BuildInitialInstructionWithBudget(ctx *types.A
 	return e.BuildInitialInstruction(ctx, sk)
 }
 
-func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContext, sk *skill.Config, resolve func() *finalizerPromptBudget) (instruction string) {
+func (e *answerDocumentEvaluator) resetInitialInstruction(ctx *types.AgentContext) {
+	e.postEmitAdvisoryDelivered = false
+	e.followUpPublishedOperations = nil
+	e.postEmitAdvisoryKinds = nil
+	e.followUpReceiptRecorded = false
 	e.promptBudget = nil
 	e.dynamicContextStop, e.dynamicUnitsNotExecuted = nil, nil
 	e.dispatchAnswerAttempts = 0
@@ -671,7 +671,11 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		ctx.AnswerRequestIdentity = nil
 		ctx.Mutable.SetAnswerRequestTraceFiles(nil)
 	}
+}
 
+func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContext, sk *skill.Config, resolve func() *finalizerPromptBudget) (instruction string) {
+	e.resetInitialInstruction(ctx)
+	comparisonChoices := tool.RenderRuntimeComparisonChoices(ctx)
 	var b strings.Builder
 	trace := newAnswerDocDynamicTrace(ctx)
 	trace.clock = e.dynamicContextClock
@@ -713,6 +717,7 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	// The trace-file unit stands here, after the head note and the response
 	// language, before every unit whose rows it serves.
 	trace.statementAt = b.Len()
+	b.WriteString(comparisonChoices)
 
 	// R14 (post_shape_residual_audit.md, 2026-05-04): render
 	// typed retry-state surface BEFORE any other dynamic content
@@ -722,6 +727,11 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	// of regenerating from scratch.
 	if !trace.appendSection(&b, dynamicUnitRetryState, func() string {
 		return renderAnswerDocRetryState(ctx)
+	}) {
+		return b.String()
+	}
+	if !trace.appendSection(&b, dynamicUnitSavedFrameEvidence, func() string {
+		return renderSavedFrameEvidence(ctx)
 	}) {
 		return b.String()
 	}
@@ -738,6 +748,9 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		view = types.BuildAnswerSemanticViewForAgentContext(ctx)
 	}) {
 		return b.String()
+	}
+	if view != nil && view.Family == types.QFRootCauseTrace {
+		b.WriteString("- Keep wakeup and blocking distinct in the opening summary. Keep saved and recomputed state partitions separate.\n\n")
 	}
 	var headerEvidence []types.EvidenceItem
 	headerEvidenceLoaded := false
@@ -6130,12 +6143,8 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 	promptLedger := ledger
 	promptLedger.Records = promptLedgerRecords
 	resourceStacks := renderAnswerDocScopedResourceStacks(ctx, ledger, promptLedger)
-	// The rows of this unit are written with the request's identity table;
-	// its two closed alternatives below (the event preview or its
-	// navigation) each keep what they used, and only the published one is
-	// committed.
 	identity := ctx.AnswerRequestIdentity
-	records := answerDocObservationPromptRecordsWithIdentity(ctx, promptLedgerRecords, answerDocObservationLedgerPromptLimit, identity)
+	records := projectAnswerDocObservationPromptRecords(ctx, promptLedger, answerDocObservationLedgerPromptLimit, identity)
 	var deferred *answerDocNativeDeferredGroups
 	var inventoryPrompt string
 	var publishedInventoryMetadata map[string]bool
@@ -8079,21 +8088,21 @@ func answerDocObservationPromptRecords(ctx *types.AgentContext, records []types.
 	return answerDocObservationPromptRecordsWithIdentity(ctx, records, limit, nil)
 }
 
-// answerDocObservationPromptRecordsWithIdentity is answerDocObservationPromptRecords
-// for the answer request's ledger unit: with the request's identity table the
-// records' sources and spans are written in their compact spelling (and what
-// each used is kept on the record for its writer). Every other caller passes
-// nil and gets today's text.
 func answerDocObservationPromptRecordsWithIdentity(ctx *types.AgentContext, records []types.ObservationRecord, limit int, identity *types.AnswerRequestIdentity) []types.ObservationPromptRecord {
+	ledger := answerDocObservationLedger(ctx)
+	ledger.Records = records
+	return projectAnswerDocObservationPromptRecords(ctx, ledger, limit, identity)
+}
+
+func projectAnswerDocObservationPromptRecords(ctx *types.AgentContext, ledger types.ObservationLedger, limit int, identity *types.AnswerRequestIdentity) []types.ObservationPromptRecord {
 	var rm *types.RequestModel
 	var contract *types.AnswerContract
 	if ctx != nil && ctx.AnalysisIR != nil {
 		rm = &ctx.AnalysisIR.RequestModel
 		contract = &ctx.AnalysisIR.AnswerContract
 	}
-	records, _ = answerDocFinalizerObservationRecords(ctx, records)
+	records, _ := answerDocFinalizerObservationRecords(ctx, ledger.Records)
 	records, _ = answerDocSelectedWindowObservationRecords(ctx, records)
-	ledger := answerDocObservationLedger(ctx)
 	ledger.Records = records
 	records = answerDocObservationPresentationCandidates(ctx, ledger)
 	opts := answerDocObservationPromptProjectionOptions(ctx, ledger, limit)
@@ -16696,6 +16705,14 @@ func requestedDimensionCoveredByTypedDocumentShape(ctx *types.AgentContext, dim 
 		}
 		return answerDocumentCoversRequestedMemberSetDimensions(ctx, doc)
 	case types.RequestedAnswerDimensionRelationPath:
+		if evidence := doc.VerifiedTraceComparison; evidence != nil &&
+			types.RuntimeSourceRequestSuppressesCurrentSourceAnswerContract(requestModelFromContext(ctx), ctx.TurnRouteHint) {
+			_, baseline := render.FrameComparisonReportWakeup(evidence, "baseline", evidence.Pair.Baseline.TID)
+			_, current := render.FrameComparisonReportWakeup(evidence, "current", evidence.Pair.Current.TID)
+			if baseline || current {
+				return true
+			}
+		}
 		return answerDocumentHasRelationPathPayload(ctx, doc)
 	case types.RequestedAnswerDimensionRuntimeWorkRelation:
 		return answerDocumentHasRuntimeWorkRelationPayload(ctx, doc)
@@ -18073,6 +18090,11 @@ type traceProjectionHeadlineEntity struct {
 // when every elected entity is mentioned.
 func missingTraceProjectionHeadlineEntitiesInDocument(ctx *types.AgentContext, doc *types.AnswerDocumentV2) []traceProjectionHeadlineEntity {
 	if ctx == nil || doc == nil || len(doc.Blocks) == 0 {
+		return nil
+	}
+	if request := requestModelFromContext(ctx); request != nil && request.RuntimeArtifactScopeProfile != nil &&
+		request.RuntimeArtifactScopeProfile.Comparison.Valid() {
+		// Capture-local rankings cannot supply a cross-capture headline.
 		return nil
 	}
 	ledger := answerDocObservationLedger(ctx)
@@ -22241,11 +22263,11 @@ func answerDocumentFallbackEvidenceRows(ctx *types.AgentContext, limit, textLimi
 	// ObservationLedger rather than EvidenceItem. Project them through the same
 	// typed ranking/scope rules as the ordinary finalizer prompt; never infer a
 	// row from user or model prose here.
-	var observationRecords []types.ObservationRecord
-	if ctx != nil && ctx.Mutable != nil {
-		observationRecords = answerDocObservationLedger(ctx).Records
+	ledger := answerDocObservationLedger(ctx)
+	if ctx != nil && ctx.Mutable == nil {
+		ledger.Records = nil
 	}
-	for _, record := range answerDocObservationPromptRecords(ctx, observationRecords, limit) {
+	for _, record := range projectAnswerDocObservationPromptRecords(ctx, ledger, limit, nil) {
 		if !types.AnswerEvidenceOriginCarriesOriginSpecificSupport(record.Origin) {
 			continue
 		}
@@ -22931,6 +22953,11 @@ func (e *answerDocumentEvaluator) renderAnswerDocumentWithLastMileSupplements(ct
 	attachments = tool.IsolateAnswerDisplayAttachmentsForRender(types.ToolBusContext(ctx, types.AgentFinalizer), attachments, e.language)
 	if ctx != nil && ctx.Mutable != nil {
 		ctx.Mutable.SetAnswerDisplayAttachments(attachments)
+	}
+	doc = types.AnswerRuntimeComparisonSnapshot(doc, types.ToolBusContext(ctx, types.AgentFinalizer))
+	if projected, revised := projectTraceCausalProse(ctx, doc, e.language); revised != 0 {
+		logging.Info("[finalizer] qualified %d unsupported trace causal claim(s) in the rendered answer", revised)
+		doc = projected
 	}
 	surfaces := render.RenderAnswerDocumentWithAttachmentSurfaces(doc, attachments, e.language)
 	prose := tool.DeduplicateDiagramIsolationNotice(surfaces.Answer, e.language)

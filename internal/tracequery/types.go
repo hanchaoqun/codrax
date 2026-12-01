@@ -1104,6 +1104,7 @@ type Index struct {
 }
 
 type Query struct {
+	CollectPairedFrameSpans bool
 	// Current prepared original only. Native programmatic calls without it
 	// can read derived samples but cannot publish original record positions.
 	rawPerfRecordBinding *attachment.RawPerfRecordBinding
@@ -1219,6 +1220,8 @@ type Query struct {
 	// nil (tracediag lane, direct builder calls, tests) keeps every scan
 	// byte-identical.
 	runCancel *runCancelState
+	// Immutable head for this stats build's window, shared by its subviews.
+	statsSchedulerHead *schedulerHeadSnapshot
 	// schedulerWakeCompletions is a query-local, non-serialized index of
 	// precisely paired waking/completed-wake metadata. It never moves a
 	// measured state boundary or grants a new causal edge.
@@ -1355,6 +1358,9 @@ type Result struct {
 	// result references whose recorded names differ: the display name all
 	// typed thread fields carry and every other recorded name with its rows.
 	ThreadIdentities []ThreadDisplayIdentity `json:"thread_identities,omitempty"`
+	// BundleWindowStatsEvidenceCount is the number of trailing evidence facts
+	// produced by the window-stats view within a frame bundle.
+	BundleWindowStatsEvidenceCount int `json:"-"`
 	// ViewCancellation (SUPP-CANCEL, 2026-07-14) is the typed in-view
 	// cooperative-cancellation record: non-nil only when the run's context
 	// fired at a sampling point inside this view. Faces present on this
@@ -5753,7 +5759,8 @@ type FrameRootCauseBundle struct {
 	TargetWindowStates *TargetWindowStateAccount `json:"target_window_states,omitempty"`
 	Caveats            []string                  `json:"caveats,omitempty"`
 
-	windowStats *WindowStats `json:"-"`
+	windowStats          *WindowStats `json:"-"`
+	nativeTargetTimeline *TimelineResult
 }
 
 // CausalSkeletonLayer is the typed layer of a skeleton node (§12.3-1 ②/③): the
@@ -6728,6 +6735,8 @@ type WakeupEdgeCensusPair struct {
 	OtherExitCount int     `json:"other_or_unclassified_exit_count,omitempty"`
 	FirstTs        float64 `json:"first_ts,omitempty"`
 	LastTs         float64 `json:"last_ts,omitempty"`
+	FirstLine      int     `json:"first_line,omitempty"`
+	LastLine       int     `json:"last_line,omitempty"`
 }
 
 type WakeupCausalImpact struct {

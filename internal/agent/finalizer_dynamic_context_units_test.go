@@ -19,6 +19,7 @@ import (
 
 var dynamicContextUnitNamesInBuildOrder = []string{
 	"retry_state",
+	"saved_frame_evidence",
 	"semantic_view",
 	"block_contract",
 	"exclusion_policy",

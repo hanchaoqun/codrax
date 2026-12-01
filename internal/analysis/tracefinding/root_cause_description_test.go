@@ -62,3 +62,54 @@ func TestBindRootCauseReportSelectionCarriesDescription(t *testing.T) {
 		t.Fatalf("the drop must be disclosed as a typed part-drop advisory: %+v", advisories)
 	}
 }
+
+func TestUnprovenRootCauseDescriptionCannotPromoteFrameCausality(t *testing.T) {
+	contract := descriptionTestContract(types.TraceCausalQualifierFrameUnproven)
+	contract.RootCauseReportEnabled = true
+	candidate := &contract.Candidates[0]
+	candidate.PrimaryEligible = true
+	candidate.Decision.Token.Token = "sched_delay"
+	candidate.Decision.SubjectName = "worker-9"
+	candidate.Decision.Magnitude = &types.TypedMagnitude{Value: 12.4, Unit: "ms", Additivity: "wall_clock_per_thread", Caliber: types.TraceImpactCaliberEffectiveAttribution}
+	in := &types.TraceRootCauseReportV2{
+		SchemaVersion: types.TraceRootCauseReportSchemaVersion,
+		RootCauses: []*types.TraceRootCauseItemV2{{CandidateID: candidate.Decision.CandidateID,
+			Description: "异步线程执行类校验，帧时长在此期间被推高。"}},
+	}
+	report, err := BindRootCauseReportSelection(in, contract)
+	if err != nil || len(report.RootCauses) != 1 {
+		t.Fatalf("typed selection rejected: %v", err)
+	}
+	item := report.RootCauses[0]
+	if strings.Contains(item.Description, "被推高") || !strings.Contains(item.Description, "帧因果未证") ||
+		item.CausalQualifier != types.TraceCausalQualifierFrameUnproven || *item.ImpactSeconds != .0124 || len(item.Evidence) == 0 {
+		t.Fatalf("unproven description or evidence mismatch: %+v", item)
+	}
+}
+
+func TestLockContentionDescriptionDoesNotIdentifyWakerAsHolder(t *testing.T) {
+	contract := descriptionTestContract(types.TraceCausalQualifierFrameUnproven)
+	contract.RootCauseReportEnabled = true
+	candidate := &contract.Candidates[0]
+	candidate.PrimaryEligible = true
+	candidate.Decision.Token.Token = "lock_contention"
+	candidate.Decision.Token.Lane = "lock_contention"
+	candidate.Decision.SubjectName = "worker-9"
+	candidate.Decision.ResourceName = "ClassLinker classes lock"
+	candidate.Decision.Magnitude = &types.TypedMagnitude{Value: 81.873, Unit: "ms", Additivity: "wall_clock_per_thread", Caliber: types.TraceImpactCaliberEffectiveAttribution}
+	candidate.Decision.EvidenceFacts = &types.TraceCauseEvidenceFacts{WakeupPath: []string{"worker-9", "ui-10"}}
+	in := &types.TraceRootCauseReportV2{
+		SchemaVersion: types.TraceRootCauseReportSchemaVersion,
+		RootCauses: []*types.TraceRootCauseItemV2{{CandidateID: candidate.Decision.CandidateID,
+			Description: "worker-9 持有 ClassLinker classes lock，目标线程在锁竞争区间睡眠等待 81.873 ms。"}},
+	}
+	report, err := BindRootCauseReportSelection(in, contract)
+	if err != nil || len(report.RootCauses) != 1 {
+		t.Fatalf("typed selection rejected: %v", err)
+	}
+	item := report.RootCauses[0]
+	if item.Description != "锁持有者身份未证实" || item.ResourceName != candidate.Decision.ResourceName ||
+		*item.ImpactSeconds != candidate.Decision.Magnitude.Value/1000 || len(item.Evidence) == 0 {
+		t.Fatalf("lock contention evidence or holder qualifier changed: %+v", item)
+	}
+}

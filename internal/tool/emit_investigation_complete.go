@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,6 +63,15 @@ type EmitInvestigationComplete struct {
 
 func (t *EmitInvestigationComplete) Name() string { return "emit_investigation_complete" }
 
+// RepairInvestigationCompletionProseQuotes escapes literal quotes in interpretation text.
+func RepairInvestigationCompletionProseQuotes(raw json.RawMessage) (json.RawMessage, bool) {
+	candidate, changed := repairJSONProseFieldQuotes(string(raw), func(key string) bool { return key == "text" })
+	if changed && json.Valid([]byte(candidate)) {
+		return json.RawMessage(candidate), true
+	}
+	return raw, false
+}
+
 func (t *EmitInvestigationComplete) Description() string {
 	return "Signal that the investigation is complete and the system should " +
 		"move to the extraction and finalization stages. Call this ONCE when " +
@@ -107,6 +117,7 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 		).Replace(`{
 		"type": "object",
 		"properties": {
+			"missing_frame_measurement_sides": {"type":"array","maxItems":2,"items":{"type":"string","enum":["baseline","current"]},"description":"For the locked frame pair only, name each side that the native measurement producer confirmed unavailable and explain the verified gaps in absence_justification."},
 			"native_fact_handoff": {
 				"type":"object", "additionalProperties":false,
 				"description":"Optional separated handoff for native measurements. Select existing runtime_measurement observation_id/view pairs instead of restating their values. Put every independent diagnosis, hypothesis, negative finding, source explanation and scope caveat in interpretation_units or legacy interpretation; both stay advisory, never causal evidence. With this contract reason is lifecycle rationale only. After this completion is accepted and its references rebind to current sources, the separated interpretation alone owns the current analysis narrative; units take precedence over the legacy string, and reason stays in lifecycle audit. Interpretation truncation and native-view publication completeness are disclosed separately, never repaired by replaying reason. Other investigation notes are preserved. This does not waive any completion or evidence requirement.",
@@ -138,8 +149,8 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 			},
 			"result_kind": {
 				"type": "string",
-				"enum": ["resolved", "absence"],
-				"description": "Structured terminal disposition for this investigation. Use 'resolved' when the collected evidence is sufficient to write an honest positive/citable answer. It means the investigation can close; it does NOT claim that every requested relation, participant, source, or optional detail was proved. Structured completion caveats recorded after bounded convergence carry any still-unproven boundary downstream; do not invent a bridge to make 'resolved' look exhaustive. Use 'absence' only when the honest terminal answer is zero / no-such-target / nothing found and you are also providing absence_justification."
+				"enum": ["resolved", "absence", "unresolved"],
+				"description": "Structured terminal disposition for this investigation. Use 'resolved' when the evidence supports an honest positive/citable answer. Optional details can remain unproven and should retain their caveats. Use 'absence' only for a supported zero / no-such-target / nothing-found answer with absence_justification. Use 'unresolved' only when the single-frame dominant-sleep completion check identifies a missing wait/completion link after focused follow-up; name that gap in reason."
 			},
 			"absence_justification": {
 				"type": "string",
@@ -151,11 +162,12 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 				"description": "OPTIONAL but expected for derived scalar/count answers, categorical behavior verdicts, exhaustive member enumerations, and named-mechanism comparisons. HARD CAP: at most __AGG_FACTS_CAP__ entries per call — budget them toward the highest-value facts. __AGG_FACTS_CAP_TEACHING__ A named-mechanism comparison is different: use ONE principal member_set with one mechanism per members[] entry, its own index-aligned member_notes[] control-path description, and its own index-aligned support_refs[] evidence location. Do not place a compared mechanism only in grouped_count dimensions: dimensions have no member-specific evidence mapping, so that shape cannot prove both sides independently. A carrier-only enum, constant, type, schema, or event-name declaration proves identity only; behavioral member_notes require the actual producer/callsite and consumer/handler control path. For an attached runtime event, a source predicate proves the rule exists but not that this instance satisfied it: bind every load-bearing runtime operand or mark the rule uninstantiated. A payload over the cap is truncated by role priority (principal_answer kept first, audit_ledger dropped first) when the principal_answer facts themselves fit the cap, and rejected otherwise. Model-authored structured aggregate facts discovered during investigation: total counts, unique-set counts, per-group counts, per-user-bucket counts, exact member sets, scalar durations/latencies/frequencies, behavior outcomes, and excluded-candidate counts. Use this instead of burying aggregates, verdicts, or complete member lists only in reason prose. Count values must be non-negative integer strings with units kept in unit. Durations such as 119.227 ms, latency, percentage, frequency, and other non-integer measurements must use kind=scalar_value, not total_count. behavior_outcome/error_granularity_verdict values are stable category strings. For kind=member_set, value may be omitted when members contains a non-empty complete set; a verified empty set uses value=\"0\" and members=[]. When value is an explicit valid integer, it MUST equal len(members): a numeric mismatch is rejected because it means either the count or the purported exact roster is wrong. Schema-adjacent non-integer value text such as \"1+\" may still be repaired from exact members. Values must come from your verified tool output or structured evidence; this handoff is preserved downstream and no value is inferred from raw evidence.",
 				"items": {
 					"type": "object",
+					"additionalProperties": false,
 					"properties": {
 						"kind": {
 							"type": "string",
 							"enum": ["total_count", "unique_count", "grouped_count", "bucket_count", "excluded_count", "scalar_value", "member_set", "negative_search", "negative_observation", "behavior_outcome", "error_granularity_verdict"],
-							"description": "total_count = total principal hits or a typed pre-filter candidate pool when dimensions name that stage; unique_count = size of a distinct set such as unique files; grouped_count = count for a syntax/category/dimension group; bucket_count = count for one user-named bucket; excluded_count = non-counted candidate bucket; scalar_value = other derived scalar; member_set = exact exhaustive principal member list whose value equals len(members), including value=\"0\" with members=[] for a verified empty set; behavior_outcome = a categorical code behavior result such as accepted/rejected/partial_success/fail_fast/collect_errors; error_granularity_verdict = the categorical failure-scope verdict for item/batch/transaction behavior questions. behavior_outcome and error_granularity_verdict use value as a stable category string, not a number; put compared axes in dimensions and support in support_refs. negative_search = a verified zero-result repository search. For negative_search, set value=\"0\", unit=\"matches\", and dimensions for repo, query or pattern, scope, and searched_at; do NOT fake a file:line evidence item such as repo:0 for not-found proof. __NEGATIVE_OBSERVATION_TEACHING__ For a supported negative_observation, set value=\"0\", unit=\"matches\", include origin/evidence_origin, target/query/pattern/predicate or a runtime carrier such as missing_signal/missing_event/missing_field, scope, and searched_at; do NOT invent repo dimensions."
+							"description": "total_count = total principal hits or a typed pre-filter candidate pool when dimensions name that stage; unique_count = size of a distinct set such as unique files; grouped_count = count for a syntax/category/dimension group; bucket_count = count for one user-named bucket; excluded_count = non-counted candidate bucket; scalar_value = other derived scalar; member_set = exact exhaustive principal member list whose value equals len(members), including value=\"0\" with members=[] for a verified empty set; behavior_outcome = a categorical code behavior result such as accepted/rejected/partial_success/fail_fast/collect_errors; error_granularity_verdict = the categorical failure-scope verdict for item/batch/transaction behavior questions. behavior_outcome and error_granularity_verdict use value as a stable category string, not a number; put compared axes in dimensions and support in support_refs. negative_search = a verified zero-result repository search. For negative_search, set value=\"0\", unit=\"matches\", and dimensions for repo, query or pattern, scope, and searched_at; do NOT fake a file:line evidence item such as repo:0 for not-found proof. __NEGATIVE_OBSERVATION_TEACHING__ For a supported negative_observation, set value=\"0\", unit=\"matches\", include origin/evidence_origin, target (name of the absent signal, event or field), scope, and searched_at. Use the exact dimension name target for the absent item; do NOT invent repo dimensions."
 						},
 						"label": {
 							"type": "string",
@@ -180,7 +192,7 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 						},
 						"dimensions": {
 							"type": "array",
-							"description": "Optional typed axes that make the aggregate precise, e.g. [{name:\"scope\", value:\"production\"}, {name:\"syntax\", value:\"struct_literal\"}, {name:\"stage\", value:\"candidate_pre_filter\"}, {name:\"basis\", value:\"verified_member_set\"}]. For kind=negative_search, include repo, query or pattern, scope, and searched_at. For kind=negative_observation, include origin/evidence_origin plus target, query, pattern, predicate, or runtime carriers such as missing_signal/missing_event/missing_field; include scope for the bounded observed surface, such as a commit range, tool result, artifact id, or trace window. Use searched_at=\"current_investigation\" when no wall-clock timestamp is available. If a broad candidate search count differs from the final verified member_set, emit companion total_count/excluded_count facts with dimensions that explain the stage/basis instead of burying the discrepancy in prose.",
+							"description": "Optional typed axes that make the aggregate precise, e.g. [{name:\"scope\", value:\"production\"}, {name:\"syntax\", value:\"struct_literal\"}, {name:\"stage\", value:\"candidate_pre_filter\"}, {name:\"basis\", value:\"verified_member_set\"}]. For kind=negative_search, include repo, query or pattern, scope, and searched_at. For kind=negative_observation, include origin/evidence_origin plus target for the absent signal, event or field, such as {name:\"target\", value:\"cpu_frequency_rows\"}. Use query, pattern or predicate only when they describe the actual filter; include scope for the bounded observed surface, such as a commit range, tool result, artifact id, or trace window. Use searched_at=\"current_investigation\" when no wall-clock timestamp is available. If a broad candidate search count differs from the final verified member_set, emit companion total_count/excluded_count facts with dimensions that explain the stage/basis instead of burying the discrepancy in prose.",
 							"items": {
 								"type": "object",
 								"properties": {
@@ -310,6 +322,7 @@ func joinPrincipalSpanWaiverReasons() string {
 }
 
 type emitInvestigationCompleteParams struct {
+	MissingFrameMeasurementSides []string                                `json:"missing_frame_measurement_sides,omitempty"`
 	NativeFactHandoff            *completionNativeFactHandoff            `json:"native_fact_handoff,omitempty"`
 	RuntimeMeasurementMemberSets []types.AnswerRuntimeMeasurementReceipt `json:"runtime_measurement_member_sets,omitempty"`
 	BusinessSpanRef              string                                  `json:"business_span_ref,omitempty"`
@@ -326,6 +339,7 @@ type emitInvestigationCompleteParams struct {
 }
 
 type emitInvestigationCompleteRawParams struct {
+	MissingFrameMeasurementSides []string                                `json:"missing_frame_measurement_sides,omitempty"`
 	NativeFactHandoff            *completionNativeFactHandoff            `json:"native_fact_handoff,omitempty"`
 	RuntimeMeasurementMemberSets []types.AnswerRuntimeMeasurementReceipt `json:"runtime_measurement_member_sets,omitempty"`
 	BusinessSpanRef              string                                  `json:"business_span_ref,omitempty"`
@@ -399,6 +413,7 @@ func (p *emitInvestigationCompleteParams) loadFromRaw(raw emitInvestigationCompl
 		raw.AbsenceJustification = decodeMisplacedStringField(misplaced, "absence_justification")
 	}
 	*p = emitInvestigationCompleteParams{
+		MissingFrameMeasurementSides: raw.MissingFrameMeasurementSides,
 		NativeFactHandoff:            raw.NativeFactHandoff,
 		RuntimeMeasurementMemberSets: raw.RuntimeMeasurementMemberSets,
 		// Execution focus is selected only by the top-level typed field.
@@ -738,7 +753,7 @@ func aggregateFactCompatValueString(value any) (string, bool) {
 var completionReasonFieldStartRe = regexp.MustCompile(`(?m)(?:^|[\n,;]\s*)("?(confidence|result_kind|aggregate_facts|absence_justification)"?\s*[:=])`)
 var completionReasonBareKeyRe = regexp.MustCompile(`(?m)(^|[,\{\s])"?(confidence|result_kind|aggregate_facts|absence_justification)"?\s*[:=]`)
 var completionReasonBareConfidenceRe = regexp.MustCompile(`(?i)("confidence"\s*:\s*)(high|medium)\b`)
-var completionReasonBareResultKindRe = regexp.MustCompile(`(?i)("result_kind"\s*:\s*)(resolved|absence)\b`)
+var completionReasonBareResultKindRe = regexp.MustCompile(`(?i)("result_kind"\s*:\s*)(resolved|absence|unresolved)\b`)
 
 func extractMisplacedCompletionFieldsFromReason(reason string) (string, map[string]json.RawMessage, bool) {
 	reason = strings.TrimSpace(reason)
@@ -847,7 +862,7 @@ func completionConfidenceValid(value string) bool {
 
 func completionResultKindValid(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "resolved", "absence":
+	case "resolved", "absence", "unresolved":
 		return true
 	default:
 		return false
@@ -1765,6 +1780,24 @@ func normalizeCompletionNegativeObservationFacts(ctx *types.BusContext, raw []ty
 				notes = append(notes, fmt.Sprintf(aggregateFactBackfillDimensionNoteFormat, i, "origin", dims["origin"], aggregateFactBackfillSourceOwnDimensions))
 			}
 		}
+		if dims["target"] == "" && dims["query"] == "" && dims["pattern"] == "" && dims["predicate"] == "" {
+			fieldIndex := -1
+			for j, dimension := range fact.Dimensions {
+				if strings.EqualFold(strings.TrimSpace(dimension.Name), "field") {
+					if fieldIndex >= 0 {
+						fieldIndex = -1
+						break
+					}
+					fieldIndex = j
+				}
+			}
+			if fieldIndex >= 0 && strings.TrimSpace(fact.Dimensions[fieldIndex].Value) != "" {
+				fact.Dimensions = append([]types.AnswerAggregateDimension(nil), fact.Dimensions...)
+				fact.Dimensions[fieldIndex].Name = "target"
+				dims["target"] = strings.TrimSpace(fact.Dimensions[fieldIndex].Value)
+				notes = append(notes, fmt.Sprintf("aggregate_facts[%d]: renamed negative_observation dimension field to target", i))
+			}
+		}
 		if dims["target"] == "" && dims["query"] == "" && dims["pattern"] == "" && dims["predicate"] == "" && len(fact.Excluded) > 0 {
 			if target := strings.TrimSpace(fact.Excluded[0]); target != "" {
 				fact.Dimensions = append(fact.Dimensions, types.AnswerAggregateDimension{Name: "target", Value: target})
@@ -1985,6 +2018,78 @@ func completionAggregateFactIsCountKind(kind types.AnswerAggregateKind) bool {
 
 func decodeEmitInvestigationCompleteParamsStrict(ctx *types.BusContext, name string, params json.RawMessage, schema json.RawMessage) (emitInvestigationCompleteParams, *types.ToolResult, error) {
 	normalized := applyStructuredPayloadCompat(name, params, schema)
+	paired := false
+	if ctx != nil && ctx.AnalysisIR != nil {
+		_, paired = ctx.AnalysisIR.RequestModel.RequestedTraceFramePair()
+	}
+	if UsesCompactNativeFactHandoff(ctx) || paired {
+		// Accept the same explicit selection if a prepared-frame caller put
+		// it beside the handoff. Scope and all receipt checks stay unchanged.
+		var fields, handoff map[string]json.RawMessage
+		if json.Unmarshal(normalized, &fields) == nil {
+			changed := false
+			if paired && fields["runtime_measurements"] != nil {
+				if json.Unmarshal(fields["native_fact_handoff"], &handoff) != nil || handoff == nil {
+					handoff = map[string]json.RawMessage{"interpretation": fields["reason"]}
+				}
+				if handoff["runtime_measurements"] == nil && handoff["measurement_refs"] == nil {
+					handoff["runtime_measurements"] = fields["runtime_measurements"]
+					fields["native_fact_handoff"], _ = json.Marshal(handoff)
+					delete(fields, "runtime_measurements")
+					changed = true
+				}
+			}
+			if json.Unmarshal(fields["native_fact_handoff"], &handoff) == nil && handoff != nil {
+				handoffChanged := false
+				if fields["measurement_refs"] != nil && handoff["measurement_refs"] == nil && handoff["runtime_measurements"] == nil {
+					handoff["measurement_refs"] = fields["measurement_refs"]
+					delete(fields, "measurement_refs")
+					handoffChanged = true
+				}
+				// Query names are navigation labels. A handoff with exact selected
+				// measurements must not turn those labels into unit-level citations.
+				if len(handoff["measurement_refs"]) > 0 && traceQueryLabelsOnly(handoff["support_refs"]) {
+					delete(handoff, "support_refs")
+					handoffChanged = true
+					logging.Info("[emit_investigation_complete] normalized misplaced native_fact_handoff.support_refs query labels")
+				}
+				if handoffChanged {
+					fields["native_fact_handoff"], _ = json.Marshal(handoff)
+					changed = true
+				}
+			}
+			// emit_evidence annotations do not control the explicit aggregate role.
+			if bytes.Contains(fields["aggregate_facts"], []byte(`"load_bearing_summary"`)) ||
+				bytes.Contains(fields["aggregate_facts"], []byte(`"salience"`)) {
+				var facts []map[string]json.RawMessage
+				if json.Unmarshal(fields["aggregate_facts"], &facts) == nil {
+					removed := false
+					for _, fact := range facts {
+						switch string(fact["load_bearing_summary"]) {
+						case "true", "false":
+							delete(fact, "load_bearing_summary")
+							removed = true
+						}
+						var salience string
+						if json.Unmarshal(fact["salience"], &salience) == nil && salience != "" {
+							if _, known := types.ParseEvidenceSalience(salience); known {
+								delete(fact, "salience")
+								removed = true
+							}
+						}
+					}
+					if removed {
+						fields["aggregate_facts"], _ = json.Marshal(facts)
+						changed = true
+						logging.Info("[emit_investigation_complete] normalized emit_evidence annotations in aggregate_facts")
+					}
+				}
+			}
+			if changed {
+				normalized, _ = json.Marshal(fields)
+			}
+		}
+	}
 	var raw emitInvestigationCompleteRawParams
 	if _, decodeFailure, err := decodeStrictNormalizedToolParams(name, normalized, &raw, nil); err != nil {
 		return emitInvestigationCompleteParams{}, decodeFailure, err
@@ -1996,6 +2101,28 @@ func decodeEmitInvestigationCompleteParamsStrict(ctx *types.BusContext, name str
 		return emitInvestigationCompleteParams{}, &res, retErr
 	}
 	return p, nil, nil
+}
+
+func traceQueryLabelsOnly(raw json.RawMessage) bool {
+	var labels []string
+	if json.Unmarshal(raw, &labels) != nil || len(labels) == 0 {
+		return false
+	}
+	for _, label := range labels {
+		view, window, scoped := strings.Cut(label, ":")
+		if view == "" || tracequery.ValidateViewName(view) != nil {
+			return false
+		}
+		if scoped {
+			start, end, ok := strings.Cut(window, "..")
+			from, fromErr := strconv.ParseFloat(start, 64)
+			to, toErr := strconv.ParseFloat(end, 64)
+			if !ok || fromErr != nil || toErr != nil || !(from < to) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // completionAggregateFactsDecodeRejectSuffix (EMITBURN-1 件1+件2, §29.173)
@@ -2154,12 +2281,12 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		}, nil
 	}
 	resultKind := strings.ToLower(strings.TrimSpace(p.ResultKind))
-	if resultKind != "resolved" && resultKind != "absence" {
+	if !completionResultKindValid(resultKind) {
 		return types.ToolResult{
 			ToolName: t.Name(),
 			Summary: fmt.Sprintf(
 				"emit_investigation_complete rejected: result_kind=%q is not accepted. "+
-					"Use 'resolved' for ordinary positive/citable answers or 'absence' for honest zero / no-such-target answers.",
+					"Use 'resolved' for positive/citable answers, 'absence' for supported zero/no-such-target answers, or 'unresolved' when the dominant-sleep check identifies a missing link after follow-up.",
 				p.ResultKind),
 			Success:   false,
 			Timestamp: time.Now(),
@@ -2174,6 +2301,13 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 			Success:   false,
 			Timestamp: time.Now(),
 		}, nil
+	}
+	dominantSleepGap, dominantSleepRejection := dominantSleepCompletion(ctx, resultKind)
+	if dominantSleepRejection != "" {
+		return types.ToolResult{ToolName: t.Name(), Summary: "emit_investigation_complete rejected: " + dominantSleepRejection, Timestamp: time.Now()}, nil
+	}
+	if resultKind == "unresolved" && dominantSleepGap == "" {
+		return types.ToolResult{ToolName: t.Name(), Summary: "emit_investigation_complete rejected: unresolved is reserved for a checked dominant-sleep wait/completion gap", Timestamp: time.Now()}, nil
 	}
 	if ctx.AnalysisIR != nil && ctx.AnalysisIR.RequestModel.ToolDocumentationRequest != nil {
 		if err := types.ValidateToolDocumentationRequest(&ctx.AnalysisIR.RequestModel); err != nil {
@@ -2192,11 +2326,9 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 			Timestamp: time.Now(),
 		}, nil
 	}
-	if resultKind == "resolved" || resultKind == "absence" {
-		if repair := ctx.Mutable.PendingTraceEventSelectionRepair(ctx.Mutable.DispatchToolResults()); repair != nil {
-			return types.ToolResult{ToolName: t.Name(), Success: false, Timestamp: time.Now(), Repair: repair,
-				Summary: "emit_investigation_complete rejected: " + repair.Hint}, nil
-		}
+	if repair := ctx.Mutable.PendingTraceEventSelectionRepair(ctx.Mutable.DispatchToolResults()); repair != nil {
+		return types.ToolResult{ToolName: t.Name(), Success: false, Timestamp: time.Now(), Repair: repair,
+			Summary: "emit_investigation_complete rejected: " + repair.Hint}, nil
 	}
 	aggregateStart := time.Now()
 	earlyDowngradeConverged := false
@@ -2504,7 +2636,7 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 	if measurementMemberSetErr != nil {
 		return types.ToolResult{ToolName: t.Name(), Summary: measurementMemberSetErr.Error(), Success: false, Timestamp: time.Now()}, nil
 	}
-	nativeFactHandoff, nativeFactHandoffErr := completionNativeFactHandoffSelection(ctx, p.NativeFactHandoff)
+	nativeFactHandoff, nativeFactHandoffErr := completionNativeFactHandoffSelection(ctx, p.NativeFactHandoff, reason)
 	if nativeFactHandoffErr != nil {
 		return types.ToolResult{ToolName: t.Name(), Summary: nativeFactHandoffErr.Error(), Repair: managedDeliveryNativeHandoffRepair(nativeFactHandoffErr), Success: false, Timestamp: time.Now()}, nil
 	}
@@ -3222,6 +3354,9 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		}
 	}
 	recordToolRuntimeTiming(&runtimeTimings, "pre_complete_gate_chain", preCompleteStart, len(preflight.Evidence))
+	if failure := traceFramePairCompletionFailure(ctx, nativeFactHandoff, justification, p.MissingFrameMeasurementSides...); failure != nil {
+		return *failure, nil
+	}
 
 	stateWriteStart := time.Now()
 	var businessRef *types.TraceBusinessSpanRef
@@ -3233,6 +3368,9 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		businessRef = &ref
 	}
 	reason = normalizeLogSourceDriftCompletionReason(ctx, reason)
+	if dominantSleepGap != "" {
+		reason += " | " + dominantSleepGap
+	}
 	// This writes a pending decision with the completion generation, not
 	// executable focus. Only successful exploration dispatch can promote it.
 	// Recheck the physical receipt before any accepted handoff is published.
@@ -12003,6 +12141,14 @@ func principalSupportMaterializationRequired(ctx *types.BusContext, view *types.
 	}
 	switch view.Family {
 	case types.QFConfigPrecedence, types.QFRoleLookup, types.QFEnumeration, types.QFArchitecture:
+		if rm.ExternalObservationPolicy.ExcludesCurrentSource() {
+			if _, paired := rm.RequestedTraceFramePair(); paired {
+				ids := types.BuildRuntimeComparisonCatalog(ctx).FrameWindowObservationIDs()
+				if ids[0] != "" && ids[1] != "" {
+					return false
+				}
+			}
+		}
 		return true
 	default:
 		return false

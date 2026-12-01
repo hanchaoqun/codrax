@@ -170,7 +170,14 @@ func (s *graphState) nodeStatus(id string) nodeStatus {
 // It never infers scope from the user request, model prose, evidence text, or
 // final answer.
 func (s *graphState) hasPendingRequiredMultiTopicEvidence(ir *types.AnalysisIR) bool {
-	if s == nil || ir == nil || len(ir.RequestModel.SubTopics) < 2 {
+	if s == nil || ir == nil {
+		return false
+	}
+	if len(ir.RequestModel.SubTopics) == 0 {
+		return false
+	}
+	_, paired := ir.RequestModel.RequestedTraceFramePair()
+	if len(ir.RequestModel.SubTopics) == 1 && !paired {
 		return false
 	}
 	for i := range s.graph.Nodes {

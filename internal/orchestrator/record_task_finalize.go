@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/hanchaoqun/codrax/internal/agent"
+	"github.com/hanchaoqun/codrax/internal/analysis/tracefinding"
 	promptctx "github.com/hanchaoqun/codrax/internal/context"
 	"github.com/hanchaoqun/codrax/internal/logging"
 	"github.com/hanchaoqun/codrax/internal/outputdump"
@@ -33,6 +34,22 @@ func (o *Orchestrator) recordTaskFinalize(out *agent.StageOutput) {
 	// This existing terminal record point follows all exploration/recovery.
 	// Delivery executes through the agent, never as a scheduler tool call.
 	surfaces := o.finalAnswerRenderedSurfaces(answer)
+	if surfaces == nil || surfaces.ComparisonReport == nil || surfaces.ComparisonReport.VerifiedEvidence == nil {
+		catalog := types.BuildRuntimeComparisonCatalog(o.busCtx)
+		if verified := catalog.VerifiedFrameComparison(); verified != nil {
+			evidence := render.RenderAnswerDocumentSurfaces(&types.AnswerDocumentV2{VerifiedTraceComparison: verified}, o.language)
+			answer = strings.TrimSpace(answer + "\n\n" + evidence.Answer)
+			if surfaces == nil {
+				surfaces = &types.AnswerRenderedSurfaces{}
+			}
+			if report := surfaces.ComparisonReport; report != nil {
+				for _, fact := range report.Comparisons {
+					evidence.ComparisonReport.Add(fact)
+				}
+			}
+			surfaces.ComparisonReport = evidence.ComparisonReport
+		}
+	}
 	answer = agent.FinalizeTraceCatalogExports(promptctx.BuildAgentContext(o.busCtx, types.AgentFinalizer, types.StageFinalize), answer, o.language)
 	if surfaces != nil {
 		surfaces.Answer = answer
@@ -71,6 +88,10 @@ func (o *Orchestrator) recordTaskFinalize(out *agent.StageOutput) {
 	if o.outputDumpDir != "" && strings.TrimSpace(answer) != "" {
 		dumpRequest := o.outputTranscriptRequestForDump()
 		rootCauses := o.busCtx.Mutable.TraceRootCauseReport()
+		if surfaces != nil && rootCauses != nil && len(rootCauses.RootCauses) > 0 {
+			rootCauses = tracefinding.CompleteRootCausesFromAnswerTable(rootCauses,
+				o.busCtx.Mutable.AnswerDocumentV2(), o.busCtx.Mutable.TraceFindingContract())
+		}
 		result := writeFinalOutputDumpResult(dumpFinalOutputArgs{
 			dir:      o.outputDumpDir,
 			max:      o.outputDumpMax,

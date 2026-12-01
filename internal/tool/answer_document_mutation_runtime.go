@@ -137,14 +137,27 @@ func persistMergedAnswerDocumentWithAttachmentPolicy(
 			"mutation apply produced a nil document — internal error")
 	}
 	view := types.BuildAnswerSemanticViewForBusContext(ctx)
-	if _, err := normalizeNativeDiagramParticipants(merged, runtimeDiagramRelationsForContext(ctx), nativeDiagramParticipantRequest(ctx)); err != nil {
+	var diagramRelations []RuntimeDiagramRelation
+	for _, block := range merged.Blocks {
+		if block.Diagram != nil && (len(block.Diagram.RuntimeParticipantsV1) > 0 || len(block.Diagram.RuntimeNotesV1) > 0) {
+			diagramRelations = runtimeDiagramRelationsForContext(ctx)
+			break
+		}
+	}
+	if _, err := normalizeNativeDiagramParticipants(merged, diagramRelations, nativeDiagramParticipantRequest(ctx)); err != nil {
 		return failEmit(toolName, now, "%v", err)
 	}
-	if err := materializeNativeDiagramNotes(merged, view, runtimeDiagramRelationsForContext(ctx)); err != nil {
+	if err := materializeNativeDiagramNotes(merged, view, diagramRelations); err != nil {
 		return failEmit(toolName, now, "%v", err)
 	}
 	materializeNativeFactDisplay(merged, ctx, view)
 	if err := bindRuntimeMeasurementReceipts(merged, view); err != nil {
+		return failEmit(toolName, now, "%v", err)
+	}
+	if err, repair := bindAnswerRuntimeComparisons(merged, ctx); err != nil {
+		if repair != nil {
+			return failEmitWithRepair(toolName, now, repair, "%v\n%s", err, repair.Hint)
+		}
 		return failEmit(toolName, now, "%v", err)
 	}
 	if view != nil {
@@ -169,8 +182,13 @@ func persistMergedAnswerDocumentWithAttachmentPolicy(
 	if relationErr := validateModelAuthoredAnswerRelationClaims(ctx, merged); relationErr != nil {
 		return failEmit(toolName, now, "%v", relationErr)
 	}
-	// OWN4 red line: keep this snapshot immediately after the only permitted
-	// runtime namespace normalization. Every subsequent typed supplement may
+	if ctx.AnalysisIR != nil && UsesCompactNativeFactHandoff(ctx) {
+		if _, _, _, single := types.KnownSingleFrameTraceTarget(&ctx.AnalysisIR.RequestModel); single {
+			moveFrameThreadTimelinesToDetails(merged)
+		}
+	}
+	// Freeze the model-owned subsequence after namespace and lead placement
+	// normalization. Every subsequent typed supplement may
 	// add system-marked siblings, but may not mutate the model-owned subsequence.
 	modelBlocksBeforeTrace, snapshotErr := modelOwnedAnswerBlockWire(merged)
 	if snapshotErr != nil {
@@ -307,7 +325,7 @@ func persistMergedAnswerDocumentWithAttachmentPolicy(
 	// every block-mutating pass above so the stamp targets the final
 	// decision block; the block's own verdict field is never modified
 	// (audit position).
-	if stampCurrentStatusVerdictEvidenceDowngrade(ctx, merged) {
+	if stampCurrentStatusVerdictEvidenceDowngrade(ctx, merged, view) {
 		logging.Info("[%s] current-status verdict downgraded to not-evaluable disclosure: origin-lane ledger has zero current_source evidence this run (original verdict retained for audit)", toolName)
 	}
 	// A patch can correctly replace an item's evidence_ids while leaving the
@@ -4617,7 +4635,7 @@ func buildRuntimeTraceProjectionSeatAuthorityIndex(input types.ObservationLedger
 }
 
 func runtimeTraceProjectionLeadFrameCausalityUnproven(projection types.TraceCausalProjection, model runtimeTraceProjTreeModel, authority runtimeTraceProjectionSeatAuthorityIndex) bool {
-	if !authority.Applicable || len(authority.Index) == 0 {
+	if !authority.Applicable {
 		return false
 	}
 	lead, lane := runtimeTraceProjLeadSelect(projection, model)
@@ -4630,24 +4648,14 @@ func runtimeTraceProjectionLeadFrameCausalityUnproven(projection types.TraceCaus
 	// the tree lead's display-fold superset (a same-subject facet absorbed by
 	// a tool-level fold must not flip the headline while the sidecar keeps
 	// the candidate's own verdict; §40.28 ② 两面同真值).
-	ids := runtimeTraceProjRawNodeEvidenceIDs(projection, lead)
-	for _, id := range ids {
-		if authority.Index[strings.TrimSpace(id)] {
-			logging.Debug("[answer_document] crown lead %q frame-unproven via evidence %q (lead ids=%v)", lead.Subject, id, ids)
-			return true
-		}
-	}
-	logging.Debug("[answer_document] crown lead %q frame-proven (lead ids=%v)", lead.Subject, ids)
-	return false
+	node := runtimeTraceProjRawNode(projection, lead)
+	return tracefinding.SeatFrameCausalityAuthority(authority).NodeQualifier(*node) == types.TraceCausalQualifierFrameUnproven
 }
 
 // runtimeTraceProjRawNodeEvidenceIDs resolves the compiled projection node
 // behind a tree lead by its EvidenceID and returns that node's evidence set;
 // a lead with no compiled twin (tree-only fold rows) falls back to its own ids.
-func runtimeTraceProjRawNodeEvidenceIDs(projection types.TraceCausalProjection, lead *types.TraceCausalProjectionNode) []string {
-	if lead == nil {
-		return nil
-	}
+func runtimeTraceProjRawNode(projection types.TraceCausalProjection, lead *types.TraceCausalProjectionNode) *types.TraceCausalProjectionNode {
 	want := strings.TrimSpace(lead.EvidenceID)
 	lanes := [][]types.TraceCausalProjectionNode{
 		projection.PrimaryRootCauses, projection.RankedSeats, projection.OnChainCauses,
@@ -4660,17 +4668,11 @@ func runtimeTraceProjRawNodeEvidenceIDs(projection types.TraceCausalProjection, 
 				if strings.TrimSpace(lane[i].EvidenceID) != want {
 					continue
 				}
-				ids := make([]string, 0, 1+len(lane[i].MergedEvidenceIDs))
-				ids = append(ids, lane[i].EvidenceID)
-				ids = append(ids, lane[i].MergedEvidenceIDs...)
-				return ids
+				return &lane[i]
 			}
 		}
 	}
-	ids := make([]string, 0, 1+len(lead.MergedEvidenceIDs))
-	ids = append(ids, lead.EvidenceID)
-	ids = append(ids, lead.MergedEvidenceIDs...)
-	return ids
+	return lead
 }
 
 type runtimeTraceCoverageAuthorityBoundary struct {

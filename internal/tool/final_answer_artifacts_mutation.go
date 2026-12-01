@@ -174,6 +174,16 @@ func normalizeBareTraceRootCauseSelectionCarrier(raw json.RawMessage, reportFiel
 		return raw, false
 	}
 	selection := bytes.TrimSpace(root[reportField])
+	if len(selection) == 0 {
+		return raw, false
+	}
+	if selection[0] == '{' {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(selection, &fields) != nil || len(fields) != 1 {
+			return raw, false
+		}
+		selection = bytes.TrimSpace(fields["root_causes"])
+	}
 	if len(selection) == 0 || selection[0] != '[' {
 		return raw, false
 	}
@@ -421,6 +431,15 @@ func resolveTraceRootCauseReportForEmit(ctx *types.BusContext, submitted json.Ra
 			return ctx.Mutable.TraceRootCauseReport(), nil, fmt.Errorf("%w: %v", errTraceRootCauseSelectorShape, err)
 		}
 		return nil, nil, fmt.Errorf("%w: %v", errTraceRootCauseSelectorShape, err)
+	}
+	if ctx.AnalysisIR != nil {
+		if _, paired := ctx.AnalysisIR.RequestModel.RequestedTraceFramePair(); paired {
+			for _, item := range selection.RootCauses {
+				if item != nil {
+					item.Description = ""
+				}
+			}
+		}
 	}
 	report, advisories, err := tracefinding.BindRootCauseReportSelectionWithAdvisories(&selection, contract)
 	if err != nil && patch {

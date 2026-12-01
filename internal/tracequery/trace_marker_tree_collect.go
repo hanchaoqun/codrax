@@ -126,6 +126,9 @@ func (c *traceMarkerTreeCollector) build(idx *Index, q Query, schedulerSafe bool
 		out.Coverage = "partial_topology"
 	}
 	states := newTraceMarkerTreeStateCache(idx, q, schedulerSafe)
+	// ComputeWindowStats has audited all scheduler lanes and incarnations
+	// for this exact window; an owner's narrower TID lane shares that proof.
+	states.schedulerWindowAudited = schedulerSafe
 	for i := range c.entries {
 		if q.runCancel.tick() {
 			return nil
@@ -162,6 +165,9 @@ func (c *traceMarkerTreeCollector) build(idx *Index, q Query, schedulerSafe bool
 	// Keep the full all-owner census and completed accounts. Only the bounded
 	// display prioritizes an explicitly selected physical thread; a process
 	// selector or a name alone must not silently become a scheduler-TID filter.
+	if q.CollectPairedFrameSpans {
+		out.pairedFrameNodes = pairedFrameNodes(out.Nodes, q)
+	}
 	targetPID := 0
 	if q.PID > 0 && normalizedTargetScope(q.TargetScope) == TargetScopeThread {
 		targetPID = q.PID

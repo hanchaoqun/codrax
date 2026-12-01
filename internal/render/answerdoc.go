@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"unicode"
@@ -51,6 +52,7 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 	primary.WriteString(b.String())
 	renderedScopeDisclosures := map[types.ScopeDisclosureKind]bool{}
 	var renderedConceptualReceipts []*types.AnswerConceptualTerminalResolutionReceipt
+	comparison := types.TraceComparisonReport{VerifiedEvidence: doc.VerifiedTraceComparison}
 	for index, blk := range doc.Blocks {
 		start := b.Len()
 		blk = stripDuplicateStructuredDiagramFencesFromBlock(blk, structuredDiagramBodies)
@@ -58,11 +60,41 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 			blk.Items = nil
 		}
 		renderAnswerDocV2BlockWithNativeData(&b, blk, doc, docLang, nativeDataReuse[index])
+		if blk.RuntimeComparison != nil && blk.RuntimeComparison.Bound != nil {
+			comparison.Add(blk.RuntimeComparison.Bound)
+		}
 		renderedConceptualReceipts = renderV2ConceptualTerminalResolutionReceiptOnce(&b, blk, docLang, renderedConceptualReceipts)
 		renderAnswerDocV2ScopeDisclosure(&b, blk.ScopeDisclosure, docLang, renderedScopeDisclosures)
 		if blk.SystemGeneratedKind == types.AnswerSystemGeneratedBlockUnknown {
 			primary.WriteString(b.String()[start:])
 		}
+	}
+	if evidence := comparison.VerifiedEvidence; evidence != nil {
+		renderVerifiedTraceComparison(&b, evidence, docLang)
+		renderTraceLockWorkLead(&b, evidence.LockWork, docLang)
+		b.WriteString(RenderPairedFrameSpans(evidence.SpanDeltas, evidence.LockWaits, lang))
+		facts := []*types.TraceComparisonFact{evidence.Window}
+		for _, phase := range evidence.Phases {
+			facts = append(facts, phase.Duration)
+		}
+		for _, f := range facts {
+			if f == nil {
+				continue
+			}
+			found := false
+			for _, existing := range comparison.Comparisons {
+				if existing.Baseline.ID == f.Baseline.ID && existing.Current.ID == f.Current.ID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				comparison.Add(f)
+			}
+		}
+	}
+	if lead := doc.FrameComparisonLead; lead != nil {
+		renderFrameComparisonLead(&b, lead, docLang)
 	}
 
 	if len(doc.MissingRequestedRoles) > 0 {
@@ -86,10 +118,131 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 
 	primaryText := strings.TrimRight(primary.String(), "\n")
 	principalText := strings.TrimRight(primary.String()+b.String()[appendixStart:], "\n")
-	return types.AnswerRenderedSurfaces{
+	surfaces := types.AnswerRenderedSurfaces{
 		Answer:  strings.TrimRight(b.String(), "\n") + "\n",
 		Primary: primaryText, Principal: principalText,
 	}
+	if len(comparison.Comparisons) > 0 {
+		surfaces.ComparisonReport = &comparison
+	}
+	return surfaces
+}
+
+func renderVerifiedTraceComparison(b *strings.Builder, evidence *types.TraceFrameComparisonEvidence, lang answerDocLang) {
+	if window := evidence.Window; window != nil {
+		if lang == answerDocLangZH {
+			b.WriteString("\n### 已核验的帧窗量测\n\n")
+			fmt.Fprintf(b, "- 基线帧 %s，%.3f ms\n- 目标帧 %s，%.3f ms\n- 目标减基线 %+.3f ms\n\n", evidence.Pair.Baseline, float64(*window.Baseline.Value)/1e6, evidence.Pair.Current, float64(*window.Current.Value)/1e6, float64(*window.Delta)/1e6)
+		} else {
+			b.WriteString("\n### Verified frame window measurements\n\n")
+			fmt.Fprintf(b, "- Baseline %s, %.3f ms\n- Target %s, %.3f ms\n- Target minus baseline %+.3f ms\n\n", evidence.Pair.Baseline, float64(*window.Baseline.Value)/1e6, evidence.Pair.Current, float64(*window.Current.Value)/1e6, float64(*window.Delta)/1e6)
+		}
+	}
+	if evidence.SelectionGrade == "reference_only" {
+		if lang == answerDocLangZH {
+			b.WriteString("\n所选基线可作对照，逐帧对应关系仍未确认。\n\n")
+		} else {
+			b.WriteString("\nThe selected baseline is a reference. Frame correspondence remains unconfirmed.\n\n")
+		}
+	}
+	if len(evidence.States) > 0 {
+		if lang == answerDocLangZH {
+			b.WriteString("\n### 整帧调度状态变化\n\n")
+		} else {
+			b.WriteString("\n### Whole-frame scheduler state changes\n\n")
+		}
+		for _, state := range evidence.States {
+			fmt.Fprintf(b, "- `%s` %.3f ms → %.3f ms (%+.3f ms)\n", state.Metric, float64(*state.Baseline.Value)/1e6, float64(*state.Current.Value)/1e6, float64(*state.Delta)/1e6)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(renderTraceLockWorkComparisons(evidence.LockWork, lang))
+	if len(evidence.Phases) == 0 {
+		return
+	}
+	label := func(zh, en string) string {
+		if lang == answerDocLangZH {
+			return zh
+		}
+		return en
+	}
+	b.WriteString(label("\n### 已核验的内部阶段与线程状态\n\n", "\n### Verified internal phases and thread states\n\n"))
+	for _, phase := range evidence.Phases[:min(2, len(evidence.Phases))] {
+		f := phase.Duration
+		fmt.Fprintf(b, label("`%s` 从基线 %.3f ms 到目标 %.3f ms，差值 %+.3f ms。", "`%s` changed from %.3f ms on the baseline to %.3f ms on the target, a difference of %+.3f ms. "),
+			f.Metric, float64(*f.Baseline.Value)/1e6, float64(*f.Current.Value)/1e6, float64(*f.Delta)/1e6)
+		if len(phase.States) > 0 {
+			var parts []string
+			for _, state := range phase.States {
+				if *state.Delta == 0 {
+					continue
+				}
+				name := state.Metric
+				switch name {
+				case "thread.running_wall_time":
+					name = label("运行", "running")
+				case "thread.sleep_wall_time":
+					name = label("睡眠", "sleep")
+				case "thread.runnable_wall_time":
+					name = label("就绪", "runnable")
+				case "thread.d_state_excluding_io_wall_time":
+					name = label("D 态（不含 I/O）", "D state excluding I/O")
+				case "thread.scheduler_marked_io_wait_wall_time":
+					name = label("调度标记的 I/O 等待", "scheduler-marked I/O wait")
+				}
+				parts = append(parts, fmt.Sprintf("%s %+.3f ms", name, float64(*state.Delta)/1e6))
+			}
+			if len(parts) > 0 {
+				fmt.Fprintf(b, label("同阶段、同线程口径的状态差值为 %s。", "Within the same phase on the corresponding threads, state differences were %s. "), strings.Join(parts, label("，", ", ")))
+			}
+		}
+		if len(phase.Missing) > 0 {
+			b.WriteString(label("该阶段的状态分解有缺项。", "The state breakdown has gaps. "))
+		}
+		fmt.Fprintf(b, label("（基线 Trace 行 %d–%d，目标 Trace 行 %d–%d。）\n\n", "(Baseline Trace lines %d–%d, target Trace lines %d–%d.)\n\n"),
+			f.Baseline.StartLine, f.Baseline.EndLine, f.Current.StartLine, f.Current.EndLine)
+	}
+	b.WriteString(label("嵌套阶段的耗时不能相加。唤醒或时间重叠只能说明观察到的关系，等待依赖和直接帧因果仍需独立证据。\n\n",
+		"Nested phase durations overlap. A wakeup or temporal overlap establishes only the observed relation. A wait dependency or direct frame cause requires separate evidence.\n\n"))
+	for _, side := range []struct {
+		role, display string
+		tid           int
+	}{{"baseline", label("基线", "Baseline"), evidence.Pair.Baseline.TID}, {"current", label("目标", "Target"), evidence.Pair.Current.TID}} {
+		if edge, ok := FrameComparisonReportWakeup(evidence, side.role, side.tid); ok {
+			fmt.Fprintf(b, label("%s侧观察到 `%s` 唤醒 `%s`（`%s:%d`，%.6f s），等待依赖未证实。\n\n",
+				"%s: `%s` woke `%s` (`%s:%d`, %.6f s); the wait dependency remains unproven.\n\n"), side.display,
+				edge.Subject, edge.Object, filepath.Base(edge.Source), edge.Span.LineStart, edge.Span.StartTs)
+		}
+	}
+}
+
+// FrameComparisonReportWakeup returns the wakeup that the report displays for a frame side.
+func FrameComparisonReportWakeup(evidence *types.TraceFrameComparisonEvidence, side string, tid int) (types.TraceComparisonRelation, bool) {
+	if evidence == nil || len(evidence.Phases) == 0 {
+		return types.TraceComparisonRelation{}, false
+	}
+	suffix := fmt.Sprintf("-%d", tid)
+	for _, edge := range evidence.Relations {
+		if edge.Side == side && edge.Kind == "wakeup_event" && strings.HasSuffix(edge.Object, suffix) {
+			return edge, true
+		}
+	}
+	return types.TraceComparisonRelation{}, false
+}
+
+func renderFrameComparisonLead(b *strings.Builder, fact *types.TraceComparisonFact, lang answerDocLang) {
+	delta := *fact.Delta
+	verb, verbZH := "increased", "增加"
+	if delta < 0 {
+		verb, verbZH = "decreased", "缩短"
+		delta = -delta
+	}
+	baseline, current, magnitude := float64(*fact.Baseline.Value)/1e6, float64(*fact.Current.Value)/1e6, float64(delta)/1e6
+	if lang == answerDocLangZH {
+		fmt.Fprintf(b, "**目标侧 `%s` 区间耗时%s %.3f ms**，基线为 %.3f ms，目标为 %.3f ms。两侧使用各自参考帧内的测量，差异原因尚未证实。\n\n", fact.Metric, verbZH, magnitude, baseline, current)
+		return
+	}
+	fmt.Fprintf(b, "**The target `%s` span %s by %.3f ms**, from %.3f ms on the baseline side to %.3f ms on the target side. Each measurement is from its own reference frame. The cause of the difference remains unproven.\n\n", fact.Metric, verb, magnitude, baseline, current)
 }
 
 func answerDocumentDuplicatedSectionItemBlocks(doc *types.AnswerDocumentV2) map[string]bool {
@@ -189,6 +342,17 @@ func renderAnswerDocV2Block(b *strings.Builder, blk types.AnswerBlock, doc *type
 }
 
 func renderAnswerDocV2BlockWithNativeData(b *strings.Builder, blk types.AnswerBlock, doc *types.AnswerDocumentV2, lang answerDocLang, placement nativeMeasurementDataPlacement) {
+	if blk.RuntimeComparison != nil && blk.RuntimeComparison.Bound != nil {
+		if title := strings.TrimSpace(blk.Title); title != "" {
+			fmt.Fprintf(b, "### %s\n\n", title)
+		}
+		fact := blk.RuntimeComparison.Bound
+		fmt.Fprintf(b, "%s\n\n", renderUserSurfaceProseText(fact.Summary))
+		if text := renderUserSurfaceProseText(fact.Explanation); text != "" {
+			fmt.Fprintf(b, "%s\n\n", text)
+		}
+		return
+	}
 	if renderV2RuntimeEventMeasurement(b, blk, lang) {
 		return
 	}

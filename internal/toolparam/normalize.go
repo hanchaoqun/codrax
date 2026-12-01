@@ -65,8 +65,11 @@ type schemaNode struct {
 	// so the flag no longer gates anything.
 	CodraxEnumStyleAlias bool              `json:"x-codrax-enum-style-alias"`
 	CodraxEnumAliases    map[string]string `json:"x-codrax-enum-aliases"`
-	Minimum              *float64          `json:"minimum"`
-	Maximum              *float64          `json:"maximum"`
+	// An exact observation without an explicit view may select a unique enum
+	// member of the form observation|view.
+	CodraxBindObservationView bool     `json:"x-codrax-bind-observation-view"`
+	Minimum                   *float64 `json:"minimum"`
+	Maximum                   *float64 `json:"maximum"`
 	// CodraxClampRange opts a NUMERIC property into range clamping
 	// (F3-2). Deliberately opt-in: clamping a semantic field (a
 	// user-declared count, a line anchor, a citation index) would
@@ -1121,6 +1124,22 @@ func formatFloatParam(f float64) string {
 }
 
 func normalizeStringEnumCustomAlias(s string, node schemaNode) (string, string, bool) {
+	if node.CodraxBindObservationView && s != "" && !strings.ContainsRune(s, '|') {
+		var match string
+		for candidate := range schemaStringEnumValues(node) {
+			observation, view, found := strings.Cut(candidate, "|")
+			if !found || observation != s || view == "" {
+				continue
+			}
+			if match != "" {
+				return "", "", false
+			}
+			match = candidate
+		}
+		if match != "" {
+			return match, "exact_observation_view", true
+		}
+	}
 	if len(node.CodraxEnumAliases) == 0 {
 		return "", "", false
 	}

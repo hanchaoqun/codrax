@@ -154,6 +154,7 @@ func BuildSeatFrameCausalityIndex(input types.ObservationLedgerInput) SeatFrameC
 // the index decides proven vs frame_unproven per seat.
 type SeatFrameCausalityAuthority struct {
 	Applicable bool
+	Paired     bool
 	Index      SeatFrameCausalityIndex
 }
 
@@ -164,7 +165,20 @@ func BuildSeatFrameCausalityAuthority(input types.ObservationLedgerInput) SeatFr
 	if !types.FrameCausalityQualifierApplicable(input.RequestModel) {
 		return SeatFrameCausalityAuthority{}
 	}
-	return SeatFrameCausalityAuthority{Applicable: true, Index: BuildSeatFrameCausalityIndex(input)}
+	paired := input.RequestModel.RuntimeArtifactScopeProfile != nil && input.RequestModel.RuntimeArtifactScopeProfile.Comparison.Valid()
+	return SeatFrameCausalityAuthority{Applicable: true, Paired: paired, Index: BuildSeatFrameCausalityIndex(input)}
+}
+
+// NodeQualifier shares the same evidence boundary for the report headline and
+// the sidecar. A paired measurement or a wakeup edge gives no frame mechanism.
+func (a SeatFrameCausalityAuthority) NodeQualifier(node types.TraceCausalProjectionNode) string {
+	qualifier := a.SeatQualifier(append([]string{node.EvidenceID}, node.MergedEvidenceIDs...)...)
+	if qualifier == types.TraceCausalQualifierProven &&
+		(a.Paired && !candidateCausalityExplicitlyProven(node.Causality) || types.TracePriorityMechanismQualifier(node) != "" ||
+			node.Causality == "on_wakeup_chain" || node.Causality == "overlap_only") {
+		return types.TraceCausalQualifierFrameUnproven
+	}
+	return qualifier
 }
 
 // SeatQualifier resolves one seat's closed-set qualifier from its evidence IDs.

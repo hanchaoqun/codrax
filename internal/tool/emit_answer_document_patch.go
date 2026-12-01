@@ -326,7 +326,10 @@ func (t *EmitAnswerDocumentPatch) parametersForContext(
 	if mut == nil {
 		return raw
 	}
-	raw = projectTraceRootCauseReport(raw, mut.TraceFindingContract(), true)
+	_, _, _, knownFrame := types.KnownSingleFrameTraceTarget(mut.RequestModel())
+	raw = projectTraceRootCauseReport(raw, mut.TraceFindingContract(), true, knownFrame &&
+		mut.TraceRootCauseReport() == nil && mut.PendingTraceRootCauseReport() == nil)
+	raw = projectAnswerRuntimeComparison(raw, scopeBus, "replace_blocks", "add_blocks")
 	prev := mut.PendingAnswerDocumentPatchBase()
 	if prev == nil {
 		prev = mut.AnswerDocumentV2()
@@ -2939,14 +2942,22 @@ func (t *EmitAnswerDocumentPatch) Execute(ctx *types.BusContext, params json.Raw
 			strings.Join(paths, ", "))
 		params = repaired
 	}
-	fieldEditSchema := BuildAnswerDocumentPatchParametersFor(types.BuildAnswerSemanticViewForBusContext(ctx), runtimeDiagramRelationsForContext(ctx))
+	view := types.BuildAnswerSemanticViewForBusContext(ctx)
+	fieldEditSchema := BuildAnswerDocumentPatchParametersFor(view, runtimeDiagramRelationsForContext(ctx))
+	fieldEditSchema = projectAnswerRuntimeComparison(fieldEditSchema, ctx, "replace_blocks", "add_blocks")
 	leaseForFieldProjection := ctx.Mutable.AnswerDiagramRelationRepairLease()
 	var excludedFieldEditTargets []string
 	if types.AnswerDiagramRelationRepairLeaseIsLocallyExecutable(leaseForFieldProjection) {
 		excludedFieldEditTargets = localLeaseAtomicTargetBlockIDs(leaseForFieldProjection, prev)
 	}
-	fieldEditSchema = projectAnswerDocumentPatchFieldEditTargets(fieldEditSchema, prev, types.BuildAnswerSemanticViewForBusContext(ctx), excludedFieldEditTargets)
+	fieldEditSchema = projectAnswerDocumentPatchFieldEditTargets(fieldEditSchema, prev, view, excludedFieldEditTargets)
 	fieldEditSchema = projectAnswerDocumentPatchReceiptEditTargets(fieldEditSchema, prev, excludedFieldEditTargets)
+	if view != nil {
+		if repaired, ok := normalizeRuntimeWorkReceiptAliases(params, view.RuntimeWorkRelationContract); ok {
+			logging.Debug("[emit_answer_document_patch] normalized equivalent runtime-work observation IDs")
+			params = repaired
+		}
+	}
 	if repaired, paths := normalizeMisroutedPatchReceiptFieldEdits(params, fieldEditSchema); len(paths) > 0 {
 		logging.Warning("[emit_answer_document_patch] losslessly remapped exact typed receipt edit(s): %s", strings.Join(paths, ", "))
 		params = repaired
@@ -2974,7 +2985,7 @@ func (t *EmitAnswerDocumentPatch) Execute(ctx *types.BusContext, params json.Raw
 		// Block payloads share the V2 vocabulary, while patch-only atomic
 		// operations have additional nested homes. Keep the hint in the live
 		// operation grammar instead of redirecting a patch retry to full emit.
-		dispatchSchema := t.parametersForContext(types.BuildAnswerSemanticViewForBusContext(ctx), ctx.Mutable, ctx)
+		dispatchSchema := t.parametersForContext(view, ctx.Mutable, ctx)
 		hints := answerDocumentPatchMisplacedHintsForSchema(err, params, dispatchSchema)
 		// §40.43 round-seven #2: the strict-decode reject exit resolves the
 		// selector from the raw object too — a sibling-field type mismatch
@@ -3007,7 +3018,6 @@ func (t *EmitAnswerDocumentPatch) Execute(ctx *types.BusContext, params json.Raw
 	if !types.AnswerDiagramRelationRepairLeaseIsLocallyExecutable(lease) {
 		lease = nil
 	}
-	view := types.BuildAnswerSemanticViewForBusContext(ctx)
 	if fields := absorbAtomicDiagramEditsShadowedByOptionalRemoval(&p, lease); len(fields) > 0 {
 		logging.Warning("[emit_answer_document_patch] absorbed atomic diagram operation(s) shadowed by explicit optional target removal: %s",
 			strings.Join(fields, ", "))
@@ -3267,6 +3277,10 @@ func (t *EmitAnswerDocumentPatch) Execute(ctx *types.BusContext, params json.Raw
 			markModelSubmittedItemEvidenceIDAdoptionRequired(merged, view, preEmitCtx)
 			normalizeAnswerDocumentForPreEmit(t.Name(), merged, view, ctx, preEmitCtx)
 			if hints := runPreEmitChecksWithContext(merged, view, preEmitOracleFromCtx(ctx), preEmitCtx); len(hints) > 0 {
+				if summaries, edges := repairTraceAnswerPresentation(merged, view, ctx, hints); summaries+edges > 0 {
+					logging.Info("[emit_answer_document_patch] repaired Trace presentation locally: supplemental_sections=%d unsupported_call_arrows_removed=%d", summaries, edges)
+					hints = runPreEmitChecksWithContext(merged, view, preEmitOracleFromCtx(ctx), preEmitCtx)
+				}
 				if fixed := materializeRequiredCaveatWhenOnlyMissing(merged, view, hints, ctx); fixed > 0 {
 					logging.Warning("[emit_answer_document_patch] materialized %d required caveat block(s) from uncertainty contract", fixed)
 					hints = runPreEmitChecksWithContext(merged, view, preEmitOracleFromCtx(ctx), preEmitCtx)

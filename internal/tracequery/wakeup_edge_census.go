@@ -245,7 +245,7 @@ func buildWakeupEdgeCensus(idx *Index, cache *chainQueryCache, q Query, res *Cha
 					pair = &WakeupEdgeCensusPair{
 						Waker:   ThreadRef{Comm: ev.Comm, PID: ev.PID, TGID: ev.TGID},
 						Wakee:   wakeeRef,
-						FirstTs: ev.Ts, LastTs: ev.Ts,
+						FirstTs: ev.Ts, LastTs: ev.Ts, FirstLine: ev.Line, LastLine: ev.Line,
 					}
 					fold[key] = pair
 					order = append(order, key)
@@ -259,11 +259,11 @@ func buildWakeupEdgeCensus(idx *Index, cache *chainQueryCache, q Query, res *Cha
 				default:
 					pair.OtherExitCount++
 				}
-				if ev.Ts < pair.FirstTs {
-					pair.FirstTs = ev.Ts
+				if ev.Ts < pair.FirstTs || ev.Ts == pair.FirstTs && ev.Line < pair.FirstLine {
+					pair.FirstTs, pair.FirstLine = ev.Ts, ev.Line
 				}
-				if ev.Ts > pair.LastTs {
-					pair.LastTs = ev.Ts
+				if ev.Ts > pair.LastTs || ev.Ts == pair.LastTs && ev.Line > pair.LastLine {
+					pair.LastTs, pair.LastLine = ev.Ts, ev.Line
 				}
 			}
 			if cache != nil && wakee.PID > 0 {

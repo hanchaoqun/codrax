@@ -16,6 +16,16 @@ import (
 // state from firing stopcond or accepted-closure auto-completion before the
 // remaining topic lane can be dispatched.
 func (o *Orchestrator) acceptedCompletionMustRemainWindowScoped(state *graphState, ir *types.AnalysisIR) bool {
+	// The completion tool has already checked both sides of this frame pair.
+	// The first Explorer may have collected them during the probe.
+	if o.busCtx.Mutable.HasAcceptedModelInvestigationCompletion() {
+		for _, n := range state.graph.Nodes {
+			if n.TraceFramePair && state.nodeStatus(n.ID) == nodePending {
+				state.markDone(n.ID)
+				o.emitNodeEnd(n.ID, true, "")
+			}
+		}
+	}
 	if !state.hasPendingRequiredMultiTopicEvidence(ir) {
 		return false
 	}

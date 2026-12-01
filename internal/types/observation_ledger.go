@@ -229,7 +229,8 @@ type ObservationRecord struct {
 	// publishes (TraceIntegrityCaveatFormsPublishedBy; empty on every record
 	// whose own caveat list holds none). Never serialized; it changes no
 	// published caveat, stored result, tool output or reader note.
-	TraceIntegrityCaveatForms []TraceIntegrityCaveatForm `json:"-"`
+	TraceIntegrityCaveatForms   []TraceIntegrityCaveatForm   `json:"-"`
+	TraceComparisonMeasurements []TraceComparisonMeasurement `json:"trace_comparison_measurements,omitempty"`
 
 	runtimeRawMeasurementPublication *runtimeRawMeasurementWitness
 	runtimeMeasurementFactIdentity   *runtimeMeasurementFactWitness
@@ -724,6 +725,9 @@ func CompileObservationLedger(input ObservationLedgerInput) ObservationLedger {
 		record.MeasurementSources = CloneTraceSchedulerMeasurementSources(record.MeasurementSources)
 		record.StateAccounting = CloneTraceSchedulerStateAccounts(record.StateAccounting)
 		record.EventSearchInventory = CloneTraceEventSearchInventory(record.EventSearchInventory)
+		if record.TraceComparisonMeasurements != nil {
+			record.TraceComparisonMeasurements = *cloneTraceComparisonJSON(&record.TraceComparisonMeasurements)
+		}
 		record.TracePriorityOverlap = record.TracePriorityOverlap.Clone()
 		if record.IORequestEndpoints != nil {
 			endpoints := *record.IORequestEndpoints

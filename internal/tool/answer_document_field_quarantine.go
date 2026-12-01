@@ -26,6 +26,7 @@ var answerDocumentFullEmitQuarantineProfile = answerDocumentFieldQuarantineProfi
 		"caveats",
 		"snippets",
 		"trace_root_causes",
+		"runtime_work_binding",
 	),
 	BlockArrayFields: []string{"blocks"},
 }
@@ -69,6 +70,7 @@ var (
 		"source_inventory_family",
 		"runtime_work_relation",
 		"runtime_measurement",
+		"runtime_comparison",
 		"requested_dimension_indices",
 		"conceptual_terminal_resolution",
 		"columns",

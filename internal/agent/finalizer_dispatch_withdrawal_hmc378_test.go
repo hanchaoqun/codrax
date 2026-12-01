@@ -98,7 +98,7 @@ func TestFinalizerCancelledFirstPassAtARunUnitNamesExactlyTheUnitsNotBuilt(t *te
 		want []dynamicContextUnit
 	}{
 		{"seen after the run unit semantic_view was built", dynamicUnitSemanticView, 1, tableAfter(t, dynamicUnitSemanticView)},
-		{"seen before the run unit semantic_view is built", dynamicUnitRetryState, 2, append([]dynamicContextUnit{dynamicUnitSemanticView}, tableAfter(t, dynamicUnitSemanticView)...)},
+		{"seen before the run unit semantic_view is built", dynamicUnitSavedFrameEvidence, 2, append([]dynamicContextUnit{dynamicUnitSemanticView}, tableAfter(t, dynamicUnitSemanticView)...)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := dynamicContextRuleState(t)

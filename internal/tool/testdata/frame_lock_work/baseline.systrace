@@ -1,0 +1,30 @@
+# tracer: nop
+holder-300 (300) [002] .... 11.996000: cpu_frequency: state=1000000 cpu_id=2
+idle-0 (0) [002] .... 11.997000: sched_switch: prev_comm=swapper/2 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=holder next_pid=300 next_prio=120
+holder-300 (300) [002] .... 11.997200: print: I|300|lock_acquired lock=Store.commit.monitor
+idle-0 (0) [001] .... 11.998000: sched_switch: prev_comm=swapper/1 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=ui next_pid=100 next_prio=120
+ui-100 (100) [001] .... 12.000000: print: B|100|Choreographer#doFrame 901
+holder-300 (300) [002] .... 12.000500: print: B|300|process_batch_item
+holder-300 (300) [002] .... 12.001000: print: E|300
+ui-100 (100) [001] .... 12.002000: print: B|100|monitor contention with owner holder (300) at Store.commit(Store.java:12) waiters=1 blocking from Ui.refresh(Ui.java:10)
+ui-100 (100) [001] .... 12.002010: print: I|100|lock_wait_begin lock=Store.commit.monitor owner_tid=300
+ui-100 (100) [001] .... 12.002100: sched_switch: prev_comm=ui prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=swapper/1 next_pid=0 next_prio=120
+unrelated-400 (400) [003] .... 12.003500: print: B|400|process_batch_item
+holder-300 (300) [002] .... 12.004000: print: B|300|process_batch_item
+unrelated-400 (400) [003] .... 12.004500: print: E|400
+holder-300 (300) [002] .... 12.010000: cpu_frequency: state=1250000 cpu_id=2
+holder-300 (300) [002] .... 12.016000: print: E|300
+holder-300 (300) [002] .... 12.016500: cpu_frequency: state=1500000 cpu_id=2
+holder-300 (300) [002] .... 12.017000: print: B|300|process_batch_item
+holder-300 (300) [002] .... 12.025000: print: E|300
+holder-300 (300) [002] .... 12.025500: cpu_frequency: state=2000000 cpu_id=2
+holder-300 (300) [002] .... 12.026000: print: B|300|process_batch_item
+holder-300 (300) [002] .... 12.031000: print: E|300
+holder-300 (300) [002] .... 12.031990: print: I|300|lock_released lock=Store.commit.monitor
+holder-300 (300) [002] .... 12.032000: sched_wakeup: comm=ui pid=100 prio=120 target_cpu=001
+idle-0 (0) [001] .... 12.032100: sched_switch: prev_comm=swapper/1 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=ui next_pid=100 next_prio=120
+ui-100 (100) [001] .... 12.032190: print: I|100|lock_acquired lock=Store.commit.monitor
+ui-100 (100) [001] .... 12.032200: print: E|100
+ui-100 (100) [001] .... 12.032300: print: I|100|lock_released lock=Store.commit.monitor
+ui-100 (100) [001] .... 12.033000: print: E|100
+holder-300 (300) [002] .... 12.034000: sched_switch: prev_comm=holder prev_pid=300 prev_prio=120 prev_state=S ==> next_comm=swapper/2 next_pid=0 next_prio=120
