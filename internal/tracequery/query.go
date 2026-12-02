@@ -3726,6 +3726,7 @@ func ComputeWindowStats(idx *Index, q Query) WindowStats {
 			// field under the same fail-closed gate as the bounded view; sole
 			// consumer is the advisory business-span mention face.
 			stats.traceSpanFullInventory = traceSpanInventory
+			stats.BufferWait = collectBufferWaits(idx, q, traceSpanInventory)
 			traceMarkCaveats = candidateCaveats
 		}
 		counterDeltas, counterQuality := computeCounterDeltas(idx, q, 8)
@@ -14666,6 +14667,7 @@ func buildWakeupChainWithCache(idx *Index, q Query, cache *chainQueryCache) Chai
 			return res
 		}
 		res.AggregatedImpacts = aggregateWakeupCausalImpacts(&res)
+		res.DependencyWait = dependencyWaitAccount(q, cache, &res, targetTimeline.Intervals)
 		// WAKE-CENSUS-D 2A (§29.58.4): window-total raw-inventory count over
 		// the final wakee population — after every expansion pass (the node
 		// set is complete); never sourced from res.Edges.
@@ -14690,6 +14692,7 @@ func buildWakeupChainWithCache(idx *Index, q Query, cache *chainQueryCache) Chai
 		return res
 	}
 	res.AggregatedImpacts = aggregateWakeupCausalImpacts(&res)
+	res.DependencyWait = dependencyWaitAccount(q, cache, &res, targetTimeline.Intervals)
 	// WAKE-CENSUS-D 2A (§29.58.4): window-total raw-inventory count over the
 	// final wakee population — after the via-immune pass (its rollbacks
 	// already removed non-kept node expansions); never sourced from res.Edges.
@@ -27051,11 +27054,12 @@ func expandChain(idx *Index, q Query, cache *chainQueryCache, thread ThreadRef, 
 
 func summarizeWakeupCausalImpact(idx *Index, q Query, cache *chainQueryCache, thread ThreadRef, intervals []Interval, start, end float64, depth int, targetBlockedMs float64, target ThreadRef, consumers []ThreadRef) WakeupCausalImpact {
 	item := WakeupCausalImpact{
-		Thread:          thread,
-		Window:          TimeWindow{StartTs: start, EndTs: end},
-		ChainDepth:      depth,
-		OnChain:         true,
-		TargetBlockedMs: targetBlockedMs,
+		projectedIntervals: intervals,
+		Thread:             thread,
+		Window:             TimeWindow{StartTs: start, EndTs: end},
+		ChainDepth:         depth,
+		OnChain:            true,
+		TargetBlockedMs:    targetBlockedMs,
 	}
 	var segments []float64
 	for _, it := range intervals {

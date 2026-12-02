@@ -1263,8 +1263,11 @@ type Result struct {
 	// by it.
 	IntegrityCaveatForms []types.TraceIntegrityCaveatForm `json:"-"`
 
-	PacketFlows     *tracewire.PacketFlowsResult     `json:"packet_flows,omitempty"`
-	PacketInventory *tracewire.PacketInventoryResult `json:"packet_inventory,omitempty"`
+	PacketFlows            *tracewire.PacketFlowsResult     `json:"packet_flows,omitempty"`
+	PacketInventory        *tracewire.PacketInventoryResult `json:"packet_inventory,omitempty"`
+	FrameFunctionBreakdown *WorkbenchQueryFunctionBreakdown `json:"frame_function_breakdown,omitempty"`
+	FrameJoint             *types.TraceFrameJointAnalysis   `json:"frame_joint_analysis,omitempty"`
+	FrameDelay             []types.TraceFrameDelaySection   `json:"declared_frame_delay_sections,omitempty"`
 
 	filteredPerfPopulation      *perfFilteredPopulationWitness
 	PerfSamplingTree            *PerfSamplingTreeResult `json:"perf_sampling_tree,omitempty"`
@@ -1632,8 +1635,10 @@ func (w TimeWindow) StartsAtDeterminedZero() bool {
 }
 
 type WindowStats struct {
-	Window      TimeWindow        `json:"window"`
-	EventCounts map[EventType]int `json:"event_counts,omitempty"`
+	BufferWait   *types.TraceBufferWaitAccount   `json:"buffer_wait_account,omitempty"`
+	FrameRunning *types.TraceFrameRunningAccount `json:"frame_running_account,omitempty"`
+	Window       TimeWindow                      `json:"window"`
+	EventCounts  map[EventType]int               `json:"event_counts,omitempty"`
 	// WakeupTargetCPUIntegrity is an advisory integrity observation for the
 	// scheduler wakeup target_cpu field in this exact query window.  The
 	// all-zero/multi-emitter shape is deterministic, but its converter-cause
@@ -6421,12 +6426,13 @@ type RecipeResult struct {
 }
 
 type ChainResult struct {
-	Target            ThreadRef               `json:"target"`
-	Window            TimeWindow              `json:"window"`
-	Nodes             []ChainNode             `json:"nodes"`
-	Edges             []WakeupEdge            `json:"edges,omitempty"`
-	CausalImpacts     []WakeupCausalImpact    `json:"causal_impacts,omitempty"`
-	AggregatedImpacts []WakeupCausalAggregate `json:"aggregated_impacts,omitempty"`
+	DependencyWait    *types.TraceDependencyWaitAccount `json:"dependency_wait_account,omitempty"`
+	Target            ThreadRef                         `json:"target"`
+	Window            TimeWindow                        `json:"window"`
+	Nodes             []ChainNode                       `json:"nodes"`
+	Edges             []WakeupEdge                      `json:"edges,omitempty"`
+	CausalImpacts     []WakeupCausalImpact              `json:"causal_impacts,omitempty"`
+	AggregatedImpacts []WakeupCausalAggregate           `json:"aggregated_impacts,omitempty"`
 	// AggregatedImpactsFold is the PTS-2 (#69 用户条件裁定 2026-07-06) bounded
 	// synthetic fold member for the aggregate top-8 trim: the rank>8 overflow
 	// groups fold into this ONE O(1) summary (count + min–max DominantImpactMs
@@ -6740,6 +6746,7 @@ type WakeupEdgeCensusPair struct {
 }
 
 type WakeupCausalImpact struct {
+	projectedIntervals []Interval
 	// References the actual local timeline used by this occurrence, not the
 	// parent query's full-window account or a claim of value equivalence.
 	MeasurementSources *types.TraceSchedulerMeasurementSources `json:"measurement_sources,omitempty"`

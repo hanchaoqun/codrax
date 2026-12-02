@@ -230,6 +230,7 @@ type ObservationRecord struct {
 	// whose own caveat list holds none). Never serialized; it changes no
 	// published caveat, stored result, tool output or reader note.
 	TraceIntegrityCaveatForms   []TraceIntegrityCaveatForm   `json:"-"`
+	TraceFrameJoint             *TraceFrameJointAnalysis     `json:"trace_frame_joint_analysis,omitempty"`
 	TraceComparisonMeasurements []TraceComparisonMeasurement `json:"trace_comparison_measurements,omitempty"`
 
 	runtimeRawMeasurementPublication *runtimeRawMeasurementWitness
@@ -745,6 +746,13 @@ func CompileObservationLedger(input ObservationLedgerInput) ObservationLedger {
 		out = append(out, record)
 	}
 	compileEvidenceItemObservations(input.EvidenceItems, add)
+	if input.RequestModel != nil {
+		if selection := input.RequestModel.NativeFrameSelection; selection != nil && selection.Workbench != nil {
+			for _, record := range selection.Workbench.Observations() {
+				add(record)
+			}
+		}
+	}
 	answerAggregateFacts := ProjectLogPeerRelationAnswerAuthority(input.AggregateFacts, input.LogBundle)
 	compileAggregateFactObservations(answerAggregateFacts, input.RequestModel, input.RowSetWriter, currentSourceSupport, input, add)
 	compileSourceInventoryObservationObservations(input.SourceInventoryObservation, input.RowSetWriter, add)

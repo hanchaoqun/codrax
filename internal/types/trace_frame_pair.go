@@ -30,6 +30,7 @@ type TraceFramePair struct {
 // NativeFrameSelection is the typed output of the pre-analysis selector.
 // Its anchors guide planning, while measurement authority is minted separately.
 type NativeFrameSelection struct {
+	Workbench      *WorkbenchFrameResult
 	Scope          *RuntimeArtifactScopeProfile
 	Pair           *TraceFramePair
 	Status         string
@@ -59,6 +60,9 @@ func (rm RequestModel) RequestedTraceFramePair() (pair TraceFramePair, ok bool) 
 		return pair, false
 	}
 	if rm.NativeFrameSelection != nil {
+		if rm.NativeFrameSelection.Workbench != nil {
+			return pair, false
+		}
 		if rm.NativeFrameSelection.Pair == nil {
 			return pair, false
 		}

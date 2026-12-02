@@ -69,16 +69,24 @@ type TraceComparisonPhase struct {
 // TraceFrameComparisonEvidence is populated from current native observations
 // at report time, independently of the comparison blocks selected by the model.
 type TraceFrameComparisonEvidence struct {
-	Pair           TraceFramePair                 `json:"frame_pair"`
-	SelectionGrade string                         `json:"selection_grade"`
-	Window         *TraceComparisonFact           `json:"window_reference,omitempty"`
-	States         []*TraceComparisonFact         `json:"thread_states"`
-	Phases         []TraceComparisonPhase         `json:"internal_phases"`
-	Relations      []TraceComparisonRelation      `json:"relations"`
-	SpanDeltas     []TraceFrameSpanDelta          `json:"span_deltas,omitempty"`
-	LockWaits      []TraceFrameLockWaitComparison `json:"lock_waits,omitempty"`
-	LockWork       []TraceLockWorkComparison      `json:"lock_holder_work,omitempty"`
-	Missing        []string                       `json:"missing,omitempty"`
+	Pair              TraceFramePair                 `json:"frame_pair"`
+	SelectionGrade    string                         `json:"selection_grade"`
+	Window            *TraceComparisonFact           `json:"window_reference,omitempty"`
+	States            []*TraceComparisonFact         `json:"thread_states"`
+	Phases            []TraceComparisonPhase         `json:"internal_phases"`
+	Relations         []TraceComparisonRelation      `json:"relations"`
+	SpanDeltas        []TraceFrameSpanDelta          `json:"span_deltas,omitempty"`
+	RunningDeltas     []TraceFrameSpanDelta          `json:"exclusive_running_deltas,omitempty"`
+	BaselineRunning   *TraceFrameRunningAccount      `json:"baseline_running_account,omitempty"`
+	CurrentRunning    *TraceFrameRunningAccount      `json:"current_running_account,omitempty"`
+	LockWaits         []TraceFrameLockWaitComparison `json:"lock_waits,omitempty"`
+	LockWork          []TraceLockWorkComparison      `json:"lock_holder_work,omitempty"`
+	WaitEvidence      []TraceFrameWaitEvidenceSide   `json:"wait_evidence,omitempty"`
+	CurrentFrameDelay []TraceFrameDelaySection       `json:"current_frame_delay_sections,omitempty"`
+	BaselineJoint     *TraceFrameJointAnalysis       `json:"baseline_joint_analysis,omitempty"`
+	CurrentJoint      *TraceFrameJointAnalysis       `json:"current_joint_analysis,omitempty"`
+	CurrentWideJoint  *TraceFrameJointAnalysis       `json:"current_declared_window_joint_analysis,omitempty"`
+	Missing           []string                       `json:"missing,omitempty"`
 }
 
 var comparisonStateMetrics = [...]string{
@@ -131,8 +139,27 @@ func (c *RuntimeComparisonCatalog) VerifiedFrameComparison() *TraceFrameComparis
 		grade = "unverified"
 	}
 	e := &TraceFrameComparisonEvidence{Pair: pair, SelectionGrade: grade, Window: window, States: states, Missing: missing,
-		LockWork: compareFrameLockWork(c.frameLockWork)}
-	e.SpanDeltas, e.LockWaits = compareFrameSpanInventories(c.frameSpanInventories)
+		LockWork: compareFrameLockWork(c.frameLockWork), CurrentFrameDelay: c.currentFrameDelay,
+		BaselineJoint: c.frameJoint[0], CurrentJoint: c.frameJoint[1], CurrentWideJoint: c.currentAnalysisJoint}
+	var frameRunning [2]*float64
+	for _, state := range states {
+		if state.Metric == "thread.running_wall_time" {
+			b, t := float64(*state.Baseline.Value)/1e6, float64(*state.Current.Value)/1e6
+			frameRunning = [2]*float64{&b, &t}
+			break
+		}
+	}
+	e.BaselineRunning = SummarizeFrameSpanRunning(c.frameSpanInventories[0].samples, frameRunning[0])
+	e.CurrentRunning = SummarizeFrameSpanRunning(c.frameSpanInventories[1].samples, frameRunning[1])
+	e.SpanDeltas, e.RunningDeltas, e.LockWaits = compareFrameSpanInventories(c.frameSpanInventories, [2]*TraceFrameRunningAccount{e.BaselineRunning, e.CurrentRunning})
+	for _, side := range c.frameWaitEvidence {
+		if side.Wait != nil {
+			e.WaitEvidence = append(e.WaitEvidence, side)
+		}
+	}
+	if c.currentAnalysisWait.Wait != nil {
+		e.WaitEvidence = append(e.WaitEvidence, c.currentAnalysisWait)
+	}
 	baseline, current := indexComparisonPhaseStates(c.Baseline), indexComparisonPhaseStates(c.Current)
 	for _, f := range phases {
 		phase := TraceComparisonPhase{Duration: f}

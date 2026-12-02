@@ -386,6 +386,7 @@ type BuildOptions struct {
 	LinePaddingAfter   int
 	AllowWindowedParse bool
 	MaxEvents          int
+	WorkbenchFunctions *WorkbenchFunctionScope
 	// ScopePID / ScopeThread record that this windowed index was built for an
 	// explicitly pid/thread-scoped heavy-view query. They do NOT prune the
 	// index (Step 1 keeps a full, unpruned window so every view stays
@@ -663,7 +664,7 @@ func buildIndexWithObserver(ctx context.Context, path string, opts BuildOptions,
 	frameView, _ := ctx.Value(frameWindowIndexViewKey{}).(string)
 	var frameMemo *indexLimitMemo
 	var frameSource parseCacheKey
-	if frameView != "" && !selection.bundleSet && len(selection.universe.entries) == 1 &&
+	if frameView != "" && opts.WorkbenchFunctions == nil && !selection.bundleSet && len(selection.universe.entries) == 1 &&
 		opts.windowed() && !opts.relationScoped() && opts.ScopePID > 0 &&
 		opts.TimeStartSet && opts.TimeEndSet && opts.TimeEnd > opts.TimeStart &&
 		opts.LineStart == 0 && opts.LineEnd == 0 {
@@ -1148,6 +1149,9 @@ func normalizeBuildOptions(opts BuildOptions) BuildOptions {
 	if !opts.AllowWindowedParse {
 		return BuildOptions{MaxEvents: opts.MaxEvents}
 	}
+	if !opts.windowed() {
+		opts.WorkbenchFunctions = nil
+	}
 	if opts.TimePaddingBefore < 0 {
 		opts.TimePaddingBefore = 0
 	}
@@ -1191,6 +1195,9 @@ func (opts BuildOptions) cacheKey() string {
 		opts.TimePaddingBefore, opts.TimePaddingAfter,
 		opts.LineStart, opts.LineEnd, opts.LinePaddingBefore, opts.LinePaddingAfter,
 		opts.MaxEvents)
+	if s := opts.WorkbenchFunctions; s != nil {
+		key += fmt.Sprintf(";workbench_functions=%d/%d/%d/%d", s.MainTID, s.RenderTID, s.ProcessID, s.FrameID)
+	}
 	// Isolate pid-relation-scoped indices in their own cache slot. A pruned
 	// index is NOT a valid answer for a different pid or for an unscoped query,
 	// so it must never collide with them. Non-scoped keys are byte-identical to
@@ -1239,6 +1246,21 @@ var ftraceHeaderGrammarObserver func(line string)
 func matchFtraceLineIndex(line string) []int {
 	if ftraceHeaderGrammarObserver != nil {
 		ftraceHeaderGrammarObserver(line)
+	}
+	// A sole CPU bracket fixes the only possible CPU column. For an
+	// unambiguous comm, match the existing tail grammar from its PID
+	// delimiter, without backtracking through the event payload as comm.
+	if bracket := strings.IndexByte(line, '['); bracket > 0 && strings.IndexByte(line[bracket+1:], '[') < 0 {
+		prefix := line[:bracket]
+		if tgid := strings.LastIndexByte(prefix, '('); tgid >= 0 {
+			prefix = prefix[:tgid]
+		}
+		start, delimiter := ftraceLineTrimStart(line), strings.LastIndexByte(prefix, '-')
+		if delimiter > start && !strings.ContainsAny(line[:delimiter], "[]:\n\f\r") {
+			if tail := ftraceStrictCanonicalPIDTailRE.FindStringSubmatchIndex(line[delimiter:]); len(tail) == 14 {
+				return assemblePIDFtraceLineIndexes(line, start, delimiter, tail)
+			}
+		}
 	}
 	match := ftraceLineRE.FindStringSubmatchIndex(line)
 	if len(match) < 4 {
@@ -1909,10 +1931,15 @@ func parseSingleTraceFile(ctx context.Context, path string, size int64, modUnix 
 	buildReachedEOF := false
 	seenTimeWindow := false
 	lastParsedTs := float64(0)
+	workbenchPhysicalRows := 0
 	schedulerAuditCPU := newSchedulerOrderTracker()
 	schedulerAuditPID := newSchedulerOrderTracker()
 	durationAudit := newDurationOrderTracker()
 	auditIntern := newStringInterner()
+	if opts.WorkbenchFunctions != nil {
+		// Off-window rows feed the audits but never enter the participant index.
+		auditIntern = newNonRetainingStringInterner()
+	}
 	auditScratch := &Index{}
 	auditQ := Query{TimeStart: idx.IndexTimeStart, TimeEnd: idx.IndexTimeEnd, LineStart: idx.IndexLineStart, LineEnd: idx.IndexLineEnd}
 	var scan lineScan
@@ -2124,7 +2151,12 @@ func parseSingleTraceFile(ctx context.Context, path string, size int64, modUnix 
 				if relScope != nil && !relScope.keep(&ev) {
 					goto nextLine
 				}
-				if opts.MaxEvents > 0 && len(idx.Events) >= opts.MaxEvents {
+				physicalRows := len(idx.Events)
+				if opts.WorkbenchFunctions != nil {
+					physicalRows = workbenchPhysicalRows
+					workbenchPhysicalRows++
+				}
+				if opts.MaxEvents > 0 && physicalRows >= opts.MaxEvents {
 					// Padding-tail graceful degrade (berlin.systrace, 2026-07-03):
 					// the index window is the caller's request window plus safety
 					// padding. When the budget trips only inside the padding
@@ -2210,7 +2242,16 @@ func parseSingleTraceFile(ctx context.Context, path string, size int64, modUnix 
 						// record (the next eligible complete scan will).
 						anchorCache.store(anchorKey, recorder.set)
 					}
-					return nil, newIndexEventLimitError(path, idx, opts, lineNo, len(idx.Events))
+					return nil, newIndexEventLimitError(path, idx, opts, lineNo, physicalRows)
+				}
+				if s := opts.WorkbenchFunctions; s != nil {
+					keep, err := s.keep(ev)
+					if err != nil {
+						return nil, err
+					}
+					if !keep {
+						goto nextLine
+					}
 				}
 				idx.RetainedSideTableBytes += eventSideTableBytes(&ev)
 				idx.Events = append(idx.Events, ev)

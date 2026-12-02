@@ -39,6 +39,11 @@ func runtimeMeasurementComparisonCatalog(input ObservationLedgerInput) (*traceca
 // Empty Source intentionally prevents this navigation status from satisfying
 // investigation completion or becoming proof of an empty measured population.
 func buildRuntimeMeasurementAcquisitionStatus(input ObservationLedgerInput, publications []RuntimeMeasurementPublication) []RuntimeMeasurementPublication {
+	if input.RequestModel != nil {
+		if selection := input.RequestModel.NativeFrameSelection; selection != nil && selection.Workbench != nil {
+			return nil
+		}
+	}
 	catalog, artifacts, issues := runtimeMeasurementComparisonCatalog(input)
 	if catalog == nil {
 		return buildRuntimeMeasurementSingleSourceMetadata(input)

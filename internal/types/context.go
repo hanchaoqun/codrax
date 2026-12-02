@@ -8292,9 +8292,11 @@ type ToolResult struct {
 	// Historical JSON never grants permission to repeat an old query.
 	TraceQueryWindowReplay TraceQueryWindowReplayRef `json:"-"`
 	// Exact-window view families supplied by a current native frame bundle.
-	TraceFrameBundleCoveredViews []string               `json:"-"`
-	TraceFrameSpanSamples        []TraceFrameSpanSample `json:"-"`
-	TraceFrameLockWork           []TraceLockWorkWindow  `json:"-"`
+	TraceFrameBundleCoveredViews []string                 `json:"-"`
+	TraceFrameSpanSamples        []TraceFrameSpanSample   `json:"-"`
+	TraceFrameLockWork           []TraceLockWorkWindow    `json:"-"`
+	TraceFrameWaitEvidence       *TraceFrameWaitEvidence  `json:"-"`
+	TraceFrameDelay              []TraceFrameDelaySection `json:"-"`
 	// Investigation-local native execution/repair identity; never model-restorable.
 	TraceEventSelectionAcquisition TraceEventSelectionAcquisitionRef `json:"-"`
 	// Native statistical availability, not answer completeness or source rights.

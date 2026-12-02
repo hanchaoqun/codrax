@@ -73,6 +73,8 @@ type AnswerDocumentV2 struct {
 	// FrameComparisonLead is set only on the revalidated render snapshot.
 	FrameComparisonLead     *TraceComparisonFact          `json:"-"`
 	VerifiedTraceComparison *TraceFrameComparisonEvidence `json:"-"`
+	VerifiedFrameJoint      *TraceFrameJointAnalysis      `json:"-"`
+	FrameMeasurements       *AnswerFrameMeasurements     `json:"-"`
 
 	// Citations is the shared zero-based pool. Each block / item
 	// references citations by integer index (or -1 for "no cite").

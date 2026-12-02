@@ -80,6 +80,40 @@ RenderThread-17 (7) [002] .... 1.009: tracing_mark_write: E|99
 	}
 }
 
+func TestStreamFrameCatalogObservesHandoffAndMechanisms(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mechanisms.ftrace")
+	const trace = `app-7 (7) [000] .... 1.000: tracing_mark_write: B|7|Choreographer#doFrame 9
+app-7 (7) [000] .... 1.001: tracing_mark_write: B|7|RenderProxy::postAndWait
+worker-18 (8) [001] .... 1.002: tracing_mark_write: B|8|JIT compiling foreign
+RenderThread-17 (7) [002] .... 1.003: tracing_mark_write: B|7|DrawFrame 9
+JIT-19 (7) [001] .... 1.004: tracing_mark_write: B|7|JIT compiling inApp
+RenderThread-17 (7) [002] .... 1.005: tracing_mark_write: B|7|shader_compile
+worker-18 (8) [001] .... 1.006: tracing_mark_write: E|8
+JIT-19 (7) [001] .... 1.007: tracing_mark_write: E|7
+RenderThread-17 (7) [002] .... 1.008: tracing_mark_write: E|7
+app-7 (7) [000] .... 1.009: tracing_mark_write: E|7
+app-7 (7) [000] .... 1.010: tracing_mark_write: E|7
+RenderThread-17 (7) [002] .... 1.011: tracing_mark_write: E|7
+`
+	if err := os.WriteFile(path, []byte(trace), 0600); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := StreamFrameCatalog(context.Background(), path, Query{PID: 7})
+	if err != nil || len(catalog.Frames) != 1 {
+		t.Fatalf("catalog = %+v, err = %v", catalog, err)
+	}
+	frame := catalog.Frames[0]
+	if len(frame.PostAndWait) != 1 || frame.PostAndWait[0].StartNS != 1003000000 ||
+		frame.PostAndWait[0].EndNS != 1009000000 || frame.PostAndWait[0].RenderTask.EndLine != 12 {
+		t.Fatalf("wrong handoff evidence: %+v", frame.PostAndWait)
+	}
+	if len(frame.Mechanisms) != 2 || frame.Mechanisms[0].Kind != "jit_compile" ||
+		frame.Mechanisms[0].Span.TID != 19 || frame.Mechanisms[1].Kind != "shader_compile" ||
+		frame.Mechanisms[1].Span.TID != 17 {
+		t.Fatalf("wrong mechanism evidence: %+v", frame.Mechanisms)
+	}
+}
+
 func TestStreamFrameCatalogLinksActiveVideoOutputToApp(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "video.ftrace")
 	const raw = `app-7 (7) [000] .... 1.000: tracing_mark_write: B|99|activityResume

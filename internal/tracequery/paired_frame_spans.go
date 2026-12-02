@@ -11,7 +11,7 @@ func pairedFrameNodes(nodes []TraceMarkerTreeNode, q Query) []TraceMarkerTreeNod
 	var root string
 	for _, n := range nodes {
 		if n.Thread.PID == q.PID && n.ActualStartTs == q.TimeStart && n.ActualEndTs != nil && *n.ActualEndTs == q.TimeEnd &&
-			(types.TraceComparisonMarkerName(n.Name) == "Choreographer#doFrame" || isFrameLikeSpan(n.Name)) {
+			(types.TraceComparisonMarkerName(n.Name) == "Choreographer#doFrame" || isFrameLikeSpan(n.Name) || frameCatalogDrawID.MatchString(n.Name)) {
 			if root != "" {
 				return nil
 			}
@@ -77,7 +77,11 @@ func CollectPairedFrameSpans(idx *Index, q Query, result Result) []types.TraceFr
 		}
 		path := append(append([]string(nil), paths[node.ParentID]...), label)
 		paths[node.ID] = path
-		samples = append(samples, types.TraceFrameSpanSample{Path: path, Span: span, Wait: wait})
+		sample := types.TraceFrameSpanSample{Path: path, Span: span, Wait: wait}
+		if node.Self != nil && node.Self.States != nil && node.Self.States.Coverage == "complete" {
+			sample.ExclusiveRunningMs = &node.Self.States.Values.RunningMs
+		}
+		samples = append(samples, sample)
 	}
 	return samples
 }
