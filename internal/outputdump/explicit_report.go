@@ -35,6 +35,7 @@ type ExplicitReport struct {
 	// selection is available; that state is represented by a typed unavailable
 	// envelope instead of a missing file or a fabricated empty conclusion.
 	RootCauseJSONPath string
+	WorkbenchFrame    *types.WorkbenchFrameResult
 	// SuppressDefaultDir skips every write into Args.Dir (no MkdirAll, no
 	// prune, no dump files) while the explicit paths above still write.
 	// cmd sets it when output_dump_enabled=false but explicit report
@@ -69,6 +70,7 @@ const (
 // outside the report prevents a missing model selection from being serialized
 // as root_causes=[] and misread as a model conclusion that no cause exists.
 type ExplicitRootCauseArtifact struct {
+	WorkbenchFrame        *types.WorkbenchFrameResult   `json:"workbench_frame,omitempty"`
 	ArtifactSchemaVersion int                           `json:"artifact_schema_version"`
 	Status                string                        `json:"status"`
 	AssessmentStatus      string                        `json:"assessment_status"`
@@ -199,11 +201,15 @@ func explicitRootCauseWriteRecorded() bool {
 }
 
 func writeExplicitRootCauseArtifact(r ExplicitReport, report *types.TraceRootCauseReportV2, unavailableReason string, comparison *types.TraceComparisonReport) ExplicitReportWrite {
+	if r.WorkbenchFrame != nil {
+		comparison = nil // The versioned Workbench result owns wide-window differences.
+	}
 	p := strings.TrimSpace(r.RootCauseJSONPath)
 	if p == "" {
 		return ExplicitReportWrite{}
 	}
 	artifact := ExplicitRootCauseArtifact{
+		WorkbenchFrame:        r.WorkbenchFrame,
 		ArtifactSchemaVersion: ExplicitRootCauseArtifactSchemaVersion,
 		Status:                ExplicitRootCauseStatusAvailable,
 		AssessmentStatus:      rootCauseAssessmentStatus(report, unavailableReason),

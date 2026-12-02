@@ -9,6 +9,7 @@ import (
 
 	"github.com/hanchaoqun/codrax/internal/logging"
 	"github.com/hanchaoqun/codrax/internal/outputdump"
+	"github.com/hanchaoqun/codrax/internal/types"
 )
 
 // OUT-1 (§29.55.1) — explicit final-answer report outputs.
@@ -168,10 +169,13 @@ func armExplicitReportOutputs(reg explicitReportRegistration, orch outputDumpArm
 
 // configureExplicitReportOutputs resolves the CLI flags and applies the
 // registration against the live app state.
-func configureExplicitReportOutputs(request string) error {
+func configureExplicitReportOutputs(request string, workbenchFrames ...*types.WorkbenchFrameResult) error {
 	reg, err := resolveExplicitReportOutputs(request, flagReportMD, flagReportHTML, flagRootCausesOut, app.outputDumpDir)
 	if err != nil || !reg.active {
 		return err
+	}
+	if len(workbenchFrames) != 0 {
+		reg.report.WorkbenchFrame = workbenchFrames[0]
 	}
 	logging.Info("[cmd] explicit report outputs armed: md=%q html=%q root_causes=%q suppress_default_dir=%t",
 		reg.report.MarkdownPath, reg.report.HTMLPath, reg.report.RootCauseJSONPath, reg.report.SuppressDefaultDir)
