@@ -22959,6 +22959,13 @@ func (e *answerDocumentEvaluator) renderAnswerDocumentWithLastMileSupplements(ct
 		logging.Info("[finalizer] qualified %d unsupported trace causal claim(s) in the rendered answer", revised)
 		doc = projected
 	}
+	if rm := requestModelFromContext(ctx); doc != nil && rm != nil && rm.NativeFrameSelection != nil {
+		if measurements := tool.WorkbenchFrameReportMeasurements(rm.NativeFrameSelection.Workbench); measurements != nil {
+			snapshot := *doc
+			snapshot.FrameMeasurements = measurements
+			doc = &snapshot
+		}
+	}
 	surfaces := render.RenderAnswerDocumentWithAttachmentSurfaces(doc, attachments, e.language)
 	prose := tool.DeduplicateDiagramIsolationNotice(surfaces.Answer, e.language)
 	prose = appendAnswerSupplementDeduped(prose, renderAnswerExportDeliveries(ctx, e.language), e.language)

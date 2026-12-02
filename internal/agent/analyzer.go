@@ -127,6 +127,10 @@ func (e *analyzerEvaluator) BuildInitialInstruction(ctx *types.AgentContext, sk 
 			limit = tool.CurrentAnalysisLimits().MaxPrescanRounds
 		}
 		ctx.Mutable.SetPrescanRoundLimit(limit)
+		if selection := ctx.Mutable.PreparedNativeFrameSelection(); selection != nil && selection.Workbench != nil {
+			return prependEmitRetryDirective(ctx, prependAnswerPitfalls(ctx,
+				workbenchFrameInvestigationPlan(selection.Workbench)+"\nUse emit_analysis now. Classify the user's requested answer from their request. Host-selected frame IDs, TIDs and windows are supplied evidence; quote only the user's words as user-explicit targets. Keep both sides in one investigation.\n"))
+		}
 		if selection := ctx.Mutable.PreparedNativeFrameSelection(); selection != nil && selection.Pair != nil {
 			pair := selection.Pair
 			instruction := fmt.Sprintf("## Native frame comparison already selected\n\nCurrent: %s. Baseline: %s. Match status: %s. Plan one investigation of these two sides together. Current behavior, baseline behavior, causal uncertainties and the differences are evidence dimensions in that investigation. Do not split the sides into independent sub_topics or recopy the host-bound source paths and windows. The selected baseline is not a user-explicit runtime target. Classify the requested analysis with emit_analysis now.\n\n", pair.Current, pair.Baseline, selection.Status)
@@ -2600,6 +2604,24 @@ func buildAnalysisIR(ctx *types.AgentContext) (*types.AnalysisIR, error) {
 	}
 	if runtimeArtifactSourceOptional {
 		applyRuntimeArtifactSourceOptionalIR(&out, rm, analyzerRuntimeTraceContext(ctx, rm))
+		compiler.RecomputeBudget(&out, rm, sig)
+	}
+	if sel := rm.NativeFrameSelection; sel != nil && sel.Workbench != nil {
+		verified := sel.Workbench.Selection
+		selectionComplete := verified.Target.Verified && (sel.Workbench.Baseline == nil || verified.Baseline != nil && verified.Baseline.Verified)
+		if selectionComplete {
+			removeRuntimeArtifactTaskGraphNodes(&out.TaskGraph, runtimeArtifactPrimaryDiscoveryProbeIDs(out.TaskGraph))
+		}
+		plan := workbenchFrameInvestigationPlan(sel.Workbench)
+		for i := range out.TaskGraph.Nodes {
+			node := &out.TaskGraph.Nodes[i]
+			if node.Type == types.NodeEvidence {
+				node.Objective = plan
+				if selectionComplete {
+					node.Inputs = []string{"user_question", "runtime_artifact_context", "runtime_targets", "requested_artifact_scope"}
+				}
+			}
+		}
 		compiler.RecomputeBudget(&out, rm, sig)
 	}
 

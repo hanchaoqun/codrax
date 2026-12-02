@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hanchaoqun/codrax/internal/render"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -120,6 +121,11 @@ func bindAnswerRuntimeComparisons(doc *types.AnswerDocumentV2, ctx *types.BusCon
 	var catalog *types.RuntimeComparisonCatalog
 	var verified *types.TraceFrameComparisonEvidence
 	if ctx != nil && ctx.AnalysisIR != nil {
+		if sel := ctx.AnalysisIR.RequestModel.NativeFrameSelection; sel != nil && sel.Workbench != nil && sel.Workbench.Selection.Target.Verified {
+			if err := checkWorkbenchFrameAnswer(doc, sel.Workbench, ctx); err != nil {
+				return err, nil
+			}
+		}
 		if _, paired := ctx.AnalysisIR.RequestModel.RequestedTraceFramePair(); paired {
 			catalog = types.BuildRuntimeComparisonCatalog(ctx)
 			verified = catalog.VerifiedFrameComparison()
@@ -342,6 +348,11 @@ func renderRuntimeComparisonChoices(catalog *types.RuntimeComparisonCatalog) str
 		verified.WriteString("\n")
 	}
 	verified.WriteString(renderRequiredPairedLockWaits(evidence))
+	if evidence != nil {
+		verified.WriteString(render.RenderFrameExclusiveRunning(evidence.RunningDeltas, evidence.BaselineRunning, evidence.CurrentRunning, ""))
+		verified.WriteString(render.RenderFrameWaitEvidence(evidence.WaitEvidence, ""))
+		verified.WriteString(render.RenderPairedFrameJointAnalysis(evidence.BaselineJoint, evidence.CurrentJoint, evidence.CurrentWideJoint, ""))
+	}
 	if evidence != nil && len(evidence.Phases) > 0 {
 		verified.WriteString("## Verified phase differences\n\nUse internal phases to locate the main scheduler state changes. Distinguish phase states from whole-window states. The report automatically publishes these native facts. Nested phases share time. Wakeups and overlaps alone leave frame causality and the wait dependency unproven.\n")
 		for _, phase := range evidence.Phases[:min(3, len(evidence.Phases))] {

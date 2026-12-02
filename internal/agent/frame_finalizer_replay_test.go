@@ -556,6 +556,61 @@ func TestFrameFinalizerProductionDispatchReplay(t *testing.T) {
 	})
 }
 
+func TestWorkbenchFrameSharedFinalizerDispatch(t *testing.T) {
+	for _, name := range []string{"single", "pair"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "capture.systrace")
+			target := &types.TraceFrameAnchor{ID: 18, TID: 7, StartNS: 47_000_000, EndNS: 55_000_000}
+			ns := int64(4_321_000)
+			frame := &types.WorkbenchFrameResult{
+				Selection: types.WorkbenchFrameReceipt{Target: types.WorkbenchFrameIdentity{Frame: target, Verified: true}},
+				Target: types.WorkbenchFrameSide{Frame: target, Path: path,
+					Window:  &types.WorkbenchFrameWindow{WorkbenchFrameRange: types.WorkbenchFrameRange{StartNS: 40_000_000, EndNS: target.EndNS}, Coverage: "complete"},
+					Metrics: map[string]types.WorkbenchFrameMetric{"main.io": {ValueNS: &ns, Coverage: "complete", Caliber: "workbench_main_scheduler", EvidenceRef: "event/L123"}},
+					Facts:   map[string]json.RawMessage{"conclusions": json.RawMessage(`[{"root_cause":"IO wait on the frame thread"}]`), "unknown_ns": json.RawMessage("10000")}},
+				Primary:    &types.WorkbenchFrameCandidate{Mechanism: "io_blocking", ImpactNS: ns, ImpactKind: "measured", EvidenceRef: "wake/L133"},
+				Comparison: "single",
+			}
+			request := "分析目标帧丢帧的原因。"
+			want := []string{"IO wait on the frame thread", "event/L123", "wake/L133", "total I/O-classified time (A ∪ B) = 4.321 ms",
+				"Closed invocation [0.047000000, 0.055000000) s = 8.000 ms", "Analysis window [0.040000000, 0.055000000) s = 15.000 ms",
+				"Participants combined, cumulative unclassified work = 0.010 ms", "Independent investigation scalar (supporting assessment, check against its scoped Trace events): Kernel-marked D = 1.500 ms, window=0.041-0.043 s"}
+			if name == "pair" {
+				request = "对比两帧的差异。"
+				base := &types.TraceFrameAnchor{ID: 10, TID: 7, StartNS: 10_000_000, EndNS: 15_000_000}
+				baseNS := int64(1_234_000)
+				frame.Selection.Baseline = &types.WorkbenchFrameIdentity{Frame: base, Verified: true}
+				frame.Selection.Grade = "reference_only"
+				frame.Target.Step = &types.WorkbenchFrameStep{Key: "layout", Matches: 2, EvidenceRef: "trace/step"}
+				frame.Baseline = &types.WorkbenchFrameSide{Frame: base, Path: path,
+					Candidates: []types.WorkbenchFrameCandidate{{Mechanism: "buffer_wait", EvidenceRef: "baseline/buffer", ResourceID: "queue-3"}}}
+				frame.Candidates = []types.WorkbenchFrameCandidate{*frame.Primary, {
+					Mechanism: "postAndWait", ImpactKind: "measured", ImpactNS: 1_000_000, StartEvidenceRef: "handoff/start", EndEvidenceRef: "handoff/end",
+					ProducerWait: []types.WorkbenchFrameRange{{StartNS: 49_000_000, EndNS: 50_000_000}},
+				}}
+				frame.Deltas = map[string]types.WorkbenchFrameDelta{"main.io": {TargetNS: ns, BaselineNS: baseNS, DeltaNS: ns - baseNS, BaselineStatus: "measured", Caliber: "workbench_main_scheduler"}}
+				frame.Comparison = "descriptive"
+				want = append(want, "target 4.321 ms, baseline 1.234 ms (measured), target minus baseline +3.087 ms", "descriptive (reference_only)",
+					`Business step "layout", 2 matches (ref trace/step)`, "endpoints=[handoff/start, handoff/end]", "Producer wait interval [0.049000000, 0.050000000) s, 1.000 ms",
+					"Baseline explanations to assess against this side's measurements", "baseline/buffer resource=queue-3")
+			}
+			rm := types.RequestModel{RawRequest: request, Intent: types.IntentTrace, NativeFrameSelection: &types.NativeFrameSelection{Workbench: frame}}
+			mu := types.NewMutableState(request)
+			mu.SetRequestModel(rm)
+			mu.SetInvestigationComplete("Scoped scheduler measurements recorded")
+			mu.SetInvestigationAggregateFacts([]types.AnswerAggregateFact{{Kind: types.AnswerAggregateScalar,
+				Label: "Kernel-marked D", Value: "1.500", Unit: "ms", Dimensions: []types.AnswerAggregateDimension{{Name: "window", Value: "0.041-0.043 s"}}}})
+			mu.AppendDispatchToolResult(types.ToolResult{Success: true, Observations: frame.Observations()})
+			bus := &types.BusContext{Mutable: mu, RepoRoot: dir, WorkDir: dir, Language: "zh",
+				AnalysisIR:               &types.AnalysisIR{RequestModel: rm, AnswerContract: types.AnswerContract{Language: "zh"}},
+				RuntimeArtifactPreflight: types.RuntimeArtifactPreflightProfile{Artifacts: []types.RuntimeArtifactPreflightArtifact{{Kind: "trace", Source: path, Carrier: "path"}}}}
+			ctx := ctxbuilder.BuildAgentContext(bus, types.AgentFinalizer, types.StageFinalize)
+			assertFrameFinalizerDispatch(t, ctx, want...)
+		})
+	}
+}
+
 func assertFrameFinalizerDispatch(t *testing.T, ctx *types.AgentContext, wanted ...string) {
 	t.Helper()
 	capture := &hmc376Adapter{window: 200000, script: func(int) (llm.Response, error) {
@@ -581,4 +636,23 @@ func assertFrameFinalizerDispatch(t *testing.T, ctx *types.AgentContext, wanted 
 		t.Fatal("native answer-document tool was not offered")
 	}
 	t.Logf("native request bytes=%d", capture.size(0))
+}
+
+func TestWorkbenchFrameFinalizerKeepsQuerySourceThreadAndWindow(t *testing.T) {
+	f := &types.WorkbenchFrameResult{
+		Selection: types.WorkbenchFrameReceipt{Target: types.WorkbenchFrameIdentity{Verified: true}},
+		Target: types.WorkbenchFrameSide{Path: "target.ftrace", Frame: &types.TraceFrameAnchor{ID: 26, TID: 7, StartNS: 48_000_000, EndNS: 50_000_000},
+			Window: &types.WorkbenchFrameWindow{WorkbenchFrameRange: types.WorkbenchFrameRange{StartNS: 40_000_000, EndNS: 50_000_000}, Coverage: "complete"}},
+	}
+	row := types.ObservationRecord{ID: "target-row", Producer: "trace_query", Predicate: "frame_function_breakdown", Subject: "TID 7",
+		Summary: "DisplayList exclusive CPU, before frame", SourceRef: types.ObservationSourceRef{Path: "target.ftrace", QueryTargetPID: 7,
+			QueryWindowKnown: true, QueryWindowStartTs: .040, QueryWindowEndTs: .050}}
+	otherSource, otherWindow, otherThread := row, row, row
+	otherSource.Summary, otherSource.SourceRef.Path = "wrong source", "baseline.ftrace"
+	otherWindow.Summary, otherWindow.SourceRef.QueryWindowStartTs = "wrong window", .041
+	otherThread.Summary, otherThread.SourceRef.QueryTargetPID = "wrong TID", 91
+	report := frameFinalizerMeasurements(f, nil, []types.ObservationRecord{otherSource, otherWindow, otherThread, row, row})
+	if strings.Count(report, row.Summary) != 1 || strings.Contains(report, "wrong ") {
+		t.Fatalf("frame findings lost query scope or duplicated an observation: %s", report)
+	}
 }

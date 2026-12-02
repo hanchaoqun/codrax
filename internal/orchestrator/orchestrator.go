@@ -68,6 +68,7 @@ type Orchestrator struct {
 	attachedHitrace       string         // HiTrace / atrace excerpt attached via --htrace / /htrace
 	attachedHitraceSource string         // advisory trace flavor/source hint from --htrace/--atrace spelling
 	attachedTraceMaterial *attachment.TraceMaterial
+	workbenchFrame        *types.NativeFrameSelection
 	traceRuntimeAnchor    string // stable derived trace root; never the temporary WorkDir
 	// presentationDirective is a per-run typed display requirement
 	// from the REPL turn policy. It is intentionally not concatenated
@@ -1621,6 +1622,7 @@ func (o *Orchestrator) Run(request string, repoRoot string, branch string) (*typ
 			repoRoot,
 			o.attachedLog,
 			o.attachedHitrace,
+			runtimeArtifactsFromWorkbenchFrame(o.workbenchFrame)...,
 		),
 		// Mode normalization turns zero-value ("") into ModeRead so
 		// downstream switch equality is exact. The L1 red line
@@ -1655,6 +1657,11 @@ func (o *Orchestrator) Run(request string, repoRoot string, branch string) (*typ
 		Ctx: o.cancelTokenLoad().Context(),
 	}
 	o.busCtx.PipelineExports = tracecatalog.NewPipelineExports(o.busCtx.DeliveryRoot)
+	if o.workbenchFrame != nil {
+		o.busCtx.Mutable.SetPreparedNativeFrameSelection(o.workbenchFrame)
+		o.busCtx.RuntimeArtifactPreflight.WorkbenchFrame = o.workbenchFrame
+		o.workbenchFrame = nil
+	}
 	defer o.persistReadRunSnapshot()
 	outputBus = o.busCtx
 	if transcriptRequest := strings.TrimSpace(o.outputTranscriptRequest); transcriptRequest != "" {
@@ -1849,7 +1856,8 @@ func (o *Orchestrator) Run(request string, repoRoot string, branch string) (*typ
 	// path. Skipped when Mode != ModeRead — write modes hit
 	// planPreHook / applyPreHook which produce their own
 	// authorization message via bareDirAuthorizationMessage.
-	if o.busCtx.Mode == types.ModeRead && !o.hasRuntimeAttachment() && dirIsEffectivelyEmpty(repoRoot) {
+	if o.busCtx.Mode == types.ModeRead && !o.hasRuntimeAttachment() &&
+		o.busCtx.Mutable.PreparedNativeFrameSelection() == nil && dirIsEffectivelyEmpty(repoRoot) {
 		msg := emptyRepoReadIntro(o.busCtx.Language, repoRoot)
 		logging.Info("[orchestrator] target %s is effectively empty; read-mode short-circuit with intro message", repoRoot)
 		o.busCtx.Mutable.SetResultPlain(msg)

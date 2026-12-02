@@ -9,6 +9,24 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+func TestRenderV2_WorkbenchNarrativePrecedesNativeTimeline(t *testing.T) {
+	doc := &types.AnswerDocumentV2{FrameMeasurements: &types.AnswerFrameMeasurements{}, Blocks: []types.AnswerBlock{
+		{Kind: types.BlockSummary, Text: "观察到主线程等待。"},
+		{Kind: types.BlockTable, Title: "原始调度时间线", SystemGeneratedKind: types.AnswerSystemGeneratedRuntimeTrace},
+		{Kind: types.BlockTable, Title: "局部原生统计", SystemGeneratedKind: types.AnswerSystemGeneratedNativeFacts},
+		{Kind: types.BlockSection, Text: "等待区间与本帧的依赖仍需核实。"},
+	}}
+	got := RenderAnswerDocumentSurfaces(doc, "zh")
+	previous := -1
+	for _, part := range []string{doc.Blocks[0].Text, doc.Blocks[3].Text, "帧窗口实测明细", doc.Blocks[1].Title, doc.Blocks[2].Title} {
+		position := strings.Index(got.Answer, part)
+		if position <= previous || strings.Count(got.Answer, part) != 1 {
+			t.Fatalf("missing, duplicated, or out-of-order section %q: %q", part, got.Answer)
+		}
+		previous = position
+	}
+}
+
 func TestRenderV2_PairedFrameEvidenceFollowsAnswer(t *testing.T) {
 	baseline, current, delta := int64(7_325_000), int64(29_775_000), int64(22_450_000)
 	lockDeltaMs := 22.450
@@ -60,6 +78,28 @@ func TestRenderV2_VerifiedFrameWindowSurvivesMissingDraft(t *testing.T) {
 		!strings.Contains(surfaces.Answer, baseline.String()) || !strings.Contains(surfaces.Answer, current.String()) ||
 		!strings.Contains(surfaces.Answer, "+3.000 ms") || surfaces.Primary != "" {
 		t.Fatalf("verified evidence missing from delivery: %+v", surfaces)
+	}
+}
+
+func TestRenderV2_ExclusiveRunningAccountsSurviveUnpairedPaths(t *testing.T) {
+	baseUnassigned, targetUnassigned := .082, .216
+	baseWindow, targetWindow, delta := int64(1_753_000), int64(5_178_000), int64(3_425_000)
+	evidence := &types.TraceFrameComparisonEvidence{
+		Window: &types.TraceComparisonFact{ID: "window", Status: "available", Delta: &delta,
+			Baseline: &types.TraceComparisonMeasurement{ID: "b", Value: &baseWindow},
+			Current:  &types.TraceComparisonMeasurement{ID: "c", Value: &targetWindow}},
+		BaselineRunning: &types.TraceFrameRunningAccount{MappedMs: 1.131, UnassignedMs: &baseUnassigned},
+		CurrentRunning: &types.TraceFrameRunningAccount{MappedMs: 4.303, UnassignedMs: &targetUnassigned,
+			Paths: []types.TraceFrameRunningPath{{Path: []string{"layout"}, Calls: 1, RunningMs: 1.014, FirstLine: 21}}},
+	}
+	surfaces := RenderAnswerDocumentSurfaces(&types.AnswerDocumentV2{VerifiedTraceComparison: evidence}, "zh")
+	for _, want := range []string{"基线侧业务路径独占 Running", "目标侧业务路径独占 Running", "1.131 ms", "4.303 ms", "layout: 1.014 ms"} {
+		if !strings.Contains(surfaces.Answer, want) {
+			t.Fatalf("unpaired Running account missing %q: %s", want, surfaces.Answer)
+		}
+	}
+	if surfaces.ComparisonReport == nil || surfaces.ComparisonReport.VerifiedEvidence != evidence || len(evidence.RunningDeltas) != 0 {
+		t.Fatalf("rendering changed the structured account: %+v", surfaces.ComparisonReport)
 	}
 }
 

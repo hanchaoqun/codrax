@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	promptctx "github.com/hanchaoqun/codrax/internal/context"
 	"github.com/hanchaoqun/codrax/internal/filegeneration"
 	"github.com/hanchaoqun/codrax/internal/logging"
+	"github.com/hanchaoqun/codrax/internal/render"
 	"github.com/hanchaoqun/codrax/internal/skill"
 	"github.com/hanchaoqun/codrax/internal/tracefence"
 	"github.com/hanchaoqun/codrax/internal/tracequery"
@@ -329,8 +331,8 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 	var windowReplayParams json.RawMessage
 	var intervalNavigationParams json.RawMessage
 	var eventSelectionParams json.RawMessage
-	var pairMemoKey string
-	var reusedPairResult bool
+	var nativeWindowMemoKey string
+	var reusedNativeWindow bool
 	defer func() {
 		if preparedMaterial != nil {
 			if err := traceQueryValidateReadyMaterial(ctx, preparedMaterial); err != nil {
@@ -346,7 +348,7 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 		if executeErr == nil && out.Success && recordBusinessQuery != nil {
 			recordBusinessQuery()
 		}
-		if reusedPairResult {
+		if reusedNativeWindow {
 			// The existing native receipt remains sealed; the preparation
 			// check above still covers this invocation's selected material.
 			traceCatalogFinishQuery(ctx, catalogTickets, &out, executeErr)
@@ -367,8 +369,8 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 			ctx.Mutable.StampTraceEventSelectionAcquisition(sourceRead, &out, eventSelectionParams)
 		}
 		traceCatalogFinishQuery(ctx, catalogTickets, &out, executeErr)
-		if pairMemoKey != "" && executeErr == nil && out.Success && out.TraceViewCancellation == nil {
-			ctx.Mutable.StoreToolResultMemo(tracePairWindowStatsMemo, pairMemoKey, out)
+		if nativeWindowMemoKey != "" && executeErr == nil && out.Success && out.TraceViewCancellation == nil {
+			ctx.Mutable.StoreToolResultMemo(tracePairWindowStatsMemo, nativeWindowMemoKey, out)
 		}
 	}()
 
@@ -391,6 +393,12 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 	if p.Comparison != nil {
 		view = "comparison"
 		return t.executeMeasurementPair(ctx, params, p.Comparison)
+	}
+	if ctx != nil && ctx.AnalysisIR != nil {
+		rm := &ctx.AnalysisIR.RequestModel
+		if sel := rm.NativeFrameSelection; sel != nil && sel.Workbench != nil {
+			params = bindWorkbenchCoreTopology(ctx, rm, sel.Workbench, &p, params)
+		}
 	}
 	view = p.View
 	if reject := traceQueryArchiveSelectionInput(p); reject != nil {
@@ -746,12 +754,37 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 			p.View, path, time.Since(buildStart), len(idx.Events), idx.ScannedLineCount, idx.Windowed, idx.IndexTimeStart, idx.IndexTimeEnd, idx.IndexLineStart, idx.IndexLineEnd, heapAlloc, heapSys, gcCount)
 		q := traceQueryBuildQuery(ctx, p, sourceLabel, path, window.RequestedStart, window.RequestedEnd).WithRawPerfRecordBinding(rawRecordBinding)
 		q.CollectPairedFrameSpans = t.collectFrameLockWork
+		if ctx != nil && ctx.AnalysisIR != nil && (q.View == "window_stats" || q.View == "frame_root_cause_bundle") {
+			pid, start, end, single := types.KnownSingleFrameTraceTarget(&ctx.AnalysisIR.RequestModel)
+			q.CollectPairedFrameSpans = q.CollectPairedFrameSpans || single && q.PID == pid && q.TimeStart == start && q.TimeEnd == end
+		}
 		if ctx != nil && ctx.Mutable != nil && ctx.PipelineStage == types.StageExplore {
 			q = q.WithRunContext(traceQueryIndexContext(ctx))
 		}
 		runStart := time.Now()
 		logging.Debug("[trace_query] phase=run_view view=%s path=%s start events=%d windowed=%v", q.View, path, len(idx.Events), idx.Windowed)
 		result := tracequery.Run(idx, q)
+		if q.View == "window_stats" && result.WindowStats != nil && result.ViewCancellation == nil {
+			result.FrameFunctionBreakdown, err = workbenchQueryFunctionBreakdown(ctx, idx, path, q)
+			if err != nil {
+				return types.ToolResult{}, err
+			}
+		}
+		if result.FrameRootCauseBundle != nil && result.ViewCancellation == nil {
+			result.FrameJoint = tracequery.MeasureFrameJointAnalysis(idx, q, result, traceQueryJointFrameID(ctx, p, q))
+		}
+		if lockedFrame && ctx != nil && ctx.AnalysisIR != nil && (q.View == "window_stats" || q.View == "frame_root_cause_bundle") {
+			rm := &ctx.AnalysisIR.RequestModel
+			selection := rm.NativeFrameSelection
+			if selection != nil && selection.Pair != nil && q.PID == selection.AnalysisWindow.TID &&
+				types.RuntimeArtifactComparisonPathEqual(p.Path, rm.RuntimeArtifactScopeProfile.Comparison.Current.Path, ctx.RepoRoot) {
+				wideStart, wideEnd := selection.AnalysisWindow.Seconds()
+				frameStart, frameEnd := selection.Pair.Current.Seconds()
+				if q.TimeStart == wideStart && q.TimeEnd == wideEnd && (wideStart < frameStart || wideEnd > frameEnd) {
+					result.FrameDelay = result.FrameDelaySections(frameStart, frameEnd)
+				}
+			}
+		}
 		logging.TraceTiming(timingCtx, "phase=view view=%q attachment=%q events=%d elapsed=%s", q.View, sourceID, len(idx.Events), time.Since(runStart))
 		heapAlloc, heapSys, gcCount = traceQueryMemoryForLog()
 		logging.Debug("[trace_query] phase=run_view view=%s path=%s done elapsed=%s evidence=%d caveats=%d heap_alloc_bytes=%d heap_sys_bytes=%d gc_count=%d", q.View, path, time.Since(runStart), len(result.EvidencePack), len(result.Caveats), heapAlloc, heapSys, gcCount)
@@ -767,6 +800,13 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 		var frameSpans []types.TraceFrameSpanSample
 		if q.CollectPairedFrameSpans {
 			frameSpans = tracequery.CollectPairedFrameSpans(idx, q, result)
+			if result.WindowStats != nil && !t.collectFrameLockWork {
+				var total *float64
+				if account := traceQueryTargetWindowStatesAccount(result); account != nil && account.TotalMs >= account.WindowMs-0.000001 {
+					total = &account.RunningMs
+				}
+				result.WindowStats.FrameRunning = types.SummarizeFrameSpanRunning(frameSpans, total)
+			}
 		}
 		var lockWork []types.TraceLockWorkWindow
 		if t.collectFrameLockWork && result.FrameRootCauseBundle != nil && result.ViewCancellation == nil {
@@ -809,6 +849,8 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 			TraceFrameBundleCoveredViews: traceFrameBundleCoveredViews(result, p),
 			TraceFrameSpanSamples:        frameSpans,
 			TraceFrameLockWork:           lockWork,
+			TraceFrameWaitEvidence:       traceQueryFrameWaitEvidence(result),
+			TraceFrameDelay:              result.FrameDelay,
 			TraceStatistics:              traceQueryStatisticsCandidate(result),
 			TraceBusinessSpanCandidates:  traceQueryBusinessSpanCandidates(p, result),
 			TraceViewCancellation:        traceQueryToolViewCancellation(result),
@@ -817,7 +859,18 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 			Timestamp:                    now,
 		}, result, q), nil
 	}
-	if key, ok := traceQueryMemoKey(ctx, p, path, sourceLabel, callCaveat); ok && !t.skipNativeMeasurementMemo {
+	memoParams := p
+	nativeWindowScope, nativeReuse := t.pairWindowStatsSelector, "pair_native_result"
+	if nativeWindowScope == "" && lockedFrame && sourceLabel == "path" && len(windowReplayParams) != 0 &&
+		tracequery.CanonicalViewName(p.View) == "window_stats" && ctx.PipelineStage == types.StageExplore {
+		if scope := workbenchWindowStatsMemoScope(ctx, p.Path); scope != "" {
+			// An explicit path resolves identically with or without source="path".
+			// Keep all other query, output and prepared-material inputs in the key.
+			memoParams.Source = sourceLabel
+			nativeWindowScope, nativeReuse = scope+"\x00"+material.GenerationCacheKey(), "workbench_native_result"
+		}
+	}
+	if key, ok := traceQueryMemoKey(ctx, memoParams, path, sourceLabel, callCaveat); ok && !t.skipNativeMeasurementMemo {
 		if t.collectFrameLockWork {
 			key += "\x00frame-lock-work"
 		}
@@ -828,11 +881,11 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 			b := rawRecordBinding
 			key += "\x00direct-raw-record\x00" + b.Source.Path + "\x00" + b.Source.SHA256 + "\x00" + b.Artifact.CacheToken()
 		}
-		if t.pairWindowStatsSelector != "" {
+		if nativeWindowScope != "" {
 			if generation := sourceRead.GenerationCacheKey(); generation != "" {
-				pairMemoKey = key + "\x00" + generation + "\x00" + t.pairWindowStatsSelector
-				if cached, ok := ctx.Mutable.CurrentNativeTraceQueryMemo(tracePairWindowStatsMemo, pairMemoKey); ok {
-					reuse, reusedPairResult = "pair_native_result", true
+				nativeWindowMemoKey = key + "\x00" + generation + "\x00" + nativeWindowScope
+				if cached, ok := ctx.Mutable.CurrentNativeTraceQueryMemo(tracePairWindowStatsMemo, nativeWindowMemoKey); ok {
+					reuse, reusedNativeWindow = nativeReuse, true
 					return cached, nil
 				}
 			}
@@ -5174,9 +5227,20 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 	// Keep the focused account in the model preview even when a frame bundle
 	// carries enough rank and resource detail to push its section past the head.
 	writeTraceTargetWindowStateAccount(&b, traceQueryTargetWindowStatesAccount(result))
+	if breakdown := result.FrameFunctionBreakdown; breakdown != nil {
+		for _, key := range slices.Sorted(maps.Keys(breakdown.Groups)) {
+			fmt.Fprintf(&b, "- frame_function_breakdown %s (frame %d, TID %d): %s\n", key, breakdown.Frame.ID, breakdown.Frame.TID, breakdown.Groups[key].CompactText())
+		}
+	}
+	b.WriteString(render.RenderFrameDelaySections(result.FrameDelay, ""))
+	b.WriteString(render.RenderFrameJointAnalysis(result.FrameJoint, ""))
+	if wait := traceQueryFrameWaitEvidence(result); wait != nil {
+		b.WriteString(render.RenderFrameWaitEvidence([]types.TraceFrameWaitEvidenceSide{{Source: sourceLabel, Wait: wait}}, ""))
+	}
 	// Keep each marker's own ruler next to the selected-window account and
 	// before long rank/resource detail can fall into the blob preview gap.
 	if result.WindowStats != nil {
+		b.WriteString(render.RenderFrameRunningAccount(result.WindowStats.FrameRunning, ""))
 		writeTraceBusinessSpanSchedulerPreview(&b, result.WindowStats.TraceSpans, payloadRef)
 		if len(result.WindowStats.TopRunning)+len(result.WindowStats.RunnableTop)+len(result.WindowStats.SleepTop)+len(result.WindowStats.DStateTop)+len(result.WindowStats.IOWaitTop)+len(result.WindowStats.StateChurn)+len(result.WindowStats.StateDrilldownPlan) > 0 {
 			b.WriteString("- " + types.TraceSchedulerStateAccountingSummaryGuidance + "\n")
@@ -9622,6 +9686,10 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 	}
 	at := observedAt.Format("2006-01-02T15:04:05Z07:00")
 	var out []types.ObservationRecord
+	if joint := result.FrameJoint; joint != nil {
+		out = append(out, traceQueryJointFrameObservation(joint, ref, scope, at, payloadRef))
+	}
+	out = append(out, workbenchFunctionBreakdownObservations(result, ref, scope, at)...)
 	out = append(out, traceQueryEventSearchInventoryObservation(result, ref, at, query)...)
 	out = append(out, traceQueryUnpositionedMeasurementsObservations(result, ref, scope, at)...)
 	out = append(out, traceQuerySchedulerWakeEventObservations(result.Events, ref, scope, at, result.EventSearchCoverage)...)
@@ -9909,7 +9977,7 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 				ObservedAt:  at,
 				Confidence:  0.8,
 			})
-			out = append(out, traceQueryTargetCPURunningObservations(account, subject, ref, scope, at)...)
+			out = append(out, traceQueryTargetCPURunningObservations(account, result.WindowStats, subject, ref, scope, at)...)
 			out = append(out, traceQueryTargetWindowWaitOccurrenceObservations(account, subject, ref, scope, at)...)
 		}
 	}
@@ -11248,6 +11316,7 @@ func traceQueryTypedIPCRequestCensusObservations(
 
 func traceQueryTargetCPURunningObservations(
 	account *tracequery.TargetWindowStateAccount,
+	stats *tracequery.WindowStats,
 	subject string,
 	ref types.ObservationSourceRef,
 	scope string,
@@ -11276,6 +11345,16 @@ func traceQueryTargetCPURunningObservations(
 		)
 		frequencyNotes, frequencyText := traceQueryTargetCPURepresentativeFrequency(row)
 		notes = append(notes, frequencyNotes...)
+		var placement string
+		if stats != nil {
+			for _, class := range stats.CoreTopology {
+				if class.Class != "" && class.TopologySource != "" && slices.Contains(class.CPUs, row.CPU) {
+					placement = fmt.Sprintf(" core_class=%s topology_source=%s", class.Class, class.TopologySource)
+					notes = append(notes, [2]string{"core_class", class.Class}, [2]string{"topology_source", class.TopologySource})
+					break
+				}
+			}
+		}
 		out = append(out, types.ObservationRecord{
 			ID:              fmt.Sprintf("trace_query:%s#target_cpu_running:%d", scope, i+1),
 			Origin:          types.AnswerEvidenceOriginRuntimeArtifact,
@@ -11302,7 +11381,7 @@ func traceQueryTargetCPURunningObservations(
 				subject, row.CPU, row.RunningMs, row.SegmentCount, account.RunningCPURosterStatus,
 				account.RunningCPUAssignmentStatus, account.RunningCPURosterEmitted,
 				account.RunningCPURosterTotal, account.RunningCPUUnknownMs, account.RunningCPUOverflowMs,
-			) + frequencyText,
+			) + frequencyText + placement,
 			RichNotes:   traceQueryTypedKVNotes(notes),
 			SupportRefs: traceQueryObservationSupportRefs(ref, row.LineStart, row.LineEnd),
 			ObservedAt:  at,
@@ -15908,6 +15987,22 @@ func traceQueryResultWakeupChain(result tracequery.Result) *tracequery.ChainResu
 	return nil
 }
 
+func traceQueryFrameWaitEvidence(result tracequery.Result) *types.TraceFrameWaitEvidence {
+	var wait types.TraceFrameWaitEvidence
+	if chain := traceQueryResultWakeupChain(result); chain != nil && chain.DependencyWait != nil {
+		wait.Dependency = chain.DependencyWait
+		wait.TargetTID = chain.Target.PID
+	}
+	if stats := result.WindowStats; stats != nil && stats.BufferWait != nil {
+		wait.Buffer = stats.BufferWait
+		wait.TargetTID = stats.BufferWait.WaiterTID
+	}
+	if wait.Dependency == nil && wait.Buffer == nil {
+		return nil
+	}
+	return &wait
+}
+
 func traceQuerySameThreadRef(a, b tracequery.ThreadRef) bool {
 	if a.PID > 0 && b.PID > 0 {
 		return a.PID == b.PID
@@ -17522,6 +17617,19 @@ func traceQueryApplyRequestModelTarget(ctx *types.BusContext, p traceQueryParams
 	}
 	if p.PID.Int() > 0 || strings.TrimSpace(p.Thread) != "" {
 		return p, ""
+	}
+	// In a frame investigation the I/O completion may be emitted by a worker
+	// or IRQ thread. An all-emitter endpoint search must survive the target TID
+	// recorded by a preceding wait query on this same capture.
+	if tracequery.CanonicalViewName(p.View) == tracequery.FallbackViewEventSearch && ctx != nil && ctx.AnalysisIR != nil {
+		if sel := ctx.AnalysisIR.RequestModel.NativeFrameSelection; sel != nil && sel.Workbench != nil {
+			for _, family := range parseTraceQueryEventTypes(p.EventTypes.Strings()) {
+				switch family {
+				case tracequery.EventBlockIssue, tracequery.EventBlockComplete, tracequery.EventBlockRemap, tracequery.EventStorage, tracequery.EventFilesystem:
+					return p, "trace_query_target_inheritance_skipped=frame_io_endpoints; search includes issuers and completing threads"
+				}
+			}
+		}
 	}
 	if tracequery.CanonicalViewName(p.View) == tracequery.FallbackViewEventSearch && len(p.EventFieldFilters) > 0 {
 		// A payload-field inventory is not an emitter-TID query. Inheriting a

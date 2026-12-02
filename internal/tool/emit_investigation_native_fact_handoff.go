@@ -87,7 +87,27 @@ func completionNativeFactHandoffSelection(ctx *types.BusContext, p *completionNa
 		logging.Info("[emit_investigation_complete] bound native frame measurements directly")
 		return h.Clone(), nil
 	}
-	fromRows := compact && p.RuntimeMeasurements == nil
+	if !required && ctx.AnalysisIR != nil && ctx.AnalysisIR.RequestModel.NativeFrameSelection.HasVerifiedWorkbenchFrame() &&
+		p.RuntimeMeasurements == nil && p.MeasurementRefs == nil {
+		// The investigation already owns these current observations. Restore
+		// omitted handoff receipts without attributing them to a claim.
+		h.RuntimeMeasurements = slices.Clone(p.AnswerDisplay)
+		for _, unit := range h.InterpretationUnits {
+			for _, row := range unit.NativeRefs {
+				receipt := types.AnswerRuntimeMeasurementReceipt{ObservationID: row.ObservationID, View: row.View}
+				if !slices.ContainsFunc(h.RuntimeMeasurements, func(prior types.AnswerRuntimeMeasurementReceipt) bool {
+					return prior.ObservationID == receipt.ObservationID && prior.View == receipt.View
+				}) {
+					h.RuntimeMeasurements = append(h.RuntimeMeasurements, receipt)
+				}
+			}
+		}
+		if len(h.RuntimeMeasurements) == 0 {
+			current := nativeFactHandoffChoices(view.RuntimeMeasurementContract)
+			h.RuntimeMeasurements = current[:min(16, len(current))]
+		}
+	}
+	fromRows := compact && h.RuntimeMeasurements == nil
 	if p.MeasurementRefs != nil || fromRows {
 		const field = "native_fact_handoff.measurement_refs"
 		if p.RuntimeMeasurements != nil || (p.MeasurementRefs != nil && len(p.MeasurementRefs) == 0) || len(p.MeasurementRefs) > 16 {

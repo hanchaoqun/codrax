@@ -12,6 +12,29 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+// The prepared frame carries the business groups used by window_stats. Only
+// share a sealed result within that analysis and its original blob directory.
+func workbenchWindowStatsMemoScope(ctx *types.BusContext, path string) string {
+	selection := ctx.AnalysisIR.RequestModel.NativeFrameSelection
+	if selection == nil || selection.Workbench == nil {
+		return ""
+	}
+	frame := selection.Workbench
+	for _, side := range []*types.WorkbenchFrameSide{&frame.Target, frame.PairedTarget, frame.Baseline} {
+		if !workbenchWindowReady(side) || !types.RuntimeArtifactComparisonPathEqual(path, side.Path, ctx.RepoRoot) {
+			continue
+		}
+		verified := frame.Selection.Target.Verified
+		if side == frame.Baseline {
+			verified = frame.Selection.Baseline != nil && frame.Selection.Baseline.Verified
+		}
+		if verified {
+			return fmt.Sprintf("workbench\x00%p\x00%p\x00%s\x00%s\x00%s", ctx.AnalysisIR, frame, frame.Selection.ReceiptID, ctx.WorkDir, ctx.RepoRoot)
+		}
+	}
+	return ""
+}
+
 // Reuse only a current source receipt and the same effective selector. A
 // different scope or any new query parameter still runs the normal view.
 func reuseTraceFrameBundleView(ctx *types.BusContext, p traceQueryParams, path, sourceLabel string, replay json.RawMessage) (types.ToolResult, bool) {

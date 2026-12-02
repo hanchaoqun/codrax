@@ -9,15 +9,21 @@ import (
 )
 
 type traceFrameComparisonEvidence struct {
-	SelectionGrade string                               `json:"selection_grade,omitempty"`
-	Window         *types.TraceComparisonFact           `json:"window_reference,omitempty"`
-	States         []*types.TraceComparisonFact         `json:"thread_states"`
-	Phases         []*types.TraceComparisonFact         `json:"internal_phases"`
-	Relations      []traceFrameRelation                 `json:"relations"`
-	SpanDeltas     []types.TraceFrameSpanDelta          `json:"span_deltas,omitempty"`
-	LockWaits      []types.TraceFrameLockWaitComparison `json:"lock_waits,omitempty"`
-	LockWork       []types.TraceLockWorkComparison      `json:"lock_holder_work,omitempty"`
-	Missing        []string                             `json:"missing"`
+	SelectionGrade  string                               `json:"selection_grade,omitempty"`
+	Window          *types.TraceComparisonFact           `json:"window_reference,omitempty"`
+	States          []*types.TraceComparisonFact         `json:"thread_states"`
+	Phases          []*types.TraceComparisonFact         `json:"internal_phases"`
+	Relations       []traceFrameRelation                 `json:"relations"`
+	SpanDeltas      []types.TraceFrameSpanDelta          `json:"span_deltas,omitempty"`
+	RunningDeltas   []types.TraceFrameSpanDelta          `json:"exclusive_running_deltas,omitempty"`
+	BaselineRunning *types.TraceFrameRunningAccount      `json:"baseline_running_account,omitempty"`
+	CurrentRunning  *types.TraceFrameRunningAccount      `json:"current_running_account,omitempty"`
+	LockWaits       []types.TraceFrameLockWaitComparison `json:"lock_waits,omitempty"`
+	LockWork        []types.TraceLockWorkComparison      `json:"lock_holder_work,omitempty"`
+	WaitEvidence    []types.TraceFrameWaitEvidenceSide   `json:"wait_evidence,omitempty"`
+	BaselineJoint   *types.TraceFrameJointAnalysis       `json:"baseline_joint_analysis,omitempty"`
+	CurrentJoint    *types.TraceFrameJointAnalysis       `json:"current_joint_analysis,omitempty"`
+	Missing         []string                             `json:"missing"`
 }
 
 type traceFrameRelation struct {
@@ -57,7 +63,10 @@ func buildTraceFrameComparison(ctx *types.BusContext, result types.ToolResult, i
 	evidence := &traceFrameComparisonEvidence{SelectionGrade: pair.SelectionStatus, Window: window, States: states, Phases: phases, Missing: missing}
 	if verified := catalog.VerifiedFrameComparison(); verified != nil {
 		evidence.LockWork = verified.LockWork
-		evidence.SpanDeltas, evidence.LockWaits = verified.SpanDeltas, verified.LockWaits
+		evidence.BaselineRunning, evidence.CurrentRunning = verified.BaselineRunning, verified.CurrentRunning
+		evidence.WaitEvidence = verified.WaitEvidence
+		evidence.BaselineJoint, evidence.CurrentJoint = verified.BaselineJoint, verified.CurrentJoint
+		evidence.SpanDeltas, evidence.RunningDeltas, evidence.LockWaits = verified.SpanDeltas, verified.RunningDeltas, verified.LockWaits
 	}
 	for i, input := range inputs {
 		if !ctx.Mutable.CurrentNativeTracePublication(input.Result) {

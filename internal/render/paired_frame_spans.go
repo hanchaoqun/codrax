@@ -8,7 +8,140 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+func RenderFrameRunningAccount(account *types.TraceFrameRunningAccount, language string) string {
+	return renderFrameRunningAccount(account, language, "")
+}
+
+func renderFrameRunningAccount(account *types.TraceFrameRunningAccount, language, side string) string {
+	if account == nil {
+		return ""
+	}
+	var out strings.Builder
+	if normalizeAnswerDocLang(language) == answerDocLangZH {
+		fmt.Fprintf(&out, "\n### %s业务路径独占 Running\n\n归入业务路径 %.3f ms。\n", side, account.MappedMs)
+	} else {
+		fmt.Fprintf(&out, "\n### %sExclusive CPU time by call path\n\nRunning assigned to measured paths: %.3f ms.\n", side, account.MappedMs)
+	}
+	if account.UnassignedMs != nil {
+		fmt.Fprintf(&out, "- Unassigned Running: %.3f ms.\n", *account.UnassignedMs)
+	}
+	for _, path := range account.Paths[:min(8, len(account.Paths))] {
+		fmt.Fprintf(&out, "- %s: %.3f ms, %d calls, %.3f ms/call, first line %d.\n",
+			strings.Join(path.Path, " › "), path.RunningMs, path.Calls, path.RunningMs/float64(path.Calls), path.FirstLine)
+	}
+	return out.String()
+}
+
+func RenderFrameDelaySections(sections []types.TraceFrameDelaySection, language string) string {
+	if len(sections) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	zh := normalizeAnswerDocLang(language) == answerDocLangZH
+	if zh {
+		out.WriteString("\n### 目标侧丢帧分析窗\n\n按原生帧边界拆分线程调度状态。提交或呈现延迟需另有端点证据。\n")
+	} else {
+		out.WriteString("\n### Declared dropped-frame window\n\nScheduler states split at the selected native frame boundaries. Submission and present delay require independent endpoints.\n")
+	}
+	for _, phase := range sections {
+		name, unknown := phase.Phase, "unknown"
+		if zh {
+			name = map[string]string{"before_frame": "帧前", "inside_frame": "帧内", "after_frame": "帧后"}[phase.Phase]
+			unknown = "未覆盖"
+		}
+		fmt.Fprintf(&out, "- %s [%.9f, %.9f) s, Running %.3f, Runnable %.3f, Sleep %.3f, D %.3f, IO %.3f, %s %.3f ms.\n",
+			name, phase.StartTs, phase.EndTs, phase.RunningMs, phase.RunnableMs, phase.SleepMs, phase.DStateMs, phase.IOWaitMs, unknown, phase.UnknownMs)
+	}
+	return out.String()
+}
+
+func RenderFrameExclusiveRunning(rows []types.TraceFrameSpanDelta, baseline, current *types.TraceFrameRunningAccount, language string) string {
+	if len(rows) == 0 {
+		b, c := "Baseline: ", "Target: "
+		if normalizeAnswerDocLang(language) == answerDocLangZH {
+			b, c = "基线侧", "目标侧"
+		}
+		return renderFrameRunningAccount(baseline, language, b) + renderFrameRunningAccount(current, language, c)
+	}
+	var out strings.Builder
+	if normalizeAnswerDocLang(language) == answerDocLangZH {
+		out.WriteString("\n### 业务路径独占 Running 增量\n\n同名调用路径按独占 CPU 时间汇总，父子阶段互不重复。括号内依次是调用次数和单次均值。未列出的路径仍可能有 Running。\n\n")
+	} else {
+		out.WriteString("\n### Exclusive CPU time changes by call path\n\nParent and child self time are disjoint. Parentheses give calls and mean CPU time per call. Other paths may also contribute.\n\n")
+	}
+	if baseline != nil && current != nil && baseline.UnassignedMs != nil && current.UnassignedMs != nil {
+		fmt.Fprintf(&out, "- Unassigned Running: baseline %.3f ms, target %.3f ms.\n", *baseline.UnassignedMs, *current.UnassignedMs)
+	}
+	for _, row := range rows {
+		b, c := row.Baseline, row.Current
+		bn, cn := len(b.Occurrences), len(c.Occurrences)
+		bms, cms := *b.ExclusiveRunningMs, *c.ExclusiveRunningMs
+		fmt.Fprintf(&out, "- %s: %.3f ms (%d × %.3f ms) → %.3f ms (%d × %.3f ms), %+.3f ms. Trace: `%s:%d` → `%s:%d`.\n",
+			strings.Join(row.Path, " › "), bms, bn, bms/float64(bn), cms, cn, cms/float64(cn), *row.ExclusiveRunningDeltaMs,
+			filepath.Base(b.Source), b.Occurrences[0].LineStart, filepath.Base(c.Source), c.Occurrences[0].LineStart)
+	}
+	return out.String()
+}
+
 // RenderPairedFrameSpans is shared by the Explorer's native preview and the report.
+func RenderFrameWaitEvidence(sides []types.TraceFrameWaitEvidenceSide, language string) string {
+	var out strings.Builder
+	zh := normalizeAnswerDocLang(language) == answerDocLangZH
+	label := func(chinese, english string) string {
+		if zh {
+			return chinese
+		}
+		return english
+	}
+	for _, side := range sides {
+		role := side.Side
+		if role == "current" {
+			role = label("目标", "target")
+		} else if role == "baseline" {
+			role = label("基线", "baseline")
+		}
+		source := filepath.Base(side.Source)
+		var scope string
+		if window := side.Window; window != nil {
+			name := label("已选帧窗", "selected frame window")
+			if window.Kind == types.TraceWaitDeclaredAnalysisWindow {
+				name = label("声明的丢帧宽窗", "declared dropped-frame analysis window")
+			}
+			scope = fmt.Sprintf(label("%s [%.9f, %.9f) s，线程 %d。\n", "%s [%.9f, %.9f) s, TID %d.\n"),
+				name, window.StartTs, window.EndTs, side.Wait.TargetTID)
+		}
+		if account := side.Wait.Dependency; account != nil {
+			fmt.Fprintf(&out, label("\n### 等待窗内的对端状态 · %s %s\n\n%s已观测等待 %.3f ms，对端状态覆盖并集 %.3f ms，未覆盖 %.3f ms。对端覆盖可重叠，不可相加为等待耗时。\n",
+				"\n### Peer scheduler coverage during waits · %s %s\n\n%sObserved waits %.3f ms, union of peer coverage %.3f ms, uncovered %.3f ms. Peer coverage can overlap and does not establish causality.\n"),
+				role, source, scope, account.WaitMs, account.CoveredMs, account.UncoveredMs)
+			for _, peer := range account.Peers[:min(8, len(account.Peers))] {
+				fmt.Fprintf(&out, "- %s (TID %d, %d occurrences, first line %d): %.3f ms covered, Running %.3f, Runnable %.3f, Sleep %.3f, D %.3f, IO %.3f ms.\n",
+					peer.Name, peer.TID, peer.Occurrences, peer.FirstLine, peer.CoveredMs, peer.RunningMs, peer.RunnableMs, peer.SleepMs, peer.DStateMs, peer.IOWaitMs)
+			}
+			if len(account.Peers) > 8 {
+				fmt.Fprintf(&out, label("- 另有 %d 个已量测对端。\n", "- Additional measured peers: %d.\n"), len(account.Peers)-8)
+			}
+		}
+		if account := side.Wait.Buffer; account != nil {
+			fmt.Fprintf(&out, label("\n### Buffer 请求等待 · %s %s\n\n%s线程 %d 的实测等待并集 %.3f ms。\n",
+				"\n### Buffer request waits · %s %s\n\n%sThread %d observed blocked-time union: %.3f ms.\n"), role, source, scope, account.WaiterTID, account.ObservedWaitMs)
+			if len(account.Links) == 0 {
+				out.WriteString(label("- 同队列释放端点未确认。\n", "- Same-queue release endpoint unresolved.\n"))
+			}
+			for _, link := range account.Links[:min(8, len(account.Links))] {
+				fmt.Fprintf(&out, label("- queueId=%s，释放序号 %s，释放线程 %d。请求行 %d–%d，释放行 %d，唤醒行 %d。\n",
+					"- queueId=%s, released sequence %s, releaser TID %d. Request lines %d–%d, release line %d, wakeup line %d.\n"),
+					link.QueueID, link.BufferSequence, link.ReleaserTID, link.RequestLine, link.RequestEndLine, link.ReleaseLine, link.WakeupLine)
+			}
+			if len(account.Links) > 0 {
+				out.WriteString(label("同队列释放和唤醒关系只定位已观测端点。队列耗尽、GPU 慢或释放者造成全部等待仍需独立证据。\n",
+					"Same-queue release and wakeup identify the observed endpoints. Queue exhaustion, GPU delay or attribution of the full wait requires separate evidence.\n"))
+			}
+		}
+	}
+	return out.String()
+}
+
 func RenderPairedFrameSpans(spans []types.TraceFrameSpanDelta, waits []types.TraceFrameLockWaitComparison, language string) string {
 	zh := normalizeAnswerDocLang(language) == answerDocLangZH
 	label := func(a, b string) string {

@@ -11,6 +11,36 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+func TestWorkbenchLockedFrameDefaultsBothOmittedBounds(t *testing.T) {
+	side := func(path string, start int64) types.WorkbenchFrameSide {
+		return types.WorkbenchFrameSide{Path: path,
+			Frame:  &types.TraceFrameAnchor{StartNS: start + 45e6, EndNS: start + 50e6},
+			Window: &types.WorkbenchFrameWindow{WorkbenchFrameRange: types.WorkbenchFrameRange{StartNS: start, EndNS: start + 50e6}, Coverage: "complete"}}
+	}
+	base := side("base.ftrace", 2e9)
+	frame := &types.WorkbenchFrameResult{Target: side("target.ftrace", 1e9), Baseline: &base,
+		Selection: types.WorkbenchFrameReceipt{Target: types.WorkbenchFrameIdentity{Verified: true}, Baseline: &types.WorkbenchFrameIdentity{Verified: true}}}
+	ctx := &types.BusContext{RepoRoot: t.TempDir()}
+	for _, tc := range []struct {
+		path, view string
+		lo, hi     float64
+	}{
+		{"target.ftrace", "event_search", 1, 1.05},
+		{"base.ftrace", "event_search", 2, 2.05},
+		{"base.ftrace", "thread_timeline", 2.045, 2.05},
+	} {
+		p := traceQueryParams{Path: tc.path, View: tc.view}
+		bound, repair := traceQueryBindWorkbenchFrame(ctx, &p, nil, frame)
+		if !bound || repair != nil || p.TimeStart.Seconds() != tc.lo || p.TimeEnd.Seconds() != tc.hi {
+			t.Fatalf("%+v produced %v, %v, %v", tc, p.TimeStart, p.TimeEnd, repair)
+		}
+	}
+	p := traceQueryParams{Path: "base.ftrace", View: "event_search", TimeStart: traceSecondFromAutoWindow(2)}
+	if _, repair := traceQueryBindWorkbenchFrame(ctx, &p, nil, frame); repair == nil {
+		t.Fatal("silently changed a partial explicit window")
+	}
+}
+
 func TestLockedTraceFramePairTargetQuote(t *testing.T) {
 	_, pair := bindInputTraceFramePair(lockedFramePairInput, "")
 	confidence := 0.85
@@ -314,5 +344,35 @@ func TestLockedTraceFramePairHarmonyReceiveVsync(t *testing.T) {
 	}
 	if p.Platform != "" || p.TraceFlavor != "" {
 		t.Fatal("locking a Harmony frame must leave native platform detection in charge")
+	}
+}
+
+func TestLockedTraceFrameAllowsOnlyTargetDeclaredDelayWindow(t *testing.T) {
+	scope, pair := bindInputTraceFramePair(lockedFramePairInput, "")
+	wide := pair.Current
+	wide.StartNS -= 1000000
+	start, end := wide.Seconds()
+	scope.Comparison.Current.TimeStart = &start
+	selection := &types.NativeFrameSelection{Scope: scope, Pair: &pair, AnalysisWindow: wide}
+	ctx := &types.BusContext{AnalysisIR: &types.AnalysisIR{RequestModel: types.RequestModel{
+		RawRequest: lockedFramePairInput, RuntimeArtifactScopeProfile: scope, NativeFrameSelection: selection,
+	}}}
+	p := traceQueryParams{Path: "target.ftrace", View: "window_stats",
+		TimeStart: traceSecondFromAutoWindow(start), TimeEnd: traceSecondFromAutoWindow(end)}
+	if locked, repair := traceQueryBindLockedFrame(ctx, &p, nil); !locked || repair != nil || p.PID.Int() != wide.TID {
+		t.Fatalf("declared target window was rejected: %+v", repair)
+	}
+	p.PID = FlexInt(wide.TID + 1)
+	if _, repair := traceQueryBindLockedFrame(ctx, &p, nil); repair == nil {
+		t.Fatal("wider target window was applied to a peer")
+	}
+	p.PID = FlexInt(wide.TID)
+	p.TimeStart = traceSecondFromAutoWindow(start - 0.010)
+	if _, repair := traceQueryBindLockedFrame(ctx, &p, nil); repair == nil {
+		t.Fatal("window outside the declared target range was accepted")
+	}
+	p = traceQueryParams{Path: "target.ftrace", View: "window_stats"}
+	if _, repair := traceQueryBindLockedFrame(ctx, &p, nil); repair != nil || p.TimeStart.Seconds() == start {
+		t.Fatalf("default selected frame was replaced with the wide window: %+v", p)
 	}
 }

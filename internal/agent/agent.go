@@ -2218,6 +2218,9 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 		if result, ok := tool.MeasurePreparedFramePair(b.buildToolBusContext(ctx)); ok {
 			allToolResults = append(allToolResults, result)
 		}
+		if result, ok := tool.MeasurePreparedFrameDelay(b.buildToolBusContext(ctx)); ok {
+			allToolResults = append(allToolResults, result)
+		}
 	}
 	// Pre-flight watchdog around the first schema build — kept here
 	// so the diag trace's tool_schemas phase remains observable from
@@ -7667,7 +7670,7 @@ func requestModelHasRuntimeTraceArtifactCarrier(ctx *types.AgentContext, rm *typ
 	if rm == nil {
 		return false
 	}
-	if rm.PerfTrace != nil {
+	if rm.PerfTrace != nil || rm.NativeFrameSelection.HasVerifiedWorkbenchFrame() {
 		return true
 	}
 	if rm.RuntimeArtifactPathReferenceKind() == "trace" {

@@ -132,6 +132,9 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 			scope := ctx.AnalysisIR.RequestModel.RuntimeArtifactScopeProfile
 			if scope != nil && scope.Comparison != nil {
 				sides := scope.Comparison.Sides()
+				if sel := ctx.AnalysisIR.RequestModel.NativeFrameSelection; sel != nil && sel.Workbench != nil {
+					child.Path = bindWorkbenchDrivePathAlias(child.Path, sides[i].Path, ctx.RepoRoot)
+				}
 				if !scope.Comparison.Valid() || child.Source != "path" || !types.RuntimeArtifactComparisonPathEqual(sides[i].Path, child.Path, ctx.RepoRoot) {
 					inputs[i].Result = types.ToolResult{ToolName: t.Name(), Summary: "This comparison role does not match its original requested source; use the accepted per-source comparison binding."}
 					continue
@@ -217,6 +220,9 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 	if frame != nil {
 		writeTraceFrameComparison(&summary, frame)
 		summary.WriteString(render.RenderPairedFrameSpans(frame.SpanDeltas, frame.LockWaits, ctx.Language))
+		summary.WriteString(render.RenderFrameExclusiveRunning(frame.RunningDeltas, frame.BaselineRunning, frame.CurrentRunning, ctx.Language))
+		summary.WriteString(render.RenderFrameWaitEvidence(frame.WaitEvidence, ctx.Language))
+		summary.WriteString(render.RenderPairedFrameJointAnalysis(frame.BaselineJoint, frame.CurrentJoint, nil, ctx.Language))
 		summary.WriteString(render.RenderTraceLockWorkComparisons(frame.LockWork, ctx.Language))
 	}
 	for i, side := range report.Sides {

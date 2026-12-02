@@ -93,12 +93,12 @@ func TestB1633TargetFrequencyPublicationKeepsUnknownAndExactIdentity(t *testing.
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			account := &tracequery.TargetWindowStateAccount{Thread: tracequery.ThreadRef{Comm: "target", PID: 101}, Window: tracequery.TimeWindow{StartTs: 1, EndTs: 2}, RunningMs: 25, RunningCPUKnownMs: 25, RunningCPURosterStatus: "complete", RunningCPUAssignmentStatus: "complete", RunningCPURosterTotal: 1, RunningCPURosterEmitted: 1, RunningByCPU: []tracequery.TargetWindowCPURunning{{CPU: 2, RunningMs: 25, SegmentCount: 3, StartTs: 1.2, EndTs: 1.8, LineStart: 10, LineEnd: 40}}}
-			baseRows := traceQueryTargetCPURunningObservations(account, "target-101", ref, "scope", "time")
+			baseRows := traceQueryTargetCPURunningObservations(account, nil, "target-101", ref, "scope", "time")
 			var baseText strings.Builder
 			writeTraceTargetCPURunningRoster(&baseText, account)
 			account.RunningByCPU[0].RepresentativeFrequency = tc.frequency
 			before, _ := json.Marshal(account)
-			rows := traceQueryTargetCPURunningObservations(account, "target-101", ref, "scope", "time")
+			rows := traceQueryTargetCPURunningObservations(account, nil, "target-101", ref, "scope", "time")
 			var text strings.Builder
 			writeTraceTargetCPURunningRoster(&text, account)
 			after, _ := json.Marshal(account)
@@ -144,6 +144,19 @@ func TestB1633TargetFrequencyPublicationKeepsUnknownAndExactIdentity(t *testing.
 				t.Fatalf("donor source was not disclosed: %s", text.String())
 			}
 		})
+	}
+}
+
+func TestTargetCPURunningBindsTopologyToObservedCPU(t *testing.T) {
+	account := &tracequery.TargetWindowStateAccount{RunningCPURosterStatus: "complete",
+		RunningByCPU: []tracequery.TargetWindowCPURunning{{CPU: 5, RunningMs: 3}, {CPU: 7, RunningMs: 8}}}
+	stats := &tracequery.WindowStats{CoreTopology: []tracequery.CoreClassStats{
+		{Class: "big", CPUs: []int{7}, TopologySource: "freq_change_point_derived"},
+	}}
+	rows := traceQueryTargetCPURunningObservations(account, stats, "main-11", types.ObservationSourceRef{}, "scope", "time")
+	if len(rows) != 2 || strings.Contains(rows[0].Summary, "core_class=") ||
+		!strings.Contains(rows[1].Summary, "core_class=big topology_source=freq_change_point_derived") {
+		t.Fatalf("unexpected target placement rows: %+v", rows)
 	}
 }
 

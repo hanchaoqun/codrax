@@ -53,26 +53,38 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 	renderedScopeDisclosures := map[types.ScopeDisclosureKind]bool{}
 	var renderedConceptualReceipts []*types.AnswerConceptualTerminalResolutionReceipt
 	comparison := types.TraceComparisonReport{VerifiedEvidence: doc.VerifiedTraceComparison}
+	var frameTraceDetails strings.Builder
 	for index, blk := range doc.Blocks {
-		start := b.Len()
+		section := &b
+		if doc.FrameMeasurements != nil && (blk.SystemGeneratedKind.IsRuntimeTraceSupplement() ||
+			blk.SystemGeneratedKind == types.AnswerSystemGeneratedNativeFacts) {
+			section = &frameTraceDetails
+		}
+		start := section.Len()
 		blk = stripDuplicateStructuredDiagramFencesFromBlock(blk, structuredDiagramBodies)
 		if duplicatedSectionItems[strings.TrimSpace(blk.ID)] {
 			blk.Items = nil
 		}
-		renderAnswerDocV2BlockWithNativeData(&b, blk, doc, docLang, nativeDataReuse[index])
+		renderAnswerDocV2BlockWithNativeData(section, blk, doc, docLang, nativeDataReuse[index])
 		if blk.RuntimeComparison != nil && blk.RuntimeComparison.Bound != nil {
 			comparison.Add(blk.RuntimeComparison.Bound)
 		}
-		renderedConceptualReceipts = renderV2ConceptualTerminalResolutionReceiptOnce(&b, blk, docLang, renderedConceptualReceipts)
-		renderAnswerDocV2ScopeDisclosure(&b, blk.ScopeDisclosure, docLang, renderedScopeDisclosures)
+		renderedConceptualReceipts = renderV2ConceptualTerminalResolutionReceiptOnce(section, blk, docLang, renderedConceptualReceipts)
+		renderAnswerDocV2ScopeDisclosure(section, blk.ScopeDisclosure, docLang, renderedScopeDisclosures)
 		if blk.SystemGeneratedKind == types.AnswerSystemGeneratedBlockUnknown {
 			primary.WriteString(b.String()[start:])
 		}
 	}
+	renderAnswerFrameMeasurements(&b, doc.FrameMeasurements, docLang)
+	b.WriteString(RenderFrameJointAnalysis(doc.VerifiedFrameJoint, lang))
 	if evidence := comparison.VerifiedEvidence; evidence != nil {
 		renderVerifiedTraceComparison(&b, evidence, docLang)
 		renderTraceLockWorkLead(&b, evidence.LockWork, docLang)
 		b.WriteString(RenderPairedFrameSpans(evidence.SpanDeltas, evidence.LockWaits, lang))
+		b.WriteString(RenderFrameExclusiveRunning(evidence.RunningDeltas, evidence.BaselineRunning, evidence.CurrentRunning, lang))
+		b.WriteString(RenderFrameWaitEvidence(evidence.WaitEvidence, lang))
+		b.WriteString(RenderFrameDelaySections(evidence.CurrentFrameDelay, lang))
+		b.WriteString(RenderPairedFrameJointAnalysis(evidence.BaselineJoint, evidence.CurrentJoint, evidence.CurrentWideJoint, lang))
 		facts := []*types.TraceComparisonFact{evidence.Window}
 		for _, phase := range evidence.Phases {
 			facts = append(facts, phase.Duration)
@@ -104,6 +116,7 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 	if len(doc.Caveats) > 0 {
 		renderAnswerDocV2Caveats(&b, doc.Caveats, docLang)
 	}
+	b.WriteString(frameTraceDetails.String())
 	appendixStart := b.Len()
 
 	// Reuse V1's citation pool + snippet renderers; both already

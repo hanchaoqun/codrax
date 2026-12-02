@@ -2016,42 +2016,57 @@ func completionAggregateFactIsCountKind(kind types.AnswerAggregateKind) bool {
 	}
 }
 
+const WorkbenchCompletionSupportTeaching = "For native_fact_handoff, attach support_refs only to the interpretation_units they support. Select applicable current runtime_measurements observation_id/view pairs from the completion schema, or use its compact measurement_refs/native_refs when offered. A query description or file reference alone cannot select a native measurement."
+
 func decodeEmitInvestigationCompleteParamsStrict(ctx *types.BusContext, name string, params json.RawMessage, schema json.RawMessage) (emitInvestigationCompleteParams, *types.ToolResult, error) {
 	normalized := applyStructuredPayloadCompat(name, params, schema)
-	paired := false
+	paired, workbench := false, false
 	if ctx != nil && ctx.AnalysisIR != nil {
-		_, paired = ctx.AnalysisIR.RequestModel.RequestedTraceFramePair()
+		rm := &ctx.AnalysisIR.RequestModel
+		_, paired = rm.RequestedTraceFramePair()
+		workbench = rm.NativeFrameSelection != nil && rm.NativeFrameSelection.Workbench != nil
 	}
-	if UsesCompactNativeFactHandoff(ctx) || paired {
+	misplacedWorkbenchRefs := false
+	normalizePrepared := UsesCompactNativeFactHandoff(ctx) || paired
+	if normalizePrepared || workbench {
 		// Accept the same explicit selection if a prepared-frame caller put
 		// it beside the handoff. Scope and all receipt checks stay unchanged.
 		var fields, handoff map[string]json.RawMessage
 		if json.Unmarshal(normalized, &fields) == nil {
 			changed := false
-			if paired && fields["runtime_measurements"] != nil {
-				if json.Unmarshal(fields["native_fact_handoff"], &handoff) != nil || handoff == nil {
-					handoff = map[string]json.RawMessage{"interpretation": fields["reason"]}
-				}
-				if handoff["runtime_measurements"] == nil && handoff["measurement_refs"] == nil {
-					handoff["runtime_measurements"] = fields["runtime_measurements"]
-					fields["native_fact_handoff"], _ = json.Marshal(handoff)
-					delete(fields, "runtime_measurements")
-					changed = true
-				}
+			hasHandoff := json.Unmarshal(fields["native_fact_handoff"], &handoff) == nil && handoff != nil
+			if !hasHandoff && paired && !workbench && fields["runtime_measurements"] != nil {
+				// Legacy non-Workbench pairs also accept their reason as the interpretation.
+				handoff = map[string]json.RawMessage{"interpretation": fields["reason"]}
+				hasHandoff = true
 			}
-			if json.Unmarshal(fields["native_fact_handoff"], &handoff) == nil && handoff != nil {
+			if hasHandoff {
 				handoffChanged := false
-				if fields["measurement_refs"] != nil && handoff["measurement_refs"] == nil && handoff["runtime_measurements"] == nil {
+				if (workbench || paired) && fields["runtime_measurements"] != nil &&
+					handoff["runtime_measurements"] == nil && handoff["measurement_refs"] == nil {
+					handoff["runtime_measurements"] = fields["runtime_measurements"]
+					delete(fields, "runtime_measurements")
+					handoffChanged = true
+				}
+				if normalizePrepared && fields["measurement_refs"] != nil && handoff["measurement_refs"] == nil && handoff["runtime_measurements"] == nil {
 					handoff["measurement_refs"] = fields["measurement_refs"]
 					delete(fields, "measurement_refs")
 					handoffChanged = true
 				}
 				// Query names are navigation labels. A handoff with exact selected
 				// measurements must not turn those labels into unit-level citations.
-				if len(handoff["measurement_refs"]) > 0 && traceQueryLabelsOnly(handoff["support_refs"]) {
+				if normalizePrepared && len(handoff["measurement_refs"]) > 0 && traceQueryLabelsOnly(handoff["support_refs"]) {
 					delete(handoff, "support_refs")
 					handoffChanged = true
 					logging.Info("[emit_investigation_complete] normalized misplaced native_fact_handoff.support_refs query labels")
+				}
+				if workbench && handoff["support_refs"] != nil {
+					if workbenchRefsAlreadyInUnits(handoff["support_refs"], handoff["interpretation_units"]) {
+						delete(handoff, "support_refs")
+						handoffChanged = true
+					} else {
+						misplacedWorkbenchRefs = true
+					}
 				}
 				if handoffChanged {
 					fields["native_fact_handoff"], _ = json.Marshal(handoff)
@@ -2059,8 +2074,8 @@ func decodeEmitInvestigationCompleteParamsStrict(ctx *types.BusContext, name str
 				}
 			}
 			// emit_evidence annotations do not control the explicit aggregate role.
-			if bytes.Contains(fields["aggregate_facts"], []byte(`"load_bearing_summary"`)) ||
-				bytes.Contains(fields["aggregate_facts"], []byte(`"salience"`)) {
+			if normalizePrepared && (bytes.Contains(fields["aggregate_facts"], []byte(`"load_bearing_summary"`)) ||
+				bytes.Contains(fields["aggregate_facts"], []byte(`"salience"`))) {
 				var facts []map[string]json.RawMessage
 				if json.Unmarshal(fields["aggregate_facts"], &facts) == nil {
 					removed := false
@@ -2092,6 +2107,14 @@ func decodeEmitInvestigationCompleteParamsStrict(ctx *types.BusContext, name str
 	}
 	var raw emitInvestigationCompleteRawParams
 	if _, decodeFailure, err := decodeStrictNormalizedToolParams(name, normalized, &raw, nil); err != nil {
+		if misplacedWorkbenchRefs && extractUnknownFieldName(err) == "support_refs" {
+			hint := " " + WorkbenchCompletionSupportTeaching + " Keep existing units and assign each additional reference to a supported finding before resubmitting."
+			decodeFailure.Summary += hint
+			if decodeFailure.Repair != nil {
+				decodeFailure.Repair.Hint += hint
+			}
+			return emitInvestigationCompleteParams{}, decodeFailure, fmt.Errorf("%w%s", err, hint)
+		}
 		return emitInvestigationCompleteParams{}, decodeFailure, err
 	}
 	var p emitInvestigationCompleteParams
@@ -2101,6 +2124,28 @@ func decodeEmitInvestigationCompleteParamsStrict(ctx *types.BusContext, name str
 		return emitInvestigationCompleteParams{}, &res, retErr
 	}
 	return p, nil, nil
+}
+
+// Only a verbatim duplicate may be dropped. An unassigned reference cannot
+// establish which finding it supports or elect a runtime measurement.
+func workbenchRefsAlreadyInUnits(rawRefs, rawUnits json.RawMessage) bool {
+	var refs []string
+	var units []types.InvestigationInterpretationUnit
+	if json.Unmarshal(rawRefs, &refs) != nil || len(refs) == 0 || json.Unmarshal(rawUnits, &units) != nil {
+		return false
+	}
+	assigned := make(map[string]bool)
+	for _, unit := range units {
+		for _, ref := range unit.SupportRefs {
+			assigned[ref] = true
+		}
+	}
+	for _, ref := range refs {
+		if !assigned[ref] || strings.TrimSpace(ref) == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func traceQueryLabelsOnly(raw json.RawMessage) bool {

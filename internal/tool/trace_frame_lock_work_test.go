@@ -14,6 +14,71 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+func TestPreparedFramePairPublishesDeclaredWindowWaitSeparately(t *testing.T) {
+	fixtures, err := filepath.Abs("testdata/frame_lock_work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.ToSlash(filepath.Join(fixtures, "target.systrace"))
+	baseline := filepath.ToSlash(filepath.Join(fixtures, "baseline.systrace"))
+	request := fmt.Sprintf(`Compare the two frames and explain the target drop.
+目标 Trace：%s
+基线 Trace：%s
+目标帧 Choreographer#doFrame 901：线程号 110，时间范围 [24000000000, 24044000000) ns。
+基线帧 Choreographer#doFrame 901：线程号 100，时间范围 [12000000000, 12033000000) ns。`, target, baseline)
+	scope, pair := bindInputTraceFramePair(request, fixtures)
+	if scope == nil {
+		t.Fatal("the fixture did not bind the frame pair")
+	}
+	wide := pair.Current
+	wide.StartNS = 23_996_000_000
+	lo, hi := wide.Seconds()
+	scope.Comparison.Current.TimeStart = &lo
+	pair.BaselineSpecified, pair.SelectionStatus = false, "reference_only"
+	rm := types.RequestModel{RawRequest: request, RuntimeArtifactScopeProfile: scope,
+		NativeFrameSelection:   &types.NativeFrameSelection{Scope: scope, Pair: &pair, AnalysisWindow: wide},
+		RuntimeQuestionProfile: &types.RuntimeQuestionProfile{Scope: types.RuntimeQuestionScopeCausalDiagnosis, FrameCausalityRequested: true}}
+	ctx := &types.BusContext{Ctx: t.Context(), RepoRoot: fixtures, WorkDir: t.TempDir(), Language: "zh",
+		Mutable: types.NewMutableState(request), Mode: types.ModeRead, PipelineStage: types.StageExplore, ActiveAgent: types.AgentExplorer,
+		AnalysisIR: &types.AnalysisIR{RequestModel: rm}}
+	ctx.Mutable.SetRequestModel(rm)
+
+	prepared, ok := MeasurePreparedFramePair(ctx)
+	if !ok {
+		t.Fatalf("paired measurement failed: %s", prepared.Summary)
+	}
+	ctx.Mutable.AppendDispatchToolResult(prepared)
+	params, _ := json.Marshal(map[string]any{"source": "path", "path": target, "view": "root_cause_rank", "pid": wide.TID,
+		"time_start": lo, "time_end": hi})
+	result, err := (&TraceQuery{}).Execute(ctx, params)
+	if err != nil || !result.Success || result.TraceFrameWaitEvidence == nil || result.TraceFrameWaitEvidence.Dependency == nil {
+		t.Fatalf("wide-window native wait measurement unavailable: %v %s", err, result.Summary)
+	}
+	ctx.Mutable.AppendDispatchToolResult(result)
+	catalog := types.BuildRuntimeComparisonCatalog(ctx)
+	evidence := catalog.VerifiedFrameComparison()
+	if evidence == nil || evidence.Pair.Current.StartNS != pair.Current.StartNS {
+		t.Fatalf("declared window changed the selected comparison: %+v", evidence)
+	}
+	var found bool
+	for _, side := range evidence.WaitEvidence {
+		if side.Window != nil && side.Window.Kind == types.TraceWaitDeclaredAnalysisWindow {
+			found = side.Side == "current" && side.Window.StartTs == lo && side.Window.EndTs == hi &&
+				side.Wait.TargetTID == wide.TID && side.Wait.Dependency == result.TraceFrameWaitEvidence.Dependency
+		}
+	}
+	if !found {
+		t.Fatalf("missing scoped wait in structured results: %+v", evidence.WaitEvidence)
+	}
+	amount := fmt.Sprintf("%.3f ms", result.TraceFrameWaitEvidence.Dependency.CoveredMs)
+	prompt := renderRuntimeComparisonChoices(catalog)
+	report := render.RenderAnswerDocumentSurfaces(&types.AnswerDocumentV2{VerifiedTraceComparison: evidence}, "zh")
+	if !strings.Contains(prompt, "declared dropped-frame analysis window") || !strings.Contains(prompt, amount) ||
+		!strings.Contains(report.Answer, "声明的丢帧宽窗") || !strings.Contains(report.Answer, amount) {
+		t.Fatalf("wide window or its account vanished from prompt/report: %s / %s", prompt, report.Answer)
+	}
+}
+
 func TestPreparedFramePairPublishesRepeatedLockHolderWork(t *testing.T) {
 	fixtures, err := filepath.Abs("testdata/frame_lock_work")
 	if err != nil {

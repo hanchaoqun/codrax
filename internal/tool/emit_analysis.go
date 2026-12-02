@@ -1909,7 +1909,7 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 	verifiedFrameBound := bindPreparedFrameRequest(ctx, raw, &p)
 	runtimeArtifactScopeProfile, boundPair := bindInputTraceFramePair(raw, ctx.RepoRoot)
 	nativeFrameSelection := ctx.Mutable.PreparedNativeFrameSelection()
-	if nativeFrameSelection != nil {
+	if nativeFrameSelection != nil && nativeFrameSelection.Scope != nil {
 		runtimeArtifactScopeProfile = nativeFrameSelection.Scope
 		if nativeFrameSelection.Pair != nil {
 			boundPair = *nativeFrameSelection.Pair
@@ -2466,7 +2466,10 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 	// per-topic row as "## Prior conversation ..." text. Sanitize
 	// every summary before it reaches downstream consumers.
 	sanitizedSubTopics := sanitizeSubTopics(subTopics)
-	if inputBoundFramePair {
+	if nativeFrameSelection != nil && nativeFrameSelection.Workbench != nil {
+		sanitizedSubTopics = nil
+		p.RequiredFiles = nil
+	} else if inputBoundFramePair {
 		bindTraceFramePairSubTopics(sanitizedSubTopics, boundPair)
 	}
 

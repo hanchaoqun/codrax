@@ -13,9 +13,36 @@ import (
 var traceFrameSearchWindowLine = regexp.MustCompile(`(?mi)^(?:目标 current|基线 baseline|current|baseline)[：:]\s*time_start=([0-9]+(?:\.[0-9]+)?)[，,]\s*time_end=([0-9]+(?:\.[0-9]+)?)[。.]?\r?$`)
 
 const preparedFrameMeasurementMemo = "prepared_frame_measurement"
+const preparedFrameDelayMemo = "prepared_frame_delay"
 
 func PreparedFrameMeasurement(m *types.MutableState) (types.ToolResult, bool) {
 	return m.ToolResultMemo(preparedFrameMeasurementMemo, "window_stats")
+}
+
+func PreparedFrameDelay(m *types.MutableState) (types.ToolResult, bool) {
+	return m.ToolResultMemo(preparedFrameDelayMemo, "window_stats")
+}
+
+// The analysis window answers the wider jank question; the selected doFrame
+// windows retain their independent comparison accounts.
+func MeasurePreparedFrameDelay(ctx *types.BusContext) (types.ToolResult, bool) {
+	if ctx.AnalysisIR == nil {
+		return types.ToolResult{}, false
+	}
+	rm := ctx.AnalysisIR.RequestModel
+	selection := rm.NativeFrameSelection
+	if !rm.RuntimeQuestionProfile.RequestsFrameCausality() || selection == nil || selection.Workbench != nil || selection.Pair == nil ||
+		selection.AnalysisWindow.MatchesWindow(selection.Pair.Current.TID, selection.Pair.Current.StartNS, selection.Pair.Current.EndNS) {
+		return types.ToolResult{}, false
+	}
+	if _, attempted := PreparedFrameDelay(ctx.Mutable); attempted {
+		return types.ToolResult{}, false
+	}
+	source, _ := json.Marshal(map[string]string{"source": "path", "path": rm.RuntimeArtifactScopeProfile.Comparison.Current.Path})
+	params := frameInvestigationSide(source, selection.AnalysisWindow, "frame_root_cause_bundle")
+	result, err := (&TraceQuery{}).Execute(ctx, params)
+	ctx.Mutable.StoreToolResultMemo(preparedFrameDelayMemo, "window_stats", result)
+	return result, err == nil && result.Success
 }
 
 // MeasurePreparedFramePair publishes one baseline/current state account in
