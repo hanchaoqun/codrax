@@ -1,9 +1,69 @@
 package types
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestPlanOwnedSourceComparisonProvenanceSurvivesJSON(t *testing.T) {
+	p := witnessTestPlan(WriteBehaviorFileLayout)
+	sparse := p.BehaviorContracts[0]
+	sparse.ID, sparse.EvidenceRef = "background", "main.c:2,7"
+	p.BehaviorContracts = append(p.BehaviorContracts, sparse)
+	for _, tc := range []struct {
+		name, reason, status    string
+		stamp                   WriteBehaviorWitnessKind
+		refs                    []string
+		wantBound, wantDetached []string
+	}{
+		{"legacy mixed", "", "satisfied", "", []string{"retries-zero", "background"}, []string{"retries-zero", "background"}, []string{"retries-zero", "background"}},
+		{"legacy stamped group needs plan matrix", "", "satisfied", WriteBehaviorWitnessSourceText, []string{"retries-zero", "background"}, []string{"retries-zero", "background"}, nil},
+		{"unmarked singleton", "", "satisfied", "", []string{"retries-zero"}, nil, nil},
+		{"empty duplicated singleton", "", "satisfied", "", []string{"retries-zero", "", "retries-zero"}, nil, nil},
+		{"stamp alone is not a comparison", "", "satisfied", WriteBehaviorWitnessSourceText, []string{"retries-zero"}, nil, nil},
+		{"positive display with mismatch reason", "post_apply_source_contract_value_mismatch", "satisfied", WriteBehaviorWitnessSourceText, []string{"retries-zero"}, nil, nil},
+		{"unrelated reason with source label", "source_compile_ok", "satisfied", "", []string{"retries-zero"}, nil, nil},
+		{"exact comparison", "post_apply_source_contract_observed", "satisfied", WriteBehaviorWitnessSourceText, []string{"retries-zero"}, []string{"retries-zero"}, nil},
+		{"pre-stamp exact reason", "post_apply_source_contract_observed", "satisfied", "", []string{"retries-zero"}, []string{"retries-zero"}, nil},
+		{"actual sparse comparison", "post_apply_source_contract_observed", "satisfied", WriteBehaviorWitnessSourceText, []string{"background"}, nil, nil},
+		{"modern mixed cannot distribute success", "post_apply_source_contract_observed", "satisfied", WriteBehaviorWitnessSourceText, []string{"retries-zero", "background"}, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := witnessTestReport(p.ID, VerificationConfidenceRecord{Source: "post_apply_source_observation", Category: "source_contract_refs", Status: tc.status, ReasonCode: tc.reason, WitnessKind: tc.stamp, ContractRefs: tc.refs})
+			raw, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored ChangeReport
+			if err = json.Unmarshal(raw, &stored); err != nil {
+				t.Fatal(err)
+			}
+			for _, supplied := range []*ChangePlan{nil, {ID: "foreign"}, p} {
+				var want []string
+				if supplied == nil {
+					want = tc.wantDetached
+				} else if supplied == p {
+					want = tc.wantBound
+				}
+				var got []string
+				for _, rec := range EffectiveVerificationConfidence(supplied, &stored) {
+					if rec.Status == "satisfied" {
+						got = append(got, rec.ContractRefs...)
+					}
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("positive refs=%v want %v (has matching plan=%t)", got, want, supplied == p)
+				}
+			}
+			after, _ := json.Marshal(&stored)
+			if string(after) != string(raw) {
+				t.Fatal("raw report was modified")
+			}
+		})
+	}
+}
 
 // verification_proof_profile_witness_test.go — V5-1 (colleague_merge_audit
 // §40.10): the proof profile and ledger apply the contract-kind →

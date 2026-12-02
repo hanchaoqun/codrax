@@ -16,10 +16,24 @@ func effectivePlanOwnedSourceComparisons(plan *ChangePlan, report *ChangeReport,
 	out := records[:0]
 	for _, rec := range records {
 		if rec.Source == "post_apply_source_observation" && rec.Category == "source_contract_refs" {
-			if plan == nil || plan.ID == "" || plan.ID != report.PlanID {
-				rec.Status, rec.Severity, rec.ReasonCode = "advisory", "info", "source_comparison_operand_unverified"
-				rec.Detail = "The stored source comparison has no matching plan here to confirm which single line supplied the expected value."
-			} else {
+			sourceKind := rec.WitnessKind == "" || rec.WitnessKind == WriteBehaviorWitnessSourceText
+			if legacyGroupedSourceWitness(rec, plan, report) {
+				if rec.Detail == "" {
+					rec.Detail = "Historical grouped source evidence; the contract-kind matrix applies when a plan is available. This is not a single-line literal comparison."
+				}
+				out = append(out, rec)
+				continue
+			}
+			result := ""
+			switch rec.ReasonCode {
+			case "post_apply_source_contract_observed":
+				result = "satisfied"
+			case "post_apply_source_contract_value_mismatch":
+				result = "missing"
+			}
+			bound := sourceKind && result != "" && plan != nil && plan.ID != "" && plan.ID == report.PlanID
+			oneRef := len(rec.ContractRefs) == 1
+			if bound {
 				if exact == nil {
 					exact = map[string]bool{}
 					for _, c := range ChangePlanVerificationBehaviorContracts(plan) {
@@ -31,10 +45,29 @@ func effectivePlanOwnedSourceComparisons(plan *ChangePlan, report *ChangeReport,
 					continue // No exact operand, so no comparison result.
 				}
 			}
+			if !bound || !oneRef || rec.Status != result {
+				rec.Status, rec.Severity, rec.ReasonCode = "advisory", "info", "source_comparison_operand_unverified"
+				rec.Detail = "The stored claim has no consistent source comparison result tied to a matching plan and exact line."
+			}
 		}
 		out = append(out, rec)
 	}
 	return out
+}
+
+// Old category-only rows can name several contracts. The records-only reader
+// has a compatibility projection for an unstamped group; a source-kind-stamped
+// group requires the plan so the witness matrix can exclude behavioral refs.
+// Neither representation asserts that an individual source line was compared.
+func legacyGroupedSourceWitness(rec VerificationConfidenceRecord, plan *ChangePlan, report *ChangeReport) bool {
+	if rec.ReasonCode != "" || rec.WitnessKind != "" && rec.WitnessKind != WriteBehaviorWitnessSourceText ||
+		len(rec.ContractRefs) < 2 || len(dedupVerificationScopeStrings(rec.ContractRefs)) < 2 {
+		return false
+	}
+	if plan == nil {
+		return rec.WitnessKind == "" && report.PlanID != ""
+	}
+	return plan.ID != "" && (report.PlanID == "" || plan.ID == report.PlanID)
 }
 
 // EffectiveChangedPathVerificationCoverage is a read-only projection. Stored
