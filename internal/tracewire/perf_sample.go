@@ -40,19 +40,29 @@ const (
 type PerfSymbolizationStatus string
 
 const (
-	PerfSymbolizationSymbolized   PerfSymbolizationStatus = "symbolized"
-	PerfSymbolizationUnsymbolized PerfSymbolizationStatus = "unsymbolized"
-	PerfSymbolizationPartial      PerfSymbolizationStatus = "partial"
-	PerfSymbolizationUnknown      PerfSymbolizationStatus = "unknown"
+	PerfSymbolizationSymbolized              PerfSymbolizationStatus = "symbolized"
+	PerfSymbolizationUnsymbolized            PerfSymbolizationStatus = "unsymbolized"
+	PerfSymbolizationPartial                 PerfSymbolizationStatus = "partial"
+	PerfSymbolizationUnknown                 PerfSymbolizationStatus = "unknown"
+	PerfSymbolizationLeafOverBudget          PerfSymbolizationStatus = "leaf_symbol_over_budget"
+	PerfSymbolizationLeafSpellingUnavailable PerfSymbolizationStatus = "leaf_symbol_spelling_unavailable"
+	PerfSymbolizationLeafDSOUnavailable      PerfSymbolizationStatus = "leaf_dso_identity_unavailable"
 )
+
+// These statuses describe an explicitly withheld SQLite flat dimension.
+// They do not change the independent IP, frame carrier or sample weight.
+func (s PerfSymbolizationStatus) WithholdsFlatLeaf() bool {
+	return s == PerfSymbolizationLeafOverBudget || s == PerfSymbolizationLeafSpellingUnavailable || s == PerfSymbolizationLeafDSOUnavailable
+}
 
 type PerfCallchainStatus string
 
 const (
-	PerfCallchainStatusSymbolized PerfCallchainStatus = "symbolized"
-	PerfCallchainStatusPartial    PerfCallchainStatus = "partial"
-	PerfCallchainStatusIPOnly     PerfCallchainStatus = "ip_only"
-	PerfCallchainStatusMissing    PerfCallchainStatus = "missing"
+	PerfCallchainStatusSymbolized  PerfCallchainStatus = "symbolized"
+	PerfCallchainStatusPartial     PerfCallchainStatus = "partial"
+	PerfCallchainStatusIPOnly      PerfCallchainStatus = "ip_only"
+	PerfCallchainStatusMissing     PerfCallchainStatus = "missing"
+	PerfCallchainDisplayOverBudget PerfCallchainStatus = "display_over_budget"
 )
 
 type PerfSampleClock string
@@ -323,6 +333,13 @@ func validatePerfSampleRow(row PerfSampleRow) error {
 	if !validPerfCallchainStatus(row.CallchainStatus) {
 		return invalidPerfEnum("callchain_status")
 	}
+	if row.SymbolizationStatus.WithholdsFlatLeaf() && (row.Source != PerfSampleSourceTraceStreamerDB || row.Symbol != "" ||
+		(row.SymbolizationStatus == PerfSymbolizationLeafDSOUnavailable && row.DSO != "")) {
+		return invalidPerfEnum("symbolization_status")
+	}
+	if row.CallchainStatus == PerfCallchainDisplayOverBudget && (row.Source != PerfSampleSourceTraceStreamerDB || row.Callchain != "") {
+		return invalidPerfEnum("callchain_status")
+	}
 	if !validPerfClockConfidence(row.ClockConfidence) {
 		return invalidPerfEnum("clock_confidence")
 	}
@@ -487,13 +504,13 @@ func validPerfSymbolizationStatus(value PerfSymbolizationStatus) bool {
 	case PerfSymbolizationSymbolized, PerfSymbolizationUnsymbolized, PerfSymbolizationPartial, PerfSymbolizationUnknown:
 		return true
 	default:
-		return false
+		return value.WithholdsFlatLeaf()
 	}
 }
 
 func validPerfCallchainStatus(value PerfCallchainStatus) bool {
 	switch value {
-	case PerfCallchainStatusSymbolized, PerfCallchainStatusPartial, PerfCallchainStatusIPOnly, PerfCallchainStatusMissing:
+	case PerfCallchainStatusSymbolized, PerfCallchainStatusPartial, PerfCallchainStatusIPOnly, PerfCallchainStatusMissing, PerfCallchainDisplayOverBudget:
 		return true
 	default:
 		return false

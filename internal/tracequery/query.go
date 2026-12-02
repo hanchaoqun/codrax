@@ -15,6 +15,7 @@ import (
 
 	"github.com/hanchaoqun/codrax/internal/attachment"
 	"github.com/hanchaoqun/codrax/internal/tracefence"
+	"github.com/hanchaoqun/codrax/internal/tracewire"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -4118,21 +4119,29 @@ func computePerfContextForOrdinalsWithCaveats(idx *Index, q Query, max int, filt
 			cpu = executionCPU
 		}
 		example := perfSampleExample(ev)
-		addPerfHotspot(cohort.bySymbol, perfHotspotDimensionKey(pf.DSO, firstNonEmpty(pf.Symbol, pf.IP, "unknown")), PerfHotspot{
-			Symbol:              pf.Symbol,
-			DSO:                 pf.DSO,
-			Event:               cohortKey.event,
-			WeightUnit:          cohortKey.weightUnit,
-			Source:              pf.Source,
-			SymbolizationStatus: pf.SymbolizationStatus,
-		}, threadKey, threadIdentity, threadIdentityOK, cpu, ev.Line, period, example, &cohort.total.value, ev.Ts)
-		addPerfHotspot(cohort.byDSO, firstNonEmpty(pf.DSO, "unknown"), PerfHotspot{
-			DSO:                 pf.DSO,
-			Event:               cohortKey.event,
-			WeightUnit:          cohortKey.weightUnit,
-			Source:              pf.Source,
-			SymbolizationStatus: pf.SymbolizationStatus,
-		}, threadKey, threadIdentity, threadIdentityOK, cpu, ev.Line, period, example, &cohort.total.value, ev.Ts)
+		// A withheld, over-budget SQLite leaf is not an IP symbol or a
+		// named "unknown" hotspot. The sample and weight are still counted
+		// in the cohort, its frame/symbol quality, DSO and other dimensions.
+		leafWithheld := pf.Source == string(tracewire.PerfSampleSourceTraceStreamerDB) && pf.Symbol == "" && tracewire.PerfSymbolizationStatus(pf.SymbolizationStatus).WithholdsFlatLeaf()
+		if !leafWithheld {
+			addPerfHotspot(cohort.bySymbol, perfHotspotDimensionKey(pf.DSO, firstNonEmpty(pf.Symbol, pf.IP, "unknown")), PerfHotspot{
+				Symbol:              pf.Symbol,
+				DSO:                 pf.DSO,
+				Event:               cohortKey.event,
+				WeightUnit:          cohortKey.weightUnit,
+				Source:              pf.Source,
+				SymbolizationStatus: pf.SymbolizationStatus,
+			}, threadKey, threadIdentity, threadIdentityOK, cpu, ev.Line, period, example, &cohort.total.value, ev.Ts)
+		}
+		if !(leafWithheld && pf.DSO == "" && pf.SymbolizationStatus == string(tracewire.PerfSymbolizationLeafDSOUnavailable)) {
+			addPerfHotspot(cohort.byDSO, firstNonEmpty(pf.DSO, "unknown"), PerfHotspot{
+				DSO:                 pf.DSO,
+				Event:               cohortKey.event,
+				WeightUnit:          cohortKey.weightUnit,
+				Source:              pf.Source,
+				SymbolizationStatus: pf.SymbolizationStatus,
+			}, threadKey, threadIdentity, threadIdentityOK, cpu, ev.Line, period, example, &cohort.total.value, ev.Ts)
+		}
 		callchainKey, callchainIdentity := perfCallchainIdentity(pf, frames, frameReason)
 		addPerfHotspot(cohort.byCallchain, callchainKey, PerfHotspot{
 			Symbol:              pf.Symbol,
