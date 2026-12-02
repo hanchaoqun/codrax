@@ -36,13 +36,26 @@ type TraceWakeupEdgeRoleAuthority struct {
 // wakee (Object), because ObservationRecord.Subject is the waker. Duplicate
 // identical queries fold; conflicting rows for one edge identity fail closed.
 func BuildTraceWakeupEdgeRoleAuthorities(ledger ObservationLedger, rm *RequestModel) []TraceWakeupEdgeRoleAuthority {
+	rows, _ := buildTraceWakeupEdgeRoles(ledger, rm, 0)
+	return rows
+}
+
+// BuildTraceWakeupEdgeRoleRecap selects an eight-row display ONLY when the
+// full roster exceeds that size. The total is query-specific authorities, not
+// the count of distinct physical wakes. No producer/ledger/rank order changes.
+func BuildTraceWakeupEdgeRoleRecap(ledger ObservationLedger, rm *RequestModel) ([]TraceWakeupEdgeRoleAuthority, int) {
+	return buildTraceWakeupEdgeRoles(ledger, rm, 8)
+}
+
+func buildTraceWakeupEdgeRoles(ledger ObservationLedger, rm *RequestModel, limit int) ([]TraceWakeupEdgeRoleAuthority, int) {
 	if rm == nil || len(rm.RuntimeTargets) == 0 {
-		return nil
+		return nil, 0
 	}
 	type candidate struct {
 		authority   TraceWakeupEdgeRoleAuthority
 		fingerprint string
 		conflict    bool
+		recordIndex int
 	}
 	requestedWindow := ""
 	multiWindow := len(rm.RuntimeArtifactScopeProfile.ExplicitTimeWindows()) > 1 || rm.RuntimeArtifactScopeProfile != nil && rm.RuntimeArtifactScopeProfile.Comparison != nil
@@ -81,7 +94,7 @@ func BuildTraceWakeupEdgeRoleAuthorities(ledger ObservationLedger, rm *RequestMo
 	}
 	byKey := make(map[string]candidate)
 	order := make([]string, 0)
-	for _, record := range ledger.Records {
+	for index, record := range ledger.Records {
 		if record.Origin != AnswerEvidenceOriginRuntimeArtifact ||
 			!RuntimeObservationProducerIsDeterministicQuery(record.Producer) ||
 			record.GroundingPolicy != ClaimGroundingHard ||
@@ -152,8 +165,10 @@ func BuildTraceWakeupEdgeRoleAuthorities(ledger ObservationLedger, rm *RequestMo
 		if multiWindow {
 			key += "\x00" + traceRequestedMemberResultKey(record, 0)
 		}
+		// Scope is already in key: compare the actual published fields within
+		// that scope. These fields can also break ties without ordering by ID.
 		fingerprint := strings.Join([]string{
-			authority.ArtifactLabel, authority.Scope, authority.Waker, authority.Wakee,
+			authority.ArtifactLabel, authority.Waker, authority.Wakee,
 			authority.WakeupTimestamp, authority.WakerPriority, authority.WakeePriority,
 			authority.WakerPrioritySource, authority.WakeePrioritySource,
 			authority.WakeePriorityAuthority, authority.WakerCPU, authority.WakeeTargetCPU,
@@ -167,10 +182,11 @@ func BuildTraceWakeupEdgeRoleAuthorities(ledger ObservationLedger, rm *RequestMo
 			}
 			continue
 		}
-		byKey[key] = candidate{authority: authority, fingerprint: fingerprint}
+		byKey[key] = candidate{authority: authority, fingerprint: fingerprint, recordIndex: index}
 		order = append(order, key)
 	}
 	out := make([]TraceWakeupEdgeRoleAuthority, 0, len(order))
+	eligible := order[:0]
 	for _, key := range order {
 		candidate := byKey[key]
 		if !candidate.conflict {
@@ -178,7 +194,16 @@ func BuildTraceWakeupEdgeRoleAuthorities(ledger ObservationLedger, rm *RequestMo
 			// applying this display-only fail-closed publication boundary.
 			candidate.authority.PriorityRelation = traceWakeupEdgeRolePriorityRelation(candidate.authority)
 			out = append(out, candidate.authority)
+			eligible = append(eligible, key)
 		}
+	}
+	if limit > 0 && len(out) > limit {
+		rows := make([]traceWakeupRecapRow, len(out))
+		for i, key := range eligible {
+			c := byKey[key]
+			rows[i] = newTraceWakeupRecapRow(out[i], c.fingerprint, ledger.Records[c.recordIndex])
+		}
+		return selectTraceWakeupRecapRows(rows, limit), len(out)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].ArtifactLabel != out[j].ArtifactLabel {
@@ -192,7 +217,7 @@ func BuildTraceWakeupEdgeRoleAuthorities(ledger ObservationLedger, rm *RequestMo
 		}
 		return out[i].Waker < out[j].Waker
 	})
-	return out
+	return out, len(out)
 }
 
 // The native producer already proves platform ordering, endpoint membership
