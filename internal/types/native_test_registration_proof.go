@@ -335,7 +335,7 @@ func nativeRegistrationPlanOwnedSourceConfidence(plan *ChangePlan, record Verifi
 	}
 	for _, c := range plan.BehaviorContracts {
 		if c.ID == record.ContractRefs[0] {
-			loc, ok := ParseAnswerSourceLocationSurface(c.EvidenceRef)
+			loc, ok := ParseWriteSourceComparisonLine(c.EvidenceRef)
 			return ok && slices.Contains(ChangePlanVerificationTargetPaths(plan, nil), loc.File)
 		}
 	}
@@ -360,9 +360,9 @@ func RegisteredSourceComparisonConfidence(plan *ChangePlan, report *ChangeReport
 	}
 	var out []VerificationConfidenceRecord
 	for _, c := range plan.BehaviorContracts {
-		loc, ok := ParseAnswerSourceLocationSurface(c.EvidenceRef)
+		loc, ok := ParseWriteSourceComparisonLine(c.EvidenceRef)
 		f, found := files[loc.File]
-		if counts[c.ID] != 1 || !ok || !found || loc.LineStart < 1 || loc.LineStart != loc.LineEnd || !RegisteredSourceLiteralContract(c) {
+		if counts[c.ID] != 1 || !ok || !found || !RegisteredSourceLiteralContract(c) {
 			continue
 		}
 		for _, r := range report.RegisteredSourceComparisons {

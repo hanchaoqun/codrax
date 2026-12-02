@@ -2,9 +2,11 @@ package tool
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -225,6 +227,73 @@ func TestPostApplySourceContractConfidenceRecordsRejectsRuntimeRangeAndUnownedCo
 		}}
 	if records := postApplySourceContractConfidenceRecords(root, base, nil, plan); len(records) != 0 {
 		t.Fatalf("runtime-operator, range, or unowned contracts gained source records: %+v", records)
+	}
+}
+
+func TestPostApplySourceContractNoFirstLineOfList(t *testing.T) {
+	root, base := sourceContractRepo(t, map[string]string{"a.c": "return value;\nwrong\nother\n"})
+	for _, tc := range []struct {
+		ref      string
+		observed bool
+	}{
+		{"a.c:1", true}, {"a.c:1-1", true}, {"a.c:1,3", false}, {"a.c:1，3", false}, {"a.c:1、3", false},
+		{"a.c:1,1", false}, {"a.c:1,2", false}, {"a.c:1-3", false}, {"a.c:1, b.c:3", false},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			p := sourceContractPlan("a.c", layoutContract("source-literal", tc.ref, "return value;"))
+			got := postApplySourceContractConfidenceRecords(root, base, nil, p)
+			if (len(got) > 0) != tc.observed || (len(got) > 0 && got[0].Status != "satisfied") {
+				t.Fatalf("wrong literal-location authority for %q: %+v", tc.ref, got)
+			}
+		})
+	}
+	s, ok := types.ParseAnswerSourceLocationSurface("a.c:1,3")
+	if !ok || s.LineStart != 1 || s.LineEnd != 1 {
+		t.Fatal("ordinary answer display-location behavior changed")
+	}
+}
+
+func TestPostApplySourceContractHistoricalDisplayProjectionIsNotAComparison(t *testing.T) {
+	p := sourceContractPlan("a.c", layoutContract("exact", "a.c:1", "value"))
+	p.BehaviorContracts = append(p.BehaviorContracts, layoutContract("background", "a.c:1,3", "value"))
+	root, base := sourceContractRepo(t, map[string]string{"a.c": "value\nother\nwrong\n"})
+	records := postApplySourceContractConfidenceRecords(root, base, nil, p)
+	if len(records) != 1 || records[0].Status != "satisfied" {
+		t.Fatalf("valid ordinary source check was lost: %+v", records)
+	}
+	old := records[0]
+	old.ContractRefs = []string{"background"} // Previously produced from a.c:1 alone.
+	for _, status := range []string{"satisfied", "missing"} {
+		old.Status = status
+		report := &types.ChangeReport{PlanID: p.ID, VerificationConfidence: []types.VerificationConfidenceRecord{old, records[0]}}
+		effective := types.EffectiveVerificationConfidence(p, report)
+		if len(effective) != 1 || effective[0].ContractRefs[0] != "exact" || report.VerificationConfidence[0].Status != status {
+			t.Fatalf("historical display row gained authority or stored history was changed: %+v %+v", effective, report.VerificationConfidence)
+		}
+		orphan := types.EffectiveVerificationConfidence(nil, report)
+		if len(orphan) != 2 || orphan[0].Status != "advisory" || orphan[1].Status != "advisory" || report.VerificationConfidence[0].Status != status {
+			t.Fatalf("a planless read cannot determine which historical source line was compared: %+v", orphan)
+		}
+		for _, supplied := range []*types.ChangePlan{nil, {ID: "another-plan"}, p} {
+			final := types.BuildWriteFinalReport(types.WriteFinalReportInput{Plan: supplied, Report: report})
+			codes := final.Verification.ConfidenceReasonCodes
+			if slices.Contains(codes, "post_apply_source_contract_observed") != (supplied == p) ||
+				slices.Contains(codes, "source_comparison_operand_unverified") != (supplied != p) {
+				t.Fatalf("final summary gained or lost a source operand: %+v", codes)
+			}
+		}
+		for _, display := range []any{types.WriteContextPackFromChangeReport(report), types.BuildVerifyFailureHandoff(report, "b", 1, "", "")} {
+			raw, err := json.Marshal(display)
+			if err != nil || !strings.Contains(string(raw), "source_comparison_operand_unverified") || strings.Contains(string(raw), "post_apply_source_contract_observed") {
+				t.Fatalf("report-only handoff advertised a qualified historical source result: %s (%v)", raw, err)
+			}
+		}
+	}
+	mixed := old
+	mixed.ContractRefs = []string{"background", "exact"}
+	report := &types.ChangeReport{PlanID: p.ID, VerificationConfidence: []types.VerificationConfidenceRecord{mixed}}
+	if got := types.EffectiveVerificationConfidence(p, report); len(got) != 1 || !slices.Equal(got[0].ContractRefs, []string{"exact"}) || len(report.VerificationConfidence[0].ContractRefs) != 2 {
+		t.Fatalf("other refs must retain their own source authority: %+v %+v", got, report.VerificationConfidence)
 	}
 }
 

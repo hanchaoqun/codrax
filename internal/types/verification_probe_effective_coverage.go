@@ -1,9 +1,41 @@
 package types
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
+
+// Ordinary one-line comparisons were stored without their source operand.
+// A matching plan can recover it; a detached display row cannot tell an
+// actual single line from a historical comparison of the first item of a
+// list. Keep that audit observation explicitly advisory, not a new verdict.
+// records and their ref slices must already be detached from stored history.
+func effectivePlanOwnedSourceComparisons(plan *ChangePlan, report *ChangeReport, records []VerificationConfidenceRecord) []VerificationConfidenceRecord {
+	var exact map[string]bool
+	out := records[:0]
+	for _, rec := range records {
+		if rec.Source == "post_apply_source_observation" && rec.Category == "source_contract_refs" {
+			if plan == nil || plan.ID == "" || plan.ID != report.PlanID {
+				rec.Status, rec.Severity, rec.ReasonCode = "advisory", "info", "source_comparison_operand_unverified"
+				rec.Detail = "The stored source comparison has no matching plan here to confirm which single line supplied the expected value."
+			} else {
+				if exact == nil {
+					exact = map[string]bool{}
+					for _, c := range ChangePlanVerificationBehaviorContracts(plan) {
+						_, exact[c.ID] = ParseWriteSourceComparisonLine(c.EvidenceRef)
+					}
+				}
+				rec.ContractRefs = slices.DeleteFunc(rec.ContractRefs, func(ref string) bool { return !exact[ref] })
+				if len(rec.ContractRefs) == 0 {
+					continue // No exact operand, so no comparison result.
+				}
+			}
+		}
+		out = append(out, rec)
+	}
+	return out
+}
 
 // EffectiveChangedPathVerificationCoverage is a read-only projection. Stored
 // Python plain-probe labels cannot stand in for a current target receipt, and
@@ -114,6 +146,7 @@ func EffectiveVerificationConfidence(plan *ChangePlan, report *ChangeReport) []V
 		out[i].ChangedSymbolRefs = append([]string(nil), out[i].ChangedSymbolRefs...)
 		out[i] = effectiveSourceCheckConfidence(plan, report, out[i])
 	}
+	out = effectivePlanOwnedSourceComparisons(plan, report, out)
 	out = effectiveNativeTestRegistrationConfidence(plan, report, out)
 	python := pythonReportProbes(plan, report)
 	if len(python) == 0 {

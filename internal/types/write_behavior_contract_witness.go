@@ -1,6 +1,9 @@
 package types
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // write_behavior_contract_witness.go — V5-1 (colleague_merge_audit §40.10):
 // the contract-kind → witness-kind matrix. A verification-confidence record
@@ -92,7 +95,38 @@ func WriteBehaviorSourceLiteralOperator(op WriteBehaviorOperator) bool {
 	}
 }
 
-const WriteBehaviorSourceOutlineTeaching = "A bare source outline (kind=file_layout with operator=satisfies or omitted) is planning context: set required=false. A source citation does not prove runtime behavior. For a required source-line check, use equals/not_equals/contains/not_contains with a concrete literal and one source location; for required runtime behavior, choose the matching runtime kind and an observable assertion. If a source-layout outcome genuinely needs executed verification, describe its independently grounded comparator, transition observation, or typed placement instead of a bare satisfies outline."
+// The display parser accepts lists and can show a representative first line.
+// A literal comparison must instead name exactly one operand in the raw ref.
+var writeSourceLineSpec = regexp.MustCompile(`^[0-9]+([[:space:]]*-[[:space:]]*[0-9]+)?$`)
+var writeSourceEmbeddedLocator = regexp.MustCompile(`:[0-9]+([[:space:]]*-[[:space:]]*[0-9]+)?[,，、;；|[:space:]]`)
+
+// ParseWriteSourceComparisonLine resolves a literal's single source operand.
+// A closed range with identical endpoints is explicit too; a citation list
+// or a second source coordinate is not, even when its first item matches.
+func ParseWriteSourceComparisonLine(ref string) (AnswerSourceLocationSurface, bool) {
+	raw := strings.Trim(strings.TrimSpace(ref), "`'\" ")
+	at := strings.LastIndexByte(raw, ':')
+	if at < 1 || !writeSourceLineSpec.MatchString(strings.TrimSpace(raw[at+1:])) {
+		return AnswerSourceLocationSurface{}, false
+	}
+	for file := raw[:at]; strings.Contains(file, ":"); {
+		span := writeSourceEmbeddedLocator.FindStringIndex(file)
+		if span == nil {
+			break
+		}
+		if HasCodeOrConfigPathSuffix(file[:span[0]]) {
+			return AnswerSourceLocationSurface{}, false
+		}
+		file = file[span[1]:]
+	}
+	loc, ok := ParseAnswerSourceLocationSurface(raw)
+	if !ok || loc.LineStart != loc.LineEnd {
+		return AnswerSourceLocationSurface{}, false
+	}
+	return loc, true
+}
+
+const WriteBehaviorSourceOutlineTeaching = "A bare source outline (kind=file_layout with operator=satisfies or omitted) is planning context: set required=false. A source citation does not prove runtime behavior. For required runtime behavior, choose the matching runtime kind and an observable assertion; do not invent a required implementation spelling. For a required source-line check, use equals/not_equals/contains/not_contains with a concrete literal and one source location: evidence_ref names the exact file:line whose post-change text is compared to expected. Tests and callers explaining the requirement are supporting context, not that operand; do not substitute their lines or a list of locations. A pre-change reference is not proof of the new text. An explicitly required source value stays required and unverified if its line cannot be mapped unambiguously. If a source-layout outcome genuinely needs executed verification, describe its independently grounded comparator, transition observation, or typed placement instead of a bare satisfies outline."
 
 // IsWriteBehaviorSourceOutline identifies the weak source-observable shape
 // only at the current analyzer admission seam. Persisted contracts and

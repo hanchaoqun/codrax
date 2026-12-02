@@ -65,8 +65,8 @@ func postApplySourceContractRecords(repoRoot, baseSHA string, baseDirtyPaths []s
 		if !postApplySourceContractEligible(contract) {
 			continue
 		}
-		surface, ok := types.ParseAnswerSourceLocationSurface(contract.EvidenceRef)
-		if !ok || surface.LineStart <= 0 || surface.LineStart != surface.LineEnd {
+		surface, ok := types.ParseWriteSourceComparisonLine(contract.EvidenceRef)
+		if !ok {
 			continue
 		}
 		rel, ok := postApplySourceContractRepoPath(surface.File)

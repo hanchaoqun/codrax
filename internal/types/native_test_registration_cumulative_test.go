@@ -6,6 +6,46 @@ import (
 	"testing"
 )
 
+func TestWriteSourceComparisonLineIsOneOperand(t *testing.T) {
+	for _, tc := range []struct {
+		ref    string
+		single bool
+	}{
+		{"src/a.c:10", true}, {"./src/a.c:10-10", true}, {"src/name, v1.c:10", true}, {"src/build:debug/a.c:10", true}, {"src/build:2,name.c:10", true},
+		{"src/a.c:10,13,18", false}, {"src/a.c:10，13", false}, {"src/a.c:10、13", false}, {"src/a.c:10,10", false}, {"src/a.c:10-12", false},
+		{"src/a.c:10-", false}, {"src/a.c:10, src/b.c:13", false}, {"src/a.c:10;src/b.c:13", false}, {"src/a.c:10 src/b.c:13", false},
+	} {
+		loc, ok := ParseWriteSourceComparisonLine(tc.ref)
+		if ok != tc.single || ok && (loc.LineStart != 10 || loc.LineEnd != 10) {
+			t.Errorf("ref=%q: got %+v, %v; want single operand=%v", tc.ref, loc, ok, tc.single)
+		}
+	}
+}
+
+func TestNativeRegistrationProofCumulativeExactLocationOwnsOnlyItsComparison(t *testing.T) {
+	for _, tc := range []struct {
+		suffix      string
+		currentOwns bool
+	}{{":2", true}, {":2-2", true}, {":2,4", false}, {":2-4", false}} {
+		t.Run(tc.suffix, func(t *testing.T) {
+			p, r := nativeRegistrationProofFixture(t)
+			c := p.BehaviorContracts[0]
+			c.ID, c.Kind, c.EvidenceRef = "independent", WriteBehaviorFileLayout, p.ProjectTestObservations[0].TestPath+tc.suffix
+			p.BehaviorContracts = append(p.BehaviorContracts, c)
+			sealNativeTestRegistration(p)
+			r.ExistingTestExecutions[0].NativeTestRegistrationDigest = NativeTestRegistrationDigest(p)
+			hp, hr := b1575PairConflictFixture("independent-history")
+			hp.BehaviorContracts, hp.ProjectTestObservations[0].ContractRefs = []WriteBehaviorContract{c}, []string{c.ID}
+			hr.VerificationConfidence[0].ContractRefs = []string{c.ID}
+			arts := effectiveCumulativeNativeRegistrationArtifacts(p, []VerificationProofArtifact{{Plan: p, Report: r}, {Plan: hp, Report: hr}})
+			recovered := EffectiveVerificationConfidence(hp, arts[1].Report)
+			if len(recovered) != 1 || (recovered[0].Status == "satisfied") == tc.currentOwns || hr.VerificationConfidence[0].Status != "satisfied" {
+				t.Fatalf("wrong ownership for independent historical project test: %+v", recovered)
+			}
+		})
+	}
+}
+
 func TestNativeRegistrationProofCumulativeCurrentAuthority(t *testing.T) {
 	for _, historical := range []string{"ordinary", "native_registration", "without_plan"} {
 		for _, fresh := range []bool{false, true} {

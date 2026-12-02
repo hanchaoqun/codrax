@@ -570,7 +570,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 						},
 						"evidence_ref": map[string]any{
 							"type":        "string",
-							"description": "Optional source such as issue text, log ref, or file:line evidence.",
+							"description": "For a literal source-line check, name the one source line whose text is compared to expected, not a supporting test or a list. For other observations, cite the supporting issue, log, or source location.",
 						},
 						"required": map[string]any{
 							"type":        "boolean",
