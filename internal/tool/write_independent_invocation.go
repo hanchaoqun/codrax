@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/toolparam"
@@ -110,4 +111,62 @@ func bindWriteRequestedInvocations(contracts []types.WriteBehaviorContract, spec
 		}
 	}
 	return nil
+}
+
+// UnbindWriteRequestedInvocationsForRetry reverses the public emitter's
+// projection on a caller-owned contract slice. An ordinary contract retains
+// its original wire shape. A persisted but non-representable binding must
+// never become a weaker declaration; nothing is changed on failure.
+func UnbindWriteRequestedInvocationsForRetry(contracts []types.WriteBehaviorContract) (json.RawMessage, error) {
+	var specs []writeRequestedInvocation
+	indices := make(map[string]int)
+	for _, c := range contracts {
+		o := c.CommandObservation
+		if o == nil {
+			continue
+		}
+		if c.ID == "" {
+			return nil, fmt.Errorf("command observation has no contract reference")
+		}
+		key := o.SpecID() // length-delimited argv and cwd; not an execution identity
+		i, ok := indices[key]
+		if !ok {
+			i = len(specs)
+			indices[key] = i
+			specs = append(specs, writeRequestedInvocation{WorkingDir: o.WorkingDir, Argv: slices.Clone(o.Argv)})
+		}
+		var ref *string
+		switch o.Channel {
+		case types.WriteCommandStdout:
+			ref = &specs[i].StdoutRef
+		case types.WriteCommandExitCode:
+			ref = &specs[i].ExitCodeRef
+		default:
+			return nil, fmt.Errorf("unrepresentable requested command channel")
+		}
+		if *ref != "" {
+			return nil, fmt.Errorf("multiple contracts for the same requested command channel")
+		}
+		*ref = c.ID
+	}
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	// Check the inverse through exactly the same argument/cwd, budget,
+	// contract ID, kind and observation-authority rules as a new emission.
+	check := slices.Clone(contracts)
+	for i := range check {
+		check[i].CommandObservation = nil
+	}
+	if err := bindWriteRequestedInvocations(check, specs); err != nil {
+		return nil, err
+	}
+	wire, err := json.Marshal(specs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range contracts {
+		contracts[i].CommandObservation = nil
+	}
+	return wire, nil
 }

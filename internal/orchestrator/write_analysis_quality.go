@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -240,11 +241,29 @@ func cloneWriteAnalysisIRForQualityRepair(ir *types.WriteAnalysisIR) *types.Writ
 		return nil
 	}
 	repaired := *ir
-	repaired.Request = ir.Request
+	repaired.Request.ScopeAnchors = slices.Clone(ir.Request.ScopeAnchors)
+	repaired.Request.Constraints = slices.Clone(ir.Request.Constraints)
+	repaired.Request.ExpectedOutcomes = slices.Clone(ir.Request.ExpectedOutcomes)
+	repaired.PitfallsApplied = slices.Clone(ir.PitfallsApplied)
+	repaired.PrescanFiles = slices.Clone(ir.PrescanFiles)
+	repaired.RepoFacts.Manifests = slices.Clone(ir.RepoFacts.Manifests)
+	repaired.PhaseProposal.Phases = slices.Clone(ir.PhaseProposal.Phases)
+	for i := range repaired.PhaseProposal.Phases {
+		repaired.PhaseProposal.Phases[i].RoughTargetPaths = slices.Clone(ir.PhaseProposal.Phases[i].RoughTargetPaths)
+	}
+	repaired.Request.BehaviorContracts = slices.Clone(ir.Request.BehaviorContracts)
 	if len(ir.Request.BehaviorContracts) > 0 {
-		repaired.Request.BehaviorContracts = make([]types.WriteBehaviorContract, len(ir.Request.BehaviorContracts))
 		for i, contract := range ir.Request.BehaviorContracts {
-			repaired.Request.BehaviorContracts[i] = contract
+			if contract.CommandObservation != nil {
+				command := *contract.CommandObservation
+				command.Argv = slices.Clone(command.Argv)
+				repaired.Request.BehaviorContracts[i].CommandObservation = &command
+			}
+			if contract.Transition != nil {
+				transition := *contract.Transition
+				transition.Steps = slices.Clone(transition.Steps)
+				repaired.Request.BehaviorContracts[i].Transition = &transition
+			}
 			if contract.Placement != nil {
 				placement := *contract.Placement
 				repaired.Request.BehaviorContracts[i].Placement = &placement

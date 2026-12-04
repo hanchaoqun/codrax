@@ -2,8 +2,10 @@ package orchestrator
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
+	"github.com/hanchaoqun/codrax/internal/tool"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -17,6 +19,11 @@ func renderWriteAnalysisRetryPayload(ir *types.WriteAnalysisIR) string {
 	if ir == nil {
 		return ""
 	}
+	contracts := slices.Clone(ir.Request.BehaviorContracts)
+	invocations, err := tool.UnbindWriteRequestedInvocationsForRetry(contracts)
+	if err != nil {
+		return "" // There is no lossless public repair template for this IR.
+	}
 	payload := struct {
 		RawRequest         string                        `json:"raw_request"`
 		Task               types.WriteTask               `json:"task"`
@@ -25,6 +32,7 @@ func renderWriteAnalysisRetryPayload(ir *types.WriteAnalysisIR) string {
 		Constraints        []types.WriteConstraint       `json:"constraints,omitempty"`
 		ExpectedOutcomes   []string                      `json:"expected_outcomes,omitempty"`
 		BehaviorContracts  []types.WriteBehaviorContract `json:"behavior_contracts,omitempty"`
+		CommandInvocations json.RawMessage               `json:"command_invocations,omitempty"`
 		PhaseProposal      types.PhaseProposal           `json:"phase_proposal,omitempty"`
 		ApplicablePitfalls []string                      `json:"applicable_pitfalls,omitempty"`
 	}{
@@ -34,7 +42,8 @@ func renderWriteAnalysisRetryPayload(ir *types.WriteAnalysisIR) string {
 		ScopeAnchors:       ir.Request.ScopeAnchors,
 		Constraints:        ir.Request.Constraints,
 		ExpectedOutcomes:   ir.Request.ExpectedOutcomes,
-		BehaviorContracts:  ir.Request.BehaviorContracts,
+		BehaviorContracts:  contracts,
+		CommandInvocations: invocations,
 		PhaseProposal:      ir.PhaseProposal,
 		ApplicablePitfalls: ir.PitfallsApplied,
 	}
