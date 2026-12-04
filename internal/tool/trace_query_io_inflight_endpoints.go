@@ -38,6 +38,17 @@ func ioInFlightEndpointNote(g tracequery.IOInFlightGroup) string {
 	return fmt.Sprintf("已配对请求的实际时点：发起和完成均在窗内 %s，仅发起在窗内 %s，仅完成在窗内 %s，两者均在窗外 %s。", cells[0], cells[1], cells[2], cells[3])
 }
 
+// A full census of exactly one group already has a current, source-bound
+// summary selector. A one-row preview of a larger census does not.
+func ioInFlightSingleGroup(stats *tracequery.IOInFlightStats) bool {
+	return stats.GroupCount == 1 && stats.OmittedGroups == 0 && len(stats.Groups) == 1 &&
+		len(stats.OperationRollups) == 0 && stats.OmittedOperationRollups == 0
+}
+
+func ioInFlightEndpointColumns() []string {
+	return []string{"两端均在窗内", "仅发起在窗内", "仅完成在窗内", "两端均在窗外"}
+}
+
 func ioInFlightRollupSummary(g tracequery.IOInFlightOperationRollup) string {
 	c := ioInFlightEndpointCells(g.EndpointWindowCounts, g.AcceptedPairCount, g.IssueCount, nil)
 	if len(c) == 0 {
@@ -51,10 +62,11 @@ func ioInFlightRollupSummary(g tracequery.IOInFlightOperationRollup) string {
 // A second view on the same original query. Unlike the members view, it
 // grants no roster/completion authority: subtotals overlap their detail rows.
 func ioInFlightEndpointDistribution(r types.ObservationRecord, stats *tracequery.IOInFlightStats) (types.RuntimeMeasurementTable, bool) {
+	columns := append([]string{"层级", "端点类型", "设备", "统计范围", "操作"}, ioInFlightEndpointColumns()...)
 	t := types.RuntimeMeasurementTable{ObservationID: r.ID, View: types.RuntimeMeasurementDistribution,
 		Label:   "已配对请求：发起与完成时点、在途时长",
-		Columns: []string{"层级", "端点类型", "设备", "统计范围", "操作", "两端均在窗内", "仅发起在窗内", "仅完成在窗内", "两端均在窗外", "已配对请求数", "窗内发起数（含未配对）", "最多同时在途（请求）", "平均在途（请求）", "在途区间并集（ms）", "累计请求时间（请求·ms）"}}
-	if stats.Window == nil || stats.LineStart != 0 || stats.LineEnd != 0 {
+		Columns: append(columns, "已配对请求数", "窗内发起数（含未配对）", "最多同时在途（请求）", "平均在途（请求）", "在途区间并集（ms）", "累计请求时间（请求·ms）")}
+	if stats.Window == nil || stats.LineStart != 0 || stats.LineEnd != 0 || ioInFlightSingleGroup(stats) {
 		return t, false
 	}
 	add := func(path, layer, family, dev, scope, op string, total, issues int, c *tracequery.IOInFlightEndpointWindowCounts, started *int, v *tracequery.IOInFlightValues) bool {

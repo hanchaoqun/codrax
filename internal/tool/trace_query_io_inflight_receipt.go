@@ -65,7 +65,13 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 		"Concurrent-request peak and mean, busy time, request-time area and accepted complete-pair count use successfully paired requests. Starts inside query is a separate count of in-range issue events retained by source and identity checks: it can include unpaired or ambiguous issues, and excludes start endpoints outside the selected range.",
 		"Mean includes time with zero contribution from these accepted pairs, not proof of device idle. Busy time is a union, not duration at peak depth; request-time area is not wall-clock delay.")
 	if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
-		summary.Notes = append(summary.Notes, fmt.Sprintf("Started inside the window AND accepted as complete pairs: %d (intersection of the last two columns).", n))
+		summary.Notes = append(summary.Notes, fmt.Sprintf("Started inside the window AND accepted as complete pairs: %d (intersection of Accepted complete pairs and Starts inside query, not a count of completions inside the window).", n))
+	}
+	if ioInFlightSingleGroup(stats) && stats.Window != nil && stats.LineStart == 0 && stats.LineEnd == 0 && group.SourcePath != "" && group.SourcePath == r.SourceRef.Path {
+		if cells := ioInFlightEndpointCells(group.EndpointWindowCounts, group.AcceptedPairCount, group.IssueCount, group.PairedStartsInWindow); cells != nil {
+			summary.Columns = append(summary.Columns, ioInFlightEndpointColumns()...)
+			summary.Rows[0] = append(summary.Rows[0], cells...)
+		}
 	}
 	if note := ioInFlightEndpointNote(group); note != "" {
 		summary.Notes = append(summary.Notes, note)
