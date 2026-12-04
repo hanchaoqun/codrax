@@ -3101,17 +3101,18 @@ func traceQueryBuildWindowedIndex(ctx context.Context, path string, p traceQuery
 func traceQueryWindowedIndexOptions(p traceQueryParams, timeStart, timeEnd float64) tracequery.BuildOptions {
 	timePadding := traceQueryWindowedIndexTimePadding(p.View)
 	opts := tracequery.BuildOptions{
-		TimeStart:          timeStart,
-		TimeEnd:            timeEnd,
-		TimeStartSet:       p.TimeStart.Set(),
-		TimeEndSet:         p.TimeEnd.Set(),
-		TimePaddingBefore:  timePadding,
-		TimePaddingAfter:   timePadding,
-		LineStart:          p.LineStart.Int(),
-		LineEnd:            p.LineEnd.Int(),
-		LinePaddingBefore:  200,
-		LinePaddingAfter:   200,
-		AllowWindowedParse: true,
+		TimeStart:            timeStart,
+		TimeEnd:              timeEnd,
+		TimeStartSet:         p.TimeStart.Set(),
+		TimeEndSet:           p.TimeEnd.Set(),
+		TimePaddingBefore:    timePadding,
+		TimePaddingAfter:     timePadding,
+		LineStart:            p.LineStart.Int(),
+		LineEnd:              p.LineEnd.Int(),
+		LinePaddingBefore:    200,
+		LinePaddingAfter:     200,
+		AllowWindowedParse:   true,
+		CollectBlockInFlight: (p.View == "" || p.View == "window_stats") && p.TimeStart.Set() && p.TimeEnd.Set() && p.LineStart.Int() == 0 && p.LineEnd.Int() == 0,
 	}
 	// A single, deliberate pid/thread-scoped heavy view (the customer's pinned
 	// pid+window root_cause_rank / wakeup_chain case) gets a larger, still
@@ -10764,6 +10765,7 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 	}
 
 	out = traceQueryApplyArtifactProvenance(result, out)
+	traceQueryBindFirstDispatches(result, out)
 	out = traceQueryResourceMeasurementPublications(out)
 	out = traceQueryFilteredPerfMemberReceipts(result, out)
 	out = traceQuerySamplingMeasurementPublications(result, out)

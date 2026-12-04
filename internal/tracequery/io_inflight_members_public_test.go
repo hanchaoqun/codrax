@@ -159,6 +159,9 @@ func TestIOInFlightMembersPublicFullPopulationBeforeCaps(t *testing.T) {
 	result := Run(idx, q)
 	g := ioInflightPublicDecode(t, *result.WindowStats).Groups[0]
 	ioInflightPublicValues(t, g, 23, 23, 3, .5, 30, 50)
+	if g.PairedStartsInWindow == nil || *g.PairedStartsInWindow != 23 {
+		t.Fatalf("paired arrivals followed the display cap: %+v", g)
+	}
 	ioInFlightAssertMemberPartition(t, g)
 	if len(result.WindowStats.IOLatencies) != 8 || len(g.Members) != IOInFlightMemberLimit || g.OmittedMembers != 7 || g.MemberWitnessUnavailableCount != 0 || len(g.Segments) != 16 || g.OmittedSegments == 0 {
 		t.Fatalf("independent caps or omission counts changed: %+v", g)

@@ -303,7 +303,11 @@ func traceIndexCacheCost(idx *Index) int64 {
 			perfIdentityReserve += perfIdentityLedgerReservedBytesPerSample
 		}
 	}
-	return int64(len(idx.Events))*eventSizeBytes + idx.RetainedStringBytes + idx.RetainedSideTableBytes + headBytes + durationAuditBytes + cpuInputAuditBytes + traceMarkAuditBytes + schedulerRowAuditBytes + blockedReasonAuditBytes + caveatBytes + perfIdentityReserve
+	var blockProjectionBytes int64
+	if idx.blockInFlightProjection != nil {
+		blockProjectionBytes = idx.blockInFlightProjection.retainedBytes
+	}
+	return int64(len(idx.Events))*eventSizeBytes + idx.RetainedStringBytes + idx.RetainedSideTableBytes + headBytes + durationAuditBytes + cpuInputAuditBytes + traceMarkAuditBytes + schedulerRowAuditBytes + blockedReasonAuditBytes + caveatBytes + perfIdentityReserve + blockProjectionBytes
 }
 
 func (c *traceIndexCache) Load(key parseCacheKey) (*Index, bool) {
@@ -385,6 +389,10 @@ type BuildOptions struct {
 	LinePaddingAfter   int
 	AllowWindowedParse bool
 	MaxEvents          int
+	// CollectBlockInFlight retains an independently bounded physical endpoint
+	// projection for explicit time-window IO census. It never makes the
+	// cropped Events slice complete for any latency or causal query.
+	CollectBlockInFlight bool
 	// ScopePID / ScopeThread record that this windowed index was built for an
 	// explicitly pid/thread-scoped heavy-view query. They do NOT prune the
 	// index (Step 1 keeps a full, unpruned window so every view stays
@@ -649,6 +657,9 @@ func buildIndexWithObserver(ctx context.Context, path string, opts BuildOptions,
 				return nil, selection.closeAfter(err)
 			}
 			derived := deriveWindowedIndex(idx, opts)
+			if err := attachWindowBlockProjection(ctx, selection, derived, opts); err != nil {
+				return nil, err
+			}
 			auditQ := Query{TimeStart: derived.IndexTimeStart, TimeEnd: derived.IndexTimeEnd, LineStart: derived.IndexLineStart, LineEnd: derived.IndexLineEnd}
 			derived.schedulerOrderFailures = nil
 			derived.durationOrderFailures = nil
@@ -1094,6 +1105,9 @@ func (opts BuildOptions) cacheKey() string {
 		} else {
 			key += fmt.Sprintf(";scope=rel/thread:%s/depth:%d", normalizedThreadText(opts.ScopeThread), opts.scopeMaxDepth())
 		}
+	}
+	if opts.CollectBlockInFlight {
+		key += ";block_inflight=1"
 	}
 	return key
 }
@@ -1642,6 +1656,11 @@ func parseSelectedFile(ctx context.Context, selection *traceIndexSelection, opts
 		return parseTraceArtifactSpecs(ctx, path, size, modUnix, opts, selection.artifactSpecs, &selection.universe)
 	}
 	idx, err := parseSingleTraceFile(ctx, path, size, modUnix, opts, selection.indexIdentity)
+	if err == nil {
+		if probeErr := attachWindowBlockProjection(ctx, selection, idx, opts); probeErr != nil {
+			return nil, probeErr
+		}
+	}
 	if err == nil && idx != nil && strings.HasSuffix(strings.ToLower(path), ".perftrace") {
 		// Audit #35 (§29.25 处置委托 2026-07-10): a directly queried .perftrace is
 		// the intentional per-clock-domain escape hatch and deliberately never

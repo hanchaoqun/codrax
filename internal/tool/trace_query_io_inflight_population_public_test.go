@@ -71,6 +71,9 @@ func TestIOInFlightPublicReceiptMetricPopulations(t *testing.T) {
 		t.Fatalf("original native counts/measurements changed: %+v", group)
 	}
 	contract := types.BuildRuntimeMeasurementContract(types.ObservationLedgerInput{ToolResults: []types.ToolResult{result}})
+	if group.PairedStartsInWindow == nil || *group.PairedStartsInWindow != 3 || !strings.Contains(observation.Summary, "窗内发起且完整配对）=3") {
+		t.Fatalf("paired-arrival intersection lost between native group and observation: %+v / %s", group, observation.Summary)
+	}
 	tables := map[types.RuntimeMeasurementView]types.RuntimeMeasurementTable{}
 	for _, view := range []types.RuntimeMeasurementView{types.RuntimeMeasurementSummary, types.RuntimeMeasurementMembers, types.RuntimeMeasurementTimeline} {
 		receipt := &types.AnswerRuntimeMeasurementReceipt{ObservationID: observation.ID, View: view}
@@ -80,7 +83,7 @@ func TestIOInFlightPublicReceiptMetricPopulations(t *testing.T) {
 		tables[view] = receipt.BoundTable.Clone()
 	}
 	for view, fragments := range map[types.RuntimeMeasurementView][]string{
-		types.RuntimeMeasurementSummary:  {"peak and mean", "busy time", "request-time area", "complete-pair count", "successfully paired requests", "separate count", "retained by source and identity checks", "unpaired or ambiguous", "excludes start endpoints outside the selected range"},
+		types.RuntimeMeasurementSummary:  {"peak and mean", "busy time", "request-time area", "complete-pair count", "successfully paired requests", "separate count", "retained by source and identity checks", "unpaired or ambiguous", "excludes start endpoints outside the selected range", "accepted as complete pairs: 3 (intersection"},
 		types.RuntimeMeasurementMembers:  {"Accepted complete pairs", "all accepted pairs", "do not enumerate", "issue-event count"},
 		types.RuntimeMeasurementTimeline: {"series uses successfully paired requests", "full series", "do not infer", "issue-event counts"},
 	} {
@@ -146,6 +149,9 @@ func TestIOInFlightPublicReceiptLineSelectionPopulation(t *testing.T) {
 	// lines cover only the second. Line precedence must not invent a time window.
 	result, stats, row, _ := ioInFlightPrecisionPublicQuery(t, body, 1, 1.004, 3, 4)
 	g := stats.Groups[0]
+	if g.PairedStartsInWindow != nil {
+		t.Fatal("a line-selected population acquired a time-window intersection")
+	}
 	if stats.Window != nil || stats.LineStart != 3 || stats.LineEnd != 4 || g.Values != nil || g.AcceptedPairCount != 1 || g.IssueCount != 1 ||
 		len(g.Members) != 1 || g.Members[0].ActualStartTs != 1.006 || g.Members[0].WindowContributionMs != nil {
 		t.Fatalf("line precedence or unknown time measures changed: %+v / %+v", stats, g)

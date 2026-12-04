@@ -742,6 +742,9 @@ type Index struct {
 	LineCount        int
 	ScannedLineCount int
 	Windowed         bool
+	// Accessible only to the selected-window in-flight census. Never use this
+	// as physical topology for the outer index or for another endpoint family.
+	blockInFlightProjection *blockInFlightProjection
 	// pairingTopologyComplete is the precise proof that a Windowed index carries
 	// the complete physical endpoint topology required by elapsed/IPC pairing.
 	// Current cropped and derive-from-full builders do not materialize such a

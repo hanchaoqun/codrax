@@ -134,6 +134,16 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 	if q.runCancel.sample() {
 		return nil
 	}
+	var idx *Index
+	if len(indexes) > 0 {
+		idx = indexes[0]
+	}
+	blockMembers := idx
+	if idx != nil && idx.blockInFlightProjection != nil && q.View == "window_stats" &&
+		q.LineStart == 0 && q.LineEnd == 0 && queryBoundedTimeStart(q) && queryBoundedTimeEnd(q) && q.TimeEnd > q.TimeStart {
+		blockMembers = idx.blockInFlightProjection.index
+		block = computeBlockIOLatencies(blockMembers, q, 0)
+	}
 	out := &IOInFlightStats{
 		Population: IOInFlightPopulationCompletePairs, IssuerScope: IOInFlightIssuerScopeAll,
 		QueryPID: q.PID, LineStart: q.LineStart, LineEnd: q.LineEnd,
@@ -150,10 +160,6 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 		out.WindowUnavailableReason = "finite_positive_time_window_not_determined"
 	}
 	groups := map[ioInFlightGroupKey]*ioInFlightGroupAccumulator{}
-	var idx *Index
-	if len(indexes) > 0 {
-		idx = indexes[0]
-	}
 	groupFor := func(key ioInFlightGroupKey) *ioInFlightGroupAccumulator {
 		if acc := groups[key]; acc != nil {
 			return acc
@@ -161,6 +167,9 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 		acc := &ioInFlightGroupAccumulator{group: IOInFlightGroup{
 			SourcePath: key.source, Layer: key.layer, EndpointFamily: key.family, Dev: key.dev, Operation: key.operation,
 		}, deltas: map[float64]int{}}
+		if out.Window != nil && queryBoundedTimeStart(q) && queryBoundedTimeEnd(q) {
+			acc.group.PairedStartsInWindow = new(int)
+		}
 		groups[key] = acc
 		return acc
 	}
@@ -172,13 +181,16 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 			groupFor(key).group.IssueCount += count
 		}
 	}
-	add := func(pair ioInFlightInterval) {
+	add := func(pair ioInFlightInterval, memberIndex *Index) {
 		if !ioInFlightFinite(pair.start) || !ioInFlightFinite(pair.end) || pair.end < pair.start {
 			return
 		}
 		acc := groupFor(pair.key)
 		acc.group.AcceptedPairCount++
-		if member, ok := ioInFlightMemberForPair(idx, pair, out.Window); ok {
+		if n := acc.group.PairedStartsInWindow; n != nil && pair.start >= out.Window.StartTs && pair.start < out.Window.EndTs {
+			(*n)++
+		}
+		if member, ok := ioInFlightMemberForPair(memberIndex, pair, out.Window); ok {
 			retainIOInFlightMember(&acc.group, member)
 		} else {
 			acc.group.MemberWitnessUnavailableCount++
@@ -198,13 +210,13 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 			return nil
 		}
 		add(ioInFlightInterval{key: ioInFlightBlockKey(pair), start: pair.IssueTs, end: pair.CompleteTs,
-			endpoints: ioInFlightEndpoints{pair.IssueThread, pair.CompleteThread, pair.IssueLine, pair.CompleteLine}})
+			endpoints: ioInFlightEndpoints{pair.IssueThread, pair.CompleteThread, pair.IssueLine, pair.CompleteLine}}, blockMembers)
 	}
 	for _, pair := range storage.intervals {
 		if q.runCancel.tick() {
 			return nil
 		}
-		add(pair)
+		add(pair, idx)
 	}
 	for _, acc := range groups {
 		if q.runCancel.tick() {

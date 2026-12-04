@@ -41,6 +41,10 @@ type IOInFlightGroup struct {
 	Dev               string `json:"dev,omitempty"`
 	Operation         string `json:"operation,omitempty"`
 	AcceptedPairCount int    `json:"accepted_pair_count"`
+	// PairedStartsInWindow is the intersection of the accepted-pair and
+	// arrival populations, not the size of either. Only a finite pure time
+	// query has this half-open-window statistic. Old publications omit it.
+	PairedStartsInWindow *int `json:"paired_starts_in_window,omitempty"`
 	// IssueCount counts admitted start endpoints inside the selected query,
 	// independently of whether they later formed an unambiguous complete pair.
 	IssueCount              int                    `json:"issue_count"`

@@ -53,6 +53,9 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 		[][]string{values},
 		"Concurrent-request peak and mean, busy time, request-time area and accepted complete-pair count use successfully paired requests. Starts inside query is a separate count of in-range issue events retained by source and identity checks: it can include unpaired or ambiguous issues, and excludes start endpoints outside the selected range.",
 		"Mean includes time with zero contribution from these accepted pairs, not proof of device idle. Busy time is a union, not duration at peak depth; request-time area is not wall-clock delay.")
+	if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
+		summary.Notes = append(summary.Notes, fmt.Sprintf("Started inside the window AND accepted as complete pairs: %d (intersection of the last two columns).", n))
+	}
 	if peak := traceQueryIntervalDepthDuration(group.DepthDuration); peak != "" {
 		summary.Notes = append(summary.Notes, peak)
 	}

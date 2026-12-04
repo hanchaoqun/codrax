@@ -21,11 +21,24 @@ func traceQueryIOInFlightGroup(group tracequery.IOInFlightGroup) string {
 }
 
 func traceQueryIOInFlightSummary(group tracequery.IOInFlightGroup) string {
-	if v := group.Values; v != nil {
-		return fmt.Sprintf("IO在途 peak_requests=%d mean_requests=%.9g (requests); busy_ms=%.9g ms request_ms=%.9g request·ms; 完整配对请求=%d 范围内发起=%d; 非完成次数/覆盖率；非目标等待/因果",
-			v.PeakRequests, v.MeanRequests, v.BusyMs, v.RequestMs, group.AcceptedPairCount, group.IssueCount)
+	crossing := ""
+	if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
+		crossing = fmt.Sprintf("；两者交集（窗内发起且完整配对）=%d", n)
 	}
-	return fmt.Sprintf("IO在途未测量 / unavailable (%s); 完整配对请求=%d 范围内发起=%d; 非完成次数/覆盖率；not measured zero or causal proof", group.ValuesUnavailableReason, group.AcceptedPairCount, group.IssueCount)
+	if v := group.Values; v != nil {
+		return fmt.Sprintf("IO在途 peak_requests=%d mean_requests=%.9g (requests); busy_ms=%.9g ms request_ms=%.9g request·ms; 完整配对请求=%d 范围内发起=%d%s; 非完成次数/覆盖率；非目标等待/因果",
+			v.PeakRequests, v.MeanRequests, v.BusyMs, v.RequestMs, group.AcceptedPairCount, group.IssueCount, crossing)
+	}
+	return fmt.Sprintf("IO在途未测量 / unavailable (%s); 完整配对请求=%d 范围内发起=%d%s; 非完成次数/覆盖率；not measured zero or causal proof", group.ValuesUnavailableReason, group.AcceptedPairCount, group.IssueCount, crossing)
+}
+
+// Keep source counts and their measured intersection distinct on both
+// handoffs; a capped member preview is never used to derive this number.
+func traceQueryIOInFlightPairedStarts(g tracequery.IOInFlightGroup) (int, bool) {
+	if n := g.PairedStartsInWindow; n != nil && *n >= 0 && *n <= g.AcceptedPairCount && *n <= g.IssueCount {
+		return *n, true
+	}
+	return 0, false
 }
 
 func traceQueryDisplaySeconds(value float64) string {
