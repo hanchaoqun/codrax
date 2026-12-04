@@ -96,7 +96,17 @@ func TestHMC278MeasurementNotesActualFinalizerExactDictionary(t *testing.T) {
 			for _, p := range previews {
 				rows += len(p.Rows)
 			}
-			if rows > 128 || len(choices) != 54 || len(previews) != 54 {
+			// Each original query retains its 27 detailed views and adds one
+			// independent census. Sharing notes may merge neither query.
+			censusQueries := map[string]bool{}
+			for _, result := range results {
+				for _, record := range result.Observations {
+					if record.Predicate == types.RuntimeIOInFlightGroupsPredicate && record.SourceRef.QueryScopeID != "" {
+						censusQueries[record.SourceRef.QueryScopeID] = true
+					}
+				}
+			}
+			if rows > 128 || len(censusQueries) != 2 || len(choices) != 54+2 || len(previews) != 54+2 {
 				t.Fatalf("note sharing changed row/selector population: rows=%d choices=%d previews=%d", rows, len(choices), len(previews))
 			}
 			var blocks []types.AnswerBlock
