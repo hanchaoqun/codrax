@@ -86,3 +86,41 @@ func TestIOInFlightSingletonNotATruncatedQuery(t *testing.T) {
 		t.Fatal("one retained row of a larger census lost its correctly scoped distribution")
 	}
 }
+
+func TestIOInFlightSingletonEmptyPartitionVersusMeasuredZero(t *testing.T) {
+	const issue = "io-40 (40) [000] .... 1.200000: block_rq_issue: 8,0 R 4096 () 8 + 8 [io]\n"
+	const done = "irq-2 (2) [000] .... 1.200000: block_rq_complete: 8,0 R () 8 + 8 [0]\n"
+	for _, tc := range []struct {
+		name, trace string
+		want        []string
+		bothInside  string
+	}{
+		{"empty_accepted_population", issue, []string{"unavailable", "unavailable", "unavailable", "unavailable", "0", "1"}, "0"},
+		{"accepted_point_pair", issue + done, []string{"0", "0", "0", "0", "1", "1", "1", "0", "0", "0"}, "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, result, _ := ioActivityPublicQuery(t, tc.trace, map[string]any{"time_start": 1, "time_end": 2})
+			for _, r := range result.Observations {
+				if r.Predicate != "io_inflight" {
+					continue
+				}
+				p, ok := types.DecodeRuntimeMeasurementPublication(r)
+				if !ok || p.Source.Path == "" || p.Source.QueryScopeID == "" {
+					t.Fatal("partition lost the group's query/source binding")
+				}
+				for _, table := range p.Tables {
+					if table.View != types.RuntimeMeasurementSummary {
+						continue
+					}
+					wantNote := "发起和完成均在窗内 " + tc.bothInside + "，仅发起在窗内 0，仅完成在窗内 0，两者均在窗外 0"
+					if len(table.Rows) != 1 || len(table.Columns) != len(tc.want) || !reflect.DeepEqual(table.Rows[0], tc.want) ||
+						!strings.Contains(strings.Join(table.Notes, "\n"), wantNote) {
+						t.Fatal("known endpoint counts and unavailable vs measured-zero occupancy were conflated:", table)
+					}
+					return
+				}
+			}
+			t.Fatal("group summary missing")
+		})
+	}
+}
