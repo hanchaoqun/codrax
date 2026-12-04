@@ -10,6 +10,21 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+// Both the individual summary and the group census render the same native
+// quantities, with the same unavailable values and precision.
+func ioInFlightSummaryColumns() []string {
+	return []string{"Peak concurrent requests", "Mean concurrent requests", "Busy time (ms)", "Request-time area (request·ms)", "Accepted complete pairs", "Starts inside query"}
+}
+
+func ioInFlightSummaryCells(group tracequery.IOInFlightGroup) []string {
+	f := func(v float64) string { return strconv.FormatFloat(v, 'g', 12, 64) }
+	cells := []string{"unavailable", "unavailable", "unavailable", "unavailable"}
+	if v := group.Values; v != nil {
+		cells = []string{strconv.Itoa(v.PeakRequests), f(v.MeanRequests), f(v.BusyMs), f(v.RequestMs)}
+	}
+	return append(cells, strconv.Itoa(group.AcceptedPairCount), strconv.Itoa(group.IssueCount))
+}
+
 // Accepted pairs supply concurrency, member witnesses and the depth series;
 // observed in-range issues have a separate count. Presentation limits never
 // become an arithmetic population.
@@ -43,14 +58,7 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 		return types.RuntimeMeasurementTable{ObservationID: r.ID, View: view, Label: label,
 			Columns: columns, Rows: rows, Notes: append(append([]string(nil), notes...), extra...)}
 	}
-	values := []string{"unavailable", "unavailable", "unavailable", "unavailable"}
-	if v := group.Values; v != nil {
-		values = []string{strconv.Itoa(v.PeakRequests), f(v.MeanRequests), f(v.BusyMs), f(v.RequestMs)}
-	}
-	values = append(values, strconv.Itoa(group.AcceptedPairCount), strconv.Itoa(group.IssueCount))
-	summary := table(types.RuntimeMeasurementSummary,
-		[]string{"Peak concurrent requests", "Mean concurrent requests", "Busy time (ms)", "Request-time area (request·ms)", "Accepted complete pairs", "Starts inside query"},
-		[][]string{values},
+	summary := table(types.RuntimeMeasurementSummary, ioInFlightSummaryColumns(), [][]string{ioInFlightSummaryCells(group)},
 		"Concurrent-request peak and mean, busy time, request-time area and accepted complete-pair count use successfully paired requests. Starts inside query is a separate count of in-range issue events retained by source and identity checks: it can include unpaired or ambiguous issues, and excludes start endpoints outside the selected range.",
 		"Mean includes time with zero contribution from these accepted pairs, not proof of device idle. Busy time is a union, not duration at peak depth; request-time area is not wall-clock delay.")
 	if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
@@ -91,7 +99,8 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 		fmt.Sprintf("Accepted complete pairs: %d = displayed witnesses %d + display-limit omissions %d + unavailable endpoint witnesses %d. Concurrency and residence statistics use all accepted pairs, not just these rows; these members do not enumerate the separate issue-event count.", group.AcceptedPairCount, len(group.Members), group.OmittedMembers, group.MemberWitnessUnavailableCount),
 		"Actual endpoints are not clipped; only in-window residence is clipped. A completing thread is not automatically the thread that woke the issuer.")
 	members.MemberSet = &types.RuntimeMeasurementMemberSet{PopulationID: "accepted_io_pairs", RowIDs: memberIDs, TotalRows: group.AcceptedPairCount,
-		Complete: stats.OmittedGroups == 0 && group.OmittedMembers == 0 && group.MemberWitnessUnavailableCount == 0}
+		ParentGroup: map[string]string{"layer": group.Layer, "endpoint_family": group.EndpointFamily, "device": group.Dev, "operation": group.Operation},
+		Complete:    stats.OmittedGroups == 0 && group.OmittedMembers == 0 && group.MemberWitnessUnavailableCount == 0}
 	var timelineRows [][]string
 	for _, s := range group.Segments {
 		timelineRows = append(timelineRows, []string{traceQueryDisplaySeconds(s.StartTs), traceQueryDisplaySeconds(s.EndTs), strconv.Itoa(s.Requests)})

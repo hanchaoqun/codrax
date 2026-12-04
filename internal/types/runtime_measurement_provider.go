@@ -112,6 +112,7 @@ func DecodeRuntimeMeasurementPublication(r ObservationRecord) (RuntimeMeasuremen
 		if uniqueMembers && table.MemberSet.valid(len(table.Rows)) &&
 			(r.ClaimAuthority == ObservationClaimAuthorityUnknown || r.ClaimAuthority == ObservationClaimAuthorityDirectObservation || r.ClaimAuthority == ObservationClaimAuthorityIndependentlyProven) {
 			p.Tables[i].coverageScope = &runtimeMeasurementCoverageScope{path: r.SourceRef.Path, windowStart: start, windowEnd: end, windowKnown: known,
+				predicate: r.Predicate, query: r.SourceRef.QueryScopeID, claimKey: r.ClaimKey,
 				targetPID: r.SourceRef.QueryTargetPID, targetThread: r.SourceRef.QueryTargetThread}
 		}
 		// Only a complete native, timed query roster can offer display binding.

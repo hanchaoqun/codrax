@@ -154,7 +154,7 @@ type RuntimeMeasurementContract struct {
 	// Only current request-owned native display dimensions. Not persisted in
 	// provider publications and never used by investigation completion.
 	displayDimensionIndices []int
-	displayPopulationKeys   map[string]bool
+	displayPopulationKeys   map[string][]int
 	// Exact current-source interval annotations, never recovered from JSON.
 	nativeBusinessDiagramAnnotations []NativeBusinessDiagramAnnotation
 	// Exact current executed publication identity for an explicit answer
@@ -249,9 +249,9 @@ func (c *RuntimeMeasurementContract) Clone() *RuntimeMeasurementContract {
 		}
 	}
 	if c.displayPopulationKeys != nil {
-		out.displayPopulationKeys = make(map[string]bool, len(c.displayPopulationKeys))
+		out.displayPopulationKeys = make(map[string][]int, len(c.displayPopulationKeys))
 		for key, value := range c.displayPopulationKeys {
-			out.displayPopulationKeys[key] = value
+			out.displayPopulationKeys[key] = append([]int(nil), value...)
 		}
 	}
 	for i, table := range c.Tables {

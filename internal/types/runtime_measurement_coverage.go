@@ -3,6 +3,7 @@ package types
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"strings"
 )
 
@@ -11,10 +12,11 @@ import (
 // that a capture, dependency investigation, or requested answer is complete.
 // The model still chooses the population and its member_set presentation role.
 type RuntimeMeasurementMemberSet struct {
-	PopulationID string   `json:"population_id"`
-	RowIDs       []string `json:"row_ids"`
-	TotalRows    int      `json:"total_rows"`
-	Complete     bool     `json:"complete"`
+	ParentGroup  map[string]string `json:"parent_group,omitempty"`
+	PopulationID string            `json:"population_id"`
+	RowIDs       []string          `json:"row_ids"`
+	TotalRows    int               `json:"total_rows"`
+	Complete     bool              `json:"complete"`
 }
 
 func (m *RuntimeMeasurementMemberSet) valid(rows int) bool {
@@ -36,6 +38,7 @@ func (m *RuntimeMeasurementMemberSet) clone() *RuntimeMeasurementMemberSet {
 		return nil
 	}
 	out := *m
+	out.ParentGroup = maps.Clone(m.ParentGroup)
 	out.RowIDs = append([]string(nil), m.RowIDs...)
 	return &out
 }
@@ -43,11 +46,12 @@ func (m *RuntimeMeasurementMemberSet) clone() *RuntimeMeasurementMemberSet {
 // This private display scope is installed only while admitting a publication.
 // It cannot be minted by model JSON, a fabricated BoundTable, or table headings.
 type runtimeMeasurementCoverageScope struct {
-	path                   string
-	windowStart, windowEnd float64
-	windowKnown            bool
-	targetPID              int
-	targetThread           string
+	predicate, query, claimKey string
+	path                       string
+	windowStart, windowEnd     float64
+	windowKnown                bool
+	targetPID                  int
+	targetThread               string
 }
 
 // CoversMemberSet checks exact data availability, not semantic relevance. It
@@ -56,6 +60,22 @@ type runtimeMeasurementCoverageScope struct {
 // replace an exhaustive member handoff. Full-artifact coverage is not inferred
 // from a query's event envelope.
 func (t RuntimeMeasurementTable) CoversMemberSet(rm *RequestModel) bool {
+	if !t.coversMemberSetData(rm) {
+		return false
+	}
+	dims := runtimeRequestedRosterDimensions(rm)
+	if len(dims) == 0 {
+		return t.matchesRoster(nil)
+	}
+	for _, d := range dims {
+		if t.matchesRoster(d.RuntimeRoster) {
+			return true
+		}
+	}
+	return false
+}
+
+func (t RuntimeMeasurementTable) coversMemberSetData(rm *RequestModel) bool {
 	if rm == nil || !t.IsValid() || !t.MemberSet.valid(len(t.Rows)) || !t.MemberSet.Complete || len(t.Rows) == 0 ||
 		(t.View != RuntimeMeasurementMembers && t.View != RuntimeMeasurementDistribution) || t.coverageScope == nil {
 		return false
@@ -97,7 +117,7 @@ func RuntimeMeasurementMemberSetDomain(rm *RequestModel, authority RuntimeSource
 // one seat and cannot manufacture coverage for independent requested rosters.
 func RuntimeMeasurementMemberSetSelections(selected []AnswerRuntimeMeasurementReceipt, contract *RuntimeMeasurementContract, rm *RequestModel) ([]AnswerRuntimeMeasurementReceipt, bool) {
 	seen := map[string]bool{}
-	windows := map[int]bool{}
+	windows := map[int][]RuntimeMeasurementTable{}
 	var out []AnswerRuntimeMeasurementReceipt
 	for _, receipt := range selected {
 		if !BindRuntimeMeasurementReceipt(&receipt, contract) || !receipt.BoundTable.CoversMemberSet(rm) {
@@ -109,10 +129,19 @@ func RuntimeMeasurementMemberSetSelections(selected []AnswerRuntimeMeasurementRe
 			out = append(out, receipt)
 			s := receipt.BoundTable.coverageScope
 			index, _ := rm.RuntimeArtifactScopeProfile.MatchExplicitTimeWindow(s.windowStart, s.windowEnd)
-			windows[index] = true
+			windows[index] = append(windows[index], *receipt.BoundTable)
 		}
 	}
-	return out, len(out) > 0 && len(windows) == len(rm.RuntimeArtifactScopeProfile.ExplicitTimeWindows())
+	if len(out) == 0 || len(windows) != len(rm.RuntimeArtifactScopeProfile.ExplicitTimeWindows()) {
+		return nil, false
+	}
+	dims := runtimeRequestedRosterDimensions(rm)
+	for _, tables := range windows {
+		if !requestedRosterDimensionsCovered(tables, dims) {
+			return nil, false
+		}
+	}
+	return out, true
 }
 
 // Ambiguous JSON member ownership must not gain new completion authority via
@@ -176,4 +205,4 @@ func runtimeMeasurementUniqueKeys(raw string) bool {
 
 // One short source for completion schema, query-facing guidance and finalizer
 // handoff. Selecting a table never copies values into model-owned aggregates.
-const RuntimeMeasurementMemberSetTeaching = "For a requested runtime member set, select its complete published observation_id/view in runtime_measurement_member_sets instead of retyping members into aggregate_facts. Only complete member/distribution rows with matching source, target and exact requested window qualify; summary/timeline, omitted rows and unrelated/source-code rosters do not. The same selector can be used on an answer table with facet_ids:[\"member_set\"]. Interpretation and selection of the requested population remain yours; measurements never prove a root cause."
+const RuntimeMeasurementMemberSetTeaching = "For a requested runtime member set, select its complete published observation_id/view in runtime_measurement_member_sets instead of retyping members into aggregate_facts. Match source, target, exact window and the requested population and parent. A group's complete child rows never list all query groups; use an explicit principal member_set for the groups when no matching native roster is offered. Summary/timeline, omitted rows and unrelated/source-code rosters do not qualify. The same selector can be used on an answer table with facet_ids:[\"member_set\"]. Measurements never prove a root cause."

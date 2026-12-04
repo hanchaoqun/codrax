@@ -144,6 +144,7 @@ func traceQueryTypedIOInFlightObservations(stats *tracequery.IOInFlightStats, re
 		return nil
 	}
 	var out []types.ObservationRecord
+	var groupKeys []string
 	for i, group := range stats.Groups {
 		// The physical source is part of the group identity, not a representative
 		// path copied from an arbitrary request or the bundle wrapper.
@@ -166,11 +167,15 @@ func traceQueryTypedIOInFlightObservations(stats *tracequery.IOInFlightStats, re
 			ObservedAt: at, Confidence: .72,
 		})
 		if note := traceQueryIOInFlightReceipt(out[len(out)-1], stats, group); note != "" {
+			groupKeys = append(groupKeys, out[len(out)-1].ClaimKey)
 			out[len(out)-1].RichNotes = append(out[len(out)-1].RichNotes, note)
 			if stats.Window != nil {
 				out[len(out)-1] = types.PublishRuntimeMeasurementQueryWindow(out[len(out)-1], stats.Window.StartTs, stats.Window.EndTs, false)
 			}
 		}
+	}
+	if roster, ok := traceQueryIOInFlightGroupRoster(stats, ref, scope, at, groupKeys); ok {
+		out = append(out, roster)
 	}
 	for i, c := range stats.Coverage {
 		out = append(out, types.ObservationRecord{

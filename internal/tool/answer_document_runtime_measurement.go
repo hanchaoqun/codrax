@@ -70,16 +70,39 @@ func projectRuntimeMeasurementField(blockItems, blockProps map[string]any, view 
 	conditions = appendRuntimeMeasurementSourceTitleSchema(conditions, blockProps, runtimeSelectorUniverseOf(choices, eventTables))
 	if indices := view.RuntimeMeasurementContract.NativeDisplayDimensionChoices(); len(indices) > 0 {
 		var eligible []any
+		// The union belongs to the top-level schema only. A table may pay
+		// for its own requested group without covering another parent group.
+		type subset struct {
+			indices   []int
+			selectors []any
+		}
+		var subsets []subset
+		positions := map[string]int{}
 		for _, table := range choices {
-			candidate := types.AnswerBlock{Kind: types.BlockTable, RuntimeMeasurement: &types.AnswerRuntimeMeasurementReceipt{ObservationID: table.ObservationID, View: table.View}, RequestedDimensionIndices: indices}
-			if _, valid := types.BoundNativeDisplayDimensions(candidate, view.RuntimeMeasurementContract); valid {
-				eligible = append(eligible, map[string]any{"observation_id": table.ObservationID, "view": string(table.View)})
+			allowed := view.RuntimeMeasurementContract.NativeDisplayDimensionsForSelector(table.ObservationID, table.View)
+			if len(allowed) == 0 {
+				continue
+			}
+			sel := map[string]any{"observation_id": table.ObservationID, "view": string(table.View)}
+			eligible = append(eligible, sel)
+			if len(allowed) < len(indices) {
+				key := fmt.Sprint(allowed)
+				pos, ok := positions[key]
+				if !ok {
+					pos = len(subsets)
+					positions[key] = pos
+					subsets = append(subsets, subset{indices: allowed})
+				}
+				subsets[pos].selectors = append(subsets[pos].selectors, sel)
 			}
 		}
 		conditions = append(conditions, map[string]any{
 			"if":   map[string]any{"required": []string{"requested_dimension_indices"}},
 			"then": map[string]any{"required": []string{"runtime_measurement"}, "properties": map[string]any{"runtime_measurement": map[string]any{"enum": eligible}}},
 		})
+		for _, sub := range subsets {
+			conditions = append(conditions, map[string]any{"if": map[string]any{"required": []string{"requested_dimension_indices", "runtime_measurement"}, "properties": map[string]any{"runtime_measurement": map[string]any{"enum": sub.selectors}}}, "then": map[string]any{"properties": map[string]any{"requested_dimension_indices": map[string]any{"items": map[string]any{"enum": sub.indices}}}}})
+		}
 	}
 	payload := map[string]any{"properties": map[string]any{
 		"kind": map[string]any{"const": string(types.BlockTable)},

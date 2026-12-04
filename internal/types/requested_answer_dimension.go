@@ -155,11 +155,12 @@ func NormalizeRequestedAnswerDimensionRole(s string) RequestedAnswerDimensionRol
 // "diff 线索", "当前关键代码", "作用", or "影响". The label is user-facing and
 // may be any language; Role is the small typed carrier downstream can rank.
 type RequestedAnswerDimension struct {
-	Label       string                       `json:"label"`
-	Role        RequestedAnswerDimensionRole `json:"role,omitempty"`
-	SourceQuote string                       `json:"source_quote,omitempty"`
-	Required    bool                         `json:"required,omitempty"`
-	Index       int                          `json:"index,omitempty"`
+	RuntimeRoster *RuntimeRosterRequest        `json:"runtime_roster,omitempty"`
+	Label         string                       `json:"label"`
+	Role          RequestedAnswerDimensionRole `json:"role,omitempty"`
+	SourceQuote   string                       `json:"source_quote,omitempty"`
+	Required      bool                         `json:"required,omitempty"`
+	Index         int                          `json:"index,omitempty"`
 }
 
 // CurrentSourceObligationSignalKind records why a source-lane obligation had
@@ -387,11 +388,12 @@ func NormalizeRequestedAnswerDimensionProfile(raw string, in *RequestedAnswerDim
 		}
 		seen[key] = struct{}{}
 		out = append(out, RequestedAnswerDimension{
-			Label:       label,
-			Role:        role,
-			SourceQuote: quote,
-			Required:    dim.Required,
-			Index:       dim.Index,
+			RuntimeRoster: dim.RuntimeRoster.clone(),
+			Label:         label,
+			Role:          role,
+			SourceQuote:   quote,
+			Required:      dim.Required,
+			Index:         dim.Index,
 		})
 	}
 	if len(out) == 0 {

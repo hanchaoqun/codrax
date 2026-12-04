@@ -2,10 +2,22 @@ package types
 
 func (c *RuntimeMeasurementContract) qualifyNativeDisplayDimensions(rm *RequestModel) {
 	c.displayDimensionIndices = nativeDisplayDimensionIndices(rm)
-	c.displayPopulationKeys = map[string]bool{}
+	c.displayPopulationKeys = map[string][]int{}
+	if len(c.displayDimensionIndices) == 0 {
+		return
+	}
+	requested := map[int]*RuntimeRosterRequest{}
+	for _, dim := range runtimeRequestedRosterDimensions(rm) {
+		requested[dim.Index] = dim.RuntimeRoster
+	}
 	for _, table := range c.Choices() {
-		if table.HasCompleteNativeDisplayPopulation() || table.CoversMemberSet(rm) {
-			c.displayPopulationKeys[table.ObservationID+"\x00"+string(table.View)] = true
+		key := table.ObservationID + "\x00" + string(table.View)
+		display, complete := table.HasCompleteNativeDisplayPopulation(), table.coversMemberSetData(rm)
+		for _, idx := range c.displayDimensionIndices {
+			r := requested[idx]
+			if (r == nil && display) || (complete && table.matchesRoster(r)) {
+				c.displayPopulationKeys[key] = append(c.displayPopulationKeys[key], idx)
+			}
 		}
 	}
 }
@@ -46,12 +58,25 @@ func nativeDisplayDimensionIndices(rm *RequestModel) []int {
 // NativeDisplayDimensionChoices publishes metadata only when at least one
 // complete producer-owned display population is currently available.
 func (c *RuntimeMeasurementContract) NativeDisplayDimensionChoices() []int {
-	for _, table := range c.Choices() {
-		if c.displayPopulationKeys[table.ObservationID+"\x00"+string(table.View)] {
-			return append([]int(nil), c.displayDimensionIndices...)
+	available := map[int]bool{}
+	for _, indices := range c.displayPopulationKeys {
+		for _, idx := range indices {
+			available[idx] = true
 		}
 	}
-	return nil
+	var indices []int
+	for _, idx := range c.displayDimensionIndices {
+		if available[idx] {
+			indices = append(indices, idx)
+		}
+	}
+	return indices
+}
+
+// NativeDisplayDimensionsForSelector is exactly the subset which the public
+// block binder would accept for this selector, not the union across tables.
+func (c *RuntimeMeasurementContract) NativeDisplayDimensionsForSelector(id string, v RuntimeMeasurementView) []int {
+	return append([]int(nil), c.displayPopulationKeys[id+"\x00"+string(v)]...)
 }
 
 // BoundNativeDisplayDimensions rebinds against the current contract. This is
@@ -62,11 +87,11 @@ func BoundNativeDisplayDimensions(block AnswerBlock, c *RuntimeMeasurementContra
 		return nil, false
 	}
 	receipt := *block.RuntimeMeasurement
-	if !BindRuntimeMeasurementReceipt(&receipt, c) || !c.displayPopulationKeys[receipt.ObservationID+"\x00"+string(receipt.View)] {
+	if !BindRuntimeMeasurementReceipt(&receipt, c) {
 		return nil, false
 	}
 	allowed, seen := map[int]bool{}, map[int]bool{}
-	for _, index := range c.NativeDisplayDimensionChoices() {
+	for _, index := range c.displayPopulationKeys[receipt.ObservationID+"\x00"+string(receipt.View)] {
 		allowed[index] = true
 	}
 	for _, index := range block.RequestedDimensionIndices {

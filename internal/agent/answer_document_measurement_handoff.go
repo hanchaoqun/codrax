@@ -96,7 +96,7 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 	if ctx.Mutable != nil && ctx.AnalysisIR != nil && types.RuntimeMeasurementMemberSetDomain(&ctx.AnalysisIR.RequestModel, types.BuildRuntimeSourceAnswerAuthoritySnapshotForAgentContext(ctx, types.ObservationLedger{})) {
 		if selected, ok := types.RuntimeMeasurementMemberSetSelections(ctx.Mutable.InvestigationMeasurementMemberSets(), view.RuntimeMeasurementContract, &ctx.AnalysisIR.RequestModel); ok {
 			for _, receipt := range selected {
-				candidate := types.AnswerBlock{Kind: types.BlockTable, RuntimeMeasurement: &receipt, RequestedDimensionIndices: view.RuntimeMeasurementContract.NativeDisplayDimensionChoices()}
+				candidate := types.AnswerBlock{Kind: types.BlockTable, RuntimeMeasurement: &receipt, RequestedDimensionIndices: view.RuntimeMeasurementContract.NativeDisplayDimensionsForSelector(receipt.ObservationID, receipt.View)}
 				if _, valid := types.BoundNativeDisplayDimensions(candidate, view.RuntimeMeasurementContract); valid {
 					fmt.Fprintf(&b, "- Selected during investigation for a requested member set: observation_id=%q view=%q. Reuse with requested_dimension_indices for the dimensions it actually answers; do not retype its members.\n", receipt.ObservationID, receipt.View)
 				} else {
@@ -214,7 +214,7 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 		}
 		if witness := contentWitnesses[i]; witness.key != "" {
 			var dimensions string
-			candidate := types.AnswerBlock{Kind: types.BlockTable, RuntimeMeasurement: &types.AnswerRuntimeMeasurementReceipt{ObservationID: table.ObservationID, View: table.View}, RequestedDimensionIndices: view.RuntimeMeasurementContract.NativeDisplayDimensionChoices()}
+			candidate := types.AnswerBlock{Kind: types.BlockTable, RuntimeMeasurement: &types.AnswerRuntimeMeasurementReceipt{ObservationID: table.ObservationID, View: table.View}, RequestedDimensionIndices: view.RuntimeMeasurementContract.NativeDisplayDimensionsForSelector(table.ObservationID, table.View)}
 			if indices, valid := types.BoundNativeDisplayDimensions(candidate, view.RuntimeMeasurementContract); valid {
 				dimensions = fmt.Sprintf("  eligible requested_dimension_indices=%v (choose only dimensions this table answers).\n", indices)
 			}
@@ -262,12 +262,16 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 		fmt.Fprintf(&b, "- observation_id=%q view=%q label=%q%s; output_rows=%d; preview_omitted_rows=%d; preview=%s\n",
 			table.ObservationID, table.View, table.Label, sourceTitle, len(table.Rows), len(table.Rows)-len(rows), preview)
 		samplingFacts.table(table, len(rows))
-		candidate := types.AnswerBlock{Kind: types.BlockTable, RuntimeMeasurement: &types.AnswerRuntimeMeasurementReceipt{ObservationID: table.ObservationID, View: table.View}, RequestedDimensionIndices: view.RuntimeMeasurementContract.NativeDisplayDimensionChoices()}
+		candidate := types.AnswerBlock{Kind: types.BlockTable, RuntimeMeasurement: &types.AnswerRuntimeMeasurementReceipt{ObservationID: table.ObservationID, View: table.View}, RequestedDimensionIndices: view.RuntimeMeasurementContract.NativeDisplayDimensionsForSelector(table.ObservationID, table.View)}
 		if indices, valid := types.BoundNativeDisplayDimensions(candidate, view.RuntimeMeasurementContract); valid {
 			fmt.Fprintf(&b, "  eligible requested_dimension_indices=%v (choose only dimensions this table answers).\n", indices)
 		}
 		if table.MemberSet != nil {
 			fmt.Fprintf(&b, "  population=%q; member_rows=%d/%d; complete_population=%t (not capture completeness).\n", table.MemberSet.PopulationID, len(table.MemberSet.RowIDs), table.MemberSet.TotalRows, table.MemberSet.Complete)
+			if len(table.MemberSet.ParentGroup) > 0 {
+				parent, _ := json.Marshal(table.MemberSet.ParentGroup)
+				fmt.Fprintf(&b, "  group_members of parent_group=%s only; not the query group roster.\n", parent)
+			}
 		}
 		// Keep the exact ruler references beside every selector, including a
 		// legal single or empty-string note. Shared wording is not shared scope.

@@ -5,6 +5,10 @@ package types
 // Dedicated event/sampling/resource seals keep their existing validators.
 type runtimeMeasurementProducerKind uint8
 
+// RuntimeIOInFlightGroupsPredicate enumerates the query's group keys, not the
+// requests inside any of those groups.
+const RuntimeIOInFlightGroupsPredicate = "io_inflight_groups"
+
 const (
 	runtimeMeasurementProducerUnknown runtimeMeasurementProducerKind = iota
 	runtimeMeasurementProducerInterval
@@ -54,6 +58,7 @@ var runtimeMeasurementProducerContracts = [...]runtimeMeasurementProducerContrac
 	{TraceBusinessSpanPredicate, runtimeMeasurementSummaryView, runtimeMeasurementProducerInterval, runtimeMeasurementProducerWindowVariable},
 	{"trace_span_members_observation", runtimeMeasurementMembersView, runtimeMeasurementProducerInterval, runtimeMeasurementProducerWindowVariable},
 	{"io_inflight", runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementTimelineView, runtimeMeasurementProducerInterval, runtimeMeasurementProducerWindowVariable},
+	{RuntimeIOInFlightGroupsPredicate, runtimeMeasurementMembersView, runtimeMeasurementProducerAggregate, runtimeMeasurementProducerWindowHalfOpen},
 	{"io_activity", runtimeMeasurementSummaryView | runtimeMeasurementTimelineView | runtimeMeasurementDistributionView, runtimeMeasurementProducerInterval, runtimeMeasurementProducerWindowVariable},
 	{"scheduler_concurrency", runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementTimelineView | runtimeMeasurementDistributionView, runtimeMeasurementProducerAggregate, runtimeMeasurementProducerWindowHalfOpen},
 	{"cpu_state_frequency_observation", runtimeMeasurementSummaryView | runtimeMeasurementTimelineView | runtimeMeasurementDistributionView, runtimeMeasurementProducerAggregate, runtimeMeasurementProducerWindowUnspecified},

@@ -22,8 +22,8 @@ func TestRuntimeMeasurementHandoffShortProviderNotes(t *testing.T) {
 			ctx, result, native := ioInFlightPublicContext(t, "en", types.RuntimeQuestionScopeBoundedFactSet, "")
 			beforeView := types.BuildAnswerSemanticViewForAgentContext(ctx)
 			beforeChoices := beforeView.RuntimeMeasurementContract.Choices()
-			if len(native.Groups) != 4 || len(beforeChoices) != 27 {
-				t.Fatal("actual native producer lost old 12 paired or new 15 activity views")
+			if len(native.Groups) != 4 || len(beforeChoices) != 28 {
+				t.Fatal("actual native producer lost a paired, activity, or query census view")
 			}
 			assertRuntimeMeasurementFixturePopulations(t, result, beforeChoices)
 			beforeSchemas := []json.RawMessage{tool.BuildAnswerDocumentParametersFor(beforeView), tool.BuildAnswerDocumentPatchParametersFor(beforeView)}
@@ -58,7 +58,7 @@ func TestRuntimeMeasurementHandoffShortProviderNotes(t *testing.T) {
 					t.Fatal("short optional notes invalidated the exact source-bound receipt")
 				}
 			}
-			if !reflect.DeepEqual(modified, map[string]int{"io_inflight": 4, "io_activity": 5}) {
+			if !reflect.DeepEqual(modified, map[string]int{"io_inflight": 4, "io_activity": 5, types.RuntimeIOInFlightGroupsPredicate: 1}) {
 				t.Fatalf("shortened publications changed populations: got=%v", modified)
 			}
 			ctx.Mutable.ResetDispatchToolResults()

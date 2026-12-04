@@ -82,7 +82,7 @@ func traceQueryIOActivityReceipt(r types.ObservationRecord, s *tracequery.IOActi
 	}
 	distribution := table(types.RuntimeMeasurementDistribution, []string{"Operation", "Size lower bound inclusive (B)", "Size upper bound exclusive (B)", "Known-size events"}, sizes,
 		"Bands cover known-size events only, with inclusive lower and exclusive upper bounds. Zero size is known; unknown/invalid/overflow sizes are excluded, not assigned to the smallest band. Size alone does not prove random or sequential IO.")
-	distribution.MemberSet = &types.RuntimeMeasurementMemberSet{PopulationID: "known_size_operation_bands", RowIDs: sizeIDs, TotalRows: len(sizes), Complete: s.OmittedGroups == 0}
+	distribution.MemberSet = &types.RuntimeMeasurementMemberSet{PopulationID: "known_size_operation_bands", RowIDs: sizeIDs, TotalRows: len(sizes), Complete: s.OmittedGroups == 0, ParentGroup: map[string]string{"layer": g.Layer, "endpoint_family": g.EndpointFamily, "phase": g.Phase, "device": g.Dev, "byte_caliber": g.ByteCaliber}}
 	var buckets [][]string
 	for _, b := range g.Buckets {
 		prefix := []string{traceQueryDisplaySeconds(b.Window.StartTs), traceQueryDisplaySeconds(b.Window.EndTs)}

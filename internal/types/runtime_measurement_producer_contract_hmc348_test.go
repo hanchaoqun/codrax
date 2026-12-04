@@ -18,6 +18,7 @@ func hmc348ExpectedProducerContracts() map[string]runtimeMeasurementProducerCont
 		TraceBusinessSpanPredicate:              {views: runtimeMeasurementSummaryView, kind: runtimeMeasurementProducerInterval, window: runtimeMeasurementProducerWindowVariable},
 		"trace_span_members_observation":        {views: runtimeMeasurementMembersView, kind: runtimeMeasurementProducerInterval, window: runtimeMeasurementProducerWindowVariable},
 		"io_inflight":                           {views: runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementTimelineView, kind: runtimeMeasurementProducerInterval, window: runtimeMeasurementProducerWindowVariable},
+		RuntimeIOInFlightGroupsPredicate:        {views: runtimeMeasurementMembersView, kind: runtimeMeasurementProducerAggregate, window: runtimeMeasurementProducerWindowHalfOpen},
 		"io_activity":                           {views: runtimeMeasurementSummaryView | runtimeMeasurementTimelineView | runtimeMeasurementDistributionView, kind: runtimeMeasurementProducerInterval, window: runtimeMeasurementProducerWindowVariable},
 		"scheduler_concurrency":                 {views: runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementTimelineView | runtimeMeasurementDistributionView, kind: runtimeMeasurementProducerAggregate, window: runtimeMeasurementProducerWindowHalfOpen},
 		"cpu_state_frequency_observation":       {views: runtimeMeasurementSummaryView | runtimeMeasurementTimelineView | runtimeMeasurementDistributionView, kind: runtimeMeasurementProducerAggregate},

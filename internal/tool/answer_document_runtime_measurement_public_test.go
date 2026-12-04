@@ -91,8 +91,8 @@ func TestRuntimeMeasurementPublicQueryEmitPatchRender(t *testing.T) {
 			byView[choice.View] = choice
 		}
 	}
-	if len(byView) != 3 || len(choices) != 9 {
-		t.Fatalf("summary/member/timeline choices missing: %+v", choices)
+	if len(byView) != 3 || len(choices) != 10 {
+		t.Fatalf("expected 3 per-group views, 6 activity views and 1 query census; got %d per-group / %d total", len(byView), len(choices))
 	}
 	ledger := types.CompileObservationLedger(types.ObservationLedgerInputFromBusContext(ctx, types.ObservationExtractLedgerEvidenceLimit))
 	projectionBefore, _ := json.Marshal(types.CompileTraceCausalProjectionSet(ledger))

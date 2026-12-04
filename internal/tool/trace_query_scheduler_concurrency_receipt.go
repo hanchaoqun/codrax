@@ -78,7 +78,8 @@ func traceQuerySchedulerConcurrencyReceipt(r types.ObservationRecord, s *tracequ
 		fmt.Sprintf("已接纳区间 %d = 展示 %d + 展示上限省略 %d + 端点见证不可用 %d；汇总/分布/分桶基于全部已接纳区间。", g.AcceptedIntervalCount, len(members), g.OmittedMembers, g.MemberWitnessUnavailableCount),
 		"实际端点未按查询窗口裁剪，窗口内时长另列。同线程重叠成员不能直接相加重算线程时间；仅有深度不能反推参与线程，也不能把排除的开放尾线程当成峰值成员。")
 	memberTable.MemberSet = &types.RuntimeMeasurementMemberSet{PopulationID: "accepted_state_intervals", RowIDs: memberIDs, TotalRows: g.AcceptedIntervalCount,
-		Complete: s.OmittedGroups == 0 && g.OmittedMembers == 0 && g.MemberWitnessUnavailableCount == 0}
+		ParentGroup: map[string]string{"state": g.State},
+		Complete:    s.OmittedGroups == 0 && g.OmittedMembers == 0 && g.MemberWitnessUnavailableCount == 0}
 	var depths [][]string
 	var distributionNotes []string
 	if d := g.Distribution; d != nil {
@@ -97,7 +98,7 @@ func traceQuerySchedulerConcurrencyReceipt(r types.ObservationRecord, s *tracequ
 		for _, depth := range d.Depths {
 			ids = append(ids, strconv.Itoa(depth.Threads))
 		}
-		distribution.MemberSet = &types.RuntimeMeasurementMemberSet{PopulationID: "state_concurrency_depths", RowIDs: ids, TotalRows: d.DepthCount, Complete: s.OmittedGroups == 0 && d.OmittedDepths == 0}
+		distribution.MemberSet = &types.RuntimeMeasurementMemberSet{PopulationID: "state_concurrency_depths", RowIDs: ids, TotalRows: d.DepthCount, Complete: s.OmittedGroups == 0 && d.OmittedDepths == 0, ParentGroup: map[string]string{"state": g.State}}
 	}
 	var buckets [][]string
 	for _, b := range g.Buckets {
