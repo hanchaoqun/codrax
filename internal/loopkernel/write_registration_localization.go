@@ -26,13 +26,33 @@ func WorkflowRegistrationHasNoNewSourceOwnerObligation(run types.WriteWorkflowRu
 }
 
 func workflowRegistrationSourceScopeQualified(run types.WriteWorkflowRun, plan *types.ChangePlan, allowMissingTerminal bool) bool {
-	if run.Identity == nil || run.Identity.IdentitySchema != types.WriteWorkflowRepoIdentitySchemaVersion ||
-		run.Identity.CanonicalRepoRoot == "" || !WorkflowLocalizationAppliedHistoryCovered(run, plan) ||
-		!types.NativeTestRegistrationMatchesRun(plan, &run, run.Identity.CanonicalRepoRoot) {
+	if plan == nil || plan.PersistenceKind != types.PlanPersistenceNativeTestRegistration || plan.NativeTestRegistration == nil ||
+		run.Identity == nil || run.Identity.IdentitySchema != types.WriteWorkflowRepoIdentitySchemaVersion ||
+		run.Identity.CanonicalRepoRoot == "" || !WorkflowLocalizationAppliedHistoryCovered(run, plan) {
 		return false
 	}
 	delivery, ok := types.ResolveVerificationDelivery(plan)
 	if !ok || !delivery.Valid() {
+		return false
+	}
+	verifiedSlice := -1
+	// Scope only: a historical independent checkpoint may identify the
+	// execution worktree of an already verified delivery. Do not borrow this
+	// exception for execution or the separate verified-source reuse API.
+	if allowMissingTerminal && delivery.PatchEffect.SliceID != "" {
+		for i := range run.Batches {
+			if run.Batches[i].PlanID == delivery.SourcePlanID && verifiedRegistrationSliceScope(run, plan, &run.Batches[i], delivery) {
+				if verifiedSlice != -1 {
+					return false
+				}
+				verifiedSlice = i
+			}
+		}
+		if verifiedSlice < 0 {
+			return false
+		} // a tagged slice cannot fall back to unsliced evidence
+	}
+	if verifiedSlice == -1 && !types.NativeTestRegistrationMatchesRun(plan, &run, run.Identity.CanonicalRepoRoot) {
 		return false
 	}
 	// These paths are covered by the sealed registration and the independent
@@ -46,7 +66,11 @@ func workflowRegistrationSourceScopeQualified(run types.WriteWorkflowRun, plan *
 		return false
 	}
 	sourceCount, activeCount := 0, 0
-	for _, batch := range run.Batches {
+	for i, batch := range run.Batches {
+		if i == verifiedSlice {
+			sourceCount++
+			continue
+		}
 		if batch.ID == run.ActiveBatchID {
 			activeCount++
 			if len(batch.Slices) != 0 || batch.ActiveSliceID != "" {
