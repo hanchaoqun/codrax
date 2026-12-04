@@ -58,6 +58,9 @@ func nativeDisplayDimensionIndices(rm *RequestModel) []int {
 // NativeDisplayDimensionChoices publishes metadata only when at least one
 // complete producer-owned display population is currently available.
 func (c *RuntimeMeasurementContract) NativeDisplayDimensionChoices() []int {
+	if c == nil {
+		return nil
+	}
 	available := map[int]bool{}
 	for _, indices := range c.displayPopulationKeys {
 		for _, idx := range indices {
@@ -76,6 +79,9 @@ func (c *RuntimeMeasurementContract) NativeDisplayDimensionChoices() []int {
 // NativeDisplayDimensionsForSelector is exactly the subset which the public
 // block binder would accept for this selector, not the union across tables.
 func (c *RuntimeMeasurementContract) NativeDisplayDimensionsForSelector(id string, v RuntimeMeasurementView) []int {
+	if c == nil {
+		return nil
+	}
 	return append([]int(nil), c.displayPopulationKeys[id+"\x00"+string(v)]...)
 }
 
