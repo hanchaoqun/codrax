@@ -35,6 +35,22 @@ func (l *writeAnalyzerReadRepairLLM) Chat(_ context.Context, messages []llm.Mess
 		if !strings.Contains(text.String(), types.WriteExistingTestIntentTeaching) || !strings.Contains(text.String(), "one successful emission") || strings.Contains(text.String(), "do NOT call emit_write_analysis more than once") {
 			l.t.Error("actual model context lost shared execution intent or still forbids repair after rejection")
 		}
+		// A retained file's execution and an independently requested command
+		// observable are different obligations. Check the actual first request,
+		// not just the skill defaults or a tool definition in isolation.
+		teaching := types.WriteExistingTestIntentTeaching
+		if !strings.Contains(teaching, "command_result") || strings.Count(text.String(), teaching) != 1 {
+			l.t.Error("write analyzer must teach the file-run vs independent command-result choice once")
+		}
+		found := false
+		for _, schema := range schemas {
+			if schema.Name == "emit_write_analysis" {
+				found = strings.Count(string(schema.Parameters), teaching) == 1
+			}
+		}
+		if !found {
+			l.t.Error("actual emit_write_analysis schema lost the shared file-run vs command-result choice")
+		}
 	}
 	available := toolSchemaNameSet(schemas)
 	call := func(id, name string, params any) llm.ToolCall {
