@@ -208,6 +208,12 @@ func VerificationConfidenceRecordWitnessKind(rec VerificationConfidenceRecord) (
 // predicate: a satisfied contract-lane record whose witness kind the
 // contract's kind admits, naming the contract by exact id.
 func VerificationConfidenceRecordCoversContract(rec VerificationConfidenceRecord, contract WriteBehaviorContract) bool {
+	// No current writer emits an independent, applied-revision-bound child
+	// receipt with separate stdout and exit status. A test/probe observation,
+	// even one with this exact ref, cannot be lent to the requested process.
+	if contract.CommandObservation != nil {
+		return false
+	}
 	if strings.TrimSpace(rec.Status) != "satisfied" || !VerificationConfidenceRecordIsContractWitness(rec) {
 		return false
 	}
@@ -239,6 +245,14 @@ func CoveredWriteBehaviorContractIDs(contracts []WriteBehaviorContract, records 
 			}
 		}
 	}
+	// A cumulative projection may contain an older, unbound contract with
+	// the same ref. Its own observation remains valid in its own report, but
+	// the shared id alone cannot cover the independent command obligation.
+	for _, c := range contracts {
+		if c.CommandObservation != nil && IsHardRequiredWriteBehaviorContract(c) {
+			delete(out, strings.TrimSpace(c.ID))
+		}
+	}
 	return out
 }
 
@@ -256,5 +270,5 @@ func WriteBehaviorContractKindWitnessTeaching() string {
 	}
 	return "Choose kind by how the contract can be witnessed: " + strings.Join(sourceKinds, ", ") +
 		" describes what the repository must contain after the change (files, sections, declarations that must be present) and can be read from the changed files; " +
-		strings.Join(runtimeKinds, ", ") + " describe runtime facts that only an executed verification probe or project test can observe, so their expected value states the runtime outcome rather than the source text that produces it (citing the producing line in evidence_ref is fine). Execution alone does not prove a contract: the executor must supply a compatible assertion witness. A Python plain probe's changed-target execution observation is not a per-contract assertion witness; use an available native project assertion or disclose the unverified behavior boundary. Do not relabel a runtime requirement as file_layout merely to obtain a source-readable witness."
+		strings.Join(runtimeKinds, ", ") + " describe runtime facts. For ordinary contracts not bound to a separately requested invocation, use an executed verification probe or project test. State the runtime outcome rather than the source text that produces it (citing the producing line in evidence_ref is fine). Execution alone does not prove a contract: the executor must supply a compatible assertion witness. A Python plain probe's changed-target execution observation is not a per-contract assertion witness; use an available native project assertion or disclose the unverified behavior boundary. Do not relabel a runtime requirement as file_layout merely to obtain a source-readable witness."
 }

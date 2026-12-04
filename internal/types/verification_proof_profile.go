@@ -1177,7 +1177,14 @@ func (ledger *VerificationProofLedger) addRequiredBehaviorContractLedgerItems(pl
 	if ledger == nil || plan == nil {
 		return
 	}
-	ids := RequiredWriteBehaviorContractIDs(ChangePlanVerificationBehaviorContracts(plan), true)
+	contracts := ChangePlanVerificationBehaviorContracts(plan)
+	ids := RequiredWriteBehaviorContractIDs(contracts, true)
+	independent := map[string]bool{}
+	for _, c := range contracts {
+		if c.CommandObservation != nil {
+			independent[strings.TrimSpace(c.ID)] = true
+		}
+	}
 	ordered := make([]string, 0, len(ids))
 	for id := range ids {
 		if id = strings.TrimSpace(id); id != "" {
@@ -1186,15 +1193,19 @@ func (ledger *VerificationProofLedger) addRequiredBehaviorContractLedgerItems(pl
 	}
 	sort.Strings(ordered)
 	for _, id := range ordered {
+		reason, detail := "behavior_contract_observation_missing", "required behavior contract has no typed observation carrying this exact contract_ref"
+		if independent[id] {
+			reason, detail = independentCommandNotObserved, "required independent command channel has no execution receipt for the requested invocation on the applied revision"
+		}
 		ledger.Obligations = append(ledger.Obligations, VerificationProofLedgerItem{
 			ID:          verificationProofLedgerStableID("required_behavior_contract", plan.ID, id),
 			Kind:        "behavior_contract",
 			Status:      VerificationProofLedgerItemMissing,
 			Source:      "change_plan_behavior_contract",
 			PlanID:      strings.TrimSpace(plan.ID),
-			ReasonCode:  "behavior_contract_observation_missing",
+			ReasonCode:  reason,
 			ContractRef: id,
-			Detail:      "required behavior contract has no typed observation carrying this exact contract_ref",
+			Detail:      detail,
 		})
 	}
 }
@@ -1392,7 +1403,8 @@ func resolveVerificationProofLedgerObligations(in []VerificationProofLedgerItem)
 	coveredSymbols := map[string]bool{}
 	unresolvedDerivedContracts := map[string]bool{}
 	for _, item := range in {
-		if item.Kind == "behavior_contract" && item.Status == VerificationProofLedgerItemUnverified && item.ReasonCode == derivedBehaviorContractWitnessMissing {
+		if item.Kind == "behavior_contract" && ((item.Status == VerificationProofLedgerItemUnverified && item.ReasonCode == derivedBehaviorContractWitnessMissing) ||
+			(item.Status == VerificationProofLedgerItemMissing && item.ReasonCode == independentCommandNotObserved)) {
 			unresolvedDerivedContracts[item.PlanID+"\x00"+item.ContractRef] = true
 		}
 		if item.Status != VerificationProofLedgerItemCovered {

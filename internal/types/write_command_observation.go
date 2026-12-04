@@ -1,0 +1,99 @@
+package types
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"sort"
+	"strings"
+)
+
+// WriteCommandObservation records which requested invocation owns one
+// observation. Argv includes argv[0]; WorkingDir is relative to the applied
+// worktree. No plan field in this type is executable or a terminal receipt.
+type WriteCommandObservation struct {
+	Channel    string   `json:"channel"`
+	WorkingDir string   `json:"working_dir"`
+	Argv       []string `json:"argv"`
+}
+
+const (
+	WriteCommandStdout            = "stdout"
+	WriteCommandExitCode          = "exit_code"
+	independentCommandNotObserved = "independent_command_execution_not_observed"
+)
+
+// SpecID identifies a specification, not any execution instance. Length and
+// element boundaries are preserved (joining argv on spaces is ambiguous).
+func (o *WriteCommandObservation) SpecID() string {
+	if o == nil {
+		return ""
+	}
+	data, _ := json.Marshal([]any{"requested_command_v1", o.WorkingDir, o.Argv})
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// ExpectedForDisplay preserves existing framing for ordinary contracts. A
+// stdout comparator, however, may include significant newlines or spaces.
+func (c WriteBehaviorContract) ExpectedForDisplay() string {
+	if c.CommandObservation != nil && c.CommandObservation.Channel == WriteCommandStdout {
+		b, _ := json.Marshal(c.Expected)
+		return string(b)
+	}
+	return c.Expected
+}
+
+// Framing renders short specifications atomically and never emits a partial
+// executable expression for long argv. The full spec stays in the plan.
+func (o *WriteCommandObservation) Framing() string {
+	if o == nil {
+		return ""
+	}
+	b, _ := json.Marshal(o)
+	if len(b) > 180 {
+		return "requested_command_only=" + o.SpecID() + " channel=" + o.Channel + " (argv/cwd omitted from preview; full spec in contract)"
+	}
+	return "requested_command_only=" + string(b)
+}
+
+// IndependentCommandConfidence keeps genuine test/probe observations for
+// their own refs. A typed invocation requires evidence of another process;
+// the existing runners produce no such receipt. This read-only projection is
+// used on both emission and reload. Never infer process identity from prose.
+func IndependentCommandConfidence(plan *ChangePlan, in []VerificationConfidenceRecord) []VerificationConfidenceRecord {
+	var refs []string
+	bound := map[string]bool{}
+	for _, c := range ChangePlanVerificationBehaviorContracts(plan) {
+		if c.CommandObservation != nil && IsHardRequiredWriteBehaviorContract(c) {
+			id := strings.TrimSpace(c.ID)
+			bound[id] = true
+			refs = append(refs, id)
+		}
+	}
+	if len(bound) == 0 {
+		return in
+	}
+	out := make([]VerificationConfidenceRecord, 0, len(in)+1)
+	for _, r := range in {
+		// Regenerate the system-owned disclosure for the current contract set.
+		if r.Category == "independent_command_observations" {
+			continue
+		}
+		if r.Status == "satisfied" && (VerificationConfidenceRecordIsContractWitness(r) || r.Category == "probe_placement_refs") && len(r.ContractRefs) > 0 {
+			var kept []string
+			for _, id := range r.ContractRefs {
+				if !bound[strings.TrimSpace(id)] {
+					kept = append(kept, id)
+				}
+			}
+			if len(kept) == 0 {
+				continue
+			}
+			r.ContractRefs = kept
+		}
+		out = append(out, r)
+	}
+	sort.Strings(refs)
+	return append(out, VerificationConfidenceRecord{Source: "command_observation", Category: "independent_command_observations", Status: "missing", Severity: "warning", ReasonCode: independentCommandNotObserved, ContractRefs: refs, Detail: "Requested process observations have no independent execution receipt on the applied revision. A test or probe result is not this process's stdout or exit status."})
+}

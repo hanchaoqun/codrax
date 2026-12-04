@@ -3813,7 +3813,7 @@ func verificationConfidenceRecordsFromReport(plan *types.ChangePlan, report *typ
 			}
 		}
 	}
-	return mergeVerificationConfidenceRecords(nil, out)
+	return mergeVerificationConfidenceRecords(nil, types.IndependentCommandConfidence(plan, out))
 }
 
 func projectTestObservationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeReport) []types.VerificationConfidenceRecord {

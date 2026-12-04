@@ -1,0 +1,113 @@
+package tool
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"path/filepath"
+	"strings"
+
+	"github.com/hanchaoqun/codrax/internal/toolparam"
+	"github.com/hanchaoqun/codrax/internal/types"
+)
+
+// Input proposal only, never fed to exec or used to infer user authorization.
+type writeRequestedInvocation struct {
+	Argv        []string `json:"argv"`
+	WorkingDir  string   `json:"working_dir"`
+	StdoutRef   string   `json:"stdout_contract_ref,omitempty"`
+	ExitCodeRef string   `json:"exit_code_contract_ref,omitempty"`
+}
+
+const writeInvocationCountLimit = 12
+const writeInvocationArgLimit = 64
+
+func writeRequestedInvocationsSchema() map[string]any {
+	return map[string]any{"type": "array", "maxItems": writeInvocationCountLimit, "x-codrax-exact-shape": true,
+		"description": "For a separately requested command with known argument boundaries and working directory, declare it once. Use argv as a JSON array including the program (do not wrap it in a shell). Bind only the requested stdout and/or exit status to their distinct behavior contract IDs. Without a grounded expected value, request observation rather than predicting one. This is not authorization or execution; only a matching independent receipt could establish the outcome, not a suite or probe.",
+		"items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"argv", "working_dir"}, "anyOf": []map[string]any{{"required": []string{"stdout_contract_ref"}}, {"required": []string{"exit_code_contract_ref"}}},
+			"properties": map[string]any{
+				"argv":                   map[string]any{"type": "array", "minItems": 1, "maxItems": writeInvocationArgLimit, "items": map[string]any{"type": "string"}},
+				"working_dir":            map[string]any{"type": "string", "description": "Canonical repository-relative directory; use . for its root."},
+				"stdout_contract_ref":    map[string]any{"type": "string", "description": "ID of a stdout or command_result contract for this process's stdout."},
+				"exit_code_contract_ref": map[string]any{"type": "string", "description": "ID of a command_result contract for this process's exit status."},
+			}},
+	}
+}
+
+func decodeWriteRequestedInvocations(raw json.RawMessage) ([]writeRequestedInvocation, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	// Go's native decoder maps null elements in []string to "". Test the
+	// original type before assigning argv; an actual empty argument is valid.
+	schema, _ := json.Marshal(writeRequestedInvocationsSchema())
+	if err := toolparam.Validate(raw, schema); err != nil {
+		return nil, fmt.Errorf("command_invocations: %w", err)
+	}
+	var specs []writeRequestedInvocation
+	err := json.Unmarshal(raw, &specs)
+	return specs, err
+}
+
+func bindWriteRequestedInvocations(contracts []types.WriteBehaviorContract, specs []writeRequestedInvocation) error {
+	if len(specs) > writeInvocationCountLimit {
+		return fmt.Errorf("command_invocations exceeds the %d-entry budget", writeInvocationCountLimit)
+	}
+	byID := make(map[string][]int)
+	for i, c := range contracts {
+		if c.CommandObservation != nil {
+			return fmt.Errorf("behavior_contracts[%d].command_observation is producer-owned; use command_invocations", i)
+		}
+		// Include generated IDs in the collision check, but do not let a
+		// declaration point at an implicitly generated contract.
+		id := strings.TrimSpace(c.ID)
+		if id == "" {
+			id = fmt.Sprintf("contract-%d", i+1)
+		}
+		byID[id] = append(byID[id], i)
+	}
+	seen := map[string]bool{}
+	for i, s := range specs {
+		if !fs.ValidPath(s.WorkingDir) || !filepath.IsLocal(s.WorkingDir) || strings.ContainsAny(s.WorkingDir, "\x00\\:") || len(s.WorkingDir) > 4096 {
+			return fmt.Errorf("command_invocations[%d].working_dir must be one canonical repository-relative directory or .", i)
+		}
+		if len(s.Argv) == 0 || len(s.Argv) > writeInvocationArgLimit || strings.TrimSpace(s.Argv[0]) == "" {
+			return fmt.Errorf("command_invocations[%d].argv requires a nonblank program and at most %d argv elements", i, writeInvocationArgLimit)
+		}
+		n := 0
+		for _, a := range s.Argv {
+			n += len(a)
+			if strings.IndexByte(a, 0) >= 0 || n > 16384 {
+				return fmt.Errorf("command_invocations[%d].argv contains NUL or exceeds 16384 bytes", i)
+			}
+		}
+		key := (&types.WriteCommandObservation{WorkingDir: s.WorkingDir, Argv: s.Argv}).SpecID()
+		if seen[key] {
+			return fmt.Errorf("command_invocations[%d] repeats the same argv and directory; bind both channels on one entry", i)
+		}
+		seen[key] = true
+		if s.StdoutRef == "" && s.ExitCodeRef == "" {
+			return fmt.Errorf("command_invocations[%d] needs a stdout_contract_ref or exit_code_contract_ref", i)
+		}
+		for _, binding := range []struct{ channel, ref string }{{types.WriteCommandStdout, s.StdoutRef}, {types.WriteCommandExitCode, s.ExitCodeRef}} {
+			if binding.ref == "" {
+				continue
+			}
+			indices := byID[binding.ref]
+			if len(indices) != 1 || contracts[indices[0]].ID != binding.ref {
+				return fmt.Errorf("command_invocations[%d].%s_contract_ref must name one explicit, unique behavior contract", i, binding.channel)
+			}
+			c := &contracts[indices[0]]
+			kind := types.WriteBehaviorContractKind(strings.ToLower(strings.TrimSpace(string(c.Kind))))
+			if c.CommandObservation != nil || (kind != types.WriteBehaviorCommandResult && !(binding.channel == types.WriteCommandStdout && kind == types.WriteBehaviorStdout)) {
+				return fmt.Errorf("command_invocations[%d].%s_contract_ref has an incompatible or already bound contract", i, binding.channel)
+			}
+			if strings.EqualFold(strings.TrimSpace(string(c.Polarity)), string(types.WriteBehaviorPolarityObserved)) {
+				return fmt.Errorf("command_invocations[%d] declares a requested observation, not an already observed result", i)
+			}
+			c.CommandObservation = &types.WriteCommandObservation{Argv: append([]string(nil), s.Argv...), WorkingDir: s.WorkingDir, Channel: binding.channel}
+		}
+	}
+	return nil
+}

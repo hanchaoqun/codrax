@@ -55,7 +55,10 @@ func (r Report) Summary(limit int) string {
 }
 
 type schemaNode struct {
-	Type                   any                        `json:"type"`
+	Type any `json:"type"`
+	// Do not invent argument boundaries or normalize identity-bearing tuples.
+	// Other properties on the same call still use ordinary compatibility.
+	CodraxExactShape       bool                       `json:"x-codrax-exact-shape"`
 	Properties             map[string]json.RawMessage `json:"properties"`
 	Items                  json.RawMessage            `json:"items"`
 	Enum                   []json.RawMessage          `json:"enum"`
@@ -302,7 +305,7 @@ func decodeRawObjectProperties(raw json.RawMessage) ([]rawObjectProperty, bool) 
 
 func normalizeValue(value any, schema json.RawMessage, path string, cfg types.ToolParamCompatConfig) (any, []Repair) {
 	node, ok := parseSchema(schema)
-	if !ok {
+	if !ok || node.CodraxExactShape {
 		return value, nil
 	}
 
