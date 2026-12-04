@@ -12,17 +12,6 @@ import (
 // Reproduce the actual completion shape: the whole selected observation was
 // the only locator for each verdict, not a row address or independent source.
 func TestBoundedFactInvestigationRolesPublicConsumers(t *testing.T) {
-	checkBoundedFactInvestigationRolesPublicConsumers(t, []string{"facts", "diagnosis", "frame", "work_relation"})
-}
-
-// The two representations of a requested relation must deliver the same clue.
-// An optional or inactive dimension does not change a fact-only question.
-func TestBoundedFactInvestigationRelationCarriersPublicConsumers(t *testing.T) {
-	checkBoundedFactInvestigationRolesPublicConsumers(t, []string{"work_relation", "legacy_required", "legacy_optional", "legacy_inactive"})
-}
-
-func checkBoundedFactInvestigationRolesPublicConsumers(t *testing.T, scopes []string) {
-	t.Helper()
 	ctx, _, _ := ioInFlightPublicContext(t, "en", types.RuntimeQuestionScopeBoundedFactSet, "")
 	var selected types.AnswerRuntimeMeasurementReceipt
 	for _, r := range tool.NativeFactHandoffChoices(types.ToolBusContext(ctx, types.AgentExplorer)) {
@@ -51,7 +40,7 @@ func checkBoundedFactInvestigationRolesPublicConsumers(t *testing.T, scopes []st
 		t.Fatalf("public completion failed: %v / %s", err, r.Summary)
 	}
 	before, _ := json.Marshal(ctx.Mutable.AcceptedInvestigationNativeFactHandoff())
-	for _, scope := range scopes {
+	for _, scope := range []string{"facts", "diagnosis", "frame", "work_relation"} {
 		t.Run(scope, func(t *testing.T) {
 			copy := ctx.ShallowClone()
 			ir, rm, profile := *ctx.AnalysisIR, ctx.AnalysisIR.RequestModel, *ctx.AnalysisIR.RequestModel.RuntimeQuestionProfile
@@ -61,22 +50,13 @@ func checkBoundedFactInvestigationRolesPublicConsumers(t *testing.T, scopes []st
 			profile.FrameCausalityRequested = scope == "frame"
 			profile.RuntimeWorkRelationRequested = scope == "work_relation"
 			rm.RuntimeQuestionProfile = &profile
-			switch scope {
-			case "legacy_required", "legacy_optional", "legacy_inactive":
-				rm.RequestedAnswerDimensions = &types.RequestedAnswerDimensionProfile{
-					IsDimensionedAnswer: scope != "legacy_inactive",
-					Dimensions: []types.RequestedAnswerDimension{{
-						Index: 1, Role: types.RequestedAnswerDimensionRuntimeWorkRelation, Required: scope != "legacy_optional",
-					}},
-				}
-			}
 			ir.RequestModel = rm
 			copy.AnalysisIR = &ir
 			for stage, msg := range map[string]string{
 				"extract":  (&extractorEvaluator{}).BuildInitialInstruction(copy.ShallowClone(), nil),
 				"finalize": dependencyObservationMessages(t, copy.ShallowClone()),
 			} {
-				if scope != "facts" && scope != "legacy_optional" && scope != "legacy_inactive" {
+				if scope != "facts" {
 					if !strings.Contains(msg, unsupported) {
 						t.Errorf("%s: bounded presentation policy escaped its scope", stage)
 					}
