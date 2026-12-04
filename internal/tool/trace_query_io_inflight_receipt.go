@@ -63,7 +63,7 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	}
 	summary := table(types.RuntimeMeasurementSummary, ioInFlightSummaryColumns(), [][]string{ioInFlightSummaryCells(group)},
 		"Concurrent-request peak and mean, busy time, request-time area and accepted complete-pair count use successfully paired requests. Starts inside query is a separate count of in-range issue events retained by source and identity checks: it can include unpaired or ambiguous issues, and excludes start endpoints outside the selected range.",
-		"Mean includes time with zero contribution from these accepted pairs, not proof of device idle. Busy time is a union, not duration at peak depth; request-time area is not wall-clock delay.")
+		"Mean includes time with zero contribution from these accepted pairs, not proof of device idle. Busy time is a union, not duration at peak depth; it measures window time covered by at least one accepted request, not device activity or hardware queue depth. Request-time area is not wall-clock delay.")
 	if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
 		summary.Notes = append(summary.Notes, fmt.Sprintf("Started inside the window AND accepted as complete pairs: %d (intersection of Accepted complete pairs and Starts inside query, not a count of completions inside the window).", n))
 	}
@@ -90,6 +90,17 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	}
 	var memberRows [][]string
 	var memberIDs []string
+	memberColumns := []string{"Issuing thread", "Completing thread", "Issue source line", "Completion source line", "Actual start (s)", "Actual end (s)", "Window intersection (s)", "In-window residence (ms)"}
+	// Older members and empty populations need not have the independent
+	// full measure. Never derive it from displayed (possibly absent) clocks.
+	showFull := false
+	for _, m := range group.Members {
+		if m.FullResidenceMs != nil {
+			showFull = true
+			memberColumns = append(memberColumns, "Full request residence (ms)")
+			break
+		}
+	}
 	for _, m := range group.Members {
 		if m.SourcePath != group.SourcePath || m.IssueLocalLine <= 0 || m.CompleteLocalLine <= 0 || m.ID == "" {
 			return ""
@@ -103,13 +114,21 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 		if w := m.WindowContribution; w != nil {
 			intersection = "[" + traceQueryDisplaySeconds(w.StartTs) + ", " + traceQueryDisplaySeconds(w.EndTs) + ")"
 		}
-		memberRows = append(memberRows, []string{traceThreadLabel(m.IssueThread), traceThreadLabel(m.CompleteThread),
+		row := []string{traceThreadLabel(m.IssueThread), traceThreadLabel(m.CompleteThread),
 			strconv.Itoa(m.IssueLocalLine), strconv.Itoa(m.CompleteLocalLine),
-			traceQueryDisplaySeconds(m.ActualStartTs), traceQueryDisplaySeconds(m.ActualEndTs), intersection, contribution})
+			traceQueryDisplaySeconds(m.ActualStartTs), traceQueryDisplaySeconds(m.ActualEndTs), intersection, contribution}
+		if showFull {
+			full := "unavailable"
+			if m.FullResidenceMs != nil {
+				full = f(*m.FullResidenceMs)
+			}
+			row = append(row, full)
+		}
+		memberRows = append(memberRows, row)
 		memberIDs = append(memberIDs, m.ID)
 	}
 	members := table(types.RuntimeMeasurementMembers,
-		[]string{"Issuing thread", "Completing thread", "Issue source line", "Completion source line", "Actual start (s)", "Actual end (s)", "Window intersection (s)", "In-window residence (ms)"}, memberRows,
+		memberColumns, memberRows,
 		fmt.Sprintf("Accepted complete pairs: %d = displayed witnesses %d + display-limit omissions %d + unavailable endpoint witnesses %d. Concurrency and residence statistics use all accepted pairs, not just these rows; these members do not enumerate the separate issue-event count.", group.AcceptedPairCount, len(group.Members), group.OmittedMembers, group.MemberWitnessUnavailableCount),
 		"Actual endpoints are not clipped; only in-window residence is clipped. A completing thread is not automatically the thread that woke the issuer.")
 	members.MemberSet = &types.RuntimeMeasurementMemberSet{PopulationID: "accepted_io_pairs", RowIDs: memberIDs, TotalRows: group.AcceptedPairCount,

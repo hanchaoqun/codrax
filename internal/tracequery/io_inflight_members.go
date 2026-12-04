@@ -43,6 +43,9 @@ func ioInFlightMemberForPair(idx *Index, pair ioInFlightInterval, window *IOInFl
 		IssueLocalLine: issueLocal, CompleteLocalLine: completeLocal,
 		ActualStartTs: pair.start, ActualEndTs: pair.end,
 	}
+	if ms := (pair.end - pair.start) * 1000; ioInFlightFinite(ms) && ms >= 0 {
+		member.FullResidenceMs = &ms
+	}
 	if window != nil {
 		ms := 0.0
 		start, end := math.Max(pair.start, window.StartTs), math.Min(pair.end, window.EndTs)

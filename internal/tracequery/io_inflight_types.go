@@ -111,6 +111,9 @@ type IOInFlightMember struct {
 	CompleteLocalLine int       `json:"complete_local_line"` // physical source-local line
 	ActualStartTs     float64   `json:"actual_start_ts"`
 	ActualEndTs       float64   `json:"actual_end_ts"`
+	// Only minted from the original accepted pair, independently of any
+	// selected window. An absent measurement is not a measured zero.
+	FullResidenceMs *float64 `json:"full_residence_ms,omitempty"`
 	// Nil contribution_ms means the selected continuous time window is not
 	// established (e.g. line-selected query), never a measured zero. A known
 	// zero has a non-nil value; its interval is nil only for disjoint bounds.
