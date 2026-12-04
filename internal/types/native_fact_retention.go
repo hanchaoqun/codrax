@@ -110,14 +110,15 @@ type nativeFactWitness struct {
 }
 
 type nativeFactRowWitness struct {
-	raw         *runtimeRawMeasurementWitness
-	measurement *runtimeMeasurementFactWitness
-	aggregate   AnswerAggregateKind
-	sampling    *runtimeSamplingPublicationWitness
-	resource    *runtimeResourcePublicationWitness
-	ioIdentity  *traceIORequestIdentity
-	ioTarget    traceIOProjectionTarget
-	caveats     []TraceIntegrityCaveatForm
+	dispatchNoteIndex int // 1-based link into this immutable encoded row; zero = no private live mint
+	raw               *runtimeRawMeasurementWitness
+	measurement       *runtimeMeasurementFactWitness
+	aggregate         AnswerAggregateKind
+	sampling          *runtimeSamplingPublicationWitness
+	resource          *runtimeResourcePublicationWitness
+	ioIdentity        *traceIORequestIdentity
+	ioTarget          traceIOProjectionTarget
+	caveats           []TraceIntegrityCaveatForm
 }
 
 func nativeFactWireValue(result ToolResult) nativeFactWire {
@@ -248,6 +249,14 @@ func freezeNativeFact(result ToolResult, census *runtimeCurrentQueryCensus) *ret
 		if row.IORequestEndpoints != nil {
 			private.ioTarget = row.IORequestEndpoints.projectionTarget
 		}
+		if row.traceWakeupDispatchMint != "" {
+			for i, note := range row.RichNotes {
+				if note == row.traceWakeupDispatchMint {
+					private.dispatchNoteIndex = i + 1
+					break
+				}
+			}
+		}
 		witness.rows = append(witness.rows, private)
 	}
 	return &retainedNativeFact{key: hex.EncodeToString(digest[:]), encoded: string(encoded),
@@ -267,6 +276,9 @@ func (f *retainedNativeFact) result() (ToolResult, bool) {
 	r.TraceBusinessSpanRefs = append([]TraceBusinessSpanRef(nil), f.witness.businessRefs...)
 	for i := range r.Observations {
 		row, private := &r.Observations[i], f.witness.rows[i]
+		if i := private.dispatchNoteIndex; i > 0 && i <= len(row.RichNotes) {
+			row.traceWakeupDispatchMint = row.RichNotes[i-1]
+		}
 		row.runtimeRawMeasurementPublication, row.runtimeMeasurementFactIdentity = private.raw, private.measurement
 		row.aggregateKind, row.runtimeSamplingPublication, row.runtimeResourcePublication = private.aggregate, private.sampling, private.resource
 		row.ioRequestIdentity, row.IORequestEndpoints = private.ioIdentity, wire.IOEndpoints[i]

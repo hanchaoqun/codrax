@@ -233,6 +233,9 @@ type ObservationRecord struct {
 
 	runtimeRawMeasurementPublication *runtimeRawMeasurementWitness
 	runtimeMeasurementFactIdentity   *runtimeMeasurementFactWitness
+	// Minted only while the live tool holds both physical switch witnesses.
+	// Not serialized; a legacy/foreign note cannot ask preflight to reissue it.
+	traceWakeupDispatchMint string
 
 	// aggregateKind is compiler-owned display provenance, not execution proof.
 	// It cannot be supplied by tool/model JSON or origin/provenance strings.

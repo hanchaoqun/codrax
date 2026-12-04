@@ -147,6 +147,7 @@ func traceQueryBindFirstDispatches(result tracequery.Result, records []types.Obs
 			p.FirstDispatch, _ = json.Marshal(d) // Receipt rejects non-finite operands.
 			if b, err := json.Marshal(p); err == nil {
 				r.RichNotes[j] = prefix + string(b)
+				types.MarkNativeWakeupDispatchMint(r, r.RichNotes[j])
 			}
 		}
 	}

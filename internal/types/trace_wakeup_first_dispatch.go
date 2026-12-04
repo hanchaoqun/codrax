@@ -4,7 +4,78 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
+
+// MarkNativeWakeupDispatchMint is called by the native tool only after it
+// verifies and publishes both physical endpoints. Serialized tool/model
+// inputs cannot recreate this private right to rebind at the preflight edge.
+func MarkNativeWakeupDispatchMint(r *ObservationRecord, note string) {
+	if r != nil {
+		r.traceWakeupDispatchMint = note
+	}
+}
+
+// Keep the original producer receipt intact. On an exact same-source
+// preflight enrichment only, first validate the unmodified receipt with
+// its original owner and live mint, then change only its binding on a copy.
+// A qualified publication is independently verifiable after serialization.
+func rebindNativeWakeupDispatch(r *ObservationRecord, prior ObservationRecord, exact bool) {
+	original := prior.SourceRef
+	if (prior.ClaimAuthority.IsValid() || prior.ClaimAuthority == ObservationClaimAuthorityUnknown) &&
+		original.Kind == r.SourceRef.Kind && prior.Origin == r.Origin && original.ArtifactKind == r.SourceRef.ArtifactKind &&
+		original.ArtifactID == r.SourceRef.ArtifactID && RuntimeArtifactCaptureIdentityPath(original) == RuntimeArtifactCaptureIdentityPath(r.SourceRef) {
+		return
+	}
+	const prefix = TraceNoteKeyWakeupMeasuredWait + "="
+	for i, note := range r.RichNotes {
+		raw, ok := strings.CutPrefix(note, prefix)
+		if !ok {
+			continue
+		}
+		// Only the exact typed note minted by this live native producer can
+		// be rebound. No model or legacy/unknown JSON field gets reissued.
+		issued := exact && original.ArtifactKind == "trace" && r.SourceRef.ArtifactKind == "trace" && note == r.traceWakeupDispatchMint
+		// Preserve the base wait and extensions unknown to this version. An
+		// unverified credential must be removed before downstream authority
+		// inference, even when it is not (yet) valid under the new owner.
+		var fields map[string]json.RawMessage
+		if json.Unmarshal([]byte(raw), &fields) != nil {
+			return
+		}
+		removed := false
+		for key := range fields {
+			if strings.EqualFold(key, "first_dispatch") {
+				delete(fields, key)
+				removed = true
+			}
+		}
+		if !removed {
+			continue
+		}
+		if issued {
+			if d, e, valid := DecodeTraceWakeupFirstDispatch(prior); valid {
+				var wait TraceWakeupMeasuredWait
+				if json.Unmarshal(fields["wait"], &wait) == nil {
+					d.Binding = d.Receipt(r.SourceRef, e, wait)
+					if d.Binding != "" {
+						b, err := json.Marshal(d)
+						if err == nil {
+							fields["first_dispatch"] = b
+						}
+					}
+				}
+			}
+		}
+		b, err := json.Marshal(fields)
+		if err != nil {
+			return
+		}
+		r.RichNotes = append([]string(nil), r.RichNotes...)
+		r.RichNotes[i] = prefix + string(b)
+		r.traceWakeupDispatchMint = "" // a consumed permission, not a second producer
+	}
+}
 
 // TraceWakeupFirstDispatch is display-only. A wake target CPU is not a run
 // CPU; only the native producer with the matching runnable and switch-in
