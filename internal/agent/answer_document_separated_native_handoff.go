@@ -111,6 +111,7 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 	// Eligibility and rendering use the same immutable handoff snapshot.
 	projection.independentUnits = h.InterpretationRole == types.InvestigationIndependentAnalysis && len(h.InterpretationUnits) > 0
 	nativeReferencesCurrent := false
+	var factSources boundedInvestigationFactSources
 	var referenceContexts map[int][]investigationNativeReferenceContext
 	// Only the private current completion credential plus fresh source binding
 	// can own the current narrative. Restored JSON and stale references retain
@@ -118,6 +119,7 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 	if accepted {
 		if view := types.BuildAnswerSemanticViewForAgentContext(ctx); view != nil {
 			if selected, ok := types.BindInvestigationNativeFactHandoff(h, view.RuntimeMeasurementContract); ok {
+				factSources = investigationFactSources(ctx, selected)
 				projection.ownsCurrentNarrative = true
 				nativeReferencesCurrent = types.InvestigationNativeRowReferencesCurrent(h, view.RuntimeMeasurementContract)
 				referenceContexts = investigationNativeReferenceContexts(h, view.RuntimeMeasurementContract)
@@ -143,12 +145,14 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 		// does not enlarge the total narrative budget or independent note slots.
 		budget += 900
 	}
-	preview := previewInvestigationInterpretationWithReferenceContexts(h, budget, sanitizePriorDraftForSummary, nativeReferencesCurrent, referenceContexts)
+	preview := previewInvestigationFactNarrative(h, budget, sanitizePriorDraftForSummary, nativeReferencesCurrent, referenceContexts, factSources)
 	projection.sanitized = preview.sanitized
 	projection.interpretationBytes = preview.totalBytes
 	projection.publishedInterpretationBytes = preview.publishedBytes
 	var prose strings.Builder
-	if preview.text != "" {
+	if preview.indexOnly {
+		prose.WriteString("## Investigation follow-up index\n\n" + preview.text + "\n")
+	} else if preview.text != "" {
 		prose.WriteString("## Independent Investigation Interpretation\n\nModel-authored hypotheses, diagnostic boundaries and source/business clues; advisory only, not native measurements or proof of a causal relation.\n\n")
 		if len(h.InterpretationUnits) > 0 {
 			prose.WriteString("Read each unit together with all its boundaries. Its support_refs are proposed locators, not verified evidence. Completion acceptance and delivery do not verify the unit's claims; if a unit conflicts with source-bound native facts or typed causal boundaries, use those facts/boundaries and do not promote the unit into a fact, ordered relation or root cause.\n\n")

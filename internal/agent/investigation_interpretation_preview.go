@@ -12,6 +12,7 @@ type investigationInterpretationPreview struct {
 	text                       string
 	totalBytes, publishedBytes int
 	sanitized                  bool
+	indexOnly                  bool
 	contextOmittedUnits        int
 }
 
@@ -27,14 +28,54 @@ func previewInvestigationInterpretationWithNativeReferences(h *types.Investigati
 }
 
 func previewInvestigationInterpretationWithReferenceContexts(h *types.InvestigationNativeFactHandoff, budget int, sanitize func(string) string, nativeReferencesCurrent bool, contexts map[int][]investigationNativeReferenceContext) investigationInterpretationPreview {
+	return previewInvestigationFactNarrative(h, budget, sanitize, nativeReferencesCurrent, contexts, nil)
+}
+
+// Only exact selected, freshly bound measurements qualify. A whole-view
+// locator identifies the producer's table, not physical support for prose.
+// No interpretation text is parsed. Keep the older lanes for relation/frame
+// questions and for restored, stale, and legacy handoffs.
+type boundedInvestigationFactSources map[string]bool
+
+func investigationFactSources(ctx *types.AgentContext, selected []types.AnswerRuntimeMeasurementReceipt) boundedInvestigationFactSources {
+	profile := answerDocRequestModel(ctx).RuntimeQuestionProfile
+	if !profile.BoundedFactSet() || profile.RequestsFrameCausality() || profile.RequestsRuntimeWorkRelation() {
+		return nil
+	}
+	sources := boundedInvestigationFactSources{}
+	for _, r := range selected {
+		if r.BoundTable != nil && r.BoundTable.HasNativeMeasurementFacts() {
+			sources[r.ObservationID] = true
+		}
+	}
+	return sources
+}
+
+func (s boundedInvestigationFactSources) wholeViewOnly(u types.InvestigationInterpretationUnit) bool {
+	if len(s) == 0 || len(u.NativeRefs) != 0 || len(u.Boundaries) != 0 || len(u.SupportRefs) == 0 {
+		return false
+	}
+	for _, ref := range u.SupportRefs {
+		if !s[ref] {
+			return false
+		}
+	}
+	return true
+}
+
+func previewInvestigationFactNarrative(h *types.InvestigationNativeFactHandoff, budget int, sanitize func(string) string, nativeReferencesCurrent bool, contexts map[int][]investigationNativeReferenceContext, factSources boundedInvestigationFactSources) investigationInterpretationPreview {
 	var out investigationInterpretationPreview
 	if h == nil || h.InterpretationRole == types.InvestigationNativeRestatement {
 		return out
+	}
+	if h.InterpretationRole != types.InvestigationIndependentAnalysis {
+		factSources = nil
 	}
 	budget = max(0, budget)
 	var parts []string
 	var bases, compactParts []string
 	var eligible []bool
+	var deferred []int
 	unitMode := len(h.InterpretationUnits) > 0
 	if unitMode {
 		unchangedContent := func(s string) bool {
@@ -84,6 +125,10 @@ func previewInvestigationInterpretationWithReferenceContexts(h *types.Investigat
 				}
 			}
 			eligible = append(eligible, unit.Valid() && unchanged)
+			if eligible[i] && factSources.wholeViewOnly(unit) {
+				deferred = append(deferred, i)
+				eligible[i] = false
+			}
 			out.sanitized = out.sanitized || !unchanged
 		}
 	} else {
@@ -110,8 +155,19 @@ func previewInvestigationInterpretationWithReferenceContexts(h *types.Investigat
 	var b strings.Builder
 	var shown []int
 	baseBytes := 0
+	// Reserve exact-row navigation first when a bounded answer already has
+	// native facts. Preserve order within each tier and original unit indices.
+	var exact, other []int
 	for i, part := range parts {
 		out.totalBytes += len(part)
+		if unitMode && len(factSources) > 0 && nativeReferencesCurrent && len(h.InterpretationUnits[i].NativeRefs) > 0 {
+			exact = append(exact, i)
+		} else {
+			other = append(other, i)
+		}
+	}
+	for _, i := range append(exact, other...) {
+		part := parts[i]
 		if bases[i] != "" {
 			part = bases[i]
 		}
@@ -147,7 +203,11 @@ func previewInvestigationInterpretationWithReferenceContexts(h *types.Investigat
 	if out.contextOmittedUnits > 0 {
 		fmt.Fprintf(&b, "Native reference context is compact or omitted for %d shown units under the existing budget; full source/query/notes remain in each original native table. This does not verify the interpretation.\n", out.contextOmittedUnits)
 	}
-	if len(shown) < len(parts) {
+	if len(deferred) > 0 {
+		fmt.Fprintf(&b, "Audit-only follow-ups (original unit indices %v): each supplied only a whole-view locator to a selected measurement, without row addresses, separate sources or declared limits. Use the native tables for findings; the original opinions and their source locators remain available in those investigation units.\n", deferred)
+		out.indexOnly = len(deferred) == len(parts)
+	}
+	if len(shown) < len(parts) && !out.indexOnly {
 		kind := "legacy paragraphs"
 		if unitMode {
 			kind = "declared units"

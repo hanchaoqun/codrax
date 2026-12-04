@@ -20,7 +20,8 @@ func renderExtractorNativeFactHandoff(ctx *types.AgentContext, reason string, fa
 	if h == nil || view == nil {
 		return ""
 	}
-	if _, valid := types.BindInvestigationNativeFactHandoff(h, view.RuntimeMeasurementContract); !valid {
+	selected, valid := types.BindInvestigationNativeFactHandoff(h, view.RuntimeMeasurementContract)
+	if !valid {
 		return ""
 	}
 	var b strings.Builder
@@ -36,7 +37,7 @@ func renderExtractorNativeFactHandoff(ctx *types.AgentContext, reason string, fa
 	// same private source/query/table check as finalization; extraction's lack
 	// of a publication receipt must not turn a current address into an unverified one.
 	nativeReferencesCurrent := types.InvestigationNativeRowReferencesCurrent(h, view.RuntimeMeasurementContract)
-	preview := previewInvestigationInterpretationWithReferenceContexts(h, 900, func(s string) string {
+	preview := previewInvestigationFactNarrative(h, 900, func(s string) string {
 		s = sanitizePriorDraftForSummary(sanitizeAggregateExcludedCandidatesForPrompt(ctx, s, facts))
 		if len(h.InterpretationUnits) == 0 {
 			// Legacy prose retains stage-navigation formatting. Structured
@@ -46,8 +47,10 @@ func renderExtractorNativeFactHandoff(ctx *types.AgentContext, reason string, fa
 			s = sanitizeExtractorStageHandoffText(s)
 		}
 		return s
-	}, nativeReferencesCurrent, investigationNativeReferenceContexts(h, view.RuntimeMeasurementContract))
-	if preview.text != "" {
+	}, nativeReferencesCurrent, investigationNativeReferenceContexts(h, view.RuntimeMeasurementContract), investigationFactSources(ctx, selected))
+	if preview.indexOnly {
+		fmt.Fprintf(&b, "- Investigation follow-up index: %s\n", preview.text)
+	} else if preview.text != "" {
 		fmt.Fprintf(&b, "- Independent interpretation (model-authored advisory; typed evidence remains authoritative): %s\n", preview.text)
 	}
 	return b.String()
