@@ -135,7 +135,8 @@ type dnsCollector struct {
 	pairs   []DNSPair
 }
 
-func (c *dnsCollector) consume(p Packet, d packetDomain, udp []byte, scale uint32) error {
+func (c *dnsCollector) consume(p Packet, d packetDomain, transport transportView, scale uint32) error {
+	udp := transport.prefix
 	if p.IPProtocol == nil || *p.IPProtocol != 17 || p.SourcePort == nil || p.DestinationPort == nil ||
 		(*p.SourcePort != 53 && *p.DestinationPort != 53) {
 		return nil

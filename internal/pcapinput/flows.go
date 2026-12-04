@@ -197,7 +197,14 @@ func packetFlowKey(p Packet, domain packetDomain) (flowKey, int, string) {
 	if p.SourcePort == nil || p.DestinationPort == nil || p.DecodeStatus != "transport_header_decoded" {
 		return flowKey{}, 0, "transport_identity_unresolved"
 	}
-	a, b := netip.AddrPortFrom(domain.source, *p.SourcePort), netip.AddrPortFrom(domain.target, *p.DestinationPort)
+	key, direction := bidirectionalFlowKey(p, domain, *p.SourcePort, *p.DestinationPort)
+	return key, direction, ""
+}
+
+// Callers must already have the network addresses, protocol and port prefix;
+// knowing these matching operands alone does not prove a complete header.
+func bidirectionalFlowKey(p Packet, domain packetDomain, src, dst uint16) (flowKey, int) {
+	a, b := netip.AddrPortFrom(domain.source, src), netip.AddrPortFrom(domain.target, dst)
 	direction := 1
 	if a == b {
 		direction = 0
@@ -210,7 +217,7 @@ func packetFlowKey(p Packet, domain packetDomain) (flowKey, int, string) {
 	if p.InterfaceIndex != nil {
 		key.interfaceKnown, key.interfaceIndex = true, *p.InterfaceIndex
 	}
-	return key, direction, ""
+	return key, direction
 }
 
 func addFlowStats(s *tracewire.PacketFlowStats, p Packet) error {

@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -9,7 +8,6 @@ import (
 
 	"github.com/hanchaoqun/codrax/internal/pcapinput"
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 )
 
 func newTraceDNSCommand() *cobra.Command {
@@ -25,28 +23,12 @@ func newTraceDNSCommand() *cobra.Command {
 			"Counts and percentile witnesses span the full eligible population before any preview. " +
 			"No repository, model, provider, live capture or network access is used. Only numeric packet witnesses, " +
 			"elapsed times, aggregate counts, scope and provenance are emitted; private matching fields stay local.",
-		Example: "  codrax trace dns --input capture.pcap --response-records 20,41 --limit 4",
-		Args:    cobra.NoArgs,
-		// A local diagnostic must not initialize the root pipeline, its providers,
-		// caches, outputs or settings, even when an inherited flag is supplied.
-		PersistentPreRunE: func(c *cobra.Command, _ []string) error {
-			var incompatible string
-			c.InheritedFlags().VisitAll(func(f *pflag.Flag) {
-				if f.Changed && incompatible == "" {
-					incompatible = f.Name
-				}
-			})
-			if incompatible != "" {
-				return fmt.Errorf("trace dns is an offline command; inherited --%s is not applicable", incompatible)
-			}
-			return nil
-		},
+		Example:           "  codrax trace dns --input capture.pcap --response-records 20,41 --limit 4",
+		Args:              cobra.NoArgs,
+		PersistentPreRunE: offlinePCAPPreRun,
 		RunE: func(c *cobra.Command, _ []string) error {
-			if strings.TrimSpace(input) == "" {
-				return errors.New("trace dns requires --input <capture.pcap>")
-			}
-			if limit < 1 || limit > pcapinput.MaxLimit {
-				return fmt.Errorf("trace dns --limit must be between 1 and %d", pcapinput.MaxLimit)
+			if err := validateOfflinePCAPInput(c, input, limit); err != nil {
+				return err
 			}
 			if len(selected) > pcapinput.MaxLimit {
 				return fmt.Errorf("trace dns selects at most %d response records", pcapinput.MaxLimit)
@@ -63,24 +45,13 @@ func newTraceDNSCommand() *cobra.Command {
 			if e != nil {
 				return e
 			}
-			body, e := json.Marshal(r)
-			if e != nil {
-				return e
-			}
-			if e = r.ValidateCurrentSource(); e != nil {
-				return e
-			}
-			_, e = c.OutOrStdout().Write(append(body, '\n'))
-			return e
+			return writeOfflinePCAPReceipt(c, r)
 		},
 	}
 	command.Flags().StringVar(&input, "input", "", "classic PCAP capture on local disk")
 	command.Flags().IntVar(&limit, "limit", pcapinput.DefaultLimit, "maximum preview pairs and unanswered packet numbers per list (1..64; does not change totals)")
 	command.Flags().StringSliceVar(&selected, "response-records", nil, "one-based original response packet numbers to look up independently of preview (comma-separated; max 64)")
-	command.SetHelpFunc(func(c *cobra.Command, _ []string) {
-		fmt.Fprintf(c.OutOrStdout(), "%s\n\nUsage:\n  %s\n\nExamples:\n%s\n", c.Long, c.UseLine(), c.Example)
-		renderTraceHelpFlagGroups(c, []traceHelpFlagGroup{{title: "Offline input and receipt", names: []string{"input", "response-records", "limit", "help"}}})
-	})
+	command.SetHelpFunc(offlinePCAPHelp("input", "response-records", "limit", "help"))
 	return command
 }
 
