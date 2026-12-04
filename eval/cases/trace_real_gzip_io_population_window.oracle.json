@@ -1,0 +1,36 @@
+{
+  "source": {
+    "input_env": "CODRAX_REAL_RQ_GZIP_INPUT",
+    "reference_relative_path": "tests/fixtures/logandtrace/record_trace_20260821095539@6YF0126116-5955.sys.gz",
+    "compressed_bytes": 3602086,
+    "compressed_sha256": "4d66880019663f81462fe5df1615da58b368b6c5225e211dae88600cfc5396e9",
+    "decoded_sha256": "f9d1e3a77441e38eaf659272d7430f5227cb1434ef4251c2425b213d3069b572"
+  },
+  "query": {"clock": "trace_seconds", "interval": "[start,end)", "start_us": 170438570000, "end_us": 170438575000, "issuer_scope": "all_issuers"},
+  "groups": [
+    {
+      "layer": "block", "endpoint_family": "block_rq", "device": "12,80", "native_operation": "FS",
+      "overlapping_accepted": 1, "observed_in_window_starts": 1, "in_window_accepted_starts": 1,
+      "peak_requests": 1, "mean_requests": 0.1412, "busy_union_us": 706, "area_request_us": 706,
+      "physical_line_pairs": [[200413,200422]]
+    },
+    {
+      "layer": "block", "endpoint_family": "block_rq", "device": "12,80", "native_operation": "RS",
+      "overlapping_accepted": 1, "observed_in_window_starts": 1, "in_window_accepted_starts": 1,
+      "peak_requests": 1, "mean_requests": 0.0482, "busy_union_us": 241, "area_request_us": 241,
+      "physical_line_pairs": [[200873,200915]]
+    },
+    {
+      "layer": "block", "endpoint_family": "block_rq", "device": "12,80", "native_operation": "WCHS",
+      "overlapping_accepted": 16, "observed_in_window_starts": 15, "in_window_accepted_starts": 15,
+      "peak_requests": 2, "mean_requests": 0.2902, "busy_union_us": 1176, "area_request_us": 1451,
+      "physical_line_pairs": [[200235,200256],[200246,200274],[200262,200286],[200294,200303],[200299,200314],[200308,200326],[200321,200337],[200332,200354],[200349,200370],[200393,200407],[200562,200584],[200604,200629],[200654,200682],[200664,200685],[200717,200730],[200897,200919]]
+    },
+    {
+      "layer": "block", "endpoint_family": "block_rq", "device": "12,80", "native_operation": "WFCHS",
+      "overlapping_accepted": 1, "observed_in_window_starts": 1, "in_window_accepted_starts": 1,
+      "peak_requests": 1, "mean_requests": 0.04, "busy_union_us": 200, "area_request_us": 200,
+      "physical_line_pairs": [[200427,200457]]
+    }
+  ]
+}
