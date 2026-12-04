@@ -38,8 +38,9 @@ func previewInvestigationInterpretationWithReferenceContexts(h *types.Investigat
 type boundedInvestigationFactSources map[string]bool
 
 func investigationFactSources(ctx *types.AgentContext, selected []types.AnswerRuntimeMeasurementReceipt) boundedInvestigationFactSources {
-	profile := answerDocRequestModel(ctx).RuntimeQuestionProfile
-	if !profile.BoundedFactSet() || profile.RequestsFrameCausality() || profile.RequestsRuntimeWorkRelation() {
+	request := answerDocRequestModel(ctx)
+	profile := request.RuntimeQuestionProfile
+	if !profile.BoundedFactSet() || profile.RequestsFrameCausality() || types.RuntimeWorkRelationRequested(request) {
 		return nil
 	}
 	sources := boundedInvestigationFactSources{}
