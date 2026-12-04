@@ -134,19 +134,41 @@ func TestWakeupFirstDispatchRequiresSameNativeSwitchIn(t *testing.T) {
 						if err := json.Unmarshal([]byte(wire), &p); err != nil {
 							t.Fatal(err)
 						}
-						p.FirstDispatch = json.RawMessage(`"invalid extension"`)
-						b, err := json.Marshal(p)
-						if err != nil {
-							t.Fatal(err)
+						verifyRejected := func(label string, broken json.RawMessage) {
+							p.FirstDispatch = broken
+							b, err := json.Marshal(p)
+							if err != nil {
+								t.Fatal(err)
+							}
+							x.RichNotes[j] = prefix + string(b)
+							if _, ok := types.DecodeTraceWakeupMeasuredWait(x); !ok {
+								t.Fatalf("%s revoked the original wait", label)
+							}
+							if _, _, ok := types.DecodeTraceWakeupFirstDispatch(x); ok {
+								t.Fatalf("%s was accepted", label)
+							}
 						}
-						x.RichNotes[j] = prefix + string(b)
+						good := p.FirstDispatch
+						verifyRejected("malformed extension", json.RawMessage(`"invalid extension"`))
+						for _, key := range []string{"ts", "line", "cpu"} {
+							for _, null := range []bool{false, true} {
+								var fields map[string]json.RawMessage
+								if err := json.Unmarshal(good, &fields); err != nil {
+									t.Fatal(err)
+								}
+								if null {
+									fields[key] = json.RawMessage("null")
+								} else {
+									delete(fields, key)
+								}
+								b, err := json.Marshal(fields)
+								if err != nil {
+									t.Fatal(err)
+								}
+								verifyRejected("absent operand "+key, b)
+							}
+						}
 					}
-				}
-				if _, ok := types.DecodeTraceWakeupMeasuredWait(x); !ok {
-					t.Fatal("invalid extension revoked the original wait")
-				}
-				if _, _, ok := types.DecodeTraceWakeupFirstDispatch(x); ok {
-					t.Fatal("invalid dispatch extension was accepted")
 				}
 			}
 			if seen != [2]bool{tc.first, tc.second} {

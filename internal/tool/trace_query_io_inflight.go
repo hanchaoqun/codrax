@@ -21,15 +21,11 @@ func traceQueryIOInFlightGroup(group tracequery.IOInFlightGroup) string {
 }
 
 func traceQueryIOInFlightSummary(group tracequery.IOInFlightGroup) string {
-	crossing := ""
-	if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
-		crossing = fmt.Sprintf("；两者交集（窗内发起且完整配对）=%d", n)
-	}
 	if v := group.Values; v != nil {
-		return fmt.Sprintf("IO在途 peak_requests=%d mean_requests=%.9g (requests); busy_ms=%.9g ms request_ms=%.9g request·ms; 完整配对请求=%d 范围内发起=%d%s; 非完成次数/覆盖率；非目标等待/因果",
-			v.PeakRequests, v.MeanRequests, v.BusyMs, v.RequestMs, group.AcceptedPairCount, group.IssueCount, crossing)
+		return fmt.Sprintf("IO在途 peak_requests=%d mean_requests=%.9g (requests); busy_ms=%.9g ms request_ms=%.9g request·ms; 完整配对请求=%d 范围内发起=%d; 非完成次数/覆盖率；非目标等待/因果",
+			v.PeakRequests, v.MeanRequests, v.BusyMs, v.RequestMs, group.AcceptedPairCount, group.IssueCount)
 	}
-	return fmt.Sprintf("IO在途未测量 / unavailable (%s); 完整配对请求=%d 范围内发起=%d%s; 非完成次数/覆盖率；not measured zero or causal proof", group.ValuesUnavailableReason, group.AcceptedPairCount, group.IssueCount, crossing)
+	return fmt.Sprintf("IO在途未测量 / unavailable (%s); 完整配对请求=%d 范围内发起=%d; 非完成次数/覆盖率；not measured zero or causal proof", group.ValuesUnavailableReason, group.AcceptedPairCount, group.IssueCount)
 }
 
 // Keep source counts and their measured intersection distinct on both
@@ -100,9 +96,13 @@ func traceQueryIOInFlightTimeline(group tracequery.IOInFlightGroup) string {
 }
 
 func traceQueryIOInFlightNotes(stats *tracequery.IOInFlightStats, group tracequery.IOInFlightGroup) []string {
+	basis := traceQueryIOInFlightBasis(stats)
+	if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
+		basis += fmt.Sprintf("; paired_starts_in_window=%d", n)
+	}
 	notes := traceQueryTypedKVNotes([][2]string{
 		{types.TraceNoteKeyIOInFlightGroup, traceQueryIOInFlightGroup(group)},
-		{types.TraceNoteKeyIOInFlightBasis, traceQueryIOInFlightBasis(stats)},
+		{types.TraceNoteKeyIOInFlightBasis, basis},
 		{types.TraceNoteKeyIOInFlightCoverage, traceQueryIOInFlightGroupCoverage(stats, group)},
 		{"storage_source_path", group.SourcePath},
 		{types.TraceNoteKeyIOInFlightTimeline, traceQueryIOInFlightTimeline(group)},

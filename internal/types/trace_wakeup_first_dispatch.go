@@ -43,9 +43,17 @@ func DecodeTraceWakeupFirstDispatch(r ObservationRecord) (TraceWakeupFirstDispat
 	if !ok || p.FirstDispatch == nil || len(r.SupportRefs) != 1 || r.SupportRefs[0] != fmt.Sprintf("%s:%d", r.SourceRef.Path, e.Line) {
 		return TraceWakeupFirstDispatch{}, e, false
 	}
-	var d TraceWakeupFirstDispatch
-	if json.Unmarshal(p.FirstDispatch, &d) != nil {
+	// A wire omission/null is not CPU0. Check the required operands before
+	// constructing the value type (also used by the producer for signing).
+	var wire struct {
+		Timestamp *float64 `json:"ts"`
+		Line      *int     `json:"line"`
+		CPU       *int     `json:"cpu"`
+		Binding   string   `json:"binding"`
+	}
+	if json.Unmarshal(p.FirstDispatch, &wire) != nil || wire.Timestamp == nil || wire.Line == nil || wire.CPU == nil {
 		return TraceWakeupFirstDispatch{}, e, false
 	}
+	d := TraceWakeupFirstDispatch{Timestamp: *wire.Timestamp, Line: *wire.Line, CPU: *wire.CPU, Binding: wire.Binding}
 	return d, e, d.Binding != "" && d.Binding == d.Receipt(r.SourceRef, e, p.Wait)
 }

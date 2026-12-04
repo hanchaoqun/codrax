@@ -71,7 +71,7 @@ func TestIOInFlightPublicReceiptMetricPopulations(t *testing.T) {
 		t.Fatalf("original native counts/measurements changed: %+v", group)
 	}
 	contract := types.BuildRuntimeMeasurementContract(types.ObservationLedgerInput{ToolResults: []types.ToolResult{result}})
-	if group.PairedStartsInWindow == nil || *group.PairedStartsInWindow != 3 || !strings.Contains(observation.Summary, "窗内发起且完整配对）=3") {
+	if group.PairedStartsInWindow == nil || *group.PairedStartsInWindow != 3 || !strings.Contains(strings.Join(observation.RichNotes, "\n"), "paired_starts_in_window=3") {
 		t.Fatalf("paired-arrival intersection lost between native group and observation: %+v / %s", group, observation.Summary)
 	}
 	tables := map[types.RuntimeMeasurementView]types.RuntimeMeasurementTable{}
