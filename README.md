@@ -34,6 +34,14 @@ codrax --repo /path/to/your/code-repo --request "这个配置项在哪里定义�
 
 LLM provider、MCP、trace、operation skills 等详细配置见 [docs/user_guide.md](docs/user_guide.md)。
 
+经典 PCAP 的 UDP DNS 配对也可以完全离线运行，不需要模型或仓库：
+
+```bash
+codrax trace dns --input capture.pcap --response-records 20,41 --limit 4
+```
+
+输出 JSON 用原件中从 1 起的包序号标识请求与响应，不包含域名、地址或端口。分位取全部可唯一配对事务的实测最近秩，`--limit` 仅限制示例和未见响应名册的展示。时差属于同一采集点，不是服务端独占耗时或应用首字节时间；未看到回复不表示业务失败。仅覆盖记录了接口编号（Linux SLL2）、可完整解码的非分片、单个未压缩问题的普通 UDP/53 消息，不含无接口标识的配对、TCP、加密 DNS 或 PCAPNG。
+
 ## 编译
 
 Codrax 是 Go 项目，推荐 Go 1.22.5 或更新版本。因为仓库使用 CGO 和本地解析依赖，编译机器需要可用的 C/C++ 工具链。

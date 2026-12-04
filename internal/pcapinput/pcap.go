@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"net/netip"
@@ -100,6 +101,19 @@ func Stream(ctx context.Context, path string, limit int) (out Result, err error)
 // The visitor consumes the same validated record and bounded decode as the
 // inventory. It cannot reopen the source or retain packet payloads.
 func stream(ctx context.Context, path string, limit int, visit func(Packet, packetDomain) error) (out Result, err error) {
+	var hook recordVisitor
+	if visit != nil {
+		hook = func(p Packet, d packetDomain, _ []byte, _ uint32) error { return visit(p, d) }
+	}
+	return scan(ctx, path, limit, hook, nil)
+}
+
+// transport is a borrowed prefix bounded by both the capture and IP length.
+// A visitor may inspect but must never retain it. Optional hashing consumes
+// even the uninspected tail on the same descriptor, without sending it onward.
+type recordVisitor func(Packet, packetDomain, []byte, uint32) error
+
+func scan(ctx context.Context, path string, limit int, visit recordVisitor, digest hash.Hash) (out Result, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -133,6 +147,9 @@ func stream(ctx context.Context, path string, limit int, visit func(Packet, pack
 	if err != nil {
 		return out, err
 	}
+	if digest != nil {
+		digest.Write(global[:])
+	}
 	var order binary.ByteOrder = binary.LittleEndian
 	if h.ByteOrder == "big" {
 		order = binary.BigEndian
@@ -144,6 +161,7 @@ func stream(ctx context.Context, path string, limit int, visit func(Packet, pack
 	out = Result{sourceIdentity: identity, PacketInventoryResult: tracewire.PacketInventoryResult{View: "packet_inventory", SourcePath: path, Status: "complete", TimeDomain: "pcap_epoch_seconds", Header: h, SourceBytes: identity.Size(), Members: []Packet{}}}
 	protocols, statuses, directions := map[string]uint64{}, map[string]uint64{}, map[string]uint64{}
 	var prefix [PacketPrefixBytes]byte
+	var tail []byte
 	var record [16]byte
 	partial := func(code string, offset int64) {
 		out.Status = "partial"
@@ -183,7 +201,25 @@ func stream(ctx context.Context, path string, limit int, visit func(Packet, pack
 		}
 		p := Packet{Ordinal: out.PacketCount + 1, FileOffset: offset, Timestamp: Timestamp{Seconds: sec, Fraction: frac, Decimal: fmt.Sprintf("%d.%0*d", sec, precision, frac)}, CapturedBytes: caplen, OriginalBytes: wirelen, Truncated: caplen < wirelen, Direction: "unknown", Protocol: "unknown", DecodeStatus: "unknown_link_type"}
 		p.DecoderPrefixLimited = int64(caplen) > n
-		domain := decodePacket(&p, h.LinkType, prefix[:n])
+		if digest != nil {
+			digest.Write(record[:])
+			digest.Write(prefix[:n])
+			for done := n; done < int64(caplen); {
+				if e := ctx.Err(); e != nil {
+					return out, e
+				}
+				if tail == nil {
+					tail = make([]byte, 32*1024)
+				}
+				chunk := tail[:min(int64(len(tail)), int64(caplen)-done)]
+				if _, e := f.ReadAt(chunk, offset+16+done); e != nil {
+					return out, e
+				}
+				digest.Write(chunk)
+				done += int64(len(chunk))
+			}
+		}
+		domain, transport := decodePacket(&p, h.LinkType, prefix[:n])
 		if out.FirstTimestamp == nil {
 			ts := p.Timestamp
 			out.FirstTimestamp, out.MinTimestamp, out.MaxTimestamp = &ts, &ts, &ts
@@ -214,7 +250,7 @@ func stream(ctx context.Context, path string, limit int, visit func(Packet, pack
 		statuses[p.DecodeStatus]++
 		directions[p.Direction]++
 		if visit != nil {
-			if err := visit(p, domain); err != nil {
+			if err := visit(p, domain, transport, scale); err != nil {
 				return out, err
 			}
 		}
@@ -272,7 +308,7 @@ type packetDomain struct {
 	target    netip.Addr
 }
 
-func decodePacket(p *Packet, link uint16, b []byte) (domain packetDomain) {
+func decodePacket(p *Packet, link uint16, b []byte) (domain packetDomain, transport []byte) {
 	domain.link = link
 	offset, protocol := 0, uint16(0)
 	p.DecodeStatus = "truncated_link_header"
@@ -332,14 +368,14 @@ func decodePacket(p *Packet, link uint16, b []byte) (domain packetDomain) {
 	p.LinkProtocol = &protocol
 	switch protocol {
 	case 0x800:
-		decodeIPv4(p, b[offset:])
+		transport = decodeIPv4(p, b[offset:])
 		if p.SourceAddress != "" {
 			domain.ipVersion = 4
 			domain.source = netip.AddrFrom4([4]byte(b[offset+12 : offset+16]))
 			domain.target = netip.AddrFrom4([4]byte(b[offset+16 : offset+20]))
 		}
 	case 0x86dd:
-		decodeIPv6(p, b[offset:])
+		transport = decodeIPv6(p, b[offset:])
 		if p.SourceAddress != "" {
 			domain.ipVersion = 6
 			domain.source = netip.AddrFrom16([16]byte(b[offset+8 : offset+24]))
@@ -373,7 +409,7 @@ func setIPProtocol(p *Packet, protocol byte) {
 	}
 }
 
-func decodeIPv4(p *Packet, b []byte) {
+func decodeIPv4(p *Packet, b []byte) (transport []byte) {
 	p.Protocol, p.DecodeStatus = "IPv4", "truncated_ip_header"
 	if len(b) < 20 {
 		return
@@ -397,9 +433,10 @@ func decodeIPv4(p *Packet, b []byte) {
 		b = b[:total]
 	}
 	decodeTransport(p, b[ihl:])
+	return b[ihl:]
 }
 
-func decodeIPv6(p *Packet, b []byte) {
+func decodeIPv6(p *Packet, b []byte) (transport []byte) {
 	p.Protocol, p.DecodeStatus = "IPv6", "truncated_ip_header"
 	if len(b) < 40 {
 		return
@@ -455,7 +492,7 @@ func decodeIPv6(p *Packet, b []byte) {
 		default:
 			setIPProtocol(p, next)
 			decodeTransport(p, b[offset:])
-			return
+			return b[offset:]
 		}
 	}
 }
