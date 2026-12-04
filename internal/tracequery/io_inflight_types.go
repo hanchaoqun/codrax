@@ -24,6 +24,10 @@ type IOInFlightStats struct {
 	Groups        []IOInFlightGroup           `json:"groups,omitempty"`
 	OmittedGroups int                         `json:"omitted_groups"`
 	Coverage      []IOInFlightPairingCoverage `json:"coverage"`
+	// OperationRollups are separately bounded same-domain measurements, not
+	// additional operation groups or rows to include in a grand total.
+	OperationRollups        []IOInFlightOperationRollup `json:"operation_rollups,omitempty"`
+	OmittedOperationRollups int                         `json:"omitted_operation_rollups,omitempty"`
 }
 
 // Bounds on the trace's seconds axis. IOInFlightStats.Window requires a
@@ -44,7 +48,8 @@ type IOInFlightGroup struct {
 	// PairedStartsInWindow is the intersection of the accepted-pair and
 	// arrival populations, not the size of either. Only a finite pure time
 	// query has this half-open-window statistic. Old publications omit it.
-	PairedStartsInWindow *int `json:"paired_starts_in_window,omitempty"`
+	PairedStartsInWindow *int                            `json:"paired_starts_in_window,omitempty"`
+	EndpointWindowCounts *IOInFlightEndpointWindowCounts `json:"endpoint_window_counts,omitempty"`
 	// IssueCount counts admitted start endpoints inside the selected query,
 	// independently of whether they later formed an unambiguous complete pair.
 	IssueCount              int                    `json:"issue_count"`
@@ -60,6 +65,34 @@ type IOInFlightGroup struct {
 	Members                       []IOInFlightMember `json:"members,omitempty"`
 	OmittedMembers                int                `json:"omitted_members"`
 	MemberWitnessUnavailableCount int                `json:"member_witness_unavailable_count"`
+}
+
+// IOInFlightEndpointWindowCounts partitions the entire accepted pair
+// population by membership of the actual issue and completion instants in
+// [start,end). A completion at end is outside even if the request interval
+// fits exactly. NeitherInside does not imply positive residence: preserve
+// the existing matcher's boundary-touching and zero-duration admissions.
+// This is not a count of all observed (potentially unpaired) events.
+type IOInFlightEndpointWindowCounts struct {
+	BothInside    int `json:"both_inside"`
+	IssueOnly     int `json:"issue_only"`
+	CompleteOnly  int `json:"complete_only"`
+	NeitherInside int `json:"neither_inside"`
+}
+
+// IOInFlightOperationRollup combines distinct native operation partitions
+// of one source, layer, endpoint family and known device. Counts may add;
+// values are measured on the merged timeline. No detail roster is implied.
+type IOInFlightOperationRollup struct {
+	SourcePath           string                          `json:"source_path"`
+	Layer                string                          `json:"layer"`
+	EndpointFamily       string                          `json:"endpoint_family"`
+	Dev                  string                          `json:"dev"`
+	OperationCount       int                             `json:"operation_count"`
+	AcceptedPairCount    int                             `json:"accepted_pair_count"`
+	IssueCount           int                             `json:"issue_count"`
+	EndpointWindowCounts *IOInFlightEndpointWindowCounts `json:"endpoint_window_counts,omitempty"`
+	Values               *IOInFlightValues               `json:"values,omitempty"`
 }
 
 // IOInFlightMember preserves endpoints from the existing successful matcher.

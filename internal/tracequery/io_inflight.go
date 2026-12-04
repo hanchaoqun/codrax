@@ -168,7 +168,7 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 			SourcePath: key.source, Layer: key.layer, EndpointFamily: key.family, Dev: key.dev, Operation: key.operation,
 		}, deltas: map[float64]int{}}
 		if out.Window != nil && queryBoundedTimeStart(q) && queryBoundedTimeEnd(q) {
-			acc.group.PairedStartsInWindow = new(int)
+			acc.group.EndpointWindowCounts = &IOInFlightEndpointWindowCounts{}
 		}
 		groups[key] = acc
 		return acc
@@ -187,8 +187,19 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 		}
 		acc := groupFor(pair.key)
 		acc.group.AcceptedPairCount++
-		if n := acc.group.PairedStartsInWindow; n != nil && pair.start >= out.Window.StartTs && pair.start < out.Window.EndTs {
-			(*n)++
+		if c := acc.group.EndpointWindowCounts; c != nil {
+			issue := out.Window.StartTs <= pair.start && pair.start < out.Window.EndTs
+			complete := out.Window.StartTs <= pair.end && pair.end < out.Window.EndTs
+			switch {
+			case issue && complete:
+				c.BothInside++
+			case issue:
+				c.IssueOnly++
+			case complete:
+				c.CompleteOnly++
+			default:
+				c.NeitherInside++
+			}
 		}
 		if member, ok := ioInFlightMemberForPair(memberIndex, pair, out.Window); ok {
 			retainIOInFlightMember(&acc.group, member)
@@ -218,12 +229,21 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 		}
 		add(pair, idx)
 	}
+	// Sweep operation partitions together while their full timestamp deltas
+	// are still available, before the per-operation sweep consumes them.
+	if !buildIOInFlightOperationRollups(q, groups, out) {
+		return nil
+	}
 	for _, acc := range groups {
 		if q.runCancel.tick() {
 			return nil
 		}
+		if c := acc.group.EndpointWindowCounts; c != nil {
+			pairedStarts := c.BothInside + c.IssueOnly
+			acc.group.PairedStartsInWindow = &pairedStarts
+		}
 		if out.Window != nil && acc.group.AcceptedPairCount > 0 {
-			if !finishIOInFlightGroup(q, acc, *out.Window) {
+			if !finishIOInFlightGroup(q, acc, *out.Window, true) {
 				return nil
 			}
 		} else if out.Window == nil {
@@ -266,7 +286,7 @@ func ioInFlightHasPairingEvidence(coverage []IOInFlightPairingCoverage) bool {
 	return false
 }
 
-func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOInFlightWindow) bool {
+func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOInFlightWindow, keepSegments bool) bool {
 	times := make([]float64, 0, len(acc.deltas)+2)
 	for ts := range acc.deltas {
 		if q.runCancel.tick() {
@@ -295,10 +315,12 @@ func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOIn
 			if depth > 0 {
 				values.BusyMs += ms
 			}
-			if len(segments) > 0 && segments[len(segments)-1].Requests == depth {
-				segments[len(segments)-1].EndTs = ts
-			} else {
-				segments = append(segments, IOInFlightSegment{StartTs: previous, EndTs: ts, Requests: depth})
+			if keepSegments {
+				if len(segments) > 0 && segments[len(segments)-1].Requests == depth {
+					segments[len(segments)-1].EndTs = ts
+				} else {
+					segments = append(segments, IOInFlightSegment{StartTs: previous, EndTs: ts, Requests: depth})
+				}
 			}
 		}
 		// Consume each timestamp once. Simultaneous completions and starts

@@ -58,7 +58,7 @@ var runtimeMeasurementProducerContracts = [...]runtimeMeasurementProducerContrac
 	{TraceBusinessSpanPredicate, runtimeMeasurementSummaryView, runtimeMeasurementProducerInterval, runtimeMeasurementProducerWindowVariable},
 	{"trace_span_members_observation", runtimeMeasurementMembersView, runtimeMeasurementProducerInterval, runtimeMeasurementProducerWindowVariable},
 	{"io_inflight", runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementTimelineView, runtimeMeasurementProducerInterval, runtimeMeasurementProducerWindowVariable},
-	{RuntimeIOInFlightGroupsPredicate, runtimeMeasurementMembersView, runtimeMeasurementProducerAggregate, runtimeMeasurementProducerWindowHalfOpen},
+	{RuntimeIOInFlightGroupsPredicate, runtimeMeasurementMembersView | runtimeMeasurementDistributionView, runtimeMeasurementProducerAggregate, runtimeMeasurementProducerWindowHalfOpen},
 	{"io_activity", runtimeMeasurementSummaryView | runtimeMeasurementTimelineView | runtimeMeasurementDistributionView, runtimeMeasurementProducerInterval, runtimeMeasurementProducerWindowVariable},
 	{"scheduler_concurrency", runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementTimelineView | runtimeMeasurementDistributionView, runtimeMeasurementProducerAggregate, runtimeMeasurementProducerWindowHalfOpen},
 	{"cpu_state_frequency_observation", runtimeMeasurementSummaryView | runtimeMeasurementTimelineView | runtimeMeasurementDistributionView, runtimeMeasurementProducerAggregate, runtimeMeasurementProducerWindowUnspecified},

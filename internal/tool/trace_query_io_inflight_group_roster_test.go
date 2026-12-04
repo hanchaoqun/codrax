@@ -38,10 +38,14 @@ func TestIOInFlightQueryGroupRosterPublic(t *testing.T) {
 		}
 	}
 	p, ok := types.DecodeRuntimeMeasurementPublication(roster)
-	if !ok || len(p.Tables) != 1 || p.Source.QueryScopeID == "" || p.Source.PayloadRef == "" || roster.Role != types.AnswerAggregateRoleSupportingCoverage {
+	if !ok || len(p.Tables) != 2 || p.Source.QueryScopeID == "" || p.Source.PayloadRef == "" || roster.Role != types.AnswerAggregateRoleSupportingCoverage {
 		t.Fatalf("missing source-bound, coverage-only query census: %q", roster.ID)
 	}
 	table := p.Tables[0]
+	dist := p.Tables[1]
+	if dist.View != types.RuntimeMeasurementDistribution || dist.MemberSet != nil || len(dist.Rows) != len(stats.Groups)+len(stats.OperationRollups) || len(stats.OperationRollups) == 0 {
+		t.Fatal("missing or over-authorized endpoint distribution", dist)
+	}
 	m := table.MemberSet
 	if stats.GroupCount != 4 || len(summaries) != 4 || table.View != types.RuntimeMeasurementMembers || m == nil || !m.Complete || m.PopulationID != types.RuntimeIOInFlightGroupsPredicate || m.TotalRows != 4 || len(m.RowIDs) != 4 || len(table.Rows) != 4 {
 		t.Fatalf("not the four actual query groups: %+v", m)
@@ -83,5 +87,17 @@ func TestIOInFlightQueryGroupRosterAccounting(t *testing.T) {
 	stats.Groups[1].SourcePath = "other"
 	if _, ok := traceQueryIOInFlightGroupRoster(&stats, ref, "q", "", []string{"a", "b"}); ok {
 		t.Fatal("mixed physical sources accepted on a single source receipt")
+	}
+}
+
+func TestIOEndpointWindowMissingContradictoryAndZero(t *testing.T) {
+	c := tracequery.IOInFlightEndpointWindowCounts{}
+	zero, one := 0, 1
+	if got := ioInFlightEndpointCells(&c, 0, 3, &zero); !reflect.DeepEqual(got, []string{"0", "0", "0", "0"}) {
+		t.Fatalf("no accepted pairs is not three unmatched starts: %v", got)
+	}
+	if ioInFlightEndpointCells(nil, 0, 0, nil) != nil || ioInFlightEndpointCells(&c, 1, 1, nil) != nil ||
+		ioInFlightEndpointCells(&c, 0, 1, &one) != nil {
+		t.Fatal("unknown, wrong total, or contradictory paired-start marginal produced a matrix")
 	}
 }

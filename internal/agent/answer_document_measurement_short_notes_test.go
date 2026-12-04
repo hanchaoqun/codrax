@@ -22,7 +22,7 @@ func TestRuntimeMeasurementHandoffShortProviderNotes(t *testing.T) {
 			ctx, result, native := ioInFlightPublicContext(t, "en", types.RuntimeQuestionScopeBoundedFactSet, "")
 			beforeView := types.BuildAnswerSemanticViewForAgentContext(ctx)
 			beforeChoices := beforeView.RuntimeMeasurementContract.Choices()
-			if len(native.Groups) != 4 || len(beforeChoices) != 28 {
+			if len(native.Groups) != 4 || len(beforeChoices) != 12+15+2 {
 				t.Fatal("actual native producer lost a paired, activity, or query census view")
 			}
 			assertRuntimeMeasurementFixturePopulations(t, result, beforeChoices)

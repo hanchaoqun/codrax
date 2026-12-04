@@ -130,9 +130,17 @@ func writeTraceIOInFlight(b *strings.Builder, stats *tracequery.IOInFlightStats)
 		fmt.Fprintf(b, "  - pairing coverage: %s; topology_complete=%t; reasons=%s\n",
 			traceQueryIOInFlightCoverageSummary(c), c.TopologyComplete, sanitizeForBanner(strings.Join(c.Reasons, ",")))
 	}
+	for _, rollup := range stats.OperationRollups {
+		if summary := ioInFlightRollupSummary(rollup); summary != "" {
+			fmt.Fprintf(b, "  - source=%s — %s\n", sanitizeForBanner(rollup.SourcePath), summary)
+		}
+	}
 	for _, group := range stats.Groups {
 		fmt.Fprintf(b, "  - %s source=%s — %s; omitted_segments=%d\n",
 			traceQueryIOInFlightGroup(group), sanitizeForBanner(group.SourcePath), traceQueryIOInFlightSummary(group), group.OmittedSegments)
+		if note := ioInFlightEndpointNote(group); note != "" {
+			fmt.Fprintf(b, "    - %s\n", note)
+		}
 		for _, segment := range group.Segments {
 			fmt.Fprintf(b, "    - [%s,%s) seconds: %d requests\n", traceQueryDisplaySeconds(segment.StartTs), traceQueryDisplaySeconds(segment.EndTs), segment.Requests)
 		}

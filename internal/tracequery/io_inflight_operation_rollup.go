@@ -1,0 +1,86 @@
+package tracequery
+
+import "sort"
+
+// A request belongs to one native operation within a source/layer/family/
+// device tuple. The requests are disjoint as identities, not necessarily as
+// wall-clock intervals. Merge integer endpoint deltas and sweep once; summing
+// group peaks or non-empty durations would double-count concurrent intervals.
+func buildIOInFlightOperationRollups(q Query, groups map[ioInFlightGroupKey]*ioInFlightGroupAccumulator, out *IOInFlightStats) bool {
+	if out.Window == nil || !queryBoundedTimeStart(q) || !queryBoundedTimeEnd(q) {
+		return true
+	}
+	domains := map[ioInFlightGroupKey][]*ioInFlightGroupAccumulator{}
+	for key, group := range groups {
+		if q.runCancel.tick() {
+			return false
+		}
+		if key.source == "" || key.layer == "" || key.family == "" || key.dev == "" || key.dev == "unknown" {
+			continue
+		}
+		key.operation = ""
+		domains[key] = append(domains[key], group)
+	}
+	for key, parts := range domains {
+		if q.runCancel.tick() {
+			return false
+		}
+		if len(parts) < 2 {
+			continue // a singleton already has an identical group measurement
+		}
+		counts := &IOInFlightEndpointWindowCounts{}
+		roll := IOInFlightOperationRollup{SourcePath: key.source, Layer: key.layer, EndpointFamily: key.family, Dev: key.dev,
+			OperationCount: len(parts), EndpointWindowCounts: counts}
+		acc := ioInFlightGroupAccumulator{deltas: map[float64]int{}}
+		allKnown := true
+		for _, p := range parts {
+			if q.runCancel.tick() {
+				return false
+			}
+			g := &p.group
+			c := g.EndpointWindowCounts
+			if g.Operation == "" || g.Operation == "unknown" || c == nil {
+				allKnown = false // do not publish a known-only subset as a whole domain
+				break
+			}
+			roll.AcceptedPairCount += g.AcceptedPairCount
+			roll.IssueCount += g.IssueCount
+			counts.BothInside += c.BothInside
+			counts.IssueOnly += c.IssueOnly
+			counts.CompleteOnly += c.CompleteOnly
+			counts.NeitherInside += c.NeitherInside
+			for ts, d := range p.deltas {
+				if q.runCancel.tick() {
+					return false
+				}
+				acc.deltas[ts] += d
+			}
+		}
+		if !allKnown || roll.AcceptedPairCount == 0 {
+			continue
+		}
+		if !finishIOInFlightGroup(q, &acc, *out.Window, false) {
+			return false
+		}
+		roll.Values = acc.group.Values
+		out.OperationRollups = append(out.OperationRollups, roll)
+	}
+	sort.Slice(out.OperationRollups, func(i, j int) bool {
+		a, b := out.OperationRollups[i], out.OperationRollups[j]
+		if a.AcceptedPairCount != b.AcceptedPairCount {
+			return a.AcceptedPairCount > b.AcceptedPairCount
+		}
+		x, y := [...]string{a.SourcePath, a.Layer, a.EndpointFamily, a.Dev}, [...]string{b.SourcePath, b.Layer, b.EndpointFamily, b.Dev}
+		for k := range x {
+			if x[k] != y[k] {
+				return x[k] < y[k]
+			}
+		}
+		return false
+	})
+	if n := len(out.OperationRollups); n > ioInFlightGroupLimit {
+		out.OmittedOperationRollups = n - ioInFlightGroupLimit
+		out.OperationRollups = out.OperationRollups[:ioInFlightGroupLimit]
+	}
+	return true
+}

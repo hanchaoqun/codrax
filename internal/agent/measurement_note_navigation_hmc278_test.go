@@ -97,7 +97,7 @@ func TestHMC278MeasurementNotesActualFinalizerExactDictionary(t *testing.T) {
 				rows += len(p.Rows)
 			}
 			// Each original query retains its 27 detailed views and adds one
-			// independent census. Sharing notes may merge neither query.
+			// independent census with a roster and a boundary distribution.
 			censusQueries := map[string]bool{}
 			for _, result := range results {
 				for _, record := range result.Observations {
@@ -106,7 +106,7 @@ func TestHMC278MeasurementNotesActualFinalizerExactDictionary(t *testing.T) {
 					}
 				}
 			}
-			if rows > 128 || len(censusQueries) != 2 || len(choices) != 54+2 || len(previews) != 54+2 {
+			if rows > 128 || len(censusQueries) != 2 || len(choices) != 54+2*2 || len(previews) != 54+2*2 {
 				t.Fatalf("note sharing changed row/selector population: rows=%d choices=%d previews=%d", rows, len(choices), len(previews))
 			}
 			var blocks []types.AnswerBlock

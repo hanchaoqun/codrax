@@ -17,12 +17,15 @@ func ioInFlightSummaryColumns() []string {
 }
 
 func ioInFlightSummaryCells(group tracequery.IOInFlightGroup) []string {
+	return append(ioInFlightValueCells(group.Values), strconv.Itoa(group.AcceptedPairCount), strconv.Itoa(group.IssueCount))
+}
+
+func ioInFlightValueCells(v *tracequery.IOInFlightValues) []string {
 	f := func(v float64) string { return strconv.FormatFloat(v, 'g', 12, 64) }
-	cells := []string{"unavailable", "unavailable", "unavailable", "unavailable"}
-	if v := group.Values; v != nil {
-		cells = []string{strconv.Itoa(v.PeakRequests), f(v.MeanRequests), f(v.BusyMs), f(v.RequestMs)}
+	if v == nil {
+		return []string{"unavailable", "unavailable", "unavailable", "unavailable"}
 	}
-	return append(cells, strconv.Itoa(group.AcceptedPairCount), strconv.Itoa(group.IssueCount))
+	return []string{strconv.Itoa(v.PeakRequests), f(v.MeanRequests), f(v.BusyMs), f(v.RequestMs)}
 }
 
 // Accepted pairs supply concurrency, member witnesses and the depth series;
@@ -63,6 +66,9 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 		"Mean includes time with zero contribution from these accepted pairs, not proof of device idle. Busy time is a union, not duration at peak depth; request-time area is not wall-clock delay.")
 	if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
 		summary.Notes = append(summary.Notes, fmt.Sprintf("Started inside the window AND accepted as complete pairs: %d (intersection of the last two columns).", n))
+	}
+	if note := ioInFlightEndpointNote(group); note != "" {
+		summary.Notes = append(summary.Notes, note)
 	}
 	if peak := traceQueryIntervalDepthDuration(group.DepthDuration); peak != "" {
 		summary.Notes = append(summary.Notes, peak)

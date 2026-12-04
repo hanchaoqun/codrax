@@ -49,7 +49,14 @@ func traceQueryIOInFlightGroupRoster(stats *tracequery.IOInFlightStats, ref type
 		Notes: []string{r.Summary, "Source: " + ref.Path,
 			"All issuing threads. Concurrency, busy time and area use accepted complete pairs; starts inside the query can also include ambiguous or unpaired requests. Neither time measure is device or thread state. RQ and BIO can describe the same request: no cross-layer total."},
 	}
-	b, err := json.Marshal(types.RuntimeMeasurementPublication{Version: 1, ObservationID: r.ID, Source: ref, Tables: []types.RuntimeMeasurementTable{table}})
+	tables := []types.RuntimeMeasurementTable{table}
+	if events, ok := ioInFlightEndpointDistribution(r, stats); ok {
+		tables = append(tables, events)
+		for _, rollup := range stats.OperationRollups {
+			r.Summary += " " + ioInFlightRollupSummary(rollup)
+		}
+	}
+	b, err := json.Marshal(types.RuntimeMeasurementPublication{Version: 1, ObservationID: r.ID, Source: ref, Tables: tables})
 	if err != nil {
 		return types.ObservationRecord{}, false
 	}
