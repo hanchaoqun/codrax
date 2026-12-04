@@ -70,6 +70,17 @@ func (r *RuntimeRosterRequest) clone() *RuntimeRosterRequest {
 	return &c
 }
 
+// JSON gives the typed request an unambiguous key with sorted parent axes.
+// The request contains only strings and a string map. No query, label or
+// prose is used to reconstruct a population; nil denotes the untyped axis.
+func (r *RuntimeRosterRequest) dimensionIdentity() string {
+	if r == nil {
+		return ""
+	}
+	b, _ := json.Marshal(r)
+	return string(b)
+}
+
 func runtimeRequestedRosterDimensions(rm *RequestModel) []RequestedAnswerDimension {
 	var out []RequestedAnswerDimension
 	if rm != nil && rm.RequestedAnswerDimensions != nil {
