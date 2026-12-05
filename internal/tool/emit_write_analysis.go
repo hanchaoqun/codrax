@@ -133,7 +133,8 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 	// request-grounded to downstream quality gates. Prefer the exact current
 	// objective and use the payload only for legacy/direct callers that have no
 	// objective. Task.Summary remains model-authored presentation metadata.
-	rawRequest := strings.TrimSpace(types.StripConversationPrefix(ctx.Mutable.Objective()))
+	currentObjective := strings.TrimSpace(types.StripConversationPrefix(ctx.Mutable.Objective()))
+	rawRequest := currentObjective
 	if rawRequest == "" {
 		rawRequest = strings.TrimSpace(p.RawRequest)
 	}
@@ -260,6 +261,10 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 	if err := bindWriteRequestedInvocations(p.BehaviorContracts, invocations); err != nil {
 		return errResult(t.Name(), "emit_write_analysis rejected: "+err.Error()), nil
 	}
+	pending, err := bindWriteCommandOrigins(currentObjective, existingTests, invocations, constraints, p.BehaviorContracts)
+	if err != nil {
+		return errResult(t.Name(), "emit_write_analysis rejected: "+err.Error()), nil
+	}
 	for i := range p.BehaviorContracts {
 		contract := &p.BehaviorContracts[i]
 		// Source is a producer-owned authority, not an analyzer schema field.
@@ -278,7 +283,7 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 	contracts := types.NormalizeWriteBehaviorContracts(p.BehaviorContracts, expectedOutcomes)
 	// Normalization bounds historical contract rosters. Do not accept a
 	// partial invocation whose sibling channel would be silently discarded.
-	if len(invocations) != 0 {
+	if len(invocations) != 0 || pending {
 		kept := map[string]bool{}
 		for _, c := range contracts {
 			if c.CommandObservation != nil {

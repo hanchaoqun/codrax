@@ -25,7 +25,7 @@ const writeInvocationArgLimit = 64
 
 func writeRequestedInvocationsSchema() map[string]any {
 	return map[string]any{"type": "array", "maxItems": writeInvocationCountLimit, "x-codrax-exact-shape": true,
-		"description": "For a separately requested command with known argument boundaries and working directory, declare it once. Use argv as a JSON array including the program (do not wrap it in a shell). Bind only the requested stdout and/or exit status to their distinct behavior contract IDs. Without a grounded expected value, request observation rather than predicting one. This is not authorization or execution; only a matching independent receipt could establish the outcome, not a suite or probe.",
+		"description": "For a separately requested command with known argument boundaries and working directory, declare it once. Use argv as a JSON array including the program (do not wrap it in a shell). Bind only the requested stdout and/or exit status to their distinct behavior contract IDs. Without a grounded expected value, request observation rather than predicting one. This is not authorization or execution; only a matching independent receipt could establish the outcome, not a suite or probe. When running existing tests, do not declare your chosen test runner here. For a separately named command, a command_request_literal constraint can cite an entire inline code span or standalone command line (target=one channel contract ID, note=the fragment). Only a same-fragment cd DIR && command also attests a literal directory mention. A mention is not permission. For a separate outcome with unclear argv/cwd use unresolved_command_request instead, target=its stdout or command_result contract ID, note=one exact current-request excerpt; do not guess argv.",
 		"items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"argv", "working_dir"}, "anyOf": []map[string]any{{"required": []string{"stdout_contract_ref"}}, {"required": []string{"exit_code_contract_ref"}}},
 			"properties": map[string]any{
 				"argv":                   map[string]any{"type": "array", "minItems": 1, "maxItems": writeInvocationArgLimit, "items": map[string]any{"type": "string"}},
@@ -117,9 +117,10 @@ func bindWriteRequestedInvocations(contracts []types.WriteBehaviorContract, spec
 // projection on a caller-owned contract slice. An ordinary contract retains
 // its original wire shape. A persisted but non-representable binding must
 // never become a weaker declaration; nothing is changed on failure.
-func UnbindWriteRequestedInvocationsForRetry(contracts []types.WriteBehaviorContract) (json.RawMessage, error) {
+func UnbindWriteRequestedInvocationsForRetry(contracts []types.WriteBehaviorContract, constraints ...types.WriteConstraint) (json.RawMessage, error) {
 	var specs []writeRequestedInvocation
 	indices := make(map[string]int)
+	unresolved := false
 	for _, c := range contracts {
 		o := c.CommandObservation
 		if o == nil {
@@ -127,6 +128,13 @@ func UnbindWriteRequestedInvocationsForRetry(contracts []types.WriteBehaviorCont
 		}
 		if c.ID == "" {
 			return nil, fmt.Errorf("command observation has no contract reference")
+		}
+		if o.UnresolvedRequestQuote != "" {
+			if !pendingCommandRepresentable(c, constraints) {
+				return nil, fmt.Errorf("unrepresentable unresolved command request")
+			}
+			unresolved = true
+			continue
 		}
 		key := o.SpecID() // length-delimited argv and cwd; not an execution identity
 		i, ok := indices[key]
@@ -149,7 +157,7 @@ func UnbindWriteRequestedInvocationsForRetry(contracts []types.WriteBehaviorCont
 		}
 		*ref = c.ID
 	}
-	if len(specs) == 0 {
+	if len(specs) == 0 && !unresolved {
 		return nil, nil
 	}
 	// Check the inverse through exactly the same argument/cwd, budget,
@@ -161,9 +169,13 @@ func UnbindWriteRequestedInvocationsForRetry(contracts []types.WriteBehaviorCont
 	if err := bindWriteRequestedInvocations(check, specs); err != nil {
 		return nil, err
 	}
-	wire, err := json.Marshal(specs)
-	if err != nil {
-		return nil, err
+	var wire json.RawMessage
+	if len(specs) > 0 {
+		var err error
+		wire, err = json.Marshal(specs)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for i := range contracts {
 		contracts[i].CommandObservation = nil

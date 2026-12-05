@@ -322,7 +322,7 @@ func normalizeWriteBehaviorContractsReserving(in []WriteBehaviorContract, expect
 			c.Operator = WriteBehaviorOpSatisfies
 		}
 		c.Subject = strings.TrimSpace(c.Subject)
-		if c.CommandObservation == nil || c.CommandObservation.Channel != WriteCommandStdout {
+		if c.CommandObservation == nil || c.CommandObservation.Channel == WriteCommandExitCode {
 			c.Expected = strings.TrimSpace(c.Expected)
 		}
 		c.Transition = NormalizeWriteBehaviorTransition(c.Transition)

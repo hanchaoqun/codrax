@@ -15,18 +15,27 @@ type WriteCommandObservation struct {
 	Channel    string   `json:"channel"`
 	WorkingDir string   `json:"working_dir"`
 	Argv       []string `json:"argv"`
+	// Only an exact excerpt describing a still-unresolved outcome. Neither
+	// the excerpt nor an inferred argv may certify or execute a process.
+	UnresolvedRequestQuote string `json:"unresolved_request_quote,omitempty"`
+	// Lexical evidence only, not an authority to execute or a user-intent verdict.
+	LiteralSupport string `json:"literal_support,omitempty"`
 }
 
 const (
-	WriteCommandStdout            = "stdout"
-	WriteCommandExitCode          = "exit_code"
-	independentCommandNotObserved = "independent_command_execution_not_observed"
+	WriteCommandStdout               = "stdout"
+	WriteCommandExitCode             = "exit_code"
+	WriteConstraintUnresolvedCommand = "unresolved_command_request"
+	WriteCommandUnspecified          = "unspecified"
+	WriteCommandArgvMention          = "argv_mentioned_cwd_proposed"
+	WriteCommandScopedMention        = "argv_and_cwd_mentioned_together"
+	independentCommandNotObserved    = "independent_command_execution_not_observed"
 )
 
 // SpecID identifies a specification, not any execution instance. Length and
 // element boundaries are preserved (joining argv on spaces is ambiguous).
 func (o *WriteCommandObservation) SpecID() string {
-	if o == nil {
+	if o == nil || o.UnresolvedRequestQuote != "" {
 		return ""
 	}
 	data, _ := json.Marshal([]any{"requested_command_v1", o.WorkingDir, o.Argv})
@@ -37,7 +46,7 @@ func (o *WriteCommandObservation) SpecID() string {
 // ExpectedForDisplay preserves existing framing for ordinary contracts. A
 // stdout comparator, however, may include significant newlines or spaces.
 func (c WriteBehaviorContract) ExpectedForDisplay() string {
-	if c.CommandObservation != nil && c.CommandObservation.Channel == WriteCommandStdout {
+	if c.CommandObservation != nil && c.CommandObservation.Channel != WriteCommandExitCode {
 		b, _ := json.Marshal(c.Expected)
 		return string(b)
 	}
@@ -50,9 +59,18 @@ func (o *WriteCommandObservation) Framing() string {
 	if o == nil {
 		return ""
 	}
+	if o.UnresolvedRequestQuote != "" {
+		return "unresolved independent outcome (" + o.Channel + "); clarify the invocation, working directory and any unspecified channel. No process is authorized or observed."
+	}
 	b, _ := json.Marshal(o)
 	if len(b) > 180 {
+		if o.LiteralSupport != "" {
+			return "proposed_command_only=" + o.SpecID() + " channel=" + o.Channel + " literal_support=" + o.LiteralSupport
+		}
 		return "requested_command_only=" + o.SpecID() + " channel=" + o.Channel + " (argv/cwd omitted from preview; full spec in contract)"
+	}
+	if o.LiteralSupport != "" {
+		return "proposed_command_only=" + string(b)
 	}
 	return "requested_command_only=" + string(b)
 }

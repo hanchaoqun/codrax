@@ -20,7 +20,7 @@ func renderWriteAnalysisRetryPayload(ir *types.WriteAnalysisIR) string {
 		return ""
 	}
 	contracts := slices.Clone(ir.Request.BehaviorContracts)
-	invocations, err := tool.UnbindWriteRequestedInvocationsForRetry(contracts)
+	invocations, err := tool.UnbindWriteRequestedInvocationsForRetry(contracts, ir.Request.Constraints...)
 	if err != nil {
 		return "" // There is no lossless public repair template for this IR.
 	}
