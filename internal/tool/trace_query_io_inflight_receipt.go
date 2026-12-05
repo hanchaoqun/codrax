@@ -69,13 +69,13 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	}
 	// The accepted-pair partition can be known even without an occupancy
 	// measurement. Keep it in the group's note, not in an unavailable series.
-	if group.Values != nil && ioInFlightSingleGroup(stats) && stats.Window != nil && stats.LineStart == 0 && stats.LineEnd == 0 && group.SourcePath != "" && group.SourcePath == r.SourceRef.Path {
+	if group.Values != nil && ioInFlightSingleGroup(stats) && ioInFlightHasEndpointWindow(stats) && group.SourcePath != "" && group.SourcePath == r.SourceRef.Path {
 		if cells := ioInFlightEndpointCells(group.EndpointWindowCounts, group.AcceptedPairCount, group.IssueCount, group.PairedStartsInWindow); cells != nil {
 			summary.Columns = append(summary.Columns, ioInFlightEndpointColumns()...)
 			summary.Rows[0] = append(summary.Rows[0], cells...)
 		}
 	}
-	if note := ioInFlightEndpointNote(group); note != "" {
+	if note := ioInFlightEndpointNote(stats, group); note != "" {
 		summary.Notes = append(summary.Notes, note)
 	}
 	if peak := traceQueryIntervalDepthDuration(group.DepthDuration); peak != "" {

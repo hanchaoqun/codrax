@@ -97,7 +97,13 @@ func traceQueryIOInFlightTimeline(group tracequery.IOInFlightGroup) string {
 
 func traceQueryIOInFlightNotes(stats *tracequery.IOInFlightStats, group tracequery.IOInFlightGroup) []string {
 	basis := traceQueryIOInFlightBasis(stats)
-	if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
+	scope := "values_unavailable=" + group.ValuesUnavailableReason + "; 完整配对区间裁入时间窗；行范围优先时无时间分母；未完成不补窗尾；跨层不可加；非目标等待"
+	if a, ok := ioInFlightGroupEndpoints(stats, group); ok {
+		basis += fmt.Sprintf("; paired_starts_in_window=%d", a.pairedStarts())
+		// This existing same-group note has room in the compact review.
+		// Appending to the window/starts basis would truncate the count.
+		scope = fmt.Sprintf("paired_completions_in_window=%d; paired_both_in_window=%d; ", a.pairedCompletions(), a.BothInside) + scope
+	} else if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
 		basis += fmt.Sprintf("; paired_starts_in_window=%d", n)
 	}
 	notes := traceQueryTypedKVNotes([][2]string{
@@ -106,7 +112,7 @@ func traceQueryIOInFlightNotes(stats *tracequery.IOInFlightStats, group traceque
 		{types.TraceNoteKeyIOInFlightCoverage, traceQueryIOInFlightGroupCoverage(stats, group)},
 		{"storage_source_path", group.SourcePath},
 		{types.TraceNoteKeyIOInFlightTimeline, traceQueryIOInFlightTimeline(group)},
-		{types.TraceNoteKeyIOInFlightScope, "values_unavailable=" + group.ValuesUnavailableReason + "; 完整配对区间裁入时间窗；行范围优先时无时间分母；未完成不补窗尾；跨层不可加；非目标等待"},
+		{types.TraceNoteKeyIOInFlightScope, scope},
 	})
 	return append(notes, traceQueryIOInFlightWindowNotes(stats)...)
 }
@@ -138,7 +144,7 @@ func writeTraceIOInFlight(b *strings.Builder, stats *tracequery.IOInFlightStats)
 	for _, group := range stats.Groups {
 		fmt.Fprintf(b, "  - %s source=%s — %s; omitted_segments=%d\n",
 			traceQueryIOInFlightGroup(group), sanitizeForBanner(group.SourcePath), traceQueryIOInFlightSummary(group), group.OmittedSegments)
-		if note := ioInFlightEndpointNote(group); note != "" {
+		if note := ioInFlightEndpointNote(stats, group); note != "" {
 			fmt.Fprintf(b, "    - %s\n", note)
 		}
 		for _, segment := range group.Segments {
