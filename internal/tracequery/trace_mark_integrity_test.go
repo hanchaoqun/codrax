@@ -13,6 +13,13 @@ func traceMarkTestLine(comm string, pid int, ts float64, payload string) string 
 	return fmt.Sprintf(" %s-%d (%d) [000] .... %.6f: tracing_mark_write: %s", comm, pid, pid, ts, payload)
 }
 
+// traceMarkTestThreadLine is a trace-mark row emitted by thread tid of host
+// process tgid. Async/track owners are payload pids inside the emitting host
+// process (NS-COLL-1): threads of one owner must share their host TGID.
+func traceMarkTestThreadLine(comm string, tid, tgid int, ts float64, payload string) string {
+	return fmt.Sprintf(" %s-%d (%d) [000] .... %.6f: tracing_mark_write: %s", comm, tid, tgid, ts, payload)
+}
+
 func writeTraceMarkIntegrityTrace(t *testing.T, name string, lines ...string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -279,47 +286,54 @@ func TestLongMalformedTraceMarkRetainsAdmissionVerdictAfterInventoryClamp(t *tes
 func TestSharedAsyncDuplicateLaneResetCannotSalvageOneStartByEmitter(t *testing.T) {
 	tests := []struct {
 		name      string
-		resetLine string
+		resetLine func(host int) string
 	}{
 		{
 			name:      "malformed endpoint",
-			resetLine: traceMarkTestLine("a", 10, 2.002, "E|bad"),
+			resetLine: func(host int) string { return traceMarkTestThreadLine("a", 10, host, 2.002, "E|bad") },
 		},
 		{
-			name:      "task reincarnation",
-			resetLine: ` creator-30 (30) [000] .... 2.002000: sched_wakeup_new: comm=a pid=10 prio=120 target_cpu=000`,
+			name: "task reincarnation",
+			resetLine: func(int) string {
+				return ` creator-30 (30) [000] .... 2.002000: sched_wakeup_new: comm=a pid=10 prio=120 target_cpu=000`
+			},
 		},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			path := writeTraceMarkIntegrityTrace(t, "shared-async.systrace",
-				traceMarkTestLine("a", 10, 2.000, "S|500|shared|cookie"),
-				traceMarkTestLine("b", 20, 2.001, "S|500|shared|cookie"),
-				tc.resetLine,
-				traceMarkTestLine("b", 20, 2.003, "F|500|shared|cookie"),
-				traceMarkTestLine("b", 20, 2.004, "F|500|shared|cookie"),
-				traceMarkTestLine("b", 20, 2.005, "S|500|shared|cookie"),
-				traceMarkTestLine("b", 20, 2.006, "F|500|shared|cookie"),
-			)
-			idx, err := BuildIndex(context.Background(), path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			spans, _, caveats := computeTraceMarks(idx, Query{TimeStart: 2, TimeEnd: 2.01}, 16)
-			if len(spans) != 1 || spans[0].Kind != "async" || spans[0].Thread.PID != 20 || spans[0].StartTs != 2.005 || spans[0].EndTs != 2.006 {
-				t.Fatalf("duplicate cohort was partially salvaged or failed to recover after depth zero: %+v", spans)
-			}
-			if !caveatsContain(caveats, "trace_mark_async_duplicate_key_fail_closed=true") {
-				t.Fatalf("duplicate shared lane was withheld without disclosure: %+v", caveats)
-			}
-			windows, windowCaveats := FindSpanWindows(idx, Query{TimeStart: 2, TimeEnd: 2.01}, 16)
-			if len(windows) != 1 || windows[0].Thread.PID != 20 || windows[0].StartTs != 2.005 || windows[0].EndTs != 2.006 {
-				t.Fatalf("span_window shared-lane duplicate/recovery parity mismatch: %+v", windows)
-			}
-			if !caveatsContain(windowCaveats, "trace_mark_async_duplicate_key_fail_closed=true") {
-				t.Fatalf("span_window duplicate shared lane disclosure missing: %+v", windowCaveats)
-			}
-		})
+	// Emitters a and b are two threads of one owner process: the host process
+	// 500 itself (one pid namespace) or container host 99 whose namespace pid
+	// is 500 (NS-COLL-1). Either way both threads share one async lane.
+	for _, host := range []int{500, 99} {
+		for _, tc := range tests {
+			t.Run(fmt.Sprintf("%s/host_%d", tc.name, host), func(t *testing.T) {
+				path := writeTraceMarkIntegrityTrace(t, "shared-async.systrace",
+					traceMarkTestThreadLine("a", 10, host, 2.000, "S|500|shared|cookie"),
+					traceMarkTestThreadLine("b", 20, host, 2.001, "S|500|shared|cookie"),
+					tc.resetLine(host),
+					traceMarkTestThreadLine("b", 20, host, 2.003, "F|500|shared|cookie"),
+					traceMarkTestThreadLine("b", 20, host, 2.004, "F|500|shared|cookie"),
+					traceMarkTestThreadLine("b", 20, host, 2.005, "S|500|shared|cookie"),
+					traceMarkTestThreadLine("b", 20, host, 2.006, "F|500|shared|cookie"),
+				)
+				idx, err := BuildIndex(context.Background(), path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				spans, _, caveats := computeTraceMarks(idx, Query{TimeStart: 2, TimeEnd: 2.01}, 16)
+				if len(spans) != 1 || spans[0].Kind != "async" || spans[0].Thread.PID != 20 || spans[0].StartTs != 2.005 || spans[0].EndTs != 2.006 {
+					t.Fatalf("duplicate cohort was partially salvaged or failed to recover after depth zero: %+v", spans)
+				}
+				if !caveatsContain(caveats, "trace_mark_async_duplicate_key_fail_closed=true") {
+					t.Fatalf("duplicate shared lane was withheld without disclosure: %+v", caveats)
+				}
+				windows, windowCaveats := FindSpanWindows(idx, Query{TimeStart: 2, TimeEnd: 2.01}, 16)
+				if len(windows) != 1 || windows[0].Thread.PID != 20 || windows[0].StartTs != 2.005 || windows[0].EndTs != 2.006 {
+					t.Fatalf("span_window shared-lane duplicate/recovery parity mismatch: %+v", windows)
+				}
+				if !caveatsContain(windowCaveats, "trace_mark_async_duplicate_key_fail_closed=true") {
+					t.Fatalf("span_window duplicate shared lane disclosure missing: %+v", windowCaveats)
+				}
+			})
+		}
 	}
 }
 

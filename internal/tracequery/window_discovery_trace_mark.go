@@ -44,10 +44,13 @@ type traceMarkCarrySyncLane struct {
 }
 
 type traceMarkCarryCohortLane struct {
-	cohort         pairingCohortState
-	family         WindowDiscoveryFamily
-	source         string
-	payloadPID     int
+	cohort     pairingCohortState
+	family     WindowDiscoveryFamily
+	source     string
+	payloadPID int
+	// lifecyclePID is the host process whose lifecycle bounds this payload
+	// owner: the payload pid itself, or its namespace host (NS-COLL-1).
+	lifecyclePID   int
 	generation     int
 	identity       string
 	key            string
@@ -95,6 +98,10 @@ type traceMarkCarrySpanSelector struct {
 	name        string
 	targetScope string
 	pid         int
+	// processFacts accumulates the NS-COLL-1 process identity facts during
+	// the scan (process scope only); the publisher resolves identity once the
+	// whole artifact has been seen.
+	processFacts *processScopeFacts
 }
 
 func (s *traceMarkCarrySpanSelector) coarseEventMatches(family WindowDiscoveryFamily, ev Event) bool {
@@ -267,6 +274,9 @@ func traceMarkCarryCohortKey(source string, family WindowDiscoveryFamily, ev Eve
 }
 
 func (d *traceMarkCarryDiscovery) observe(source string, ev Event) bool {
+	if d.spanSelector != nil && d.spanSelector.processFacts != nil {
+		d.spanSelector.processFacts.observe(ev)
+	}
 	if resetPID, reset := schedulerLifecycleResetPID(ev); reset && resetPID > 0 {
 		d.observeLifecycleBoundary(strings.TrimSpace(source), resetPID, ev)
 	}
@@ -326,7 +336,7 @@ func (d *traceMarkCarryDiscovery) observe(source string, ev Event) bool {
 		d.markOwner(source, ev.PID)
 		return d.observeSync(source, phase, ev)
 	case WindowDiscoveryFamilyTraceAsync, WindowDiscoveryFamilyTraceTrack:
-		d.markOwner(source, ev.SpanPID)
+		d.markOwner(source, traceMarkOwnerLifecyclePID(ev.SpanPID, traceMarkPayloadNamespaceHost(ev, ev.SpanPID)))
 		return d.observeCohort(source, family, phase, ev)
 	default:
 		return true
@@ -496,8 +506,15 @@ func (d *traceMarkCarryDiscovery) observeSync(source, phase string, ev Event) bo
 }
 
 func (d *traceMarkCarryDiscovery) observeCohort(source string, family WindowDiscoveryFamily, phase string, ev Event) bool {
-	generation := d.generation(source, ev.SpanPID)
+	namespaceHost := traceMarkPayloadNamespaceHost(ev, ev.SpanPID)
+	lifecyclePID := traceMarkOwnerLifecyclePID(ev.SpanPID, namespaceHost)
+	generation := d.generation(source, lifecyclePID)
 	key, identity, valid := traceMarkCarryCohortKey(source, family, ev, generation)
+	if valid && namespaceHost > 0 {
+		// NS-COLL-1: a container payload pid is one owner only together with
+		// its host process; the published identity text is unchanged.
+		key += "\x00host\x00" + strconv.Itoa(namespaceHost)
+	}
 	if !valid {
 		d.recordSourceUnresolved(family, ev)
 		return true
@@ -515,7 +532,7 @@ func (d *traceMarkCarryDiscovery) observeCohort(source string, family WindowDisc
 			return false
 		}
 		lane = &traceMarkCarryCohortLane{
-			family: family, source: source, payloadPID: ev.SpanPID, generation: generation,
+			family: family, source: source, payloadPID: ev.SpanPID, lifecyclePID: lifecyclePID, generation: generation,
 			identity: identity, key: key,
 		}
 		d.cohortLanes[key] = lane
@@ -609,7 +626,7 @@ func (d *traceMarkCarryDiscovery) observeLifecycleBoundary(source string, pid in
 		delete(d.syncLanes, key)
 	}
 	for key, lane := range d.cohortLanes {
-		if lane.source != source || lane.payloadPID != pid {
+		if lane.source != source || lane.lifecyclePID != pid {
 			continue
 		}
 		transition := lane.cohort.finishEOF()

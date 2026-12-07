@@ -87,6 +87,9 @@ func StreamSpanLocate(ctx context.Context, path string, flavorHint TraceFlavor, 
 		targetScope: q.TargetScope,
 		pid:         q.PID,
 	}
+	if q.TargetScope == TargetScopeProcess {
+		discovery.spanSelector.processFacts = newProcessScopeFacts(q.PID)
+	}
 	shell, err := StreamScan(ctx, path, flavorHint, func(ev Event) bool {
 		return discovery.observe(path, ev)
 	})
@@ -104,6 +107,10 @@ func StreamSpanLocate(ctx context.Context, path string, flavorHint TraceFlavor, 
 	var target ThreadRef
 	if q.TargetScope != TargetScopeProcess && q.PID > 0 {
 		target.PID = q.PID
+	}
+	identity := processScopeIdentityWithoutTrace(q.PID)
+	if discovery.spanSelector.processFacts != nil {
+		identity = discovery.spanSelector.processFacts.identity()
 	}
 	var spans []TraceSpanSummary
 	var endpointEvents []EventView
@@ -124,7 +131,7 @@ func StreamSpanLocate(ctx context.Context, path string, flavorHint TraceFlavor, 
 			}
 			span, ok = traceSpanFromEvents(candidate.events[0], candidate.events[1], kind, path), true
 		}
-		if !ok || !traceSpanMatchesQuery(span, target, q) {
+		if !ok || !traceSpanMatchesQueryIdentity(span, target, q, identity) {
 			continue
 		}
 		if boundary, conflict := discovery.spanSelectorLifecycleConflicts[span.Thread.PID]; conflict &&
@@ -132,7 +139,7 @@ func StreamSpanLocate(ctx context.Context, path string, flavorHint TraceFlavor, 
 			withheldLifecycle[span.Thread.PID] = boundary
 			continue
 		}
-		annotateTraceSpanTargetScope(&span, q)
+		annotateTraceSpanTargetScope(&span, q, identity)
 		spans = append(spans, span)
 		for _, ev := range candidate.events {
 			if ev.Line <= 0 {
@@ -228,6 +235,9 @@ func StreamSpanLocate(ctx context.Context, path string, flavorHint TraceFlavor, 
 	}
 	attachEvidenceFactProvenance(res.EvidencePack, res.TraceArtifacts)
 	res.Caveats = append(res.Caveats, discoveryResult.Caveats...)
+	if q.TargetScope == TargetScopeProcess {
+		res.Caveats = append(res.Caveats, processScopeIdentityCaveats(identity)...)
+	}
 	withheldPIDs := make([]int, 0, len(withheldLifecycle))
 	for pid := range withheldLifecycle {
 		withheldPIDs = append(withheldPIDs, pid)

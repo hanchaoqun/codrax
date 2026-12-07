@@ -225,12 +225,14 @@ func TestTraceMarkAsyncWindowBoundaryCompactionAndIncompleteAccounting(t *testin
 
 func TestTraceMarkAsyncStreamScanAndIndexedPairingParity(t *testing.T) {
 	path := writeTraceMarkIntegrityTrace(t, "async-duplicate-stream.systrace",
-		traceMarkTestLine("w1", 10, 6.000, "S|42|VerifyClass|7"),
-		traceMarkTestLine("w2", 11, 6.001, "S|42|VerifyClass|7"),
-		traceMarkTestLine("w3", 12, 6.010, "F|42|VerifyClass|7"),
-		traceMarkTestLine("w4", 13, 6.020, "F|42|VerifyClass|7"),
-		traceMarkTestLine("w5", 14, 6.030, "S|42|VerifyClass|7"),
-		traceMarkTestLine("w6", 15, 6.040, "F|42|VerifyClass|7"),
+		// Six emitter threads of owner process 42 share one async lane, so the
+		// duplicate cohort and its recovery are exercised on both pipelines.
+		traceMarkTestThreadLine("w1", 10, 42, 6.000, "S|42|VerifyClass|7"),
+		traceMarkTestThreadLine("w2", 11, 42, 6.001, "S|42|VerifyClass|7"),
+		traceMarkTestThreadLine("w3", 12, 42, 6.010, "F|42|VerifyClass|7"),
+		traceMarkTestThreadLine("w4", 13, 42, 6.020, "F|42|VerifyClass|7"),
+		traceMarkTestThreadLine("w5", 14, 42, 6.030, "S|42|VerifyClass|7"),
+		traceMarkTestThreadLine("w6", 15, 42, 6.040, "F|42|VerifyClass|7"),
 	)
 	indexed, err := BuildIndex(context.Background(), path)
 	if err != nil {
@@ -253,6 +255,9 @@ func TestTraceMarkAsyncStreamScanAndIndexedPairingParity(t *testing.T) {
 	q := Query{TimeStart: 5.9, TimeEnd: 6.1, TimeStartSet: true, TimeEndSet: true}
 	indexedStats := ComputeWindowStats(indexed, q)
 	streamedStats := ComputeWindowStats(streamed, q)
+	if !caveatsContain(indexedStats.Caveats, "trace_mark_async_duplicate_key_fail_closed=true") {
+		t.Fatalf("parity fixture no longer exercises the shared-lane duplicate cohort: %v", indexedStats.Caveats)
+	}
 	if !reflect.DeepEqual(indexedStats.TraceSpans, streamedStats.TraceSpans) {
 		t.Fatalf("stream/index async spans drift:\nindexed=%+v\nstream=%+v", indexedStats.TraceSpans, streamedStats.TraceSpans)
 	}

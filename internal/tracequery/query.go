@@ -11403,6 +11403,10 @@ func traceAsyncSpanKey(ev Event) string {
 	if spanPID == 0 {
 		spanPID = ev.PID
 	}
+	if host := traceMarkPayloadNamespaceHost(ev, spanPID); host > 0 {
+		// NS-COLL-1: a container payload pid is owned together with its host.
+		return fmt.Sprintf("%d@%d/%s/%s", spanPID, host, ev.SpanName, ev.SpanValue)
+	}
 	return fmt.Sprintf("%d/%s/%s", spanPID, ev.SpanName, ev.SpanValue)
 }
 
@@ -11481,14 +11485,18 @@ func findSpanWindowsCompacted(idx *Index, q Query, max int) ([]TraceSpanSummary,
 			}
 		}
 	}
+	identity := processScopeIdentityWithoutTrace(q.PID)
+	if q.TargetScope == TargetScopeProcess {
+		identity = resolveProcessScopeIdentity(idx, q.PID)
+	}
 	stacks := map[string][]Event{}
 	var spans []TraceSpanSummary
 	asyncPairer := newTraceMarkAsyncPairer(q, func(start Event) bool {
-		return traceSpanStartMatchesQuery(start, target, q)
+		return traceSpanStartMatchesQuery(start, target, q, identity)
 	}, func(pair traceMarkAsyncPair) {
 		span := traceSpanFromEvents(pair.start, pair.end, "async", pair.source)
-		if traceSpanMatchesQuery(span, target, q) {
-			annotateTraceSpanTargetScope(&span, q)
+		if traceSpanMatchesQueryIdentity(span, target, q, identity) {
+			annotateTraceSpanTargetScope(&span, q, identity)
 			spans = append(spans, span)
 		}
 	})
@@ -11514,10 +11522,10 @@ func findSpanWindowsCompacted(idx *Index, q Query, max int) ([]TraceSpanSummary,
 				continue
 			}
 			span, ok := traceSpanFromCompletedAsyncInterval(ev, source)
-			if !ok || !traceSpanMatchesQuery(span, target, q) {
+			if !ok || !traceSpanMatchesQueryIdentity(span, target, q, identity) {
 				continue
 			}
-			annotateTraceSpanTargetScope(&span, q)
+			annotateTraceSpanTargetScope(&span, q, identity)
 			spans = append(spans, span)
 			continue
 		}
@@ -11562,10 +11570,10 @@ func findSpanWindowsCompacted(idx *Index, q Query, max int) ([]TraceSpanSummary,
 				continue
 			}
 			span := traceSpanFromEvents(start, ev, "sync", source)
-			if !traceSpanMatchesQuery(span, target, q) {
+			if !traceSpanMatchesQueryIdentity(span, target, q, identity) {
 				continue
 			}
-			annotateTraceSpanTargetScope(&span, q)
+			annotateTraceSpanTargetScope(&span, q, identity)
 			spans = append(spans, span)
 		case "S":
 			asyncPairer.observeEndpoint(source, ev)
@@ -11582,7 +11590,7 @@ func findSpanWindowsCompacted(idx *Index, q Query, max int) ([]TraceSpanSummary,
 				// target selectors and were themselves inside the requested time
 				// window. Padding-only markers remain internal context. A begin
 				// marker proves neither duration nor causal impact.
-				if traceSpanStartMatchesQuery(start, target, q) && timeInWindow(start.Ts, q) {
+				if traceSpanStartMatchesQuery(start, target, q, identity) && timeInWindow(start.Ts, q) {
 					unmatchedSyncStarts = append(unmatchedSyncStarts, start)
 				}
 			}
@@ -11610,6 +11618,7 @@ func findSpanWindowsCompacted(idx *Index, q Query, max int) ([]TraceSpanSummary,
 			caveats = append(caveats, fmt.Sprintf("target_scope=process process_id=%d membership_authority=thread_tgid_or_trace_mark_span_pid matched_member_tids=%s",
 				q.PID, joinThreadResolutionPIDs(processScopeSpanMemberTIDs(spans))))
 		}
+		caveats = append(caveats, processScopeIdentityCaveats(identity)...)
 	}
 	if unresolvedPairingRows > 0 {
 		spans = nil
@@ -11651,10 +11660,16 @@ func findSpanWindowsCompacted(idx *Index, q Query, max int) ([]TraceSpanSummary,
 }
 
 func traceSpanMatchesQuery(span TraceSpanSummary, target ThreadRef, q Query) bool {
+	return traceSpanMatchesQueryIdentity(span, target, q, traceSpanIdentityWithoutTrace(span, q))
+}
+
+// traceSpanMatchesQueryIdentity is traceSpanMatchesQuery with the process
+// identity already resolved against the trace (NS-COLL-1).
+func traceSpanMatchesQueryIdentity(span TraceSpanSummary, target ThreadRef, q Query, identity processScopeIdentity) bool {
 	if q.SpanName != "" && !strings.Contains(strings.ToLower(span.Name), strings.ToLower(strings.TrimSpace(q.SpanName))) {
 		return false
 	}
-	if !TraceSpanMatchesTarget(span, target, q) {
+	if !traceSpanMatchesTargetIdentity(span, target, q, identity) {
 		return false
 	}
 	if q.TimeStart > 0 && span.EndTs < q.TimeStart {
@@ -11670,10 +11685,40 @@ func traceSpanMatchesQuery(span TraceSpanSummary, target ThreadRef, q Query) boo
 // with native presentation. This matches identity only: not time, name,
 // dependency, current-source authority, or a cause. Callers supplying a name
 // retain the engine's ordinary query behavior; exact display intent uses only
-// an already known numeric scheduler TID or explicit process scope.
+// an already known numeric scheduler TID or explicit process scope. Without
+// trace context the requested pid is taken as the host process id: a span
+// whose known host TGID differs is never admitted through its trace-mark
+// payload pid (NS-COLL-1, process_scope_identity.go) unless the engine itself,
+// holding the trace, already admitted this span to the same process scope
+// through a uniquely resolved namespace pid (typed membership source).
 func TraceSpanMatchesTarget(span TraceSpanSummary, target ThreadRef, q Query) bool {
+	return traceSpanMatchesTargetIdentity(span, target, q, traceSpanIdentityWithoutTrace(span, q))
+}
+
+// traceSpanIdentityWithoutTrace is the process identity a caller without the
+// trace can use for one already published span: the host basis, or the
+// engine's own namespace resolution carried by the span's typed annotation.
+func traceSpanIdentityWithoutTrace(span TraceSpanSummary, q Query) processScopeIdentity {
+	if q.TargetScope == TargetScopeProcess && traceSpanEngineResolvedNamespaceMember(span, q.PID) {
+		return processScopeIdentity{RequestedPID: q.PID, HostTGID: span.Thread.TGID, Basis: processScopeBasisNamespacePID}
+	}
+	return processScopeIdentityWithoutTrace(q.PID)
+}
+
+// traceSpanEngineResolvedNamespaceMember reports the engine's own typed
+// process-scope admission of a span through a namespace pid: the span was
+// annotated process-scoped by payload pid pid while its known host TGID is a
+// different process. Only the engine's namespace basis mints that annotation
+// for a known host (processScopeIdentity.admits).
+func traceSpanEngineResolvedNamespaceMember(span TraceSpanSummary, pid int) bool {
+	return pid > 0 && span.TargetScope == TargetScopeProcess &&
+		span.ProcessMembershipSource == "trace_mark_span_pid" &&
+		span.SpanPID == pid && span.Thread.TGID > 0 && span.Thread.TGID != pid
+}
+
+func traceSpanMatchesTargetIdentity(span TraceSpanSummary, target ThreadRef, q Query, identity processScopeIdentity) bool {
 	if q.TargetScope == TargetScopeProcess {
-		if _, ok := traceSpanProcessMembershipSource(span, q.PID); !ok {
+		if _, ok := identity.admits(span.Thread.TGID, span.SpanPID); !ok {
 			return false
 		}
 	} else if target.PID > 0 || target.Comm != "" {
@@ -11684,12 +11729,13 @@ func TraceSpanMatchesTarget(span TraceSpanSummary, target ThreadRef, q Query) bo
 	return true
 }
 
-func traceSpanStartMatchesQuery(start Event, target ThreadRef, q Query) bool {
+func traceSpanStartMatchesQuery(start Event, target ThreadRef, q Query, identity processScopeIdentity) bool {
 	if q.SpanName != "" && !strings.Contains(strings.ToLower(start.SpanName), strings.ToLower(strings.TrimSpace(q.SpanName))) {
 		return false
 	}
 	if q.TargetScope == TargetScopeProcess {
-		return q.PID > 0 && (start.TGID == q.PID || start.SpanPID == q.PID)
+		_, ok := identity.admits(start.TGID, start.SpanPID)
+		return ok
 	}
 	if target.PID > 0 || target.Comm != "" {
 		return threadMatches(target, start.PID, start.Comm)
@@ -11697,29 +11743,11 @@ func traceSpanStartMatchesQuery(start Event, target ThreadRef, q Query) bool {
 	return true
 }
 
-func traceSpanProcessMembershipSource(span TraceSpanSummary, processID int) (string, bool) {
-	if processID <= 0 {
-		return "", false
-	}
-	tgidMatch := span.Thread.TGID > 0 && span.Thread.TGID == processID
-	spanPIDMatch := span.SpanPID > 0 && span.SpanPID == processID
-	switch {
-	case tgidMatch && spanPIDMatch:
-		return "thread_tgid+trace_mark_span_pid", true
-	case tgidMatch:
-		return "thread_tgid", true
-	case spanPIDMatch:
-		return "trace_mark_span_pid", true
-	default:
-		return "", false
-	}
-}
-
-func annotateTraceSpanTargetScope(span *TraceSpanSummary, q Query) {
+func annotateTraceSpanTargetScope(span *TraceSpanSummary, q Query, identity processScopeIdentity) {
 	if span == nil || q.TargetScope != TargetScopeProcess {
 		return
 	}
-	source, ok := traceSpanProcessMembershipSource(*span, q.PID)
+	source, ok := identity.admits(span.Thread.TGID, span.SpanPID)
 	if !ok {
 		return
 	}
