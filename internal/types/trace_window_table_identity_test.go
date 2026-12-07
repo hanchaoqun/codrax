@@ -460,9 +460,15 @@ func TestTraceWindowTableDecisionReadsOnlySuccessfulCalls(t *testing.T) {
 	b := windowTableTestRecord("publication-b2", "top_running:1", "face-1", "5")
 	input := windowTableTestInput([]ObservationRecord{a}, []ObservationRecord{b})
 	input.ToolResults[0].Success = false
-	c := windowTableTestContract(input, windowTableTestTable(b, "1"))
-	if twins, offer := c.TraceWindowTableRecordTwins(), c.Offer(); len(twins) != 0 || len(offer) != 1 || offer[0].ObservationID != b.ID {
-		t.Fatalf("a failed call's record represented a successful one: twins=%v offer=%v", twins, offer)
+	// Both records carry an equal table, so only the call's failure keeps the
+	// failed record from representing the successful one.
+	c := windowTableTestContract(input, windowTableTestTable(a, "1"), windowTableTestTable(b, "1"))
+	offeredB := false
+	for _, table := range c.Offer() {
+		offeredB = offeredB || table.ObservationID == b.ID
+	}
+	if twins := c.TraceWindowTableRecordTwins(); len(twins) != 0 || !offeredB {
+		t.Fatalf("a failed call's record represented a successful one: twins=%v offer=%v", twins, c.Offer())
 	}
 	other := input
 	other.ToolResults = append([]ToolResult(nil), input.ToolResults...)

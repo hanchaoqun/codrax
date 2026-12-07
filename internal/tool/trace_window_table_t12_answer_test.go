@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -106,5 +107,31 @@ func TestT12PairDiagnosticListsTheOfferedPairs(t *testing.T) {
 		if pair.ObservationID != first.ObservationID {
 			t.Fatalf("listed pair %+v is not the offered selector %s", pair, first.ObservationID)
 		}
+	}
+}
+
+// §391 B3 at the recovery: a recovered answer argument is checked against the
+// dispatched blocks schema, which offers one selector per typed table
+// identity; a block naming a later witness of that identity passes the check
+// as the offered selector it resolves to, while a selector no witness has
+// still fails.
+func TestT12RecoveredAnswerBlocksCheckTwinSelectorsAsOffered(t *testing.T) {
+	bus, _, _, first, later := t12TwinTimelineContext(t)
+	recovered := func(id string) json.RawMessage {
+		raw, err := json.Marshal(map[string]any{"blocks": []any{map[string]any{"id": "timeline", "kind": "table",
+			"runtime_measurement": map[string]any{"observation_id": id, "view": string(types.RuntimeMeasurementTimeline)}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	for name, id := range map[string]string{"first witness": first.ObservationID, "later witness": later.ObservationID} {
+		if err := validateRecoveredAnswerBlocksAgainstDispatchSchema(bus, recovered(id)); err != nil {
+			t.Errorf("%s: the recovered block fails the dispatched schema: %v", name, err)
+		}
+	}
+	unknown := strings.TrimSuffix(later.ObservationID, "#"+TraceThreadTimelinePredicate) + "#" + TraceThreadTimelinePredicate + "_unpublished"
+	if err := validateRecoveredAnswerBlocksAgainstDispatchSchema(bus, recovered(unknown)); err == nil {
+		t.Error("a selector no witness has passed the recovered check")
 	}
 }
