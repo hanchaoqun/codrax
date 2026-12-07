@@ -616,6 +616,91 @@ func TestT12TruncatedCallTablesAreListedOnceWithTheCallTruncationVisible(t *test
 	}
 }
 
+// §391 T2 at the finalizer entry: the typed handoff accounts a ref to a
+// repeated publication of a table exactly as a ref to the table's first
+// witness. When that table is presented in the fact/coverage sections the ref
+// is counted as already published; when it is not presented but already
+// listed above, the ref is counted on its own line as a republication; it
+// never takes a preview slot of its own.
+func TestT12TypedHandoffCountsARepeatedPublicationAsItsFirstWitness(t *testing.T) {
+	path := hmc275IOPath(t)
+	ctx, _ := hmc275IOContext(t, []string{path, path}, []map[string]any{{"time_start": 1.0, "time_end": 1.01}, {}})
+	twins := types.TraceWindowTableRecordTwinsForAgentContext(ctx)
+	presented := answerDocPresentedNativeObservationIDs(ctx)
+	messages := dependencyObservationMessages(t, ctx)
+	i := strings.Index(messages, "## Typed Repair And Evidence Handoff")
+	if i < 0 {
+		t.Fatal("fixture: no typed handoff in the request")
+	}
+	section := messages[i:]
+	if j := strings.Index(section[1:], "\n## "); j >= 0 {
+		section = section[:j+1]
+	}
+	carriers := answerDocToolHandoffCarriersForFinalizer(ctx, ctx.Mutable.TurnAArtifacts().HandoffCarriers)
+	if len(carriers) != 1 {
+		t.Fatalf("fixture: one handoff carrier, got %d", len(carriers))
+	}
+	already, republished, repeats := 0, 0, 0
+	for _, ref := range carriers[0].ObservationRefs {
+		id := strings.TrimSpace(ref.ID)
+		rep, twin := twins[id]
+		if twin {
+			repeats++
+		}
+		switch {
+		case presented[id] || twin && presented[rep]:
+			already++
+		case twin:
+			if !strings.Contains(section, "observation=`"+rep+"`") {
+				t.Fatalf("fixture: the first witness %s of an unpresented repeat is not listed above", rep)
+			}
+			republished++
+		}
+	}
+	if repeats == 0 || republished == 0 || already == 0 {
+		t.Fatalf("fixture: repeats %d, of them republished %d; already published %d", repeats, republished, already)
+	}
+	if want := fmt.Sprintf("  - %d observation(s) already published in the fact/coverage sections;", already); !strings.Contains(section, want) {
+		t.Errorf("a repeated publication of a presented table is not counted as already published (want %q):\n%s", want, section)
+	}
+	if want := fmt.Sprintf("  - %d observation(s) republish a table already listed above under its first observation;", republished); !strings.Contains(section, want) {
+		t.Errorf("a repeated publication of a listed table is not counted as a republication (want %q):\n%s", want, section)
+	}
+	for twin := range twins {
+		if strings.Contains(section, twin) {
+			t.Errorf("a repeated publication takes a preview slot of its own: %s", twin)
+		}
+	}
+}
+
+// §391 B2 instrument at the observer: the first finalizer request an observer
+// sees carries the check of that very request — the measurement-table ids it
+// names, none of them shown without being offered or mapped to an offered
+// selector — and a repeated publication's own id is never among those named.
+func TestT12ObservedFinalizerRequestCarriesTheMeasurementTableCheck(t *testing.T) {
+	ctx, _ := hmc302MeasurementContext(t)
+	twins := types.TraceWindowTableRecordTwinsForAgentContext(ctx)
+	if len(twins) == 0 {
+		t.Fatal("fixture: no repeated publication")
+	}
+	seen, _, err := observedFinalizerRequestOn(t, ctx, nil, 0, nil)
+	if err == nil || len(seen) != 1 {
+		t.Fatalf("expected one observed first request: %d (%v)", len(seen), err)
+	}
+	check := seen[0].MeasurementTables
+	if len(check.TableIDs) == 0 || len(check.Named) == 0 || len(check.ShownNotOffered) != 0 {
+		t.Fatalf("the observed request carries no clean measurement-table check: tables %d, named %d, shown but not offered %v", len(check.TableIDs), len(check.Named), check.ShownNotOffered)
+	}
+	if again := answerRequestMeasurementTables(ctx, seen[0].Messages, seen[0].Tools); !reflect.DeepEqual(again, check) {
+		t.Fatalf("the observed check is not the check of the observed request:\n observed=%+v\n of request=%+v", check, again)
+	}
+	for _, id := range check.Named {
+		if _, twin := twins[id]; twin {
+			t.Errorf("the request names a repeated publication: %s", id)
+		}
+	}
+}
+
 // §391 N6: a memo-served result (the verbatim copy an identical repeated call
 // returns) takes the same decision as a fresh one. Here both calls stand in
 // the finalizer input only as their memo-served copies: the copies' window-
