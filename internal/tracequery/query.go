@@ -256,6 +256,9 @@ func Run(idx *Index, q Query) Result {
 	}
 	var cachedStats WindowStats
 	var cachedStatsOK bool
+	// §391 T1: the computation lane of the stats most recently returned
+	// (nil = plain sweep; the anchor windows of an anchored/backfed sweep).
+	var cachedStatsAnchors, lastStatsAnchors map[int][]TimeWindow
 	getStats := func() WindowStats {
 		if cancel.fired() {
 			// Post-fire fast path: never memoize — the arm's attach gate
@@ -266,7 +269,9 @@ func Run(idx *Index, q Query) Result {
 		if !cachedStatsOK {
 			cachedStats = ComputeWindowStats(idx, q)
 			cachedStatsOK = true
+			cachedStatsAnchors = nil
 		}
+		lastStatsAnchors = cachedStatsAnchors
 		return cachedStats
 	}
 	var cachedLatency SchedulerLatencyResult
@@ -348,8 +353,10 @@ func Run(idx *Index, q Query) Result {
 			if !cachedStatsOK {
 				cachedStats = cachedAnchoredStats
 				cachedStatsOK = true
+				cachedStatsAnchors = anchors
 			}
 		}
+		lastStatsAnchors = anchors
 		return cachedAnchoredStats
 	}
 	// rankChainGate is the ONE thread-scope predicate every rank-lane chain
@@ -537,17 +544,21 @@ func Run(idx *Index, q Query) Result {
 		res.EvidencePack = evidenceFromTimeline(tl)
 	case "window_stats":
 		stats := getStats()
+		statsLane := lastStatsAnchors
 		if faceCanceled("window_stats") {
 			break
 		}
 		res.WindowStats = &stats
+		res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 		res.EvidencePack = evidenceFromStats(stats)
 	case "perf_stats":
 		stats := getStats()
+		statsLane := lastStatsAnchors
 		if faceCanceled("perf_stats") {
 			break
 		}
 		res.WindowStats = &stats
+		res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 		res.PerfStats = stats.PerfSamples
 		if stats.PerfSamples == nil {
 			res.Caveats = append(res.Caveats, "no perf_sample events matched the selected window or filters")
@@ -589,8 +600,10 @@ func Run(idx *Index, q Query) Result {
 				res.Caveats = append(res.Caveats, "relation_scoped_window_stats_unavailable=true; wakeup_chain is complete for the retained target/waker closure, but global window_stats are omitted because the index intentionally pruned unrelated scheduler events")
 			} else {
 				stats := getStats()
+				statsLane := lastStatsAnchors
 				if !faceCanceled("window_stats") {
 					res.WindowStats = &stats
+					res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 				}
 			}
 		}
@@ -620,11 +633,13 @@ func Run(idx *Index, q Query) Result {
 		// ComputeWindowStats instead of plain+anchored. A chainless query
 		// (no anchors) falls through to the plain shared memo unchanged.
 		stats := getStatsForRank(chain)
+		statsLane := lastStatsAnchors
 		if faceCanceled("window_stats") {
 			cancel.discardFace("root_cause_rank")
 			break
 		}
 		res.WindowStats = &stats
+		res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 		latency := getLatency()
 		if faceCanceled("scheduler_latency_stats") {
 			cancel.discardFace("root_cause_rank")
@@ -666,10 +681,16 @@ func Run(idx *Index, q Query) Result {
 		}
 		if bundle.windowStats != nil {
 			res.WindowStats = bundle.windowStats
+			res.windowFaces = res.windowFaces.withStats(bundle.windowFaces)
+			if bundle.TargetWindowStates != nil {
+				res.windowFaces.Target = bundle.windowFaces.Target
+			}
 		} else {
 			stats := getStats()
+			statsLane := lastStatsAnchors
 			if !faceCanceled("window_stats") {
 				res.WindowStats = &stats
+				res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 			}
 		}
 	case "trace_perf_bundle":
@@ -687,11 +708,13 @@ func Run(idx *Index, q Query) Result {
 			_ = getStatsForRank(getChain())
 		}
 		stats := getStats()
+		statsLane := lastStatsAnchors
 		if faceCanceled("window_stats") {
 			cancel.discardFace("trace_perf_bundle")
 			break
 		}
 		res.WindowStats = &stats
+		res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 		res.PerfStats = stats.PerfSamples
 		if rankChainGate {
 			chain := getChain()
@@ -809,8 +832,10 @@ func Run(idx *Index, q Query) Result {
 		}
 		if recipeHasView(recipe, "window_stats") {
 			stats := getStats()
+			statsLane := lastStatsAnchors
 			if !faceCanceled("window_stats") {
 				res.WindowStats = &stats
+				res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 			}
 		}
 		if recipeHasView(recipe, "scheduler_latency_stats") {
@@ -891,6 +916,7 @@ func Run(idx *Index, q Query) Result {
 			_ = getStatsForRank(chain)
 		}
 		stats := getStats()
+		statsLane := lastStatsAnchors
 		if faceCanceled("evidence_pack") {
 			break
 		}
@@ -908,6 +934,7 @@ func Run(idx *Index, q Query) Result {
 		}
 		res.WakeupChain = &chain
 		res.WindowStats = &stats
+		res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 		res.IPCGraph = &ipc
 		res.SchedulerLatency = &latency
 		res.CriticalBlocking = &blocking
@@ -1048,6 +1075,18 @@ func Run(idx *Index, q Query) Result {
 				// the old explicit-window / window_stats admission paths.
 				res.TargetWindowStates.BinderWaitInventory = buildTargetWindowBinderWaitInventory(idx, q, tl, window)
 			}
+			// §391 T1: the admission branch is the only View read on this
+			// path (targetWindowTimeline clears View); it is keyed with the
+			// canonical query, the resolved thread/window and the lane of the
+			// stats the account read (res.WindowStats). Whether a returned
+			// timeline's account skipped Binder pairing (returnedTimelineAccount)
+			// follows from these keys: it reads only keyed query fields and the
+			// returned timeline, itself computed from them.
+			admission := "window"
+			if q.View == "thread_timeline" && res.Timeline != nil {
+				admission = "returned_timeline"
+			}
+			res.windowFaces.Target = targetWindowFaceFor(q, admission, tl.Thread, window, res.windowFaces.StatsLane)
 		}
 	}
 	return publishThreadDisplayIdentity(idx, q, sealFilteredPerfPopulation(runCancelFinalize(&res, cancel), q))
@@ -22392,6 +22431,10 @@ func BuildFrameRootCauseBundle(idx *Index, q Query) FrameRootCauseBundle {
 	bundle.TargetWindowStates = buildTargetWindowStateAccount(idx, targetTimeline, targetTimelineOK, target, bundle.Window, &stats)
 	stampTargetWindowRunningWorkScope(bundle.TargetWindowStates, idx, analysisQ)
 	stampTargetWindowCPURepresentativeFrequencies(bundle.TargetWindowStates, idx, analysisQ, &stats)
+	// §391 T1: the bundle's stats sweep and target account, keyed by the
+	// bundle's own analysis query and anchored lane.
+	bundle.windowFaces = windowStatsFacesFor(analysisQ, analysisQ.chainAnchorWindowsByPID, analysisQ.View)
+	bundle.windowFaces.Target = targetWindowFaceFor(analysisQ, "bundle", target, bundle.Window, bundle.windowFaces.StatsLane)
 	if bundle.TargetWindowStates != nil {
 		bundle.TargetWindowStates.BinderWaitInventory = buildTargetWindowBinderWaitInventory(idx, analysisQ, targetTimeline, bundle.Window)
 	}

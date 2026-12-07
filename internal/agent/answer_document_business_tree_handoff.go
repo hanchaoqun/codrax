@@ -39,6 +39,9 @@ type answerDocBusinessAccountPlan struct {
 	groups      int
 	published   map[string]bool // exact records actually rendered, not candidate IDs
 	shownGroups int
+	// repeatsOmitted (§391 T2/N9): the records this plan read lack an
+	// account the one window-table decision named a repeated publication.
+	repeatsOmitted bool
 }
 
 func planAnswerDocBusinessTreeFacts(ctx *types.AgentContext, ledger types.ObservationLedger) answerDocBusinessAccountPlan {
@@ -55,7 +58,35 @@ func planAnswerDocBusinessTreeFacts(ctx *types.AgentContext, ledger types.Observ
 		}
 		accounts = append(accounts, answerDocBusinessAccount{record: r, fact: fact, source: sources[traceEventPublicationRecordKey(r)]})
 	}
-	return selectAnswerDocBusinessAccounts(accounts)
+	plan := selectAnswerDocBusinessAccounts(accounts)
+	if len(plan.accounts) > 0 {
+		plan.repeatsOmitted = answerDocBusinessAccountRepeatsOmitted(ctx, ledger)
+	}
+	return plan
+}
+
+// answerDocBusinessAccountRepeatsOmitted reports whether ledger lacks a
+// business account record of the agent's observation ledger that the one
+// §391 T2 decision names a repeated publication (a twin). Typed: the twin
+// decision and the account decoder; nothing reads text.
+func answerDocBusinessAccountRepeatsOmitted(ctx *types.AgentContext, ledger types.ObservationLedger) bool {
+	twins := types.TraceWindowTableRecordTwinsForAgentContext(ctx)
+	if len(twins) == 0 {
+		return false
+	}
+	read := make(map[string]bool, len(ledger.Records))
+	for _, r := range ledger.Records {
+		read[r.ID] = true
+	}
+	for _, r := range answerDocObservationLedger(ctx).Records {
+		if _, twin := twins[r.ID]; !twin || read[r.ID] {
+			continue
+		}
+		if _, ok := tool.DecodeTraceBusinessTreeFact(r); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Give every exact source/query population one account before spending its
@@ -291,8 +322,15 @@ func renderAnswerDocBusinessAccountPlanWithIdentity(plan answerDocBusinessAccoun
 		fmt.Fprintf(&b, "- %s；%s\n", body, fields.String())
 	}
 	if shown := len(plan.accounts); shown > 0 {
-		fmt.Fprintf(&b, "- 最终上下文独立展示 %d 条查询发布记录、另省略 %d 条已发布记录；这是保留各查询身份的记录数，不是跨查询去重后的物理实例总数。原生与上下文省略不可混为无打点或完整覆盖。未闭合行仅保存已观测身份，不证明跨窗仍活动。\n", shown, plan.accepted-shown)
-		fmt.Fprintf(&b, "- 独立账户预算仍为16条，覆盖来源查询组=%d/%d、未进入展示的组=%d；其余完整账户保留在各自原始查询载荷，不由已展示分段补算。\n\n", plan.shownGroups, plan.groups, plan.groups-plan.shownGroups)
+		if !plan.repeatsOmitted {
+			fmt.Fprintf(&b, "- 最终上下文独立展示 %d 条查询发布记录、另省略 %d 条已发布记录；这是保留各查询身份的记录数，不是跨查询去重后的物理实例总数。原生与上下文省略不可混为无打点或完整覆盖。未闭合行仅保存已观测身份，不证明跨窗仍活动。\n", shown, plan.accepted-shown)
+			fmt.Fprintf(&b, "- 独立账户预算仍为16条，覆盖来源查询组=%d/%d、未进入展示的组=%d；其余完整账户保留在各自原始查询载荷，不由已展示分段补算。\n\n", plan.shownGroups, plan.groups, plan.groups-plan.shownGroups)
+		} else {
+			// §391 N9: these counts left out another query's verbatim
+			// repeat of a window-scoped account; the wording says so.
+			fmt.Fprintf(&b, "- 最终上下文独立展示 %d 条查询发布记录、另省略 %d 条已发布记录；记录按各查询身份计数，另一查询对同一窗口测量的逐字重复发布（仅查询定位不同）不另计；这不是跨查询去重后的物理实例总数。原生与上下文省略不可混为无打点或完整覆盖。未闭合行仅保存已观测身份，不证明跨窗仍活动。\n", shown, plan.accepted-shown)
+			fmt.Fprintf(&b, "- 独立账户预算仍为16条，覆盖来源查询组=%d/%d、未进入展示的组=%d（只含重复发布的查询不另成组）；其余完整账户保留在各自原始查询载荷，不由已展示分段补算。\n\n", plan.shownGroups, plan.groups, plan.groups-plan.shownGroups)
+		}
 	}
 	return b.String()
 }

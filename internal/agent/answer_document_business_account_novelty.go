@@ -22,6 +22,14 @@ func answerDocBusinessAccountNoveltyKey(a answerDocBusinessAccount) string {
 	r := a.record
 	r.ID, r.ObservedAt = "", ""
 	r.SourceRef.QueryScopeID, r.SourceRef.ToolCallID, r.SourceRef.RawRef = "", "", ""
+	// §391 T2/N1: the witnessing call's own compaction stamp (stamped on every
+	// record a call publishes once any of its typed views was compacted,
+	// trace_query.go NEW-9) is about that call, not this account: another
+	// query's copy of a shown account takes no later slot because of it. The
+	// stamp is found by its typed producer provenance, never by its text; a
+	// record-level fact written with the same key stays. Every other note,
+	// caveat and coordinate still separates accounts.
+	r.RichNotes, _ = r.RichNotesWithoutTraceQueryCallCapacityStamp()
 	if a.source != "" {
 		// Index/cache scan metadata may change the enclosing payload while
 		// this entire measured record remains identical. Only a current

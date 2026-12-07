@@ -29,6 +29,9 @@ type toolHandoffRenderOptions struct {
 	// stage: with it an evidence or observation location names a capture by
 	// its trace file's name.
 	Identity *types.AnswerRequestIdentity
+	// WindowTableTwins maps a repeated publication of one window-scoped table
+	// to its first witness (§391 T2): refs are listed once per table.
+	WindowTableTwins map[string]string
 }
 
 func renderTypedToolHandoffCarriers(title string, carriers []types.ToolHandoffCarrier, options ...toolHandoffRenderOptions) string {
@@ -84,6 +87,17 @@ func renderTypedToolHandoffCarriers(title string, carriers []types.ToolHandoffCa
 		}
 		b.WriteString(" Do not reopen investigation from this handoff; convert unresolved prior-stage refinements into a caveat or lower-confidence structured emit.\n\n")
 	}
+	// §391 T2: one ref per witnessed table across the whole handoff, named by
+	// the table's first witness (the offered id): a repeated publication's ref
+	// is listed as its representative's — the two records are equal by the
+	// record guard but for the call's locators — and a witnessed table already
+	// listed in an earlier ref takes no further slot. Refs of other records are
+	// listed exactly as before.
+	listedTables := map[string]bool{}
+	representatives := make(map[string]bool, len(opts.WindowTableTwins))
+	for _, rep := range opts.WindowTableTwins {
+		representatives[rep] = true
+	}
 	for _, carrier := range carriers {
 		line := renderTypedToolHandoffCarrierLine(carrier, opts)
 		if line == "" {
@@ -96,15 +110,36 @@ func renderTypedToolHandoffCarriers(title string, carriers []types.ToolHandoffCa
 			b.WriteString(refs)
 		}
 		observationRefs := make([]types.ToolObservationRef, 0, len(carrier.ObservationRefs))
+		alreadyListed := 0
 		for _, ref := range carrier.ObservationRefs {
 			id := strings.TrimSpace(ref.ID)
-			_, hasDedicatedDetails := opts.ObservationDetails[id]
-			if !opts.PresentedObservationIDs[id] || hasDedicatedDetails {
-				observationRefs = append(observationRefs, ref)
+			presented := opts.PresentedObservationIDs[id]
+			if rep, twin := opts.WindowTableTwins[id]; twin {
+				id, ref.ID = rep, rep
+				presented = presented || opts.PresentedObservationIDs[rep]
 			}
+			_, hasDedicatedDetails := opts.ObservationDetails[id]
+			if presented && !hasDedicatedDetails {
+				continue
+			}
+			if listedTables[id] {
+				alreadyListed++
+				continue
+			}
+			// Only a ref inside this carrier's bounded preview lists its
+			// table; one past the bound leaves it to a later carrier.
+			if representatives[id] && len(observationRefs) < maxRefs {
+				listedTables[id] = true
+			}
+			observationRefs = append(observationRefs, ref)
 		}
-		if already := len(carrier.ObservationRefs) - len(observationRefs); already > 0 {
+		if already := len(carrier.ObservationRefs) - len(observationRefs) - alreadyListed; already > 0 {
 			fmt.Fprintf(&b, "  - %d observation(s) already published in the fact/coverage sections; duplicate identity listings omitted.\n", already)
+		}
+		// §391 N9: a repeated publication omitted because its table is already
+		// listed above is said to be that, not "published in the sections".
+		if alreadyListed > 0 {
+			fmt.Fprintf(&b, "  - %d observation(s) republish a table already listed above under its first observation; duplicate listings omitted.\n", alreadyListed)
 		}
 		if refs := renderTypedToolHandoffObservationRefs(observationRefs, maxRefs, opts.ObservationDetails, opts.Identity); refs != "" {
 			b.WriteString(refs)

@@ -144,6 +144,24 @@ type replayScriptedDerivation struct {
 		CompletionFacts int      `json:"completion_facts"`
 	} `json:"left_out"`
 	CompletionParamsSHA256 string `json:"completion_params_sha256"`
+	// WitnessSelectors name runtime-measurement selectors of a scripted call
+	// by their place among the selectors the explorer's completion schema
+	// offers, because an observation id carries the run directory (the
+	// payload digest) and cannot be scripted as bytes. See
+	// replayWitnessSelectorParams.
+	WitnessSelectors []replayWitnessSelector `json:"witness_selectors,omitempty"`
+}
+
+// replayWitnessSelector is one scripted selector: every `"observation_id":`
+// member whose value is Token in a scripted call's parameters gets the
+// observation id of the Witness-th (0-based, in the order the schema offers
+// them) offered selector whose id ends with "#"+Member and whose view is
+// View. Nothing else in the parameters is touched.
+type replayWitnessSelector struct {
+	Token   string `json:"token"`
+	Member  string `json:"member"`
+	View    string `json:"view"`
+	Witness int    `json:"witness"`
 }
 
 type replayParamCompat struct {
@@ -318,10 +336,15 @@ type replayDivergence struct {
 	// continues a dispatch where the recording does the other.
 	RecordedDispatch int
 	ObservedDispatch int
+	// Selector is why a scripted witness selector of the turn's call names
+	// no selector the code offers: the state no longer replays its script.
+	Selector string
 }
 
 func (e *replayDivergence) Error() string {
 	switch {
+	case e.Selector != "":
+		return fmt.Sprintf("replay of %s diverged: %s turn %d: %s", e.State, e.Agent, e.Turn, e.Selector)
 	case e.Unused > 0:
 		return fmt.Sprintf("replay of %s diverged: %s stopped asking after %d model turn(s) and the recording has %d more", e.State, e.Agent, e.Turn, e.Unused)
 	case e.ExpectedTool != "":
@@ -486,9 +509,93 @@ func (a *replayAdapter) Chat(_ context.Context, messages []llm.Message, tools []
 		if i := sort.SearchStrings(offered, call.Name); i >= len(offered) || offered[i] != call.Name {
 			return llm.Response{}, run.diverge(&replayDivergence{State: run.state.Name, Agent: a.agent, Turn: turnIndex, ExpectedTool: call.Name, Offered: offered})
 		}
-		resp.ToolCalls = append(resp.ToolCalls, llm.ToolCall{ID: call.ID, Name: call.Name, Params: json.RawMessage(replayParams(call.ParamsJSON, run.recordedRoot, run.replayRoot))})
+		params := replayParams(call.ParamsJSON, run.recordedRoot, run.replayRoot)
+		if run.state.Scripted != nil && len(run.state.Scripted.WitnessSelectors) > 0 {
+			resolved, err := replayWitnessSelectorParams(params, call.Name, run.state.Scripted.WitnessSelectors, tools)
+			if err != nil {
+				return llm.Response{}, run.diverge(&replayDivergence{State: run.state.Name, Agent: a.agent, Turn: turnIndex, Selector: "call " + call.ID + ": " + err.Error()})
+			}
+			params = resolved
+		}
+		resp.ToolCalls = append(resp.ToolCalls, llm.ToolCall{ID: call.ID, Name: call.Name, Params: json.RawMessage(params)})
 	}
 	return resp, nil
+}
+
+// replayWitnessSelectorParams resolves the scripted witness selectors a
+// call's parameters carry against the native-fact handoff selectors the
+// offered schema of that tool lists (emit_investigation_complete:
+// native_fact_handoff.runtime_measurements.items.enum, or the $defs entry
+// those items reference). A token the call
+// carries that names no offered selector is an error: the state no longer
+// replays what it was scripted to.
+func replayWitnessSelectorParams(params, tool string, selectors []replayWitnessSelector, tools []llm.ToolSchema) (string, error) {
+	member := func(id string) string { return `"observation_id":` + strconv.Quote(id) }
+	var carried []replayWitnessSelector
+	for _, selector := range selectors {
+		if selector.Token != "" && strings.Contains(params, member(selector.Token)) {
+			carried = append(carried, selector)
+		}
+	}
+	if len(carried) == 0 {
+		return params, nil
+	}
+	var offered []struct {
+		ObservationID string `json:"observation_id"`
+		View          string `json:"view"`
+	}
+	for _, schema := range tools {
+		if schema.Name != tool {
+			continue
+		}
+		// The wire schema may carry a repeated subschema once under $defs
+		// (llm schema compaction): every node on the path is resolved through
+		// its reference first.
+		var root map[string]json.RawMessage
+		if err := json.Unmarshal(schema.Parameters, &root); err != nil {
+			return "", err
+		}
+		var defs map[string]json.RawMessage
+		_ = json.Unmarshal(root["$defs"], &defs)
+		node := root
+		for _, key := range []string{"properties", "native_fact_handoff", "properties", "runtime_measurements", "items"} {
+			raw := node[key]
+			var ref struct {
+				Ref string `json:"$ref"`
+			}
+			if json.Unmarshal(raw, &ref) == nil {
+				if name, ok := strings.CutPrefix(ref.Ref, "#/$defs/"); ok {
+					raw = defs[name]
+				}
+			}
+			node = nil
+			_ = json.Unmarshal(raw, &node)
+		}
+		if enum := node["enum"]; len(enum) > 0 {
+			if err := json.Unmarshal(enum, &offered); err != nil {
+				return "", err
+			}
+		}
+	}
+	for _, selector := range carried {
+		found := ""
+		seen := 0
+		for _, choice := range offered {
+			if choice.View != selector.View || !strings.HasSuffix(choice.ObservationID, "#"+selector.Member) {
+				continue
+			}
+			if seen == selector.Witness {
+				found = choice.ObservationID
+				break
+			}
+			seen++
+		}
+		if found == "" {
+			return "", fmt.Errorf("witness selector %s (%s/%s witness %d) names none of the %d offered native-fact selectors (%d match)", selector.Token, selector.Member, selector.View, selector.Witness, len(offered), seen)
+		}
+		params = strings.ReplaceAll(params, member(selector.Token), member(found))
+	}
+	return params, nil
 }
 
 // replayModelText returns the text of a recorded turn as the replay hands it

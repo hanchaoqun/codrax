@@ -11,6 +11,11 @@ import (
 // Preview reuse is not query, population, or completion identity. Require a
 // current private physical-source receipt, the complete query coordinate, and
 // the entire native publication. Only the result-envelope coordinate differs.
+// §391 T2 restatement: two witnessing calls of one window-scoped table (the
+// producer's typed identity, types.TraceWindowTableIdentity) are one scope for
+// that table, so the roster lists it once (RuntimeMeasurementContract.Offer)
+// and this key never compares them. Across different identities nothing here
+// changed: equal display bytes still never equate different query scopes.
 // Keeping sibling tables also prevents a matching preview from hiding a
 // changed member population, ruler, omission, or unit elsewhere in the result.
 func runtimeMeasurementPreviewPublicationKey(source, predicate string, p types.RuntimeMeasurementPublication) string {

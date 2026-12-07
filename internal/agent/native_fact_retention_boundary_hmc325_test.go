@@ -357,7 +357,7 @@ func TestHMC325NativeRetentionFieldOwnershipInventory(t *testing.T) {
 		}},
 		{types.ObservationRecord{}, map[string][]string{
 			"native encoded core":                                 {"EventSearchInventory", "MeasurementSources", "StateAccounting", "ID", "Origin", "Producer", "Role", "GroundingPolicy", "ProvenanceLane", "ClaimAuthority", "SourceRef", "Span", "EvidenceKind", "AnchorKind", "EvidenceScope", "GroundingStatus", "ClaimKey", "Subject", "Predicate", "Object", "Value", "Unit", "ValueContext", "Negative", "ResultCount", "Enumeration", "Summary", "RawExcerpt", "RichNotes", "ModelNotes", "SupportRefs", "SurfaceTerms", "ObservedAt", "Scope", "Confidence", "SystemSupplement"},
-			"private immutable witness":                           {"runtimeRawMeasurementPublication", "runtimeMeasurementFactIdentity", "aggregateKind", "runtimeSamplingPublication", "runtimeResourcePublication", "ioRequestIdentity", "traceWakeupDispatchMint"},
+			"private immutable witness":                           {"runtimeRawMeasurementPublication", "runtimeMeasurementFactIdentity", "aggregateKind", "runtimeSamplingPublication", "runtimeResourcePublication", "ioRequestIdentity", "traceWakeupDispatchMint", "traceWindowTable", "traceQueryCallCapacityStampAt"},
 			"explicit native wire plus private projection target": {"IORequestEndpoints"},
 			"generation-local native retention wire only":         {"TraceRankSubjects", "TracePriorityOverlap", "TraceOwnWorkAccount"},
 			"in-process caveat forms, private row witness":        {"TraceIntegrityCaveatForms"},

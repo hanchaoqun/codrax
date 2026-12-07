@@ -718,8 +718,11 @@ func TestFinalizerRequestStatesTheRecordOnlyThePreviewOrItsNavigationNames(t *te
 // Twenty-one queries of one capture: the coverage row lists the sources of
 // six of them, and some queries are named by nothing but their own ledger
 // rows. Each such row leaves its stored fields only to the record it names,
-// so the record of every query is stated, and a row whose record were left
-// out would differ from its expanded line.
+// so the record of every query a listed row names is stated, and a row whose
+// record were left out would differ from its expanded line. (§391 B3
+// re-statement: a query whose listed rows were all repeated publications of
+// another query's window tables, now listed once under that query, has no
+// listed row, so nothing names it and its record is not stated.)
 func TestFinalizerRequestStatesTheRecordOfAQueryOnlyItsLedgerRowsName(t *testing.T) {
 	data, err := os.ReadFile("../../eval/cases/trace_query_wakeup_background_demotion.case")
 	if err != nil {
@@ -735,8 +738,34 @@ func TestFinalizerRequestStatesTheRecordOfAQueryOnlyItsLedgerRowsName(t *testing
 	sk := traceTeachingSkill(t, "answer-document-skill")
 	expanded, compacted := dispatchExpandedAndCompacted(t, ctx, sk, dynamicContextRoomyWindow)
 	statement := assertIdentityRoundTrip(t, "twenty-one queries", expanded, compacted)
-	if len(statement.records) != len(results) {
-		t.Errorf("the request states %d of the %d queries' records", len(statement.records), len(results))
+	// The queries a listed row names: the publications the compacted rows
+	// carry (as an observation id or a query_record reference).
+	_, body := readIdentityStatement(t, compacted.dynamic)
+	named := map[string]bool{}
+	for _, publication := range regexp.MustCompile(`trace_query:publication-[0-9a-f]{64}`).FindAllString(body, -1) {
+		named[publication] = true
+	}
+	twins := types.TraceWindowTableRecordTwinsForAgentContext(ctx)
+	unnamed := 0
+	for _, result := range results {
+		publication, _, _ := strings.Cut(result.Observations[0].ID, "#")
+		if named[publication] {
+			if statement.records[publication] == nil {
+				t.Errorf("the record of a query a listed row names is not stated: %s", publication)
+			}
+			continue
+		}
+		unnamed++
+		repeated := false
+		for _, record := range result.Observations {
+			repeated = repeated || twins[record.ID] != ""
+		}
+		if !repeated {
+			t.Errorf("a query no listed row names publishes no repeated window table: %s", publication)
+		}
+	}
+	if len(statement.records) != len(named) || len(named)+unnamed != len(results) || unnamed == 0 {
+		t.Errorf("the request states %d records; %d of the %d queries are named by a listed row, %d only repeat another query's tables", len(statement.records), len(named), len(results), unnamed)
 	}
 }
 

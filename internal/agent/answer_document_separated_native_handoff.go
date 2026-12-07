@@ -123,8 +123,21 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 				projection.ownsCurrentNarrative = true
 				nativeReferencesCurrent = types.InvestigationNativeRowReferencesCurrent(h, view.RuntimeMeasurementContract)
 				referenceContexts = investigationNativeReferenceContexts(h, view.RuntimeMeasurementContract)
-				projection.selectedViews = len(selected)
+				counted := map[string]bool{}
 				for _, r := range selected {
+					// §391 B1: presence and completeness are the offered
+					// view's: a later witness of a typed table identity is
+					// presented by the selector the request offers for it,
+					// and witnesses of one identity count one view.
+					if offered, bound := view.RuntimeMeasurementContract.OfferedReceipt(r); bound {
+						r = offered
+					}
+					key := r.ObservationID + "\x00" + string(r.View)
+					if counted[key] {
+						continue
+					}
+					counted[key] = true
+					projection.selectedViews++
 					if p != nil && p.measurementViews[nativeFactHandoffViewKey(*r.BoundTable)] {
 						projection.completeViews++
 					}

@@ -68,10 +68,25 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 		publication.businessAnnotations = view.RuntimeMeasurementContract.NativeBusinessDiagramAnnotations()
 	}
 	const maxRosterGroups = 32
-	choices, omittedGroups := runtimeMeasurementHandoffRoster(view.RuntimeMeasurementContract.Choices(), maxRosterGroups)
+	// §391 T2: the roster lists the offer — one selector per typed table
+	// identity — so a repeated publication takes no group, row or byte. The
+	// groups the witness-positional bound already admitted keep today's row
+	// share; a table admitted only because a repeated publication left the
+	// bound takes the rows that share leaves unused (no shown row moves).
+	choices, omittedGroups := runtimeMeasurementHandoffRoster(view.RuntimeMeasurementContract.Offer(), maxRosterGroups)
+	positional, _ := runtimeMeasurementHandoffRoster(view.RuntimeMeasurementContract.Choices(), maxRosterGroups)
+	admittedByPosition := make(map[string]bool, len(positional))
+	for _, table := range positional {
+		admittedByPosition[table.ObservationID] = true
+	}
 	publication.prepareSamplingTableIdentities(ctx)
-	previewKeys := runtimeMeasurementPreviewIdentities(ctx, choices, publication)
-	contentWitnesses, contentSources := runtimeMeasurementContentWitnessesWithSources(ctx, choices, previewKeys)
+	// The preview and content-dictionary keys of a positionally admitted table
+	// are computed exactly as today, over the witness-positional roster (every
+	// witness of a table counts as a publication there, so a table witnessed
+	// twice keeps today's dictionary form with its complete note list); only
+	// its repeated publication is not listed. A newcomer is keyed over the
+	// offer roster. Nothing here merges two identities.
+	previewKeys, contentWitnesses, contentSources := runtimeMeasurementRosterKeys(ctx, publication, choices, positional, admittedByPosition)
 	budgetKeys := append([]string(nil), previewKeys...)
 	contentShared := false
 	for i, witness := range contentWitnesses {
@@ -80,7 +95,7 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 			contentShared = true
 		}
 	}
-	previewCounts := runtimeMeasurementDistinctPreviewRows(choices, budgetKeys)
+	previewCounts := runtimeMeasurementDistinctPreviewRowsTiered(choices, budgetKeys, admittedByPosition)
 	var b strings.Builder
 	if ctx.AnalysisIR != nil && len(types.RuntimeNativeFactDisplaySelections(&ctx.AnalysisIR.RequestModel, view.RuntimeMeasurementContract)) > 0 {
 		b.WriteString(types.RuntimeNativeFactDisplayTeaching + "\n")
@@ -95,7 +110,19 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 	}
 	if ctx.Mutable != nil && ctx.AnalysisIR != nil && types.RuntimeMeasurementMemberSetDomain(&ctx.AnalysisIR.RequestModel, types.BuildRuntimeSourceAnswerAuthoritySnapshotForAgentContext(ctx, types.ObservationLedger{})) {
 		if selected, ok := types.RuntimeMeasurementMemberSetSelections(ctx.Mutable.InvestigationMeasurementMemberSets(), view.RuntimeMeasurementContract, &ctx.AnalysisIR.RequestModel); ok {
+			// §391 B1: each selection is echoed as the selector the request
+			// offers for its typed table identity; witnesses of one identity
+			// list one selector.
+			listed := map[string]bool{}
 			for _, receipt := range selected {
+				if offered, bound := view.RuntimeMeasurementContract.OfferedReceipt(receipt); bound {
+					receipt = offered
+				}
+				key := receipt.ObservationID + "\x00" + string(receipt.View)
+				if listed[key] {
+					continue
+				}
+				listed[key] = true
 				candidate := types.AnswerBlock{Kind: types.BlockTable, RuntimeMeasurement: &receipt, RequestedDimensionIndices: view.RuntimeMeasurementContract.NativeDisplayDimensionsForSelector(receipt.ObservationID, receipt.View)}
 				if _, valid := types.BoundNativeDisplayDimensions(candidate, view.RuntimeMeasurementContract); valid {
 					fmt.Fprintf(&b, "- Selected during investigation for a requested member set: observation_id=%q view=%q. Reuse with requested_dimension_indices for the dimensions it actually answers; do not retype its members.\n", receipt.ObservationID, receipt.View)
@@ -412,9 +439,80 @@ func runtimeMeasurementHandoffRoster(tables []types.RuntimeMeasurementTable, lim
 	return out, len(omitted)
 }
 
+// runtimeMeasurementRosterKeys returns, for each roster table, its preview key
+// and content witness: over positional for a table positional admitted, over
+// the roster itself for a table admitted only because a repeated publication
+// left the bound.
+func runtimeMeasurementRosterKeys(ctx *types.AgentContext, publication *answerDocNativePresentationReceipt, choices, positional []types.RuntimeMeasurementTable, admittedByPosition map[string]bool) ([]string, []runtimeMeasurementContentWitness, map[string]types.ObservationSourceRef) {
+	type selector struct {
+		id   string
+		view types.RuntimeMeasurementView
+	}
+	positionalKeys := runtimeMeasurementPreviewIdentities(ctx, positional, publication)
+	positionalWitnesses, _ := runtimeMeasurementContentWitnessesWithSources(ctx, positional, positionalKeys)
+	at := make(map[selector]int, len(positional))
+	for i, table := range positional {
+		at[selector{table.ObservationID, table.View}] = i
+	}
+	// Every witness used below is of a roster table, read from that table's
+	// own record, so the roster's query sources resolve all of them.
+	rosterKeys := runtimeMeasurementPreviewIdentities(ctx, choices, publication)
+	rosterWitnesses, sources := runtimeMeasurementContentWitnessesWithSources(ctx, choices, rosterKeys)
+	keys := make([]string, len(choices))
+	witnesses := make([]runtimeMeasurementContentWitness, len(choices))
+	for i, table := range choices {
+		if j, ok := at[selector{table.ObservationID, table.View}]; ok && admittedByPosition[table.ObservationID] {
+			keys[i], witnesses[i] = positionalKeys[j], positionalWitnesses[j]
+			continue
+		}
+		keys[i], witnesses[i] = rosterKeys[i], rosterWitnesses[i]
+	}
+	return keys, witnesses, sources
+}
+
+// runtimeMeasurementDistinctPreviewRowsTiered allocates the 128 preview rows
+// first among the tables in first (exactly today's allocation over them) and
+// then the remainder among the rest, in roster order. With no repeated
+// publication every roster table is in first and this is today's allocation.
+func runtimeMeasurementDistinctPreviewRowsTiered(tables []types.RuntimeMeasurementTable, keys []string, first map[string]bool) []int {
+	distinct := append([]types.RuntimeMeasurementTable(nil), tables...)
+	seen := map[string]bool{}
+	for i, key := range keys {
+		if key == "" {
+			continue
+		}
+		if seen[key] {
+			distinct[i].Rows = nil
+		}
+		seen[key] = true
+	}
+	head := append([]types.RuntimeMeasurementTable(nil), distinct...)
+	tail := append([]types.RuntimeMeasurementTable(nil), distinct...)
+	for i, table := range distinct {
+		if first[table.ObservationID] {
+			tail[i].Rows = nil
+		} else {
+			head[i].Rows = nil
+		}
+	}
+	counts := runtimeMeasurementHandoffPreviewRowsWithin(head, 128)
+	used := 0
+	for _, n := range counts {
+		used += n
+	}
+	for i, n := range runtimeMeasurementHandoffPreviewRowsWithin(tail, 128-used) {
+		counts[i] += n
+	}
+	return counts
+}
+
 // Reuse the fact presentation allocator, with exact producer observation IDs
 // as source/query groups. This only selects previews, never output membership.
 func runtimeMeasurementHandoffPreviewRows(tables []types.RuntimeMeasurementTable) []int {
+	return runtimeMeasurementHandoffPreviewRowsWithin(tables, 128)
+}
+
+func runtimeMeasurementHandoffPreviewRowsWithin(tables []types.RuntimeMeasurementTable, budget int) []int {
 	groups := make([]types.PresentationRowGroup, len(tables))
 	for i, table := range tables {
 		priority := 1
@@ -426,5 +524,5 @@ func runtimeMeasurementHandoffPreviewRows(tables []types.RuntimeMeasurementTable
 			groups[i].Rows = 0 // Already shared through the inventory's row_refs.
 		}
 	}
-	return types.AllocatePresentationRows(groups, 128)
+	return types.AllocatePresentationRows(groups, budget)
 }

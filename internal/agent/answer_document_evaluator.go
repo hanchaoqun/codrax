@@ -7724,7 +7724,12 @@ func renderAnswerDocToolHandoffCarriers(ctx *types.AgentContext) string {
 	if len(carriers) == 0 {
 		return access
 	}
-	observationDetails := answerDocToolHandoffObservationDetails(ctx, carriers)
+	// §391 T2: a ref to a repeated publication of a table is listed as the
+	// table's first witness, once per table; a table already presented takes
+	// no ref slot. The one twin decision is the contract's
+	// (types.TraceWindowTableRecordTwinsFor).
+	twins := types.TraceWindowTableRecordTwinsForAgentContext(ctx)
+	observationDetails := answerDocToolHandoffObservationDetails(ctx, carriers, twins)
 	presented := answerDocPresentedNativeObservationIDs(ctx)
 	if answerDocRuntimeSourceAuthorityUsesCompactToolHandoff(ctx) {
 		return access + renderTypedToolHandoffCarriers("## Typed Repair And Evidence Handoff", carriers, toolHandoffRenderOptions{
@@ -7733,20 +7738,26 @@ func renderAnswerDocToolHandoffCarriers(ctx *types.AgentContext) string {
 			ObservationDetails:      observationDetails,
 			PresentedObservationIDs: presented,
 			Identity:                ctx.AnswerRequestIdentity,
+			WindowTableTwins:        twins,
 		})
 	}
 	return access + renderTypedToolHandoffCarriers("## Typed Repair And Evidence Handoff", carriers, toolHandoffRenderOptions{
 		ObservationDetails:      observationDetails,
 		PresentedObservationIDs: presented,
 		Identity:                ctx.AnswerRequestIdentity,
+		WindowTableTwins:        twins,
 	})
 }
 
-func answerDocToolHandoffObservationDetails(ctx *types.AgentContext, carriers []types.ToolHandoffCarrier) map[string]types.ObservationPromptRecord {
+func answerDocToolHandoffObservationDetails(ctx *types.AgentContext, carriers []types.ToolHandoffCarrier, twins map[string]string) map[string]types.ObservationPromptRecord {
 	wanted := make(map[string]struct{})
 	for _, carrier := range carriers {
 		for _, ref := range carrier.ObservationRefs {
-			if id := strings.TrimSpace(ref.ID); id != "" {
+			id := strings.TrimSpace(ref.ID)
+			if rep, twin := twins[id]; twin {
+				id = rep // listed as its table's first witness
+			}
+			if id != "" {
 				wanted[id] = struct{}{}
 			}
 		}
@@ -8269,6 +8280,17 @@ func answerDocFinalizerObservationRecords(ctx *types.AgentContext, records []typ
 	if ctx == nil || (ctx.AgentName != types.AgentFinalizer && ctx.Stage != types.StageFinalize) || len(records) == 0 {
 		return records, 0
 	}
+	// §391 T2: a repeated publication of one window-scoped table (the same
+	// typed producer identity, identical record and identical tables) takes
+	// no slot in any listing built from these rows; the decision is the one
+	// the offer reads (types.TraceWindowTableRecordTwinsFor). Every witness
+	// stays in the ledger. Declared surfaces (N5): every agent dispatched at
+	// StageFinalize reads this throat, not only the finalizer, and so does the
+	// user-facing fallback evidence panel (answerDocumentFallbackEvidenceRows).
+	// Not this throat (N8): the rank, wakeup-census, binder, IPC and
+	// target-state authorities are built from the full ledger
+	// (answer_document_trace_principal_value_authority.go) and are unchanged.
+	records = types.ObservationRecordsWithoutTraceWindowTableTwins(records, types.TraceWindowTableRecordTwinsForAgentContext(ctx))
 	records = answerDocScopeProjectedObservationRecords(ctx, records)
 	perf := answerDocObservationLedgerPerfBundle(ctx)
 	if perf == nil || (len(perf.Observations) == 0 && len(perf.Stalls) == 0) {

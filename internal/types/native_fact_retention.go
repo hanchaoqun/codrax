@@ -119,6 +119,8 @@ type nativeFactRowWitness struct {
 	ioIdentity        *traceIORequestIdentity
 	ioTarget          traceIOProjectionTarget
 	caveats           []TraceIntegrityCaveatForm
+	windowTable       *traceWindowTableWitness // §391 T1: the live row's typed window-table identity
+	callStampAt       int                      // §391 B2: the live row's typed call capacity stamp position
 }
 
 func nativeFactWireValue(result ToolResult) nativeFactWire {
@@ -244,7 +246,9 @@ func freezeNativeFact(result ToolResult, census *runtimeCurrentQueryCensus) *ret
 			raw: row.runtimeRawMeasurementPublication, measurement: row.runtimeMeasurementFactIdentity,
 			aggregate: row.aggregateKind, sampling: row.runtimeSamplingPublication,
 			resource: row.runtimeResourcePublication, ioIdentity: row.ioRequestIdentity,
-			caveats: cloneTraceIntegrityCaveatForms(row.TraceIntegrityCaveatForms),
+			caveats:     cloneTraceIntegrityCaveatForms(row.TraceIntegrityCaveatForms),
+			windowTable: row.traceWindowTable,
+			callStampAt: row.traceQueryCallCapacityStampAt,
 		}
 		if row.IORequestEndpoints != nil {
 			private.ioTarget = row.IORequestEndpoints.projectionTarget
@@ -283,6 +287,8 @@ func (f *retainedNativeFact) result() (ToolResult, bool) {
 		row.aggregateKind, row.runtimeSamplingPublication, row.runtimeResourcePublication = private.aggregate, private.sampling, private.resource
 		row.ioRequestIdentity, row.IORequestEndpoints = private.ioIdentity, wire.IOEndpoints[i]
 		row.TraceIntegrityCaveatForms = cloneTraceIntegrityCaveatForms(private.caveats)
+		row.traceWindowTable = private.windowTable
+		row.traceQueryCallCapacityStampAt = private.callStampAt
 		if row.IORequestEndpoints != nil {
 			row.IORequestEndpoints.projectionTarget = private.ioTarget
 		}

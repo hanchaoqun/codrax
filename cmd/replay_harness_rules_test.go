@@ -809,3 +809,51 @@ func TestReplayReceiptComparisonRequiresTheFieldsAddedSinceTheRecording(t *testi
 		t.Fatalf("an added field inside an object a later recording has is compared, got %v", diffs)
 	}
 }
+
+// §391 B1 instrument: a scripted selector names the Witness-th offered
+// native-fact selector of a member and view, in the order the explorer's
+// completion schema offers them; a call without the token is untouched, and a
+// token naming no offered selector fails the replay instead of sending it.
+func TestReplayWitnessSelectorResolvesTheOfferedSelectorByPlace(t *testing.T) {
+	offered := `[{"observation_id":"trace_query:publication-a#rank:1","view":"summary"},` +
+		`{"observation_id":"trace_query:publication-a#thread_timeline_observation","view":"timeline"},` +
+		`{"observation_id":"trace_query:publication-b#thread_timeline_observation","view":"summary"},` +
+		`{"observation_id":"trace_query:publication-c#thread_timeline_observation","view":"timeline"},` +
+		`{"observation_id":"trace_query:publication-d#xthread_timeline_observation","view":"timeline"}]`
+	schema := `{"type":"object","properties":{"native_fact_handoff":{"type":"object","properties":{"runtime_measurements":{"type":"array","items":{"type":"object","enum":` + offered + `}}}}}}`
+	tools := []llm.ToolSchema{{Name: "trace_query", Parameters: json.RawMessage(`{"type":"object"}`)}, {Name: "emit_investigation_complete", Parameters: json.RawMessage(schema)}}
+	selectors := []replayWitnessSelector{{Token: "W1", Member: "thread_timeline_observation", View: "timeline", Witness: 1}, {Token: "W0", Member: "thread_timeline_observation", View: "timeline", Witness: 0}}
+	params := `{"reason":"keep W1 in prose","native_fact_handoff":{"runtime_measurements":[{"observation_id":"W1","view":"timeline"},{"observation_id":"W0","view":"timeline"}]}}`
+	got, err := replayWitnessSelectorParams(params, "emit_investigation_complete", selectors, tools)
+	want := `{"reason":"keep W1 in prose","native_fact_handoff":{"runtime_measurements":[{"observation_id":"trace_query:publication-c#thread_timeline_observation","view":"timeline"},{"observation_id":"trace_query:publication-a#thread_timeline_observation","view":"timeline"}]}}`
+	if err != nil || got != want {
+		t.Fatalf("resolved %s, %v", got, err)
+	}
+	if got, err := replayWitnessSelectorParams(`{"reason":"W1"}`, "emit_investigation_complete", selectors, tools); err != nil || got != `{"reason":"W1"}` {
+		t.Fatalf("a call without the token changed: %s %v", got, err)
+	}
+	if _, err := replayWitnessSelectorParams(`{"observation_id":"W1"}`, "trace_query", selectors, tools); err == nil {
+		t.Fatal("a token another tool's schema does not offer was sent")
+	}
+	far := []replayWitnessSelector{{Token: "W2", Member: "thread_timeline_observation", View: "timeline", Witness: 2}}
+	if _, err := replayWitnessSelectorParams(`{"observation_id":"W2"}`, "emit_investigation_complete", far, tools); err == nil {
+		t.Fatal("a witness past the offered ones was sent")
+	}
+
+	// The wire form: the code's schema compaction keeps a repeated selector
+	// subschema (the measurements' and answer_display's items) once under
+	// $defs, and the selectors are resolved through that reference.
+	var many []string
+	for i := 0; i < 160; i++ {
+		many = append(many, fmt.Sprintf(`{"observation_id":"trace_query:publication-%03d#rank:1","view":"summary"}`, i))
+	}
+	offeredWire := strings.TrimSuffix(offered, "]") + "," + strings.Join(many, ",") + "]"
+	items := `{"type":"object","enum":` + offeredWire + `}`
+	wire := llm.CompactToolSchemas([]llm.ToolSchema{{Name: "emit_investigation_complete", Parameters: json.RawMessage(`{"type":"object","properties":{"native_fact_handoff":{"type":"object","properties":{"runtime_measurements":{"type":"array","items":` + items + `},"answer_display":{"type":"array","items":` + items + `}}}}}`)}})
+	if !strings.Contains(string(wire[0].Parameters), `"$ref":"#/$defs/`) {
+		t.Fatalf("the compaction no longer shares the selector items: %s", wire[0].Parameters)
+	}
+	if got, err := replayWitnessSelectorParams(params, "emit_investigation_complete", selectors, wire); err != nil || got != want {
+		t.Fatalf("resolved through the wire form %s, %v", got, err)
+	}
+}

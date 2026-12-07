@@ -22,6 +22,10 @@ func runtimeMeasurementContentKey(source, predicate string, p types.RuntimeMeasu
 // This second display key shares only data storage. Complete notes still
 // belong to the strict content key, and every selector keeps its own receipt.
 // In particular, equal rows do not equate different query scopes or units.
+// (§391 T2: a repeated publication of one typed window-table identity is one
+// scope and is not offered or listed twice. The witnesses are still counted
+// here as before, so the table keeps this form — its complete note list —
+// with only the first witness's selector written.)
 func runtimeMeasurementDataKey(source, predicate string, p types.RuntimeMeasurementPublication, table types.RuntimeMeasurementTable) string {
 	return runtimeMeasurementDisplayBodyKey(source, predicate, p, table, true)
 }

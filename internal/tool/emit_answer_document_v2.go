@@ -546,7 +546,8 @@ func validateRecoveredAnswerBlocksAgainstDispatchSchema(ctx *types.BusContext, r
 	if !ok {
 		return fmt.Errorf("blocks property is missing after recovery")
 	}
-	schema := BuildAnswerDocumentParametersFor(types.BuildAnswerSemanticViewForBusContext(ctx), runtimeDiagramRelationsForContext(ctx))
+	view := types.BuildAnswerSemanticViewForBusContext(ctx)
+	schema := BuildAnswerDocumentParametersFor(view, runtimeDiagramRelationsForContext(ctx))
 	var schemaRoot struct {
 		Properties map[string]json.RawMessage `json:"properties"`
 	}
@@ -557,7 +558,62 @@ func validateRecoveredAnswerBlocksAgainstDispatchSchema(ctx *types.BusContext, r
 	if !ok {
 		return fmt.Errorf("projected schema does not expose blocks")
 	}
+	if view != nil {
+		// §391 T2: the schema offers one selector per typed table identity;
+		// a witnessing call's own selector names the same table and still
+		// binds, so it is checked as the offered selector it resolves to.
+		blocks = RuntimeMeasurementOfferedSelectors(blocks, view.RuntimeMeasurementContract)
+	}
 	return toolparam.Validate(blocks, blocksSchema)
+}
+
+// RuntimeMeasurementOfferedSelectors rewrites, in a copy used only for schema
+// validation, every runtime_measurement selector of a repeated table
+// publication to the offered selector of the same typed identity. Both schema
+// checks of an answer argument read it: the recovered-JSON path here and the
+// agent's repaired-subtree check (toolparam.ValidateRepairs, §391 N7).
+func RuntimeMeasurementOfferedSelectors(blocks json.RawMessage, contract *types.RuntimeMeasurementContract) json.RawMessage {
+	if contract == nil {
+		return blocks
+	}
+	var value any
+	if json.Unmarshal(blocks, &value) != nil {
+		return blocks
+	}
+	changed := false
+	var walk func(any)
+	walk = func(node any) {
+		switch v := node.(type) {
+		case []any:
+			for _, item := range v {
+				walk(item)
+			}
+		case map[string]any:
+			if selector, ok := v["runtime_measurement"].(map[string]any); ok {
+				id, idOK := selector["observation_id"].(string)
+				view, viewOK := selector["view"].(string)
+				if idOK && viewOK {
+					offeredID, offeredView := contract.OfferedSelector(id, types.RuntimeMeasurementView(view))
+					if offeredID != id || string(offeredView) != view {
+						selector["observation_id"], selector["view"] = offeredID, string(offeredView)
+						changed = true
+					}
+				}
+			}
+			for _, item := range v {
+				walk(item)
+			}
+		}
+	}
+	walk(value)
+	if !changed {
+		return blocks
+	}
+	out, err := json.Marshal(value)
+	if err != nil {
+		return blocks
+	}
+	return out
 }
 
 // answerDocumentCitationLedgerSuffix renders the machine-readable

@@ -1306,6 +1306,7 @@ type Result struct {
 	Events                []EventView                 `json:"events,omitempty"`
 	Timeline              *TimelineResult             `json:"timeline,omitempty"`
 	nativeTargetTimeline  *TimelineResult             // retained measured partition; display only, not a second wire/causal face
+	windowFaces           WindowTableFaces            // §391 T1: typed keys of the window-scoped faces; never serialized
 	ProcessProfile        *ProcessProfile             `json:"process_profile,omitempty"`
 	CPUStateFrequency     *CPUStateFrequencyResult    `json:"cpu_state_frequency,omitempty"`
 	ProcessMeasurements   *ProcessMeasurementsResult  `json:"process_measurements,omitempty"`
@@ -5757,6 +5758,8 @@ type FrameRootCauseBundle struct {
 	Caveats            []string                  `json:"caveats,omitempty"`
 
 	windowStats *WindowStats `json:"-"`
+	// windowFaces keys windowStats and TargetWindowStates (§391 T1).
+	windowFaces WindowTableFaces `json:"-"`
 }
 
 // CausalSkeletonLayer is the typed layer of a skeleton node (§12.3-1 ②/③): the

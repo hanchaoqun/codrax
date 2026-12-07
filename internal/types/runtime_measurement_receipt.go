@@ -62,6 +62,11 @@ type RuntimeMeasurementTable struct {
 	// Dispatch-local source presentation, derived from the existing current
 	// source receipt. It is not a new source/measurement/role authority.
 	nativeSourcePresentation *runtimeMeasurementSourcePresentation
+	// §391 T1: the producing record's typed window-table identity and the
+	// call locators its display carries (publication coordinate, query
+	// scope). Selection only; never serialized or a binding authority.
+	traceWindowTable      string
+	traceWindowTableCalls [2]string
 }
 
 func (t RuntimeMeasurementTable) HasCompleteNativeDisplayPopulation() bool {
@@ -171,6 +176,10 @@ type RuntimeMeasurementContract struct {
 	// request's native results published, by their exact text (NoteEntries).
 	// Display grouping only; never serialized, never a fact or count source.
 	integrityCaveatForms map[string]TraceIntegrityCaveatForm
+	// §391 T2: the one window-table twin decision over the results this
+	// contract was built from (trace_window_table_identity.go). Selection
+	// only; never serialized or a binding authority.
+	windowTableTwins traceWindowTableDecision
 }
 
 // FinalizerEventRowListing is one answer request's decision whether it lists
@@ -239,7 +248,7 @@ func (c *RuntimeMeasurementContract) Clone() *RuntimeMeasurementContract {
 		return nil
 	}
 	out := &RuntimeMeasurementContract{Tables: make([]RuntimeMeasurementTable, len(c.Tables)), eventRowListing: c.eventRowListing, listedEventRows: c.listedEventRows,
-		integrityCaveatForms: c.integrityCaveatForms}
+		integrityCaveatForms: c.integrityCaveatForms, windowTableTwins: c.windowTableTwins}
 	out.displayDimensionIndices = append([]int(nil), c.displayDimensionIndices...)
 	out.nativeBusinessDiagramAnnotations = cloneNativeBusinessDiagramAnnotations(c.nativeBusinessDiagramAnnotations)
 	if c.answerDisplayIdentities != nil {

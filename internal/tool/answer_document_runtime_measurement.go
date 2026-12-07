@@ -11,7 +11,9 @@ const runtimeMeasurementTeaching = "Optional trusted measurement table: select o
 
 func projectRuntimeMeasurementField(blockItems, blockProps map[string]any, view *types.AnswerSemanticView) {
 	delete(blockProps, "requested_dimension_indices")
-	choices := view.RuntimeMeasurementContract.Choices()
+	// §391 T2: one selector per typed table identity; every witness's own
+	// pair still binds (BindRuntimeMeasurementReceipt reads Choices).
+	choices := view.RuntimeMeasurementContract.Offer()
 	allowed := allowedKindSet(view)
 	// The event-selection choices are found once; the property and the title
 	// rule over it read the same list.

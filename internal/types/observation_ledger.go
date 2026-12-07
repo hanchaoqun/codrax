@@ -236,6 +236,13 @@ type ObservationRecord struct {
 	// Minted only while the live tool holds both physical switch witnesses.
 	// Not serialized; a legacy/foreign note cannot ask preflight to reissue it.
 	traceWakeupDispatchMint string
+	// §391 T1: the producer's typed window-table identity (in process only;
+	// trace_window_table_identity.go). Never serialized.
+	traceWindowTable *traceWindowTableWitness
+	// §391 B2/N1: the 1-based position in RichNotes at which the producer
+	// appended its call's capacity stamp (0: none). Typed provenance of the
+	// call-level fact; in process only, never serialized.
+	traceQueryCallCapacityStampAt int
 
 	// aggregateKind is compiler-owned display provenance, not execution proof.
 	// It cannot be supplied by tool/model JSON or origin/provenance strings.

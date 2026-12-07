@@ -17,6 +17,37 @@ import (
 
 func hmc275IOContext(t *testing.T, paths []string, params []map[string]any) (*types.AgentContext, []types.ToolResult) {
 	t.Helper()
+	return hmc275IOContextWith(t, paths, params, nil)
+}
+
+// hmc275UnkeyLaterWitnesses restores every call's records after the first
+// through JSON: they keep every published field and their result keeps its
+// current physical-source receipt, but carry no in-process typed window-table
+// identity (§391 T1) — the class of every publication T1 does not key, which
+// keeps its own per-call identity. Equal tables of two calls are then
+// different identities with equal content.
+func hmc275UnkeyLaterWitnesses(t *testing.T, results []types.ToolResult) {
+	t.Helper()
+	for i := 1; i < len(results); i++ {
+		raw, err := json.Marshal(results[i].Observations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var restored []types.ObservationRecord
+		if err := json.Unmarshal(raw, &restored); err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range restored {
+			if record.TraceWindowTableIdentity() != "" {
+				t.Fatal("a restored record carries the in-process identity")
+			}
+		}
+		results[i].Observations = restored
+	}
+}
+
+func hmc275IOContextWith(t *testing.T, paths []string, params []map[string]any, prepare func(*testing.T, []types.ToolResult)) (*types.AgentContext, []types.ToolResult) {
+	t.Helper()
 	start, end := 1.0, 1.01
 	rm := types.RequestModel{Language: "zh", Intent: types.IntentExplain, Scenario: types.ScenarioGeneric, PerfTrace: &types.PerfBundle{},
 		RuntimeQuestionProfile:      &types.RuntimeQuestionProfile{Scope: types.RuntimeQuestionScopeBoundedFactSet, FactFamilies: []types.RuntimeQuestionFactFamily{types.RuntimeQuestionFactCountOrDuration}},
@@ -37,6 +68,9 @@ func hmc275IOContext(t *testing.T, paths []string, params []map[string]any) (*ty
 			t.Fatalf("public query %d: %v / %s", i, err, out.Summary)
 		}
 		results = append(results, types.AttachToolHandoffCarrier(out))
+	}
+	if prepare != nil {
+		prepare(t, results)
 	}
 	ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: results, HandoffCarriers: types.ToolHandoffCarriersFromTurnAInputs(results, nil, nil)})
 	return ctxbuilder.BuildAgentContext(types.ToolBusContext(ctx, types.AgentFinalizer), types.AgentFinalizer, types.StageFinalize), results
@@ -72,9 +106,34 @@ func hmc275MessagePreviews(t *testing.T, messages string) map[string]measurement
 	return out
 }
 
+// §391 B3 re-statement. Two calls of one window (explicit, and inherited from
+// the request) publish the same IO tables.
+//   - As different typed identities with equal content (the later call's
+//     records carry no in-process identity: hmc275UnkeyLaterWitnesses) the
+//     identical current-source previews are supplied once through
+//     native_table_reuse, as before.
+//   - As witnesses of one identity (the producer's live records) the tables
+//     are listed once and the repeated publication takes no navigation or
+//     preview budget at all.
+//
+// Either way every timeline keeps its typed source indices and boundary rows,
+// the write timeline keeps its final idle millisecond, and every witness's
+// own selector still binds its complete original table.
 func TestHMC275IOTimelineActualFinalizerBoundaryAndReuse(t *testing.T) {
+	for _, distinct := range []bool{true, false} {
+		t.Run(fmt.Sprintf("distinct_identities=%t", distinct), func(t *testing.T) {
+			hmc275IOTimelineBoundaryAndReuse(t, distinct)
+		})
+	}
+}
+
+func hmc275IOTimelineBoundaryAndReuse(t *testing.T, distinct bool) {
 	path := hmc275IOPath(t)
-	ctx, results := hmc275IOContext(t, []string{path, path}, []map[string]any{{"time_start": 1.0, "time_end": 1.01}, {}})
+	var prepare func(*testing.T, []types.ToolResult)
+	if distinct {
+		prepare = hmc275UnkeyLaterWitnesses
+	}
+	ctx, results := hmc275IOContextWith(t, []string{path, path}, []map[string]any{{"time_start": 1.0, "time_end": 1.01}, {}}, prepare)
 	before, _ := json.Marshal(results)
 	if !strings.Contains(results[1].Summary, "trace_query_request_window_inherited=") {
 		t.Fatal("public alias fixture did not exercise the same admitted inherited window")
@@ -128,8 +187,30 @@ func TestHMC275IOTimelineActualFinalizerBoundaryAndReuse(t *testing.T) {
 	if timelines != 8 || boundarySamples == 0 {
 		t.Errorf("public pair did not retain two independent query rosters: timelines=%d boundarySamples=%d", timelines, boundarySamples)
 	}
-	if !strings.Contains(messages, "native_table_reuse") {
+	if distinct && !strings.Contains(messages, "native_table_reuse") {
 		t.Error("identical current-source previews still consume the shared budget twice")
+	}
+	if !distinct {
+		contract := types.BuildAnswerSemanticViewForAgentContext(ctx).RuntimeMeasurementContract
+		twins := 0
+		for _, table := range choices {
+			if !strings.Contains(table.ObservationID, "#io_") {
+				continue
+			}
+			offered, _ := contract.OfferedSelector(table.ObservationID, table.View)
+			if offered != table.ObservationID {
+				twins++
+			}
+			if listed := strings.Contains(messages, fmt.Sprintf("observation_id=%q view=%q", table.ObservationID, table.View)); listed != (offered == table.ObservationID) {
+				t.Errorf("a witness of one identity is listed iff it is the offered selector: %s/%s listed=%t", table.ObservationID, table.View, listed)
+			}
+		}
+		if twins == 0 || twins*2 != len(choices) {
+			t.Errorf("fixture: every IO table of the later call is a witness of the first call's identity: %d of %d", twins, len(choices))
+		}
+		if strings.Contains(messages, "native_table_reuse") {
+			t.Error("a repeated publication of one identity still takes a navigation line")
+		}
 	}
 	if writePreviews != 1 {
 		t.Errorf("identical write timeline must be supplied once, got %d", writePreviews)
@@ -384,7 +465,53 @@ func TestHMC275PublicPartialTimelineAliasNeverClaimsComplete(t *testing.T) {
 	if err := os.WriteFile(path, []byte(trace.String()), 0600); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("distinct_identities", func(t *testing.T) { hmc275PartialTimelineAlias(t, path) })
+	t.Run("one_identity", func(t *testing.T) { hmc275PartialTimelineOneIdentity(t, path) })
+}
+
+// §391 B3: witnesses of one identity — the repeated publication of a partial
+// timeline is not listed, and neither it nor its offered selector is signed
+// complete.
+func hmc275PartialTimelineOneIdentity(t *testing.T, path string) {
 	ctx, _ := hmc275IOContext(t, []string{path, path}, []map[string]any{{"time_start": 1.0, "time_end": 1.01}, {}})
+	contract := types.BuildAnswerSemanticViewForAgentContext(ctx).RuntimeMeasurementContract
+	receipt := &answerDocNativePresentationReceipt{}
+	text := renderAnswerDocRuntimeMeasurementChoices(ctx, receipt)
+	byID := map[string]types.RuntimeMeasurementTable{}
+	for _, table := range contract.Choices() {
+		byID[table.ObservationID+"/"+string(table.View)] = table
+	}
+	partial := 0
+	for _, table := range contract.Choices() {
+		if table.View != types.RuntimeMeasurementTimeline {
+			continue
+		}
+		id, view := contract.OfferedSelector(table.ObservationID, table.View)
+		if id == table.ObservationID {
+			continue
+		}
+		offered := byID[id+"/"+string(view)]
+		if strings.Contains(text, fmt.Sprintf("observation_id=%q view=%q", table.ObservationID, table.View)) || !strings.Contains(text, fmt.Sprintf("observation_id=%q view=%q", offered.ObservationID, offered.View)) {
+			t.Fatalf("one identity must list only its offered selector: %s", table.ObservationID)
+		}
+		if receipt.measurementViews[nativeFactHandoffViewKey(table)] {
+			t.Fatal("a repeated publication signed complete")
+		}
+		if !receipt.measurementViewPresentation(offered).rowsComplete {
+			partial++
+			if receipt.measurementViews[nativeFactHandoffViewKey(offered)] {
+				t.Fatal("a partial offered selector signed complete")
+			}
+		}
+	}
+	if partial == 0 {
+		t.Fatal("public dense fixture did not exercise a partial timeline witnessed twice")
+	}
+}
+
+// The pre-§391 property for different identities with equal content.
+func hmc275PartialTimelineAlias(t *testing.T, path string) {
+	ctx, _ := hmc275IOContextWith(t, []string{path, path}, []map[string]any{{"time_start": 1.0, "time_end": 1.01}, {}}, hmc275UnkeyLaterWitnesses)
 	choices, _ := runtimeMeasurementHandoffRoster(types.BuildAnswerSemanticViewForAgentContext(ctx).RuntimeMeasurementContract.Choices(), 32)
 	receipt := &answerDocNativePresentationReceipt{}
 	text := renderAnswerDocRuntimeMeasurementChoices(ctx, receipt)

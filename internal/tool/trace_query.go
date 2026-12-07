@@ -9437,7 +9437,7 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 	out = append(out, traceQueryTransactionHandoffsObservations(result.TransactionHandoffs, ref, scope, at)...)
 	out = append(out, traceQueryPreferredFrameRateObservations(result.PreferredFrameRate, ref, scope, at)...)
 	out = append(out, traceQueryCPUStateFrequencyObservations(result.CPUStateFrequency, ref, scope, at)...)
-	out = append(out, traceQueryNativeTimelineObservations(result, ref, scope, at)...)
+	out = append(out, traceQueryMarkNativeTimelineFaces(result, traceQueryNativeTimelineObservations(result, ref, scope, at))...)
 	out = append(out, traceQueryResourceStackObservations(result.ResourceStack, ref, scope, at)...)
 	out = append(out, traceQueryPerfSamplingTreeObservations(result.PerfSamplingTree, ref, scope, at, result)...)
 	out = append(out, traceQueryRenderingCandidatesObservations(result.RenderingCandidates, ref, scope, at)...)
@@ -9650,6 +9650,7 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 	// The compile admits it only when its selected_window matches the
 	// resolved anchor window; the display renders the four-state account only
 	// when Σ(states) balances the window (不平衡拒渲不造数).
+	targetAccountFrom := len(out)
 	if account := traceQueryTargetWindowStatesAccount(result); account != nil {
 		subject := traceThreadLabel(account.Thread)
 		if strings.TrimSpace(subject) != "" && account.TotalMs > 0 {
@@ -9719,6 +9720,7 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 			out = append(out, traceQueryTargetWindowWaitOccurrenceObservations(account, subject, ref, scope, at)...)
 		}
 	}
+	types.MarkTraceWindowTableFace(out[targetAccountFrom:], result.WindowTableFaces().Target)
 	out = append(out, traceQueryTypedIPCRequestCensusObservations(result.IPCGraph, ref, scope, at)...)
 
 	// BLK §15.C ①: ONE physical lock span publishes exactly ONE observation.
@@ -10730,14 +10732,22 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 	}
 
 	if result.WindowStats != nil {
-		out = append(out, traceQueryTypedWindowStatsObservations(*result.WindowStats, ref, scope, at)...)
-		out = append(out, traceQueryTypedIOInFlightObservations(result.WindowStats.IOInFlight, ref, scope, at)...)
-		out = append(out, traceQueryTypedIOActivityObservations(result.WindowStats.IOActivity, ref, scope, at)...)
-		out = append(out, traceQueryTypedSchedulerConcurrencyObservations(result.WindowStats.SchedulerConcurrency, ref, scope, at)...)
+		// §391 T1: each family is keyed by the engine face it projects —
+		// lane-free for the scheduler/CPU accounts the anchored rank lane
+		// leaves unchanged, lane-keyed for the board, business and mark
+		// families, view-keyed for the window_stats-only in-flight IO census.
+		// Semantic spans and span members fold the call's own wakeup chain
+		// (SemanticSpanFamiliesForStats(chain, stats)): not window-scoped,
+		// they keep the call's identity.
+		faces := result.WindowTableFaces()
+		out = append(out, types.MarkTraceWindowTableFace(traceQueryTypedWindowStatsObservations(*result.WindowStats, ref, scope, at), faces.StatsLane)...)
+		out = append(out, types.MarkTraceWindowTableFace(traceQueryTypedIOInFlightObservations(result.WindowStats.IOInFlight, ref, scope, at), faces.StatsView)...)
+		out = append(out, types.MarkTraceWindowTableFace(traceQueryTypedIOActivityObservations(result.WindowStats.IOActivity, ref, scope, at), faces.StatsLane)...)
+		out = append(out, types.MarkTraceWindowTableFace(traceQueryTypedSchedulerConcurrencyObservations(result.WindowStats.SchedulerConcurrency, ref, scope, at), faces.Stats)...)
 		out = append(out, traceQueryTypedSemanticTraceSpanObservations(result, *result.WindowStats, ref, scope, at)...)
 		out = append(out, traceQuerySpanMemberMeasurementObservations(result, ref, scope, at)...)
-		out = append(out, traceQueryTypedBusinessSpanObservations(*result.WindowStats, ref, scope, at)...)
-		out = append(out, traceQueryTypedBusinessTreeObservations(result.WindowStats.BusinessTree, ref, scope, at)...)
+		out = append(out, types.MarkTraceWindowTableFace(traceQueryTypedBusinessSpanObservations(*result.WindowStats, ref, scope, at), faces.StatsLane)...)
+		out = append(out, types.MarkTraceWindowTableFace(traceQueryTypedBusinessTreeObservations(result.WindowStats.BusinessTree, ref, scope, at), faces.StatsLane)...)
 	}
 	out = append(out, traceQueryTypedDiscoveredSpanObservations(result, ref, scope, at)...)
 
@@ -10749,19 +10759,21 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 	// Full target state inventory is appended after existing causal and
 	// resource rows. It cannot displace their ordering or acquire D/IO-only
 	// roster/chain authority merely by sharing a subject and time window.
-	out = append(out, traceQuerySleepInventoryObservations(traceQueryTargetWindowStatesAccount(result), ref, scope, at)...)
-	out = append(out, traceQueryBinderWaitInventoryObservations(traceQueryTargetWindowStatesAccount(result), ref, scope, at)...)
+	out = append(out, types.MarkTraceWindowTableFace(traceQuerySleepInventoryObservations(traceQueryTargetWindowStatesAccount(result), ref, scope, at), result.WindowTableFaces().Target)...)
+	out = append(out, types.MarkTraceWindowTableFace(traceQueryBinderWaitInventoryObservations(traceQueryTargetWindowStatesAccount(result), ref, scope, at), result.WindowTableFaces().Target)...)
 
 	// NEW-9 (adversarial re-review 2026-07-04): a capacity-truncated result
 	// (typed per-view compaction channel non-empty — row budgets cut the TAIL;
 	// rank heads are fully kept) stamps every typed observation it publishes
 	// with the precise capacity_truncated note, in ONE place. The projection
 	// compile lifts it into TraceCausalProjection.CapacityTruncated and the
-	// evidence-index header discloses it; nothing gates on it.
+	// evidence-index header discloses it; nothing gates on it. §391 B2/N1:
+	// the stamp is the call's, so its position is also recorded as typed
+	// producer provenance (types.StampTraceQueryCallCapacityTruncated); the
+	// record-level IO-latency overflow fact written with the same key below
+	// (traceQueryTypedIOLatencyObservations) is content and carries none.
 	if traceQueryResultCapacityTruncated(result) {
-		for i := range out {
-			out[i].RichNotes = append(out[i].RichNotes, types.TraceNoteKeyCapacityTruncated+"=true")
-		}
+		types.StampTraceQueryCallCapacityTruncated(out)
 	}
 
 	out = traceQueryApplyArtifactProvenance(result, out)
@@ -10781,7 +10793,31 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 			out[i].TraceIntegrityCaveatForms = types.TraceIntegrityCaveatFormsPublishedBy(out[i], result.IntegrityCaveatForms)
 		}
 	}
+	// §391 T1: seal the typed window-table identity after every source
+	// decoration, with the index slice this call read.
+	types.SealTraceWindowTableIdentities(out, types.TraceWindowIndexSlice{Windowed: result.IndexWindowed,
+		TimeStart: result.IndexTimeStart, TimeEnd: result.IndexTimeEnd, LineStart: result.IndexLineStart, LineEnd: result.IndexLineEnd})
 	return out
+}
+
+// traceQueryMarkNativeTimelineFaces keys the native timeline tables: the
+// target thread timeline by the target face (the account it is published
+// with, whose admission distinguishes a thread_timeline view's own returned
+// timeline; a timeline published without an account stays unkeyed), the CPU
+// frequency timeline by the lane-free stats face.
+func traceQueryMarkNativeTimelineFaces(result tracequery.Result, records []types.ObservationRecord) []types.ObservationRecord {
+	faces := result.WindowTableFaces()
+	for i := range records {
+		face := ""
+		switch records[i].Predicate {
+		case TraceThreadTimelinePredicate:
+			face = faces.Target
+		case TraceCPUFrequencyTimelinePredicate:
+			face = faces.Stats
+		}
+		types.MarkTraceWindowTableFace(records[i:i+1], face)
+	}
+	return records
 }
 
 func traceQueryResultPrimaryPerfContext(result tracequery.Result) *tracequery.PerfContext {

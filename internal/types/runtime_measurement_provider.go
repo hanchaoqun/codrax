@@ -143,6 +143,7 @@ func BuildRuntimeMeasurementContract(input ObservationLedgerInput) *RuntimeMeasu
 	out.eventRowListing, out.listedEventRows = input.runtimeMeasurementPairConsumer.finalizerEventRowDecision()
 	out.integrityCaveatForms = traceIntegrityCaveatFormIndex(input)
 	out.nativeBusinessDiagramAnnotations = buildNativeBusinessDiagramAnnotations(input, &out)
+	out.windowTableTwins = decideTraceWindowTableTwins(input, out.Tables)
 	return &out
 }
 
@@ -192,6 +193,12 @@ func collectRuntimeMeasurementPublications(input ObservationLedgerInput) []Runti
 					}
 					if supplementary {
 						table = supplementaryRuntimeResourceTable(table)
+					}
+					// §391 N6: a memo-served result is keyed like a fresh one;
+					// the one decision (record and table guards) decides it.
+					if identity := r.TraceWindowTableIdentity(); identity != "" {
+						scope, _, _ := traceWindowTablePublicationCoordinate(r.ID)
+						table.traceWindowTable, table.traceWindowTableCalls = identity, [2]string{scope, r.SourceRef.QueryScopeID}
 					}
 					p.Tables[i] = table
 				}

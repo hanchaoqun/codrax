@@ -55,6 +55,9 @@ type FinalizerRequest struct {
 	// DynamicUnits its units in the order they stand in it.
 	DynamicContext string
 	DynamicUnits   []DynamicContextUnit
+	// MeasurementTables is the §391 B2 instrument check of the request
+	// (answerRequestMeasurementTables), computed only for an observer.
+	MeasurementTables AnswerRequestMeasurementTables
 }
 
 // FinalizerRequestObserver receives every request a finalizer dispatch hands
