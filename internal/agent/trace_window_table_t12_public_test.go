@@ -673,6 +673,84 @@ func TestT12TypedHandoffCountsARepeatedPublicationAsItsFirstWitness(t *testing.T
 	}
 }
 
+// §391 N9: every count of the finalizer's observation view (runtime and
+// trace observations, presentation candidates, omitted navigation, records
+// outside the window) counts a repeated window-table publication once. On
+// each form the view takes — records listed, none left in the view, every
+// listed record republished by the log reader authority — its lead says how
+// many republications it left out, once, in the request and in the direct
+// render; a view without any keeps today's bytes.
+func TestT12ObservationViewSaysItsCountsLeaveRepeatedPublicationsOut(t *testing.T) {
+	path := hmc275IOPath(t)
+	const lead = " deterministic query observation(s) republish verbatim a window measurement that another query published first. This answer-writing view and the counts in it leave these republications out"
+	elsewhere := func(ctx *types.AgentContext) {
+		start, end := 5.0, 6.0
+		window := types.RuntimeArtifactTimeWindow{TimeStart: &start, TimeEnd: &end, SourceQuote: "5-6"}
+		profile := ctx.AnalysisIR.RequestModel.RuntimeArtifactScopeProfile
+		profile.TimeStart, profile.TimeEnd = &start, &end
+		profile.Comparison = &types.RuntimeArtifactComparisonScope{
+			Baseline: types.RuntimeArtifactComparisonSide{Path: path, RuntimeArtifactTimeWindow: window},
+			Current:  types.RuntimeArtifactComparisonSide{Path: path + ".other", RuntimeArtifactTimeWindow: window}}
+	}
+	for _, tc := range []struct {
+		name    string
+		params  []map[string]any
+		prepare func(*types.AgentContext)
+		header  bool
+	}{
+		{"listed", []map[string]any{{"time_start": 1.0, "time_end": 1.01}, {}}, nil, true},
+		{"none_left_in_view", []map[string]any{{"time_start": 1.0, "time_end": 1.01}, {}}, elsewhere, false},
+		{"log_reader_authority", []map[string]any{{"time_start": 1.0, "time_end": 1.01}, {}}, func(ctx *types.AgentContext) {
+			elsewhere(ctx)
+			ctx.Mutable.SetLogTriage(&types.LogBundle{Errors: []types.LogError{{}, {}}})
+		}, false},
+		{"one_query", []map[string]any{{"time_start": 1.0, "time_end": 1.01}}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := make([]string, len(tc.params))
+			for i := range paths {
+				paths[i] = path
+			}
+			ctx, _ := hmc275IOContext(t, paths, tc.params)
+			if tc.prepare != nil {
+				tc.prepare(ctx)
+			}
+			ledger := answerDocObservationLedger(ctx)
+			twins := types.TraceWindowTableRecordTwinsForAgentContext(ctx)
+			repeats := 0
+			for _, record := range ledger.Records {
+				if _, twin := twins[record.ID]; twin {
+					repeats++
+				}
+			}
+			if (repeats > 0) != (tc.name != "one_query") {
+				t.Fatalf("fixture: %d repeated publications", repeats)
+			}
+			want := fmt.Sprintf("- %d%s", repeats, lead)
+			for _, view := range []struct{ name, text string }{
+				{"direct render", renderAnswerDocObservationLedger(ctx)},
+				{"finalizer request", dependencyObservationMessages(t, ctx)},
+			} {
+				if got := strings.Count(view.text, lead); repeats == 0 && got != 0 || repeats > 0 && (got != 1 || !strings.Contains(view.text, want)) {
+					t.Errorf("%s: the view's lead does not say once that %d republication(s) are left out of its counts (%d lead(s))", view.name, repeats, got)
+				}
+				if strings.Contains(view.text, "## Observation Ledger") != tc.header {
+					t.Fatalf("fixture: %s: the view's form changed (ledger header %v)", view.name, !tc.header)
+				}
+			}
+			if tc.name != "listed" {
+				return
+			}
+			// The counts it words: the listed form's runtime observations are
+			// the ledger's records less the republications.
+			messages := dependencyObservationMessages(t, ctx)
+			if want := fmt.Sprintf("- runtime_observations=%d; deterministic_runtime_queries=%d;", len(ledger.Records)-repeats, len(ledger.Records)-repeats); !strings.Contains(messages, want) {
+				t.Errorf("the runtime observation count is not the view's count (want %q)", want)
+			}
+		})
+	}
+}
+
 // §391 B2 instrument at the observer: the first finalizer request an observer
 // sees carries the check of that very request — the measurement-table ids it
 // names, none of them shown without being offered or mapped to an offered

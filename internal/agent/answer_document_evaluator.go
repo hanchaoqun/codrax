@@ -6123,7 +6123,7 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 	if ledger.Empty() {
 		return renderAnswerDocRuntimeMeasurementChoices(ctx, publication)
 	}
-	promptLedgerRecords, supersededPreTriageNarratives := answerDocFinalizerObservationRecords(ctx, ledger.Records)
+	promptLedgerRecords, supersededPreTriageNarratives, repeatedWindowTables := answerDocFinalizerObservationRecordsWithRepeats(ctx, ledger.Records)
 	promptLedgerRecords, separateIOContext, outsideIOQueryWindows := answerDocIOWindowObservationRecords(ctx, promptLedgerRecords)
 	promptLedgerRecords, outsideSelectedWindowRecords := answerDocSelectedWindowObservationRecords(ctx, promptLedgerRecords)
 	outsideSelectedWindowRecords += outsideIOQueryWindows
@@ -6159,16 +6159,21 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 		ioWaitLedger.Records = append(append([]types.ObservationRecord(nil), promptLedgerRecords...), waits...)
 	}
 	logMetadata, _ := answerDocLogQueryPresentationMetadata(promptLedgerRecords, records)
+	// §391 N9: every count this view prints (runtime and trace observations,
+	// presentation candidates, omitted navigation, records outside the
+	// window) counts a repeated window-table publication once; the view's
+	// lead says so, on every one of its forms below.
+	viewLead := answerDocRepeatedWindowTablesNote(repeatedWindowTables) + logMetadata
 	if len(promptLedgerRecords) == 0 {
 		if deferred != nil {
-			prefix := resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text + answerDocComparisonScopeBoundary(ctx, outsideSelectedWindowRecords) + logMetadata
+			prefix := resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text + answerDocComparisonScopeBoundary(ctx, outsideSelectedWindowRecords) + viewLead
 			deferred.inventory = len(prefix)
 			prefix += renderAnswerDocSeparateIOQueryContext(ctx, separateIOContext)
 			deferred.measurements = len(prefix)
 			deferred.business = len(prefix)
 			return deferred.finish(prefix+renderAnswerDocCausalIOMeasurements(ctx, ioWaitLedger)+renderAnswerDocTraceBlockingWallClockAuthority(ctx, ioWaitLedger), ctx, ledger, promptLedger, publication)
 		}
-		return resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text + answerDocComparisonScopeBoundary(ctx, outsideSelectedWindowRecords) + logMetadata + inventoryPrompt + renderAnswerDocSeparateIOQueryContext(ctx, separateIOContext) + renderAnswerDocRuntimeMeasurementChoices(ctx, publication) +
+		return resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text + answerDocComparisonScopeBoundary(ctx, outsideSelectedWindowRecords) + viewLead + inventoryPrompt + renderAnswerDocSeparateIOQueryContext(ctx, separateIOContext) + renderAnswerDocRuntimeMeasurementChoices(ctx, publication) +
 			renderAnswerDocScopedBusinessTreeFacts(ctx, ledger, promptLedger, publication) +
 			renderAnswerDocCausalIOMeasurements(ctx, ioWaitLedger) + renderAnswerDocTraceBlockingWallClockAuthority(ctx, ioWaitLedger)
 	}
@@ -6177,11 +6182,11 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 		// complete per-occurrence messages and ordered frames in natural
 		// language. Keep machine relation keys in the lossless audit ledger,
 		// not in the answer-writing prompt where they can leak into prose.
-		return logMetadata + resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text
+		return viewLead + resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text
 	}
 	var b strings.Builder
 	b.WriteString("## Observation Ledger\n\n")
-	b.WriteString(logMetadata)
+	b.WriteString(viewLead)
 	b.WriteString("- This is a compact typed view of accepted observations from exploration: current source evidence, structured aggregate facts, VCS/diff or command tool banners, runtime artifacts, cross-repo index rows, external documents, web pages, MCP resources, and connector resources.\n")
 	b.WriteString("- It is read-only context for answer writing. Do not turn non-`current_source` observations into source `file:line` citation requirements; use them as their own origin-specific support and disclose boundaries when needed.\n")
 	b.WriteString("- Prefer these origin/role/policy fields over raw tool-output shape when deciding whether a fact is principal, repairable, support-only, negative, or citation-bearing.\n\n")
@@ -8270,6 +8275,18 @@ func answerDocSelectedWindowObservationRecords(ctx *types.AgentContext, records 
 	return out, omitted
 }
 
+// answerDocRepeatedWindowTablesNote words the counts of a view built from
+// the throat truthfully (§391 N9): n records left the view because each
+// republishes, verbatim, a window table another query published first (the
+// one twin decision, typed). Empty when nothing left, so a view without
+// repeated publications keeps today's bytes.
+func answerDocRepeatedWindowTablesNote(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("- %d deterministic query observation(s) republish verbatim a window measurement that another query published first. This answer-writing view and the counts in it leave these republications out and keep each such measurement only under the query that published it first; the republications remain in the full ledger and audit trail.\n\n", n)
+}
+
 // answerDocFinalizerObservationRecords removes model-extracted
 // PerfObservation and PerfStall candidate rows whose physical capture is also
 // covered by a deterministic runtime query. The full ledger remains lossless
@@ -8277,8 +8294,16 @@ func answerDocSelectedWindowObservationRecords(ctx *types.AgentContext, records 
 // row ID, and typed capture identity; neither user/model prose nor observation
 // summaries participate. Validator-owned stall rows remain available.
 func answerDocFinalizerObservationRecords(ctx *types.AgentContext, records []types.ObservationRecord) ([]types.ObservationRecord, int) {
+	records, superseded, _ := answerDocFinalizerObservationRecordsWithRepeats(ctx, records)
+	return records, superseded
+}
+
+// answerDocFinalizerObservationRecordsWithRepeats is the throat that also
+// returns how many repeated window-table publications it left out (§391 N9):
+// every count of a view built from these rows counts such a table once.
+func answerDocFinalizerObservationRecordsWithRepeats(ctx *types.AgentContext, records []types.ObservationRecord) ([]types.ObservationRecord, int, int) {
 	if ctx == nil || (ctx.AgentName != types.AgentFinalizer && ctx.Stage != types.StageFinalize) || len(records) == 0 {
-		return records, 0
+		return records, 0, 0
 	}
 	// §391 T2: a repeated publication of one window-scoped table (the same
 	// typed producer identity, identical record and identical tables) takes
@@ -8290,11 +8315,12 @@ func answerDocFinalizerObservationRecords(ctx *types.AgentContext, records []typ
 	// Not this throat (N8): the rank, wakeup-census, binder, IPC and
 	// target-state authorities are built from the full ledger
 	// (answer_document_trace_principal_value_authority.go) and are unchanged.
-	records = types.ObservationRecordsWithoutTraceWindowTableTwins(records, types.TraceWindowTableRecordTwinsForAgentContext(ctx))
-	records = answerDocScopeProjectedObservationRecords(ctx, records)
+	kept := types.ObservationRecordsWithoutTraceWindowTableTwins(records, types.TraceWindowTableRecordTwinsForAgentContext(ctx))
+	repeats := len(records) - len(kept)
+	records = answerDocScopeProjectedObservationRecords(ctx, kept)
 	perf := answerDocObservationLedgerPerfBundle(ctx)
 	if perf == nil || (len(perf.Observations) == 0 && len(perf.Stalls) == 0) {
-		return records, 0
+		return records, 0, repeats
 	}
 	preTriageIDs := make(map[string]bool)
 	for i, observation := range perf.Observations {
@@ -8308,7 +8334,7 @@ func answerDocFinalizerObservationRecords(ctx *types.AgentContext, records []typ
 		}
 	}
 	if len(preTriageIDs) == 0 {
-		return records, 0
+		return records, 0, repeats
 	}
 	deterministic := make([]types.ObservationRecord, 0)
 	for _, record := range records {
@@ -8318,7 +8344,7 @@ func answerDocFinalizerObservationRecords(ctx *types.AgentContext, records []typ
 		}
 	}
 	if len(deterministic) == 0 {
-		return records, 0
+		return records, 0, repeats
 	}
 	out := make([]types.ObservationRecord, 0, len(records))
 	omitted := 0
@@ -8332,9 +8358,9 @@ func answerDocFinalizerObservationRecords(ctx *types.AgentContext, records []typ
 		out = append(out, record)
 	}
 	if omitted == 0 {
-		return records, 0
+		return records, 0, repeats
 	}
-	return out, omitted
+	return out, omitted, repeats
 }
 
 // answerDocScopeProjectedObservationRecords removes prompt-only rows that the
