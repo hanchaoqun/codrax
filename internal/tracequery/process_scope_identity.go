@@ -2,7 +2,6 @@ package tracequery
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 )
 
@@ -32,6 +31,18 @@ import (
 // Every decision is an integer comparison over parsed row-header and payload
 // fields; names never participate. Collisions, resolutions and ambiguity are
 // disclosed as typed caveats on the result.
+//
+// The facts behind every decision ("P is a host TGID of this trace", "the
+// B/E/C emission pairs carrying payload P come from exactly one host") are
+// facts about the whole artifact, never about the slice a query happened to
+// load: a windowed index carries only the window plus padding, so a host that
+// runs only outside the window would vanish and its pid would flip to the
+// container that reuses it (process_scope_identity_census.go). Every path
+// resolves from whole-artifact facts: the full index from its own events, the
+// windowed index from one streaming census per artifact generation, the
+// streaming span locator from its own whole-file pass. When no whole-artifact
+// facts can be obtained the request fails closed to the host basis and says
+// that its facts cover only the loaded slice.
 
 const (
 	processScopeBasisHostTGID           = "host_tgid"
@@ -56,6 +67,25 @@ type processScopeIdentity struct {
 	// RequestedPID while their known host TGID is neither RequestedPID nor the
 	// resolved host: rows that payload-pid admission would have mixed in.
 	ForeignRows int
+	// SliceOnly marks the fail-closed identity: whole-artifact facts were not
+	// available, so RequestedPID is matched only as a host TGID (never
+	// resolved as a namespace pid); NamespaceHosts / ForeignRows then describe
+	// the loaded slice SliceRange only, and SliceReason is the typed reason
+	// the whole-artifact facts were unavailable.
+	SliceOnly   bool
+	SliceRange  string
+	SliceReason string
+}
+
+// authority is the typed membership basis this identity admits rows by.
+func (id processScopeIdentity) authority() string {
+	if id.SliceOnly {
+		return processScopeBasisHostTGID + "_slice_only"
+	}
+	if id.Basis == "" {
+		return processScopeBasisHostTGID
+	}
+	return id.Basis
 }
 
 // processScopeIdentityWithoutTrace is the identity available to callers that
@@ -97,9 +127,19 @@ func (id processScopeIdentity) admits(rowTGID, payloadPID int) (string, bool) {
 	return "", false
 }
 
-// caveat is the typed disclosure of a collision, a namespace resolution or an
-// ambiguity. Empty when the request named a host process with no collision.
+// caveat is the typed disclosure of a collision, a namespace resolution, an
+// ambiguity or a slice-only (fail-closed) identity. Empty when the request
+// named a host process with no collision.
 func (id processScopeIdentity) caveat() string {
+	if id.SliceOnly {
+		out := fmt.Sprintf("process_scope_identity_slice_only=true; process_id=%d; whole-trace process identity facts are unavailable (%s), so the identity facts cover only the loaded slice %s and pid %d was matched only as a host process id; no namespace pid was resolved",
+			id.RequestedPID, id.SliceReason, id.SliceRange, id.RequestedPID)
+		if id.ForeignRows > 0 {
+			out += fmt.Sprintf("; in the loaded slice foreign_host_tgids=%s foreign_rows=%d carry payload pid %d from another host process and were not admitted",
+				joinThreadResolutionPIDs(id.NamespaceHosts), id.ForeignRows, id.RequestedPID)
+		}
+		return out
+	}
 	switch id.Basis {
 	case processScopeBasisNamespacePID:
 		resolved := fmt.Sprintf("process_scope_namespace_pid_resolved=true; requested_pid=%d host_tgid=%d; pid %d is not a host process id in this trace but is the trace-mark payload pid of exactly one host process, so only that host process's rows carrying payload pid %d are admitted",
@@ -111,7 +151,7 @@ func (id processScopeIdentity) caveat() string {
 					foreign = append(foreign, host)
 				}
 			}
-			resolved += fmt.Sprintf("; foreign_host_tgids=%s foreign_rows=%d carry the same payload pid from another host process and were not admitted",
+			resolved += fmt.Sprintf("; foreign_host_tgids=%s foreign_rows=%d in this trace carry the same payload pid from another host process and were not admitted",
 				joinThreadResolutionPIDs(foreign), id.ForeignRows)
 		}
 		return resolved
@@ -120,102 +160,10 @@ func (id processScopeIdentity) caveat() string {
 			id.RequestedPID, joinThreadResolutionPIDs(id.NamespaceHosts), id.RequestedPID)
 	}
 	if id.ForeignRows > 0 {
-		return fmt.Sprintf("process_scope_namespace_collision=true; process_id=%d foreign_host_tgids=%s foreign_rows=%d; trace-mark rows whose payload pid equals %d but whose row-header host process differs belong to another pid namespace and were not admitted",
+		return fmt.Sprintf("process_scope_namespace_collision=true; process_id=%d foreign_host_tgids=%s foreign_rows=%d; trace-mark rows in this trace whose payload pid equals %d but whose row-header host process differs belong to another pid namespace and were not admitted",
 			id.RequestedPID, joinThreadResolutionPIDs(id.NamespaceHosts), id.ForeignRows, id.RequestedPID)
 	}
 	return ""
-}
-
-// processScopeFacts accumulates, in one pass over parsed events, the facts
-// the resolution needs: whether the requested pid is a host TGID of this
-// trace, which host processes emit it as a payload pid from another
-// namespace, and how many foreign rows carry it. The indexed and streaming
-// paths share it, so both resolve identically.
-type processScopeFacts struct {
-	pid         int
-	hostPresent bool
-	nsHosts     map[int]bool
-	foreignHost map[int]int
-}
-
-func newProcessScopeFacts(pid int) *processScopeFacts {
-	return &processScopeFacts{pid: pid, nsHosts: map[int]bool{}, foreignHost: map[int]int{}}
-}
-
-func (f *processScopeFacts) observe(ev Event) {
-	if f == nil || f.pid <= 0 {
-		return
-	}
-	if ev.TGID == f.pid {
-		f.hostPresent = true
-	}
-	if ev.Type != EventTraceMark || ev.TGID <= 0 || ev.TGID == f.pid {
-		return
-	}
-	payloadPID := ev.SpanPID
-	if ev.SpanAction == "C" {
-		sample := parseTraceCounterSample(ev)
-		if !sample.identityOK || !sample.numericValid {
-			return
-		}
-		payloadPID = sample.ownerPID
-	}
-	if payloadPID != f.pid {
-		return
-	}
-	f.foreignHost[ev.TGID]++
-	switch ev.SpanAction {
-	case "B", "E", "C":
-		// The closed emission-pair action set of LCK-2: async S/F payload
-		// subjects never establish a process mapping.
-		f.nsHosts[ev.TGID] = true
-	}
-}
-
-func (f *processScopeFacts) identity() processScopeIdentity {
-	if f == nil {
-		return processScopeIdentity{}
-	}
-	id := processScopeIdentityWithoutTrace(f.pid)
-	for host := range f.nsHosts {
-		id.NamespaceHosts = append(id.NamespaceHosts, host)
-	}
-	sort.Ints(id.NamespaceHosts)
-	if !f.hostPresent {
-		switch len(id.NamespaceHosts) {
-		case 1:
-			id.Basis = processScopeBasisNamespacePID
-			id.HostTGID = id.NamespaceHosts[0]
-		case 0:
-		default:
-			id.Basis = processScopeBasisNamespaceAmbiguous
-			id.HostTGID = 0
-		}
-	}
-	for host, rows := range f.foreignHost {
-		if id.Basis == processScopeBasisNamespacePID && host == id.HostTGID {
-			continue
-		}
-		id.ForeignRows += rows
-		if !f.nsHosts[host] {
-			id.NamespaceHosts = append(id.NamespaceHosts, host)
-		}
-	}
-	sort.Ints(id.NamespaceHosts)
-	return id
-}
-
-// resolveProcessScopeIdentity resolves an explicit process-scope pid against
-// one index: one pass over the loaded events (process-scope requests only).
-func resolveProcessScopeIdentity(idx *Index, pid int) processScopeIdentity {
-	if idx == nil || pid <= 0 {
-		return processScopeIdentityWithoutTrace(pid)
-	}
-	facts := newProcessScopeFacts(pid)
-	for i := range idx.Events {
-		facts.observe(idx.Events[i])
-	}
-	return facts.identity()
 }
 
 func processScopeIdentityCaveats(id processScopeIdentity) []string {

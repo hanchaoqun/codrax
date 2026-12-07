@@ -77,6 +77,9 @@ func StreamSpanLocate(ctx context.Context, path string, flavorHint TraceFlavor, 
 	if err != nil {
 		return Result{}, err
 	}
+	if streamSpanLocateRequestHook != nil {
+		streamSpanLocateRequestHook(&request)
+	}
 	version, err := CaptureTraceSourceVersion(path)
 	if err != nil {
 		return Result{}, err
@@ -88,7 +91,7 @@ func StreamSpanLocate(ctx context.Context, path string, flavorHint TraceFlavor, 
 		pid:         q.PID,
 	}
 	if q.TargetScope == TargetScopeProcess {
-		discovery.spanSelector.processFacts = newProcessScopeFacts(q.PID)
+		discovery.spanSelector.processCensus = newProcessIdentityCensus()
 	}
 	shell, err := StreamScan(ctx, path, flavorHint, func(ev Event) bool {
 		return discovery.observe(path, ev)
@@ -109,8 +112,18 @@ func StreamSpanLocate(ctx context.Context, path string, flavorHint TraceFlavor, 
 		target.PID = q.PID
 	}
 	identity := processScopeIdentityWithoutTrace(q.PID)
-	if discovery.spanSelector.processFacts != nil {
-		identity = discovery.spanSelector.processFacts.identity()
+	if census := discovery.spanSelector.processCensus; census != nil {
+		// The census is whole-artifact only when the scan reached the end of
+		// the artifact; a budget stop or the fact cap leaves prefix facts,
+		// which fail closed to the host basis (process_scope_identity.go).
+		switch {
+		case discovery.budgetStopped:
+			identity = census.sliceOnlyIdentity(q.PID, processIdentityDegradeScanStopped, streamSpanLocateScannedRange(shell))
+		case census.overflow:
+			identity = census.sliceOnlyIdentity(q.PID, processIdentityDegradeOverflow, streamSpanLocateScannedRange(shell))
+		default:
+			identity = census.identity(q.PID)
+		}
 	}
 	var spans []TraceSpanSummary
 	var endpointEvents []EventView
@@ -269,4 +282,18 @@ func StreamSpanLocate(ctx context.Context, path string, flavorHint TraceFlavor, 
 	res.Caveats = append(res.Caveats, platformCaveats...)
 	res.Caveats = dedupStrings(res.Caveats)
 	return res, nil
+}
+
+// streamSpanLocateRequestHook lets tests bound the discovery budget (the
+// budget-stop identity path); nil in production.
+var streamSpanLocateRequestHook func(*WindowDiscoveryRequest)
+
+// streamSpanLocateScannedRange names the prefix a stopped streaming scan
+// covered (physical lines from the first).
+func streamSpanLocateScannedRange(shell *Index) string {
+	scanned := 0
+	if shell != nil {
+		scanned = shell.ScannedLineCount
+	}
+	return fmt.Sprintf("lines 1..%d", scanned)
 }

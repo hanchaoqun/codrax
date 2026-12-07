@@ -208,6 +208,17 @@ func (a *launchAssembly) generation(key launchGenerationKey) *launchProcessGener
 	if f != nil {
 		g.FirstSeen, g.LastSeen = f.firstSeen, f.lastSeen
 	}
+	// The specialization fact is independent of the start ladder: the first
+	// leader ClearEnvHook of this generation, whatever its start kind.
+	if records != nil {
+		for _, r := range records.records {
+			if r.Token == launchTokSpawnClearEnv {
+				x := r.firstPoint()
+				g.Specialization, g.SpecializationBasis = &x, string(launchTokSpawnClearEnv)
+				break
+			}
+		}
+	}
 	switch {
 	case f != nil && f.creation != nil:
 		x := *f.creation
@@ -217,22 +228,21 @@ func (a *launchAssembly) generation(key launchGenerationKey) *launchProcessGener
 		g.StartKind, g.StartBasis = launchStartUnknown, "generation_began_at_"+f.boundary+"_without_creation_record"
 	case !a.l.LifecycleCaptured:
 		g.StartKind, g.StartBasis = launchStartUnknown, "lifecycle_creation_events_not_captured"
+	case g.Specialization != nil:
+		x := *g.Specialization
+		g.StartKind, g.StartBasis, g.Start = launchStartPoolSpecialized, string(launchTokSpawnClearEnv), &x
 	default:
-		var clear *launchRecord
-		if records != nil {
-			for _, r := range records.records {
-				if r.Token == launchTokSpawnClearEnv {
-					clear = r
-					break
-				}
-			}
+		g.StartKind, g.StartBasis = launchStartExistedBefore, "present_without_creation_record"
+	}
+	if g.Specialization != nil {
+		// The spawn-pool wait: creation → specialization. Only a creation
+		// row inside the capture witnesses its begin.
+		var fork *launchPoint
+		beginRef := "generation_start:" + g.StartBasis
+		if g.StartKind == launchStartCreatedInCapture {
+			fork = g.Start
 		}
-		if clear != nil {
-			x := clear.firstPoint()
-			g.StartKind, g.StartBasis, g.Start = launchStartPoolSpecialized, string(launchTokSpawnClearEnv), &x
-		} else {
-			g.StartKind, g.StartBasis = launchStartExistedBefore, "present_without_creation_record"
-		}
+		g.DerivedIntervals = append(g.DerivedIntervals, launchDerivedBetween(launchIntervalForkToSpecialization, beginRef, string(launchTokSpawnClearEnv)+":begin", fork, g.Specialization))
 	}
 	switch {
 	case f != nil && f.death != nil:
@@ -531,34 +541,44 @@ func launchUnattributedGaps(anchor launchRecord, phases []launchRecord) []launch
 	return gaps
 }
 
+// launchIntervalForkToSpecialization is the generation-level derived
+// interval from the creation row to the specialization row.
+const launchIntervalForkToSpecialization = "fork_to_specialization"
+
+// launchDerivedBetween derives one interval from two exact anchor points.
+func launchDerivedBetween(id, beginRef, endRef string, begin, end *launchPoint) launchDerivedPhase {
+	p := launchDerivedPhase{ID: id, BeginRef: beginRef, EndRef: endRef, Derived: true}
+	if begin != nil {
+		x := *begin
+		p.Begin = &x
+	}
+	if end != nil {
+		x := *end
+		p.End = &x
+	}
+	switch {
+	case begin != nil && end != nil && end.Ts >= begin.Ts:
+		p.Status, p.Duration = launchStatusWitnessed, launchDurationBetween(begin, end)
+	case begin != nil && end != nil:
+		// Both anchors witnessed but out of order: no phase is derived.
+		p.Status = "end_precedes_begin"
+	case begin == nil && end == nil:
+		p.Status = launchStatusNotWitnessed
+	case begin == nil:
+		p.Status = "begin_not_witnessed"
+	default:
+		p.Status = "end_not_witnessed"
+	}
+	return p
+}
+
 // launchNativeDerivedPhases publishes the first four official L1 phases and
 // the start of the fifth, each bounded by exact anchor references.
+// process_create begins at the generation's specialization whenever one
+// exists (every start kind), else at an in-capture creation row; the
+// creation → specialization wait is the generation's own derived interval.
 func launchNativeDerivedPhases(gen *launchProcessGeneration, ordinalIndex int, app, ability, transaction, vsync *launchRecord) []launchDerivedPhase {
-	mk := func(id, beginRef, endRef string, begin, end *launchPoint) launchDerivedPhase {
-		p := launchDerivedPhase{ID: id, BeginRef: beginRef, EndRef: endRef, Derived: true}
-		if begin != nil {
-			x := *begin
-			p.Begin = &x
-		}
-		if end != nil {
-			x := *end
-			p.End = &x
-		}
-		switch {
-		case begin != nil && end != nil && end.Ts >= begin.Ts:
-			p.Status, p.Duration = launchStatusWitnessed, launchDurationBetween(begin, end)
-		case begin != nil && end != nil:
-			// Both anchors witnessed but out of order: no phase is derived.
-			p.Status = "end_precedes_begin"
-		case begin == nil && end == nil:
-			p.Status = launchStatusNotWitnessed
-		case begin == nil:
-			p.Status = "begin_not_witnessed"
-		default:
-			p.Status = "end_not_witnessed"
-		}
-		return p
-	}
+	mk := launchDerivedBetween
 	endOf := func(r *launchRecord) *launchPoint {
 		// A sync record has an end only when it closed (cut, reset and
 		// rolled-back records keep End nil).
@@ -576,12 +596,15 @@ func launchNativeDerivedPhases(gen *launchProcessGeneration, ordinalIndex int, a
 	var out []launchDerivedPhase
 	if ordinalIndex == 0 {
 		var x *launchPoint
-		switch gen.StartKind {
-		case launchStartCreatedInCapture, launchStartPoolSpecialized:
+		beginRef := "generation_start:" + gen.StartBasis
+		switch {
+		case gen.Specialization != nil:
+			x, beginRef = gen.Specialization, string(launchTokSpawnClearEnv)+":begin"
+		case gen.StartKind == launchStartCreatedInCapture:
 			x = gen.Start
 		}
 		out = append(out,
-			mk("process_create", "generation_start:"+gen.StartBasis, string(launchTokHandleLaunchApp)+":begin", x, beginOf(app)),
+			mk("process_create", beginRef, string(launchTokHandleLaunchApp)+":begin", x, beginOf(app)),
 			mk("app_ability_load", string(launchTokHandleLaunchApp)+":begin", string(launchTokHandleLaunchAbility)+":end", beginOf(app), endOf(ability)))
 	} else {
 		for _, id := range []string{"process_create", "app_ability_load"} {
@@ -644,26 +667,36 @@ func (a *launchAssembly) assembleSystemAndDesktop(records, splash []*launchRecor
 	}
 	completions := map[*launchInstance][]*launchRecord{}
 	cold := map[*launchInstance][]*launchRecord{}
+	// notBindable: a launch whose package is not unique in its emitter
+	// generation, for which a record of this token exists but could not be
+	// bound to one launch (the record itself is unattributed, never dropped).
+	notBindable := map[*launchInstance]map[launchTokenID]bool{}
 	for _, r := range records {
 		switch r.Token {
+		case launchTokLaunchCompleted, launchTokStartProc, launchTokStartProcess, launchTokDispatchingStart, launchTokColdAppStart:
+		default:
+			continue
+		}
+		inst := uniqueLaunch(r.Generation, r.Package)
+		if inst == nil {
+			a.l.Unattributed = append(a.l.Unattributed, *r)
+			for _, l := range launchesByPkg[r.Generation][r.Package] {
+				if notBindable[l] == nil {
+					notBindable[l] = map[launchTokenID]bool{}
+				}
+				notBindable[l][r.Token] = true
+			}
+			continue
+		}
+		inst.Observations = append(inst.Observations, *r)
+		switch r.Token {
 		case launchTokLaunchCompleted:
-			if inst := uniqueLaunch(r.Generation, r.Package); inst != nil {
-				completions[inst] = append(completions[inst], r)
-				inst.Observations = append(inst.Observations, *r)
-			} else {
-				a.l.Unattributed = append(a.l.Unattributed, *r)
-			}
-		case launchTokStartProc, launchTokStartProcess, launchTokDispatchingStart:
-			if inst := uniqueLaunch(r.Generation, r.Package); inst != nil {
-				inst.Observations = append(inst.Observations, *r)
-			}
+			completions[inst] = append(completions[inst], r)
 		case launchTokColdAppStart:
-			if inst := uniqueLaunch(r.Generation, r.Package); inst != nil {
-				cold[inst] = append(cold[inst], r)
-				inst.Observations = append(inst.Observations, *r)
-			}
+			cold[inst] = append(cold[inst], r)
 		}
 	}
+	boundActivity := map[*launchRecord]bool{}
 	for _, inst := range a.launches {
 		cs := completions[inst]
 		types := map[string]bool{}
@@ -673,6 +706,8 @@ func (a *launchAssembly) assembleSystemAndDesktop(records, splash []*launchRecor
 			numbers[c.Number] = true
 		}
 		switch {
+		case len(cs) == 0 && notBindable[inst][launchTokLaunchCompleted]:
+			inst.ReportedTypeBasis = "completion_record_not_bindable_launch_not_unique"
 		case len(cs) == 0:
 			inst.ReportedTypeBasis = "no_completion_record"
 		case len(types) == 1:
@@ -684,10 +719,13 @@ func (a *launchAssembly) assembleSystemAndDesktop(records, splash []*launchRecor
 			for _, r := range records {
 				if r.Token == launchTokLaunchingActivity && r.Generation == inst.Generation && numbers[r.Number] {
 					inst.Observations = append(inst.Observations, *r)
+					boundActivity[r] = true
 				}
 			}
 		}
 		switch c := cold[inst]; {
+		case len(c) == 0 && notBindable[inst][launchTokColdAppStart]:
+			inst.VendorColdAppStart = "not_bindable_launch_not_unique"
 		case len(c) == 0:
 			inst.VendorColdAppStart = "absent"
 		case len(c) == 1:
@@ -706,6 +744,13 @@ func (a *launchAssembly) assembleSystemAndDesktop(records, splash []*launchRecor
 			return inst.Observations[i].firstPoint().Line < inst.Observations[j].firstPoint().Line
 		})
 	}
+	// launchingActivity records bound to no launch (no unique completion
+	// ordinal) are unattributed, never dropped.
+	for _, r := range records {
+		if r.Token == launchTokLaunchingActivity && !boundActivity[r] {
+			a.l.Unattributed = append(a.l.Unattributed, *r)
+		}
+	}
 	// Splash surface of another container process: first record with a
 	// byte-equal package, bound only to a capture-unique launch of it.
 	byPkg := map[string][]*launchInstance{}
@@ -717,6 +762,8 @@ func (a *launchAssembly) assembleSystemAndDesktop(records, splash []*launchRecor
 		if l := byPkg[r.Package]; len(l) == 1 && !seenSplash[l[0]] {
 			seenSplash[l[0]] = true
 			l[0].Observations = append(l[0].Observations, *r)
+		} else {
+			a.l.Unattributed = append(a.l.Unattributed, *r)
 		}
 	}
 	// Desktop reports: the interaction-latency record names its scene by an
@@ -744,18 +791,20 @@ func (a *launchAssembly) assembleSystemAndDesktop(records, splash []*launchRecor
 	}
 }
 
-// launchSceneIDField returns the exact value of a "sceneId =<token>," field.
+// launchSceneIDField returns the exact value of the record's one
+// "sceneId =<token>" field. Fields are the comma-separated parts of the
+// INTERACTION_COMPLETED_LATENCY argument; the key must open its field (after
+// the separator's spaces), the value must be one whole token, and a record
+// with no or several sceneId fields names no scene.
 func launchSceneIDField(text string) string {
 	const key = "sceneId ="
-	i := strings.Index(text, key)
-	if i < 0 {
-		return ""
+	v, n := "", 0
+	for _, field := range strings.Split(text, ",") {
+		if field = strings.TrimLeft(field, " "); strings.HasPrefix(field, key) {
+			v, n = field[len(key):], n+1
+		}
 	}
-	v := text[i+len(key):]
-	if j := strings.IndexByte(v, ','); j >= 0 {
-		v = v[:j]
-	}
-	if !launchWholeToken(v) {
+	if n != 1 || !launchWholeToken(v) {
 		return ""
 	}
 	return v
@@ -856,7 +905,8 @@ func (a *launchAssembly) relateSelfReportedPackages() {
 func (a *launchAssembly) relateDesktopToLaunch() {
 	scenes := map[string][]*launchInstance{}
 	for _, s := range a.scenes {
-		if s.Anchor.Token == launchTokStartSceneFromIcon && s.Package != "" {
+		// Only startSceneFromIcon scenes carry a package argument.
+		if s.Package != "" {
 			scenes[s.Package] = append(scenes[s.Package], s)
 		}
 	}

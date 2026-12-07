@@ -38,7 +38,7 @@ func TestSpanWindowProcessScopeRequiresProvenMembership(t *testing.T) {
 			t.Fatalf("process membership authority missing: %+v", span)
 		}
 	}
-	if !containsSubstring(caveats, "membership_authority=thread_tgid_or_trace_mark_span_pid") ||
+	if !containsSubstring(caveats, "membership_authority=host_tgid") ||
 		!containsSubstring(caveats, "matched_member_tids=11,12") {
 		t.Fatalf("process-scope coverage caveat missing: %v", caveats)
 	}

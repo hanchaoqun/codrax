@@ -98,10 +98,10 @@ type traceMarkCarrySpanSelector struct {
 	name        string
 	targetScope string
 	pid         int
-	// processFacts accumulates the NS-COLL-1 process identity facts during
-	// the scan (process scope only); the publisher resolves identity once the
-	// whole artifact has been seen.
-	processFacts *processScopeFacts
+	// processCensus accumulates the NS-COLL-1 whole-artifact process
+	// identity facts during the scan (process scope only); the publisher
+	// resolves identity once the scan has reached the end of the artifact.
+	processCensus *processIdentityCensus
 }
 
 func (s *traceMarkCarrySpanSelector) coarseEventMatches(family WindowDiscoveryFamily, ev Event) bool {
@@ -274,8 +274,8 @@ func traceMarkCarryCohortKey(source string, family WindowDiscoveryFamily, ev Eve
 }
 
 func (d *traceMarkCarryDiscovery) observe(source string, ev Event) bool {
-	if d.spanSelector != nil && d.spanSelector.processFacts != nil {
-		d.spanSelector.processFacts.observe(ev)
+	if d.spanSelector != nil && d.spanSelector.processCensus != nil {
+		d.spanSelector.processCensus.observe(ev)
 	}
 	if resetPID, reset := schedulerLifecycleResetPID(ev); reset && resetPID > 0 {
 		d.observeLifecycleBoundary(strings.TrimSpace(source), resetPID, ev)

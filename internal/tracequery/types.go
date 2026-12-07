@@ -949,6 +949,16 @@ type Index struct {
 	sideFreqOnce    sync.Once
 	sideFreq        fullFreqCurves
 	sideFreqDegrade string
+	// processIdentityOnce/processIdentity/processIdentityDegrade back the
+	// NS-COLL-1 whole-artifact process identity census memo
+	// (process_scope_identity_census.go): built at most once per Index, from
+	// the Index's own events only when they cover the whole artifact, else
+	// from the per-artifact-generation streaming census; degrade is the typed
+	// reason no whole-artifact census exists ("" = served). READ-ONLY once
+	// built; copy-safe like sideFreqOnce (Index is pointer-only).
+	processIdentityOnce    sync.Once
+	processIdentity        *processIdentityCensus
+	processIdentityDegrade string
 	// fullFreq is the R6 rule-4 full-file per-CPU frequency curve set
 	// (full_freq_curves.go): collected in the same BuildIndex pass, EXEMPT
 	// from the window gate / relation prune / MaxEvents admission, published

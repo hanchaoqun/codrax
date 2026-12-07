@@ -36,7 +36,13 @@ func launchLedgerCensusFacts(l *launchLedger) []string {
 			ref[inst.ID] = fmt.Sprintf("process(%d)", inst.Generation.HostTGID)
 		case launchProtocolContainerApp:
 			ref[inst.ID] = fmt.Sprintf("activity(%d#%d)", inst.Generation.HostTGID, inst.Ordinal)
+		case launchProtocolNativeExtension:
+			ref[inst.ID] = fmt.Sprintf("extension(%d#%d)", inst.Generation.HostTGID, inst.Ordinal)
 		}
+	}
+	gens := map[launchGenerationKey]launchProcessGeneration{}
+	for _, g := range l.Generations {
+		gens[g.Key] = g
 	}
 	line := func(p *launchPoint) int {
 		if p == nil {
@@ -57,6 +63,24 @@ func launchLedgerCensusFacts(l *launchLedger) []string {
 			if ep.Kind == kind {
 				out = append(out, fmt.Sprintf("endpoint %s %s %s %d", ref[inst.ID], kind, ep.Status, line(ep.At)))
 			}
+		}
+		return out
+	}
+	// generation: the instance's process generation start, its
+	// specialization and the generation's derived intervals (B2/N8).
+	generation := func(inst launchInstance) []string {
+		g := gens[inst.Generation]
+		out := []string{fmt.Sprintf("generation %s start_kind=%s start=%d creator=%d specialization=%d",
+			ref[inst.ID], g.StartKind, line(g.Start), g.CreatorTID, line(g.Specialization))}
+		for _, d := range g.DerivedIntervals {
+			out = append(out, fmt.Sprintf("interval %s %s %s begin=%d end=%d", ref[inst.ID], d.ID, d.Status, line(d.Begin), line(d.End)))
+		}
+		return out
+	}
+	derived := func(inst launchInstance) []string {
+		var out []string
+		for _, d := range inst.DerivedPhases {
+			out = append(out, fmt.Sprintf("derived %s %s %s begin=%d end=%d", ref[inst.ID], d.ID, d.Status, line(d.Begin), line(d.End)))
 		}
 		return out
 	}
@@ -85,10 +109,14 @@ func launchLedgerCensusFacts(l *launchLedger) []string {
 			out = append(out, fmt.Sprintf("instance native_ability host=%d ordinal=%d begin=%d end=%d bundle=%s", inst.Generation.HostTGID, inst.Ordinal, line(a.Begin), end, inst.Bundle))
 			out = append(out, endpoint(inst, launchEndpointNativeWindowFirstDraw)...)
 			out = append(out, endpoint(inst, launchEndpointSystemFirstFrame)...)
+			out = append(out, generation(inst)...)
+			out = append(out, derived(inst)...)
 		case launchProtocolNativeExtension:
 			out = append(out, fmt.Sprintf("instance native_extension host=%d ordinal=%d begin=%d", inst.Generation.HostTGID, inst.Ordinal, line(a.Begin)))
+			out = append(out, generation(inst)...)
 		case launchProtocolContainerProcess:
 			out = append(out, fmt.Sprintf("instance container_process host=%d ordinal=%d begin=%d pre_activity_frames=%d", inst.Generation.HostTGID, inst.Ordinal, line(a.Begin), inst.PreActivityFrames))
+			out = append(out, generation(inst)...)
 		case launchProtocolContainerApp:
 			class := inst.Class
 			if class == "" {
@@ -176,6 +204,16 @@ func TestHMC043X2LaunchLedgerMatchesIndependentCensus(t *testing.T) {
 			size: 226926240,
 			sha:  "5c53b28063940e8b42b7b98b1ca6d735c41c50a838ab241e850a3a93e7d63da2",
 			want: []string{
+				`derived ability(11681#1) app_ability_load witnessed begin=113960 end=188619`,
+				`derived ability(11681#1) business_init end_not_witnessed begin=188619 end=0`,
+				`derived ability(11681#1) page_load not_witnessed begin=0 end=0`,
+				`derived ability(11681#1) page_refresh not_witnessed begin=0 end=0`,
+				`derived ability(11681#1) process_create witnessed begin=78081 end=113960`,
+				`derived ability(9324#1) app_ability_load begin_not_witnessed begin=0 end=73071`,
+				`derived ability(9324#1) business_init witnessed begin=73071 end=84924`,
+				`derived ability(9324#1) page_load witnessed begin=84924 end=122365`,
+				`derived ability(9324#1) page_refresh end_not_witnessed begin=122365 end=0`,
+				`derived ability(9324#1) process_create not_witnessed begin=0 end=0`,
 				`endpoint ability(11681#1) native_window_first_draw_callback not_witnessed 0`,
 				`endpoint ability(11681#1) system_first_frame_report not_witnessed 0`,
 				`endpoint ability(9324#1) native_window_first_draw_callback witnessed 120401`,
@@ -184,6 +222,13 @@ func TestHMC043X2LaunchLedgerMatchesIndependentCensus(t *testing.T) {
 				`endpoint activity(11786#1) app_first_frame_callback witnessed 244071`,
 				`endpoint activity(11786#1) interactive not_witnessed 0`,
 				`endpoint launch(com.ss.android.ugc.aweme.lite) system_reported_launch_complete witnessed 306598`,
+				`generation ability(11681#1) start_kind=pool_specialized start=78081 creator=0 specialization=78081`,
+				`generation ability(9324#1) start_kind=existed_before_capture start=0 creator=0 specialization=0`,
+				`generation extension(11481#1) start_kind=existed_before_capture start=0 creator=0 specialization=0`,
+				`generation extension(11681#1) start_kind=pool_specialized start=78081 creator=0 specialization=78081`,
+				`generation extension(7039#1) start_kind=existed_before_capture start=0 creator=0 specialization=0`,
+				`generation process(11786) start_kind=created_in_capture start=50251 creator=7722 specialization=0`,
+				`generation process(12174) start_kind=created_in_capture start=333955 creator=7722 specialization=0`,
 				`instance container_activity host=11786 ordinal=1 begin=214695 class=com.ss.android.ugc.aweme.splash.SplashActivity`,
 				`instance container_process host=11786 ordinal=1 begin=62066 pre_activity_frames=0`,
 				`instance container_process host=12174 ordinal=1 begin=351928 pre_activity_frames=2`,
@@ -195,6 +240,8 @@ func TestHMC043X2LaunchLedgerMatchesIndependentCensus(t *testing.T) {
 				`instance native_extension host=11481 ordinal=1 begin=1103985`,
 				`instance native_extension host=11681 ordinal=1 begin=191658`,
 				`instance native_extension host=7039 ordinal=1 begin=6794`,
+				`interval ability(11681#1) fork_to_specialization begin_not_witnessed begin=0 end=78081`,
+				`interval extension(11681#1) fork_to_specialization begin_not_witnessed begin=0 end=78081`,
 				`relation exact_package_token desktop(com.ss.android.ugc.aweme.lite) launch(com.ss.android.ugc.aweme.lite)`,
 				`relation same_process_generation activity(11786#1) process(11786)`,
 				`relation self_reported_package launch(com.ss.android.ugc.aweme.lite) process(11786)`,
@@ -210,6 +257,21 @@ func TestHMC043X2LaunchLedgerMatchesIndependentCensus(t *testing.T) {
 			size: 125840583,
 			sha:  "a9276a5f1032ac6cc985c29dc57ad06b511d7f459d39cbec9de4c2ae510d7564",
 			want: []string{
+				`derived ability(11356#1) app_ability_load witnessed begin=99268 end=156998`,
+				`derived ability(11356#1) business_init end_not_witnessed begin=156998 end=0`,
+				`derived ability(11356#1) page_load not_witnessed begin=0 end=0`,
+				`derived ability(11356#1) page_refresh not_witnessed begin=0 end=0`,
+				`derived ability(11356#1) process_create witnessed begin=55263 end=99268`,
+				`derived ability(11499#1) app_ability_load witnessed begin=816576 end=822029`,
+				`derived ability(11499#1) business_init end_not_witnessed begin=822029 end=0`,
+				`derived ability(11499#1) page_load not_witnessed begin=0 end=0`,
+				`derived ability(11499#1) page_refresh not_witnessed begin=0 end=0`,
+				`derived ability(11499#1) process_create witnessed begin=815334 end=816576`,
+				`derived ability(8037#1) app_ability_load begin_not_witnessed begin=0 end=46428`,
+				`derived ability(8037#1) business_init witnessed begin=46428 end=58203`,
+				`derived ability(8037#1) page_load witnessed begin=58203 end=92515`,
+				`derived ability(8037#1) page_refresh end_not_witnessed begin=92515 end=0`,
+				`derived ability(8037#1) process_create not_witnessed begin=0 end=0`,
 				`endpoint ability(11356#1) native_window_first_draw_callback not_witnessed 0`,
 				`endpoint ability(11356#1) system_first_frame_report not_witnessed 0`,
 				`endpoint ability(11499#1) native_window_first_draw_callback not_witnessed 0`,
@@ -220,6 +282,15 @@ func TestHMC043X2LaunchLedgerMatchesIndependentCensus(t *testing.T) {
 				`endpoint activity(11459#1) app_first_frame_callback witnessed 214253`,
 				`endpoint activity(11459#1) interactive not_witnessed 0`,
 				`endpoint launch(com.netease.cloudmusic) system_reported_launch_complete witnessed 227788`,
+				`generation ability(11356#1) start_kind=pool_specialized start=55263 creator=0 specialization=55263`,
+				`generation ability(11499#1) start_kind=created_in_capture start=60360 creator=511 specialization=815334`,
+				`generation ability(8037#1) start_kind=existed_before_capture start=0 creator=0 specialization=0`,
+				`generation extension(11159#1) start_kind=existed_before_capture start=0 creator=0 specialization=0`,
+				`generation extension(11356#1) start_kind=pool_specialized start=55263 creator=0 specialization=55263`,
+				`generation extension(11499#1) start_kind=created_in_capture start=60360 creator=511 specialization=815334`,
+				`generation process(11459) start_kind=created_in_capture start=28340 creator=7164 specialization=0`,
+				`generation process(11842) start_kind=created_in_capture start=254553 creator=7164 specialization=0`,
+				`generation process(12177) start_kind=created_in_capture start=489632 creator=8371 specialization=0`,
 				`instance container_activity host=11459 ordinal=1 begin=195016 class=com.netease.cloudmusic.activity.IconChangeDefaultAlias`,
 				`instance container_process host=11459 ordinal=1 begin=39952 pre_activity_frames=1`,
 				`instance container_process host=11842 ordinal=1 begin=269587 pre_activity_frames=2`,
@@ -233,6 +304,10 @@ func TestHMC043X2LaunchLedgerMatchesIndependentCensus(t *testing.T) {
 				`instance native_extension host=11159 ordinal=1 begin=695312`,
 				`instance native_extension host=11356 ordinal=1 begin=158603`,
 				`instance native_extension host=11499 ordinal=1 begin=822032`,
+				`interval ability(11356#1) fork_to_specialization begin_not_witnessed begin=0 end=55263`,
+				`interval ability(11499#1) fork_to_specialization witnessed begin=60360 end=815334`,
+				`interval extension(11356#1) fork_to_specialization begin_not_witnessed begin=0 end=55263`,
+				`interval extension(11499#1) fork_to_specialization witnessed begin=60360 end=815334`,
 				`relation exact_package_token desktop(com.netease.cloudmusic) launch(com.netease.cloudmusic)`,
 				`relation same_process_generation activity(11459#1) process(11459)`,
 				`relation self_reported_package launch(com.netease.cloudmusic) process(11459)`,

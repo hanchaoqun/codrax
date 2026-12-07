@@ -11615,8 +11615,8 @@ func findSpanWindowsCompacted(idx *Index, q Query, max int) ([]TraceSpanSummary,
 			spans = nil
 			caveats = append(caveats, "process_scope_membership_fail_closed=true; "+conflict.reason()+"; process-scoped spans are omitted because an admitted member TID crosses task incarnations")
 		} else {
-			caveats = append(caveats, fmt.Sprintf("target_scope=process process_id=%d membership_authority=thread_tgid_or_trace_mark_span_pid matched_member_tids=%s",
-				q.PID, joinThreadResolutionPIDs(processScopeSpanMemberTIDs(spans))))
+			caveats = append(caveats, fmt.Sprintf("target_scope=process process_id=%d membership_authority=%s matched_member_tids=%s",
+				q.PID, identity.authority(), joinThreadResolutionPIDs(processScopeSpanMemberTIDs(spans))))
 		}
 		caveats = append(caveats, processScopeIdentityCaveats(identity)...)
 	}
@@ -11707,13 +11707,14 @@ func traceSpanIdentityWithoutTrace(span TraceSpanSummary, q Query) processScopeI
 
 // traceSpanEngineResolvedNamespaceMember reports the engine's own typed
 // process-scope admission of a span through a namespace pid: the span was
-// annotated process-scoped by payload pid pid while its known host TGID is a
+// annotated process-scoped by payload pid while its known host TGID is a
 // different process. Only the engine's namespace basis mints that annotation
-// for a known host (processScopeIdentity.admits).
+// for a known host (processScopeIdentity.admits), and the identity built from
+// it re-checks that the payload pid is the requested pid.
 func traceSpanEngineResolvedNamespaceMember(span TraceSpanSummary, pid int) bool {
 	return pid > 0 && span.TargetScope == TargetScopeProcess &&
 		span.ProcessMembershipSource == "trace_mark_span_pid" &&
-		span.SpanPID == pid && span.Thread.TGID > 0 && span.Thread.TGID != pid
+		span.Thread.TGID > 0 && span.Thread.TGID != pid
 }
 
 func traceSpanMatchesTargetIdentity(span TraceSpanSummary, target ThreadRef, q Query, identity processScopeIdentity) bool {
@@ -22520,7 +22521,10 @@ func ResolveFrameTarget(idx *Index, q Query, frame FrameTimelineResult) FrameTar
 	}
 	if q.TargetScope == TargetScopeProcess {
 		res.ProcessID = q.PID
-		res.MembershipAuthority = "thread_tgid_or_trace_mark_span_pid"
+		// The typed basis the process-scoped frame items were admitted by
+		// (NS-COLL-1): host TGID, a uniquely resolved namespace pid, an
+		// ambiguous namespace pid, or the fail-closed slice-only host basis.
+		res.MembershipAuthority = resolveProcessScopeIdentity(idx, q.PID).authority()
 		res.Source = "explicit_process_scope_frame_candidate"
 		if q.PID <= 0 {
 			res.Source = "process_scope_missing_process_id"

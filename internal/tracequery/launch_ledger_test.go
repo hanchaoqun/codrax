@@ -289,6 +289,14 @@ func TestHMC043X1bProcessGenerationLifecycle(t *testing.T) {
 	f.wakeupNew(300, 300, 970)
 	f.span(970, 970, 970, fmt.Sprintf(launchFxHLA, "com.superseded"))
 	f.sleep(900, 900)
+	// A spawn-pool child forked inside the capture that waits in the pool
+	// before its specialization (B2): the fork row, a long idle wait, then
+	// ClearEnvHook → HandleLaunchApplication → HandleLaunchAbility.
+	pooled := f.wakeupNew(300, 300, 1100)
+	f.ts += 5
+	pooledClear, _ := f.span(1100, 1100, 1100, launchFxClear)
+	pooledApp, _ := f.span(1100, 1100, 1100, launchFxHLApp)
+	f.span(1100, 1100, 1100, fmt.Sprintf(launchFxHLA, "com.forked"))
 	l := f.ledger(t)
 
 	g := launchFxGeneration(t, l, 800, 1)
@@ -310,6 +318,36 @@ func TestHMC043X1bProcessGenerationLifecycle(t *testing.T) {
 	// at the specialization row.
 	if pc := launchFxInstance(t, l, "native_ability:900/g1#1").DerivedPhases[0]; pc.ID != "process_create" || pc.Begin == nil || pc.Begin.Line != clear {
 		t.Fatalf("pool process_create %+v", pc)
+	}
+	if pool.Specialization == nil || pool.Specialization.Line != clear || len(pool.DerivedIntervals) != 1 || pool.DerivedIntervals[0].Status != "begin_not_witnessed" {
+		t.Fatalf("900 specialization %+v intervals %+v", pool.Specialization, pool.DerivedIntervals)
+	}
+	// Created then specialized: the generation keeps its creation (start
+	// kind, fork row, creator) and its specialization; process_create
+	// begins at the specialization, and the fork → specialization pool wait
+	// is the generation's own derived interval, never part of
+	// process_create.
+	pg := launchFxGeneration(t, l, 1100, 1)
+	if pg.StartKind != launchStartCreatedInCapture || pg.Start == nil || pg.Start.Line != pooled || pg.CreatorTID != 300 ||
+		pg.Specialization == nil || pg.Specialization.Line != pooledClear || pg.SpecializationBasis != string(launchTokSpawnClearEnv) {
+		t.Fatalf("1100 created-then-specialized %+v", pg)
+	}
+	if len(pg.DerivedIntervals) != 1 {
+		t.Fatalf("1100 derived intervals %+v", pg.DerivedIntervals)
+	}
+	if w := pg.DerivedIntervals[0]; w.ID != launchIntervalForkToSpecialization || w.Status != launchStatusWitnessed ||
+		w.Begin == nil || w.Begin.Line != pooled || w.End == nil || w.End.Line != pooledClear || !w.Duration.Known || w.Duration.Ms < 5000 {
+		t.Fatalf("1100 pool wait %+v", w)
+	}
+	if pc := launchFxInstance(t, l, "native_ability:1100/g1#1").DerivedPhases[0]; pc.ID != "process_create" || pc.Status != launchStatusWitnessed ||
+		pc.Begin == nil || pc.Begin.Line != pooledClear || pc.End == nil || pc.End.Line != pooledApp ||
+		pc.BeginRef != string(launchTokSpawnClearEnv)+":begin" || !pc.Duration.Known || pc.Duration.Ms >= 1000 {
+		t.Fatalf("1100 process_create must begin at the specialization: %+v", pc)
+	}
+	// Created without a specialization: process_create begins at the
+	// creation row and no pool wait is published.
+	if g.Specialization != nil || len(g.DerivedIntervals) != 0 {
+		t.Fatalf("800/g1 has no specialization: %+v %+v", g.Specialization, g.DerivedIntervals)
 	}
 	existing := launchFxGeneration(t, l, 950, 1)
 	if existing.StartKind != launchStartExistedBefore || len(existing.Names) < 2 || existing.NamesTruncated {
@@ -352,6 +390,14 @@ func TestHMC043X1bProcessGenerationLifecycle(t *testing.T) {
 	ng := launchFxGeneration(t, nl, 900, 1)
 	if ng.StartKind != launchStartUnknown || ng.StartBasis != "lifecycle_creation_events_not_captured" || ng.EndKind != launchEndUnknown || ng.EndBasis != "scheduler_switch_not_captured" {
 		t.Fatalf("uncaptured lifecycle %+v", ng)
+	}
+	// The specialization is still a fact of the unknown-start generation,
+	// and process_create begins there (every start kind).
+	if ng.Specialization == nil || ng.Specialization.Line != 1 {
+		t.Fatalf("uncaptured lifecycle specialization %+v", ng.Specialization)
+	}
+	if pc := launchFxInstance(t, nl, "native_ability:900/g1#1").DerivedPhases[0]; pc.Begin == nil || pc.Begin.Line != 1 || pc.Status != "end_not_witnessed" {
+		t.Fatalf("uncaptured lifecycle process_create %+v", pc)
 	}
 }
 
@@ -559,6 +605,29 @@ func TestHMC043X1eWindowRelationsAndDurations(t *testing.T) {
 	if rel, d := launchRecordWindowRelation(endOnly, launchWindow{1.5, 3.5}, l); rel != launchWindowEndOnly || d.Known {
 		t.Fatalf("end-only record %s %+v", rel, d)
 	}
+	// N4: a record whose witnessed begin precedes the window and whose end is
+	// unknown (lifecycle cut, pairing reset, ambiguous duplicate) may reach
+	// into or across the window: an explicit unknown relation, never
+	// outside. Symmetrically for an end-only record ending after the window.
+	// A begin after the window or an end before it stays outside.
+	for _, completion := range []string{launchCompletionOpenAtLifecycle, launchCompletionPairingReset, launchCompletionAmbiguous} {
+		cut := launchRecord{Begin: pt(70, 2), Completion: completion}
+		if rel, d := launchRecordWindowRelation(cut, launchWindow{2.5, 3.5}, l); rel != launchWindowBeginsBeforeEndUnknown || d.Known {
+			t.Fatalf("%s record begun before the window %s %+v", completion, rel, d)
+		}
+		if rel, _ := launchRecordWindowRelation(cut, launchWindow{1.5, 1.8}, l); rel != launchWindowOutside {
+			t.Fatalf("%s record begun after the window %s", completion, rel)
+		}
+		if rel, _ := launchRecordWindowRelation(cut, launchWindow{1.5, 2.5}, l); rel != launchWindowEndsAfter {
+			t.Fatalf("%s record begun inside the window %s", completion, rel)
+		}
+	}
+	if rel, d := launchRecordWindowRelation(endOnly, launchWindow{1.5, 2.5}, l); rel != launchWindowEndsAfterBeginUnknown || d.Known {
+		t.Fatalf("end-only record ending after the window %s %+v", rel, d)
+	}
+	if rel, _ := launchRecordWindowRelation(endOnly, launchWindow{3.5, 4.5}, l); rel != launchWindowOutside {
+		t.Fatalf("end-only record ending before the window %s", rel)
+	}
 
 	// Projection: an instance whose anchor closed before the window while its
 	// own endpoint falls inside is listed as begins_before; an instance with
@@ -621,7 +690,9 @@ func TestHMC043X1fReportedTypeRelayedOnly(t *testing.T) {
 	for _, inst := range l.Instances {
 		if inst.Kind == launchProtocolSystemLaunch && inst.Package == "com.z" {
 			zs++
-			if inst.ReportedType != "" || inst.ReportedTypeBasis != "no_completion_record" {
+			// The completion exists but cannot be bound to one launch: a typed
+			// not-bindable basis, never "no completion record" (N3).
+			if inst.ReportedType != "" || inst.ReportedTypeBasis != "completion_record_not_bindable_launch_not_unique" {
 				t.Fatalf("non-unique launch bound a completion %+v", inst)
 			}
 			for _, o := range inst.Observations {
@@ -630,6 +701,13 @@ func TestHMC043X1fReportedTypeRelayedOnly(t *testing.T) {
 				}
 			}
 		}
+	}
+	splashUnattributed := false
+	for _, r := range l.Unattributed {
+		splashUnattributed = splashUnattributed || r.firstPoint().Line == zSplash
+	}
+	if !splashUnattributed {
+		t.Fatal("non-bindable com.z splash record is not unattributed")
 	}
 	var pFound bool
 	for _, inst := range l.Instances {
@@ -1364,5 +1442,119 @@ func TestHMC043X1gSurfaceOrderAndTimeOverlapOnly(t *testing.T) {
 	}
 	if !overlap("native_ability:500/g1#1", closedID) || overlap("native_ability:510/g1#1", closedID) || !overlap("native_ability:520/g1#1", openID) || overlap("native_ability:500/g1#1", openID) {
 		t.Fatalf("time overlap relations %+v", l.Relations)
+	}
+}
+
+// (f) Binding uniqueness guards (fix-up B3/N3/N7): a record binds to one
+// instance only when exactly one instance can take it; otherwise it is
+// unattributed (counted, never dropped), and the instances say why their
+// relayed value is missing.
+func TestHMC043X1fBindingUniquenessGuards(t *testing.T) {
+	unattributed := func(l *launchLedger, line int) bool {
+		for _, r := range l.Unattributed {
+			if r.firstPoint().Line == line {
+				return true
+			}
+		}
+		return false
+	}
+	observed := func(inst launchInstance, line int) bool {
+		for _, o := range inst.Observations {
+			if o.firstPoint().Line == line {
+				return true
+			}
+		}
+		return false
+	}
+	sysLaunchID := func(pkg, cookie string) string {
+		return fmt.Sprintf("container_system_launch:%d/g1:%d:%q:%q#1", launchFxSystem, launchFxSysPID, "launching: "+pkg, cookie)
+	}
+	sceneID := func(name, cookie string) string {
+		return fmt.Sprintf("desktop_scene:3600/g1:3600:%q:%q#1", name, cookie)
+	}
+
+	// (L18) Two icon launches in one launcher generation: two scenes with
+	// the same scene id and one latency record naming that id. The record
+	// must not be bound to the first scene (cross-instance substitution).
+	f := newLaunchFx()
+	f.s(3601, 3600, 3600, "H:LAUNCHER_APP_LAUNCH_FROM_ICON", "0")
+	f.fin(3601, 3600, 3600, "H:LAUNCHER_APP_LAUNCH_FROM_ICON", "0")
+	f.s(3601, 3600, 3600, "H:LAUNCHER_APP_LAUNCH_FROM_ICON", "1")
+	latency := f.b(3601, 3600, 3600, "H:INTERACTION_COMPLETED_LATENCY: sceneId =LAUNCHER_APP_LAUNCH_FROM_ICON, inputTime=1(ms),e2eLatency=2(ms)")
+	f.e(3601, 3600, 3600)
+	f.fin(3601, 3600, 3600, "H:LAUNCHER_APP_LAUNCH_FROM_ICON", "1")
+	// (L14) Two completion ordinals for one launch: its launchingActivity
+	// records are bound to no launch.
+	f.s(7001, launchFxSystem, launchFxSysPID, "launching: com.n", "5")
+	activity5 := f.s(7001, launchFxSystem, launchFxSysPID, "launchingActivity#5", "0")
+	f.inst(7001, launchFxSystem, launchFxSysPID, "launchingActivity#5:completed-cold:com.n")
+	f.inst(7001, launchFxSystem, launchFxSysPID, "launchingActivity#6:completed-cold:com.n")
+	activity5F := f.fin(7001, launchFxSystem, launchFxSysPID, "launchingActivity#5", "0")
+	f.fin(7001, launchFxSystem, launchFxSysPID, "launching: com.n", "5")
+	// (N3) Two launches of one package in one system generation: every
+	// package record is unattributed and both launches say it exists but is
+	// not bindable.
+	f.s(7001, launchFxSystem, launchFxSysPID, "launching: com.p", "3")
+	f.s(7001, launchFxSystem, launchFxSysPID, "launching: com.p", "4")
+	startProc := f.b(7001, launchFxSystem, launchFxSysPID, "Start proc: com.p")
+	f.e(7001, launchFxSystem, launchFxSysPID)
+	coldStart := f.s(7001, launchFxSystem, launchFxSysPID, "ColdAppStart:com.p", "9")
+	pCompletion := f.inst(7001, launchFxSystem, launchFxSysPID, "launchingActivity#7:completed-cold:com.p")
+	f.fin(7001, launchFxSystem, launchFxSysPID, "ColdAppStart:com.p", "9")
+	f.fin(7001, launchFxSystem, launchFxSysPID, "launching: com.p", "3")
+	f.fin(7001, launchFxSystem, launchFxSysPID, "launching: com.p", "4")
+	l := f.ledger(t)
+
+	for _, cookie := range []string{"0", "1"} {
+		if s := launchFxInstance(t, l, sceneID("H:LAUNCHER_APP_LAUNCH_FROM_ICON", cookie)); observed(s, latency) {
+			t.Fatalf("latency bound to one of two same-id scenes (cookie %s)", cookie)
+		}
+	}
+	if !unattributed(l, latency) {
+		t.Fatal("latency naming two same-id scenes must be unattributed")
+	}
+	n := launchFxInstance(t, l, sysLaunchID("com.n", "5"))
+	if n.ReportedType != "cold" || observed(n, activity5) || observed(n, activity5F) {
+		t.Fatalf("launch with two completion ordinals took a launchingActivity record: %+v", n.Observations)
+	}
+	if !unattributed(l, activity5) {
+		t.Fatal("unbound launchingActivity record must be unattributed")
+	}
+	for _, cookie := range []string{"3", "4"} {
+		p := launchFxInstance(t, l, sysLaunchID("com.p", cookie))
+		if p.ReportedType != "" || p.ReportedTypeBasis != "completion_record_not_bindable_launch_not_unique" || p.VendorColdAppStart != "not_bindable_launch_not_unique" || len(p.Observations) != 0 {
+			t.Fatalf("non-unique launch %s: basis=%s vendor=%s obs=%+v", cookie, p.ReportedTypeBasis, p.VendorColdAppStart, p.Observations)
+		}
+	}
+	for name, line := range map[string]int{"completion": pCompletion, "start_proc": startProc, "cold_app_start": coldStart} {
+		if !unattributed(l, line) {
+			t.Fatalf("non-bindable %s record dropped instead of unattributed", name)
+		}
+	}
+
+	// (N7/L08) The sceneId field is parsed on a field boundary of the
+	// latency argument, once, as one whole token.
+	for _, c := range []struct {
+		name, scene, latency string
+		bound                bool
+	}{
+		{"field_at_start", "H:LAUNCHER_APP_LAUNCH_FROM_ICON", "sceneId =LAUNCHER_APP_LAUNCH_FROM_ICON, e2eLatency=2(ms)", true},
+		{"field_after_separator", "H:LAUNCHER_APP_LAUNCH_FROM_ICON", "inputTime=1(ms), sceneId =LAUNCHER_APP_LAUNCH_FROM_ICON,e2eLatency=2(ms)", true},
+		{"key_inside_another_field", "H:LAUNCHER_APP_LAUNCH_FROM_ICON", "subsceneId =LAUNCHER_APP_LAUNCH_FROM_ICON, e2eLatency=2(ms)", false},
+		{"two_scene_fields", "H:LAUNCHER_APP_LAUNCH_FROM_ICON", "sceneId =LAUNCHER_APP_LAUNCH_FROM_ICON, sceneId =OTHER, e2eLatency=2(ms)", false},
+		{"value_not_one_token", "H:[Window]startSceneFromIcon bundleName:com.q", "sceneId =[Window]startSceneFromIcon bundleName:com.q, e2eLatency=2(ms)", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newLaunchFx()
+			g.s(3601, 3600, 3600, c.scene, "0")
+			at := g.b(3601, 3600, 3600, "H:INTERACTION_COMPLETED_LATENCY: "+c.latency)
+			g.e(3601, 3600, 3600)
+			g.fin(3601, 3600, 3600, c.scene, "0")
+			gl := g.ledger(t)
+			s := launchFxInstance(t, gl, sceneID(c.scene, "0"))
+			if observed(s, at) != c.bound || unattributed(gl, at) == c.bound {
+				t.Fatalf("bound=%v want %v; unattributed=%v", observed(s, at), c.bound, unattributed(gl, at))
+			}
+		})
 	}
 }

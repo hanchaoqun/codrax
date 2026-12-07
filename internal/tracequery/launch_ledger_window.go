@@ -15,6 +15,11 @@ const (
 	launchWindowSpans        = "spans"
 	launchWindowEndOnly      = "end_only"
 	launchWindowOutside      = "outside"
+	// A record whose only witnessed side lies before (begin) or after (end)
+	// the window and whose other side is unknown may reach into or across
+	// the window: its relation is unknown, never "outside".
+	launchWindowBeginsBeforeEndUnknown = "begins_before_end_unknown"
+	launchWindowEndsAfterBeginUnknown  = "ends_after_begin_unknown"
 )
 
 type launchWindow struct {
@@ -107,10 +112,15 @@ func launchRecordWindowRelation(r launchRecord, w launchWindow, ledger *launchLe
 		if x == nil {
 			x = end
 		}
-		if *x < w.Start || *x > w.End {
+		switch {
+		case begin != nil && *x > w.End, end != nil && *x < w.Start:
+			// Began after the window, or ended before it.
 			return launchWindowOutside, launchDuration{}
-		}
-		if begin == nil {
+		case begin != nil && *x < w.Start:
+			return launchWindowBeginsBeforeEndUnknown, launchDuration{}
+		case end != nil && *x > w.End:
+			return launchWindowEndsAfterBeginUnknown, launchDuration{}
+		case begin == nil:
 			return launchWindowEndOnly, launchDuration{}
 		}
 		return launchWindowEndsAfter, launchDuration{}

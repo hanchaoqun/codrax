@@ -115,7 +115,7 @@ func TestNSColl1ResolvedHostAdmitsOnlyItsOwnPayloadRows(t *testing.T) {
 		t.Fatalf("only the resolved host's rows may be admitted: got %q caveats=%v", got, caveats)
 	}
 	if !containsSubstring(caveats, "process_scope_namespace_pid_resolved=true; requested_pid=2100 host_tgid=7731") ||
-		!containsSubstring(caveats, "foreign_host_tgids=7800 foreign_rows=2 carry the same payload pid") {
+		!containsSubstring(caveats, "foreign_host_tgids=7800 foreign_rows=2 in this trace carry the same payload pid") {
 		t.Fatalf("resolution and the foreign rows must be disclosed: %v", caveats)
 	}
 }

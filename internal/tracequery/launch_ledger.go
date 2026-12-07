@@ -180,6 +180,20 @@ type launchProcessGeneration struct {
 	// application launch, container process bring-up before its anchor):
 	// they belong to the generation and are never copied into an instance.
 	Phases []launchRecord `json:"phases,omitempty"`
+	// Specialization is the generation's first leader
+	// AppSpawnExecuteClearEnvHook row (the spawn-pool child's
+	// specialization), recorded on every start kind: a generation created
+	// inside the capture carries both its creation (Start) and its
+	// specialization. 0/nil when the generation has no such row.
+	Specialization      *launchPoint `json:"specialization,omitempty"`
+	SpecializationBasis string       `json:"specialization_basis,omitempty"`
+	// DerivedIntervals are generation-level derived intervals bounded by
+	// exact lifecycle/anchor references, listed separately and never folded
+	// into an instance's derived phase: fork_to_specialization is the
+	// interval from the creation row to the specialization row (the
+	// spawn-pool wait), published whenever a specialization exists (its
+	// begin is not witnessed when the creation is outside the capture).
+	DerivedIntervals []launchDerivedPhase `json:"derived_intervals,omitempty"`
 	// Events are process-scope event-type records (any thread of the host
 	// process), never attributed to one instance.
 	Events          []launchRecord `json:"events,omitempty"`
@@ -483,17 +497,14 @@ func (b *launchLedgerBuilder) observe(ev Event) {
 			if f.payloadPIDs == nil {
 				f.payloadPIDs = map[int]bool{}
 			}
-			payload := ev.SpanPID
 			if ev.SpanAction == "C" {
-				sample := parseTraceCounterSample(ev)
-				if !sample.identityOK || !sample.numericValid {
+				// A counter votes only with a valid owner identity and a
+				// numeric value; its owner is the row's payload pid.
+				if sample := parseTraceCounterSample(ev); !sample.identityOK || !sample.numericValid {
 					break
 				}
-				payload = sample.ownerPID
 			}
-			if payload > 0 {
-				f.payloadPIDs[payload] = true
-			}
+			f.payloadPIDs[ev.SpanPID] = true
 		}
 	}
 	switch ev.SpanAction {
