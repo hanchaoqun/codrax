@@ -1541,7 +1541,8 @@ func TestHMC043X1fBindingUniquenessGuards(t *testing.T) {
 		{"field_at_start", "H:LAUNCHER_APP_LAUNCH_FROM_ICON", "sceneId =LAUNCHER_APP_LAUNCH_FROM_ICON, e2eLatency=2(ms)", true},
 		{"field_after_separator", "H:LAUNCHER_APP_LAUNCH_FROM_ICON", "inputTime=1(ms), sceneId =LAUNCHER_APP_LAUNCH_FROM_ICON,e2eLatency=2(ms)", true},
 		{"key_inside_another_field", "H:LAUNCHER_APP_LAUNCH_FROM_ICON", "subsceneId =LAUNCHER_APP_LAUNCH_FROM_ICON, e2eLatency=2(ms)", false},
-		{"two_scene_fields", "H:LAUNCHER_APP_LAUNCH_FROM_ICON", "sceneId =LAUNCHER_APP_LAUNCH_FROM_ICON, sceneId =OTHER, e2eLatency=2(ms)", false},
+		{"two_scene_fields_matching_first", "H:LAUNCHER_APP_LAUNCH_FROM_ICON", "sceneId =LAUNCHER_APP_LAUNCH_FROM_ICON, sceneId =OTHER, e2eLatency=2(ms)", false},
+		{"two_scene_fields_matching_last", "H:LAUNCHER_APP_LAUNCH_FROM_ICON", "sceneId =OTHER, sceneId =LAUNCHER_APP_LAUNCH_FROM_ICON, e2eLatency=2(ms)", false},
 		{"value_not_one_token", "H:[Window]startSceneFromIcon bundleName:com.q", "sceneId =[Window]startSceneFromIcon bundleName:com.q, e2eLatency=2(ms)", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
