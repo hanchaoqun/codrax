@@ -134,6 +134,10 @@ func (r ObservationRecord) TraceQueryCallCapacityStamped() bool {
 	return r.traceQueryCallCapacityStampAt > 0
 }
 
+// TraceQueryCallCapacityStampNote is the call-level capacity stamp's text,
+// the literal a record of a capacity-truncated call carries in its notes.
+const TraceQueryCallCapacityStampNote = traceQueryCallCapacityStampNote
+
 // RichNotesWithoutTraceQueryCallCapacityStamp returns the record's notes
 // without its call's typed capacity stamp. ok is false when the producer's
 // recorded position no longer holds the stamp; the notes are then returned
@@ -332,6 +336,9 @@ func decideTraceWindowTableTwins(input ObservationLedgerInput, tables []RuntimeM
 			return false
 		}
 		for i := range a {
+			// The view comparison is a shortcut only: the table guard below
+			// encodes the whole table (view included) and is the one check
+			// that pairs two tables (fix-up N-5).
 			if a[i].View != b[i].View || a[i].traceWindowTable == "" || a[i].traceWindowTable != b[i].traceWindowTable {
 				return false
 			}

@@ -153,10 +153,11 @@ type replayScriptedDerivation struct {
 }
 
 // replayWitnessSelector is one scripted selector: every `"observation_id":`
-// member whose value is Token in a scripted call's parameters gets the
-// observation id of the Witness-th (0-based, in the order the schema offers
-// them) offered selector whose id ends with "#"+Member and whose view is
-// View. Nothing else in the parameters is touched.
+// member whose value is Token in a scripted call's parameters, and every
+// entry Token of a `"support_refs":` list (an interpretation unit's), gets
+// the observation id of the Witness-th (0-based, in the order the schema
+// offers them) offered selector whose id ends with "#"+Member and whose view
+// is View. Nothing else in the parameters is touched.
 type replayWitnessSelector struct {
 	Token   string `json:"token"`
 	Member  string `json:"member"`
@@ -531,9 +532,21 @@ func (a *replayAdapter) Chat(_ context.Context, messages []llm.Message, tools []
 // replays what it was scripted to.
 func replayWitnessSelectorParams(params, tool string, selectors []replayWitnessSelector, tools []llm.ToolSchema) (string, error) {
 	member := func(id string) string { return `"observation_id":` + strconv.Quote(id) }
+	supportRefs := regexp.MustCompile(`"support_refs":\[[^\]]*\]`)
+	carries := func(token string) bool {
+		if strings.Contains(params, member(token)) {
+			return true
+		}
+		for _, list := range supportRefs.FindAllString(params, -1) {
+			if strings.Contains(list, strconv.Quote(token)) {
+				return true
+			}
+		}
+		return false
+	}
 	var carried []replayWitnessSelector
 	for _, selector := range selectors {
-		if selector.Token != "" && strings.Contains(params, member(selector.Token)) {
+		if selector.Token != "" && carries(selector.Token) {
 			carried = append(carried, selector)
 		}
 	}
@@ -594,6 +607,9 @@ func replayWitnessSelectorParams(params, tool string, selectors []replayWitnessS
 			return "", fmt.Errorf("witness selector %s (%s/%s witness %d) names none of the %d offered native-fact selectors (%d match)", selector.Token, selector.Member, selector.View, selector.Witness, len(offered), seen)
 		}
 		params = strings.ReplaceAll(params, member(selector.Token), member(found))
+		params = supportRefs.ReplaceAllStringFunc(params, func(list string) string {
+			return strings.ReplaceAll(list, strconv.Quote(selector.Token), strconv.Quote(found))
+		})
 	}
 	return params, nil
 }

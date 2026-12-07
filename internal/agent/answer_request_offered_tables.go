@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/llm"
@@ -15,10 +16,90 @@ import (
 // offers nor maps, through the one window-table twin decision, to an offered
 // selector. It is a check for the gate and the tests; nothing in a request
 // depends on it.
+//
+// NamedTwins (§391 B1/N-7) is stricter: the observation ids the request names
+// (as a whole token) that the one window-table twin decision names as a later
+// witness of a table — with or without a measurement table of their own. A
+// request that lists one selector per typed identity names none of them.
 type AnswerRequestMeasurementTables struct {
 	TableIDs        []string
 	Named           []string
 	ShownNotOffered []string
+	NamedTwins      []string
+}
+
+// AnswerRequestCallCapacityStamps is the §391 B2 instrument check of the
+// call-level truncation fact in one answer request: the trace_query calls
+// (publications) a record of which holds its call's typed capacity stamp;
+// those the request names; those whose query_record line in the request's
+// trace-file unit carries the fact; and those the request names on no line
+// that also carries the fact (required: none). It reads the request's text
+// for an observer only; nothing in a request depends on it.
+type AnswerRequestCallCapacityStamps struct {
+	Stamped         []string
+	Named           []string
+	LineStated      []string
+	NamedNotVisible []string
+}
+
+func answerRequestText(messages []llm.Message) string {
+	var text strings.Builder
+	for _, message := range messages {
+		text.WriteString(message.Content)
+		text.WriteByte('\n')
+	}
+	return text.String()
+}
+
+func answerRequestCallCapacityStamps(ctx *types.AgentContext, messages []llm.Message) AnswerRequestCallCapacityStamps {
+	var out AnswerRequestCallCapacityStamps
+	if ctx == nil {
+		return out
+	}
+	input := types.ObservationLedgerInputFromAgentContext(ctx, types.ObservationPromptRecordLimit)
+	seen := map[string]bool{}
+	for _, results := range [][]types.ToolResult{input.ToolResults, input.SystemTraceSupplementResults} {
+		for _, result := range results {
+			if !result.Success || result.ToolName != "trace_query" {
+				continue
+			}
+			for _, r := range result.Observations {
+				publication, _, found := strings.Cut(strings.TrimSpace(r.ID), "#")
+				if !found || !strings.HasPrefix(publication, "trace_query:") || seen[publication] || !r.TraceQueryCallCapacityStamped() {
+					continue
+				}
+				seen[publication] = true
+				out.Stamped = append(out.Stamped, publication)
+			}
+		}
+	}
+	if len(out.Stamped) == 0 {
+		return out
+	}
+	lines := strings.Split(answerRequestText(messages), "\n")
+	for _, publication := range out.Stamped {
+		named, visible, stated := false, false, false
+		for _, line := range lines {
+			if !answerRequestContainsToken(line, publication) {
+				continue
+			}
+			named = true
+			if strings.Contains(line, types.TraceQueryCallCapacityStampNote) {
+				visible = true
+				stated = stated || strings.HasPrefix(line, "- query_record=`"+publication+"`")
+			}
+		}
+		if named {
+			out.Named = append(out.Named, publication)
+		}
+		if stated {
+			out.LineStated = append(out.LineStated, publication)
+		}
+		if named && !visible {
+			out.NamedNotVisible = append(out.NamedNotVisible, publication)
+		}
+	}
+	return out
 }
 
 func answerRequestMeasurementTables(ctx *types.AgentContext, messages []llm.Message, tools []llm.ToolSchema) AnswerRequestMeasurementTables {
@@ -26,16 +107,27 @@ func answerRequestMeasurementTables(ctx *types.AgentContext, messages []llm.Mess
 	if ctx == nil {
 		return out
 	}
-	contract := types.BuildRuntimeMeasurementContract(types.ObservationLedgerInputFromAgentContext(ctx, types.ObservationPromptRecordLimit))
+	input := types.ObservationLedgerInputFromAgentContext(ctx, types.ObservationPromptRecordLimit)
+	contract := types.BuildRuntimeMeasurementContract(input)
+	shown := answerRequestText(messages)
+	var twins map[string]string
+	if contract != nil {
+		twins = contract.TraceWindowTableRecordTwins()
+	} else {
+		twins = types.TraceWindowTableRecordTwinsFor(input)
+	}
+	for _, results := range [][]types.ToolResult{input.ToolResults, input.SystemTraceSupplementResults} {
+		for _, result := range results {
+			for _, r := range result.Observations {
+				if _, twin := twins[r.ID]; twin && answerRequestContainsToken(shown, r.ID) && !slices.Contains(out.NamedTwins, r.ID) {
+					out.NamedTwins = append(out.NamedTwins, r.ID)
+				}
+			}
+		}
+	}
 	if contract == nil {
 		return out
 	}
-	var text strings.Builder
-	for _, message := range messages {
-		text.WriteString(message.Content)
-		text.WriteByte('\n')
-	}
-	shown := text.String()
 	offered := map[string]bool{}
 	for _, tool := range tools {
 		var root any

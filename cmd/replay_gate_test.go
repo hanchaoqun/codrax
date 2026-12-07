@@ -649,6 +649,11 @@ type replayGateRun struct {
 	// by its answer schema or maps to an offered selector; ShownNotOffered
 	// lists those that are neither. Reported for every run.
 	MeasurementTables agent.AnswerRequestMeasurementTables `json:"measurement_tables"`
+	// CallCapacityStamps is the §391 B2 check of the call-level truncation
+	// fact: every capacity-truncated call the request names has the fact on a
+	// line that names it (NamedNotVisible lists those that do not). Reported
+	// for every run.
+	CallCapacityStamps agent.AnswerRequestCallCapacityStamps `json:"call_capacity_stamps"`
 
 	VariantKey     string `json:"variant_key"`
 	PlannedSHA256  string `json:"planned_request_sha256"`
@@ -697,10 +702,10 @@ func (r replayGateRun) line(runs int) string {
 	if r.Refused {
 		sent = "refused"
 	}
-	return fmt.Sprintf("[%s] %s run %d/%d: adapter window=%d tokens output cap=%s allocation=%d | guard content=%d (%s) wire body=%d smallest form=%d | margin=%d smallest form margin=%d floor=%d %s | to be sent: window>=%d tokens (at this window: %s); for the floor: window>=%d tokens (at this window: %s) | unshown schema identities=%d shown-not-offered tables=%d | variant=%s masked=%s sorted=%s | built in %.1fs (replay %.1fs)",
+	return fmt.Sprintf("[%s] %s run %d/%d: adapter window=%d tokens output cap=%s allocation=%d | guard content=%d (%s) wire body=%d smallest form=%d | margin=%d smallest form margin=%d floor=%d %s | to be sent: window>=%d tokens (at this window: %s); for the floor: window>=%d tokens (at this window: %s) | unshown schema identities=%d shown-not-offered tables=%d named twins=%d truncated calls named without the fact=%d | variant=%s masked=%s sorted=%s | built in %.1fs (replay %.1fs)",
 		r.Label, r.Entry, r.Run, runs, r.WindowTokens, outputCap, r.AllocationBytes, r.ContentBytes, sent, r.WireBodyBytes, r.MinimalContentBytes,
 		r.MarginBytes, r.MinimalMarginBytes, r.FloorBytes, verdict, r.MinWindowTokensToBeSent, replayCapText(r.MaxOutputCapTokensToBeSent),
-		r.MinWindowTokensForFloor, replayCapText(r.MaxOutputCapTokensForFloor), len(r.UnshownIdentities), len(r.MeasurementTables.ShownNotOffered), r.VariantKey, r.MaskedSHA256[:12], r.MaskedSortedSHA256[:12],
+		r.MinWindowTokensForFloor, replayCapText(r.MaxOutputCapTokensForFloor), len(r.UnshownIdentities), len(r.MeasurementTables.ShownNotOffered), len(r.MeasurementTables.NamedTwins), len(r.CallCapacityStamps.NamedNotVisible), r.VariantKey, r.MaskedSHA256[:12], r.MaskedSortedSHA256[:12],
 		r.FinalizerBuildSeconds, r.ReplaySeconds)
 }
 
@@ -845,6 +850,7 @@ func replayGateMeasure(entry replayGateEntry, state *replayState, out replayOutc
 	run.rows = replayProducerRowListing(request)
 	run.UnshownIdentities = agent.AnswerRequestIdentityClosure(request.Messages, request.Tools)
 	run.MeasurementTables = request.MeasurementTables
+	run.CallCapacityStamps = request.CallCapacityStamps
 	if got := run.planned.contentBytes(); got != run.ContentBytes {
 		return run, fmt.Errorf("the planned request written out measures %d bytes and the guard measured %d", got, run.ContentBytes)
 	}

@@ -196,6 +196,39 @@ func TestAnswerRequestIdentityStatementStatesExactlyWhatWasUsedInLedgerOrder(t *
 	}
 }
 
+// §391 fix-up X2: a query whose call carries the typed capacity stamp states
+// that call-level fact once, on its own query_record line, with one teaching
+// sentence; a query without the typed stamp — also one whose record carries
+// the same text as content — and a statement naming no stamped query keep
+// their bytes.
+func TestAnswerRequestIdentityStatementStatesACallsCapacityStampOnItsQueryLine(t *testing.T) {
+	statement := func(records []ObservationRecord, row int) string {
+		s := NewAnswerRequestIdentity(records, nil)
+		return s.Statement(s.Record(func() { s.RowRef(records[row].ID, records[row].SourceRef) }))
+	}
+	plain := identityTestLedger()
+	stamped := identityTestLedger()
+	StampTraceQueryCallCapacityTruncated(stamped[:2])
+	content := identityTestLedger()
+	content[0].RichNotes = append(content[0].RichNotes, TraceQueryCallCapacityStampNote)
+	if got, want := statement(stamped, 2), statement(plain, 2); got != want {
+		t.Fatalf("a statement naming no stamped query changed:\n%s\nwant\n%s", got, want)
+	}
+	if got, want := statement(content, 0), statement(plain, 0); got != want {
+		t.Fatalf("a record's own note text was read as the call's stamp:\n%s", got)
+	}
+	got, base := statement(stamped, 0), statement(plain, 0)
+	lineA := "- query_record=`" + identityTestPubA + "`; tool_call_id=`trace_query[0]`; query_scope=`result-a.json:query=1`; payload_ref=`/blob/result-a.json`; raw_ref=`/blob/summary-a.txt`"
+	if !strings.Contains(base, lineA+"\n") {
+		t.Fatalf("fixture: the plain statement:\n%s", base)
+	}
+	want := strings.Replace(base, lineA+"\n", lineA+"; "+TraceQueryCallCapacityStampNote+"\n", 1)
+	want = strings.Replace(want, answerRequestIdentityStatementTeaching, answerRequestIdentityStatementTeaching+answerRequestIdentityStatementCapacityTeaching, 1)
+	if got != want || strings.Count(got, TraceQueryCallCapacityStampNote) != 2 {
+		t.Fatalf("the stamped query's statement:\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestAnswerRequestIdentityJSONRefKeepsTheBytesOfAnUncompactedSource(t *testing.T) {
 	records := identityTestLedger()
 	other := ObservationSourceRef{Kind: ObservationSourceRuntimeArtifact, Path: "/elsewhere/file.ftrace", PayloadRef: "/blob/x.json"}

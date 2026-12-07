@@ -1,6 +1,7 @@
 package types
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -62,7 +63,14 @@ func TestTraceWindowTableIdentityKeysProducerInputs(t *testing.T) {
 	recs = MarkTraceWindowTableFace([]ObservationRecord{slice}, "face-1")
 	SealTraceWindowTableIdentities(recs, TraceWindowIndexSlice{Windowed: true, TimeStart: 1, TimeEnd: 2})
 	slice = recs[0]
-	for name, r := range map[string]ObservationRecord{"face": otherFace, "member": otherMember, "window": window, "slice": slice} {
+	// Fix-up N-5 (c19): the producer's predicate is an input of its own: the
+	// same member suffix under another predicate is another identity.
+	predicate := windowTableTestRecord("publication-i9", "top_running:1", "face-1", "5")
+	predicate.Predicate = "top_running_other"
+	recs = MarkTraceWindowTableFace([]ObservationRecord{predicate}, "face-1")
+	SealTraceWindowTableIdentities(recs, TraceWindowIndexSlice{})
+	predicate = recs[0]
+	for name, r := range map[string]ObservationRecord{"face": otherFace, "member": otherMember, "window": window, "slice": slice, "predicate": predicate} {
 		if r.TraceWindowTableIdentity() == a.TraceWindowTableIdentity() {
 			t.Fatalf("another %s is another identity", name)
 		}
@@ -350,6 +358,38 @@ func TestTraceWindowTableIdentitySurvivesNativeRetentionOnly(t *testing.T) {
 	}
 	if strings.Contains(frozen.encoded, a.TraceWindowTableIdentity()) {
 		t.Fatalf("the identity must not be serialized")
+	}
+}
+
+// Fix-up N-3: the typed window-table identity is decision input, not a
+// published fact. Two publications of one observation that agree on every
+// fact coalesce as one — whichever carries the seal (a live result and a copy
+// of it without the private identity, in either order), and also under two
+// different seals — so a sealed window table is neither withheld nor listed
+// twice.
+func TestTraceWindowTableIdentityIsNotACoalescedFact(t *testing.T) {
+	r := windowTableTestRecord("publication-a1", "scheduler_concurrency:1", "face-1", "5")
+	live := RuntimeMeasurementPublication{Version: 1, ObservationID: r.ID, Source: r.SourceRef, Tables: []RuntimeMeasurementTable{windowTableTestTable(r, "5")}}
+	if live.Tables[0].traceWindowTable == "" {
+		t.Fatal("fixture: the live table is not sealed")
+	}
+	copied := live
+	copied.Tables = []RuntimeMeasurementTable{live.Tables[0].Clone()}
+	copied.Tables[0].traceWindowTable, copied.Tables[0].traceWindowTableCalls = "", [2]string{}
+	resealed := live
+	resealed.Tables = []RuntimeMeasurementTable{live.Tables[0].Clone()}
+	resealed.Tables[0].traceWindowTable = "window-table:other"
+	for name, pair := range map[string][2]RuntimeMeasurementPublication{"live+copy": {live, copied}, "copy+live": {copied, live}, "two seals": {live, resealed}} {
+		got := coalesceRuntimeMeasurementPublications(pair[:])
+		if len(got) != 1 || got[0].ObservationID != r.ID || !reflect.DeepEqual(got[0].Rows, live.Tables[0].Rows) {
+			t.Fatalf("%s: one publication's identical facts are withheld or duplicated: %d tables", name, len(got))
+		}
+	}
+	other := copied
+	other.Tables = []RuntimeMeasurementTable{copied.Tables[0].Clone()}
+	other.Tables[0].Rows = [][]string{{"6"}}
+	if got := coalesceRuntimeMeasurementPublications([]RuntimeMeasurementPublication{live, other}); len(got) != 0 {
+		t.Fatalf("a conflicting fact must still withhold the observation: %d tables", len(got))
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -172,9 +173,17 @@ func TestHMC302PublicWitnessesOfOneIdentityListOneSelector(t *testing.T) {
 // lines about the selected table are the same, call for call, as when the
 // explorer named the first witness — also when it named the first and a later
 // witness together: witnesses of one identity list and count one selector.
+//
+// units_native_refs / units_support_refs (§391 B1, fix-up X1): the explorer's
+// independent interpretation unit addresses the selected witness by native
+// row reference or by support reference; the finalizer prints the unit with
+// the offered selector, the same bytes whichever witness was selected, and
+// never names a later witness. units_support_refs_restored: the same unit
+// in a handoff restored from its stored record (not the live acceptance) is
+// printed through the same decision.
 func TestT12ExplorerSelectedWitnessIsEchoedAsTheOfferedSelector(t *testing.T) {
-	for _, mode := range []string{"handoff", "answer_display", "member_set"} {
-		var first []string
+	for _, mode := range []string{"handoff", "answer_display", "member_set", "units_native_refs", "units_support_refs", "units_support_refs_restored"} {
+		var first, firstUnits []string
 		witnesses := 3
 		if mode == "member_set" {
 			witnesses = 2
@@ -246,14 +255,49 @@ func TestT12ExplorerSelectedWitnessIsEchoedAsTheOfferedSelector(t *testing.T) {
 					if !strings.Contains(messages, "### Accepted native answer display") {
 						t.Error("fixture: the accepted answer display is not listed")
 					}
+				case "units_native_refs", "units_support_refs", "units_support_refs_restored":
+					var unit string
+					for _, line := range strings.Split(messages, "\n") {
+						if strings.HasPrefix(line, "- unit[0]: ") && strings.Contains(line, "T12_INDEPENDENT_CLUE") {
+							unit = line
+						}
+					}
+					if unit == "" && mode != "units_support_refs" && pick == witnesses && strings.Contains(messages, "0 of 1 declared units shown whole") {
+						// Two native references carry two source-owned limit
+						// sets, and a restored handoff has the smaller
+						// advisory budget: the existing narrative budget
+						// omits such a unit whole (the later id is still
+						// never named, checked above). The live support_refs
+						// mode covers the first+later unit as printed.
+						break
+					}
+					if unit == "" {
+						t.Fatal("fixture: the independent interpretation unit is not in the request")
+					}
+					for k := range selected {
+						offered := byCall[calls[0]][k%n]
+						want := strconv.Quote(offered.ObservationID)
+						if mode == "units_native_refs" {
+							want = `"observation_id":` + want
+						}
+						if !strings.Contains(unit, want) {
+							t.Errorf("the unit does not print the offered selector %s: %s", offered.ObservationID, unit)
+						}
+					}
+					if mode == "units_native_refs" && !strings.Contains(messages, "native_reference_status=current_exact_rows") {
+						t.Error("fixture: the unit's native references are not current exact rows")
+					}
 				}
 				// The selector lines of the selected table (listing, echo and
 				// presence/completeness counts), with each call named by its
 				// order, are the same whichever witness was selected.
-				var lines []string
+				var lines, units []string
 				for _, line := range strings.Split(messages, "\n") {
 					for i, call := range calls {
 						line = strings.ReplaceAll(line, call, fmt.Sprintf("CALL%d", i))
+					}
+					if strings.HasPrefix(line, "- unit[") || strings.Contains(line, "native_reference_") {
+						units = append(units, line)
 					}
 					if strings.Contains(line, "observation_id=\"CALL") && strings.Contains(line, suffix+"\"") || strings.Contains(line, "final_retained_rows=") || strings.Contains(line, "selected views") || strings.Contains(line, "Selected during investigation") {
 						lines = append(lines, line)
@@ -263,8 +307,14 @@ func TestT12ExplorerSelectedWitnessIsEchoedAsTheOfferedSelector(t *testing.T) {
 					t.Fatal("fixture: no request line names the selected table")
 				}
 				if pick == 0 {
-					first = lines
+					first, firstUnits = lines, units
 					return
+				}
+				// A unit that addresses one witness prints the same bytes
+				// whichever it was; the first+later unit addresses both
+				// (checked above: each as the offered selector).
+				if pick < witnesses && !reflect.DeepEqual(units, firstUnits) {
+					t.Errorf("a unit addressing a later witness prints other bytes than one addressing the first:\n first=%q\n later=%q", firstUnits, units)
 				}
 				if len(lines) != len(first) {
 					t.Fatalf("a later witness is echoed or counted differently from the first: %d lines vs %d", len(lines), len(first))
@@ -276,6 +326,72 @@ func TestT12ExplorerSelectedWitnessIsEchoedAsTheOfferedSelector(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// §391 fix-up N-2: the explorer's own offer keeps every witness. Its
+// native-fact handoff choices, its outgoing completion schema enum and a
+// repair's current roster are the binding universe (Choices), not the
+// finalizer's offer: a later witness of one typed identity, left out of the
+// finalizer's offer, stays selectable during investigation.
+func TestT12ExplorerOfferKeepsEveryWitness(t *testing.T) {
+	base, _ := hmc302MeasurementContext(t)
+	ctx := base.ShallowClone()
+	ctx.AgentName, ctx.Stage = types.AgentExplorer, types.StageExplore
+	bus := types.ToolBusContext(ctx, types.AgentExplorer)
+	contract := types.BuildAnswerSemanticViewForBusContext(bus).RuntimeMeasurementContract
+	offered := map[types.AnswerRuntimeMeasurementReceipt]bool{}
+	for _, table := range contract.Offer() {
+		offered[types.AnswerRuntimeMeasurementReceipt{ObservationID: table.ObservationID, View: table.View}] = true
+	}
+	choices := toolpkg.NativeFactHandoffChoices(bus)
+	inChoices := map[types.AnswerRuntimeMeasurementReceipt]bool{}
+	for _, c := range choices {
+		inChoices[c] = true
+	}
+	calls := map[string]bool{}
+	withheld := 0
+	for _, table := range contract.Choices() {
+		if !strings.HasSuffix(table.ObservationID, "#scheduler_concurrency:1") {
+			continue
+		}
+		r := types.AnswerRuntimeMeasurementReceipt{ObservationID: table.ObservationID, View: table.View}
+		calls[t12PublicationScope(table.ObservationID)] = true
+		if !offered[r] {
+			withheld++
+		}
+		if !inChoices[r] {
+			t.Errorf("the explorer's offer leaves out a witness: %s/%s", r.ObservationID, r.View)
+		}
+	}
+	if len(calls) != 3 || withheld == 0 {
+		t.Fatalf("fixture: %d witnessing calls, %d witness view(s) outside the finalizer's offer", len(calls), withheld)
+	}
+	projected := projectExplorerNativeFactHandoffSchema(ctx, []llm.ToolSchema{{Name: "emit_investigation_complete", Parameters: (&toolpkg.EmitInvestigationComplete{}).Parameters()}})
+	var schema struct {
+		Properties map[string]struct {
+			Properties map[string]struct {
+				Items struct {
+					Enum []types.AnswerRuntimeMeasurementReceipt `json:"enum"`
+				} `json:"items"`
+			} `json:"properties"`
+		} `json:"properties"`
+	}
+	if len(projected) != 1 || json.Unmarshal(projected[0].Parameters, &schema) != nil {
+		t.Fatal("fixture: no projected completion schema")
+	}
+	if got := schema.Properties["native_fact_handoff"].Properties["runtime_measurements"].Items.Enum; !reflect.DeepEqual(got, choices) {
+		t.Fatalf("the completion schema offers other pairs than the explorer's choices: %d vs %d", len(got), len(choices))
+	}
+	bad := []types.AnswerRuntimeMeasurementReceipt{{ObservationID: choices[0].ObservationID, View: "unpublished"}}
+	raw, _ := json.Marshal(map[string]any{"reason": "T12_SELECTION", "confidence": "high", "result_kind": "resolved", "native_fact_handoff": map[string]any{"runtime_measurements": bad, "interpretation_role": "independent_analysis", "interpretation_units": []types.InvestigationInterpretationUnit{{Text: "T12_INDEPENDENT_CLUE", Boundaries: []string{"Not verified as a causal relation."}}}}})
+	r, err := (&toolpkg.EmitInvestigationComplete{}).Execute(bus, raw)
+	if err != nil || r.Success || r.Repair == nil {
+		t.Fatalf("fixture: an unpublished view is not repaired: %v %+v", err, r)
+	}
+	var roster []types.AnswerRuntimeMeasurementReceipt
+	if json.Unmarshal([]byte(r.Repair.Metadata["current_runtime_measurements"]), &roster) != nil || !reflect.DeepEqual(roster, choices) {
+		t.Fatalf("the repair's current roster is not the explorer's choices: %d vs %d", len(roster), len(choices))
 	}
 }
 
@@ -319,12 +435,21 @@ func t12IOMemberSetContext(t *testing.T) *types.AgentContext {
 func t12AcceptExplorerSelection(t *testing.T, ctx *types.AgentContext, mode string, selected []types.AnswerRuntimeMeasurementReceipt) {
 	t.Helper()
 	params := map[string]any{"reason": "T12_SELECTION", "confidence": "high", "result_kind": "resolved"}
+	unit := types.InvestigationInterpretationUnit{Text: "T12_INDEPENDENT_CLUE", Boundaries: []string{"Not verified as a causal relation."}}
+	for _, r := range selected {
+		switch mode {
+		case "units_native_refs":
+			unit.NativeRefs = append(unit.NativeRefs, types.InvestigationNativeRowReference{ObservationID: r.ObservationID, View: r.View, RowIndices: []int{0}})
+		case "units_support_refs", "units_support_refs_restored":
+			unit.SupportRefs = append(unit.SupportRefs, r.ObservationID)
+		}
+	}
 	handoff := map[string]any{
 		"runtime_measurements": selected, "interpretation_role": "independent_analysis",
-		"interpretation_units": []types.InvestigationInterpretationUnit{{Text: "T12_INDEPENDENT_CLUE", Boundaries: []string{"Not verified as a causal relation."}}},
+		"interpretation_units": []types.InvestigationInterpretationUnit{unit},
 	}
 	switch mode {
-	case "handoff":
+	case "handoff", "units_native_refs", "units_support_refs", "units_support_refs_restored":
 		params["native_fact_handoff"] = handoff
 	case "answer_display":
 		handoff["answer_display"] = selected
@@ -345,6 +470,27 @@ func t12AcceptExplorerSelection(t *testing.T, ctx *types.AgentContext, mode stri
 	default:
 		if ctx.Mutable.AcceptedInvestigationNativeFactHandoff() == nil {
 			t.Fatal("native fact handoff not accepted")
+		}
+	}
+	if mode == "units_support_refs_restored" {
+		// The stored record of the accepted handoff, without the live
+		// acceptance: the finalizer reads it on its restored path.
+		wire, _ := json.Marshal(ctx.Mutable.AcceptedInvestigationNativeFactHandoff())
+		var restored types.InvestigationNativeFactHandoff
+		if err := json.Unmarshal(wire, &restored); err != nil {
+			t.Fatal(err)
+		}
+		reason := ctx.Mutable.StableInvestigationCompleteReason()
+		ta := *ctx.Mutable.TurnAArtifacts()
+		ta.AcceptedClosureReason, ta.AcceptedNativeFactHandoff = reason, &restored
+		ctx.Mutable.ResetInvestigationComplete()
+		ctx.Mutable.SetTurnAArtifacts(ta)
+		ctx.Mutable.SetInvestigationComplete(reason)
+		if ctx.Mutable.AcceptedInvestigationNativeFactHandoff() != nil {
+			t.Fatal("fixture: the restored handoff is the live acceptance")
+		}
+		if h, accepted := currentInvestigationNarrativeHandoff(ctx); h == nil || accepted {
+			t.Fatal("fixture: the finalizer does not read the restored handoff")
 		}
 	}
 }
@@ -616,6 +762,76 @@ func TestT12TruncatedCallTablesAreListedOnceWithTheCallTruncationVisible(t *test
 	}
 }
 
+// §391 fix-up X2: the call-level truncation fact is the call's own and is
+// stated once per call on that call's query_record line. It stays visible
+// when the only record of the truncated call kept beside its twins is a
+// principal record whose shown notes (bounded per row) leave the stamp out —
+// the shape of a finalizer request whose truncated call is answered by its
+// ranked principal row alone. The untruncated calls' lines say nothing of
+// truncation, and the request's own check (B2 instrument) finds no stamped
+// call that is named without its fact.
+func TestT12TruncatedCallFactStaysVisibleWithAPrincipalOnlyKeptRecord(t *testing.T) {
+	ctx, results := hmc302MeasurementContextFromParams(t, hmc302Trace(t), t12TruncatedThreeQueries)
+	twins := types.TraceWindowTableRecordTwinsForAgentContext(ctx)
+	var kept []types.ObservationRecord
+	principals := 0
+	for _, r := range results[2].Observations {
+		_, twin := twins[r.ID]
+		switch {
+		case twin:
+			kept = append(kept, r)
+		case strings.HasSuffix(r.ID, "#root_cause_rank:1") && r.TraceQueryCallCapacityStamped():
+			kept = append(kept, r)
+			principals++
+		}
+	}
+	if principals == 0 || len(kept) == principals {
+		t.Fatalf("fixture: the truncated call keeps %d principal record(s) and %d twin(s)", principals, len(kept)-principals)
+	}
+	results = append([]types.ToolResult(nil), results...)
+	results[2].Observations = kept
+	// A causal question: the ranked principal rows are listed.
+	rm := ctx.AnalysisIR.RequestModel
+	rm.RuntimeQuestionProfile = &types.RuntimeQuestionProfile{Scope: types.RuntimeQuestionScopeCausalDiagnosis}
+	ctx.AnalysisIR.RequestModel = rm
+	ctx.Mutable.SetRequestModel(rm)
+	ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: results, HandoffCarriers: types.ToolHandoffCarriersFromTurnAInputs(results, nil, nil)})
+	ctx = ctxbuilder.BuildAgentContext(types.ToolBusContext(ctx, types.AgentFinalizer), types.AgentFinalizer, types.StageFinalize)
+	truncated := "trace_query:" + t12PublicationScope(kept[0].ID)
+	if len(types.TraceWindowTableRecordTwinsForAgentContext(ctx)) == 0 {
+		t.Fatal("fixture: the kept window-scoped records are no longer twins")
+	}
+	messages, _ := t12FinalizerRequest(t, ctx)
+	stated, rowStamps := 0, 0
+	for _, line := range strings.Split(messages, "\n") {
+		if !strings.HasPrefix(line, "- query_record=`") {
+			if strings.Contains(line, truncated) && strings.Contains(line, types.TraceQueryCallCapacityStampNote) {
+				rowStamps++
+			}
+			continue
+		}
+		onTruncated := strings.HasPrefix(line, "- query_record=`"+truncated+"`")
+		if onTruncated {
+			stated++
+		}
+		if strings.Contains(line, types.TraceQueryCallCapacityStampNote) != onTruncated {
+			t.Errorf("the call-level truncation fact is on the wrong query line (truncated call %t): %s", onTruncated, line)
+		}
+	}
+	if stated != 1 {
+		t.Fatalf("the truncated call's query line is stated %d times", stated)
+	}
+	check := answerRequestCallCapacityStamps(ctx, []llm.Message{{Role: "user", Content: messages}})
+	if !reflect.DeepEqual(check.Stamped, []string{truncated}) || !reflect.DeepEqual(check.LineStated, []string{truncated}) || len(check.NamedNotVisible) != 0 {
+		t.Fatalf("the request's own check of the call's truncation fact: %+v", check)
+	}
+	// The shape: the call's kept principal row is listed, and its bounded
+	// notes leave the stamp out — no row line of the call shows it.
+	if !strings.Contains(messages, kept[0].ID+"`") || rowStamps != 0 {
+		t.Fatalf("fixture: the principal row of the truncated call is listed %t; row lines showing the stamp themselves: %d", strings.Contains(messages, kept[0].ID+"`"), rowStamps)
+	}
+}
+
 // §391 T2 at the finalizer entry: the typed handoff accounts a ref to a
 // repeated publication of a table exactly as a ref to the table's first
 // witness. When that table is presented in the fact/coverage sections the ref
@@ -669,6 +885,21 @@ func TestT12TypedHandoffCountsARepeatedPublicationAsItsFirstWitness(t *testing.T
 	for twin := range twins {
 		if strings.Contains(section, twin) {
 			t.Errorf("a repeated publication takes a preview slot of its own: %s", twin)
+		}
+	}
+}
+
+// §391 N9, fix-up N-4 (c07): the lead is written from exactly one
+// republication on, and only then.
+func TestT12RepublicationLeadIsWrittenFromOneRepublicationOn(t *testing.T) {
+	for _, n := range []int{-1, 0} {
+		if got := answerDocRepeatedWindowTablesNote(n); got != "" {
+			t.Fatalf("%d republications: %q", n, got)
+		}
+	}
+	for _, n := range []int{1, 2} {
+		if got := answerDocRepeatedWindowTablesNote(n); !strings.HasPrefix(got, fmt.Sprintf("- %d deterministic query observation(s) republish ", n)) {
+			t.Fatalf("%d republication(s): the lead is not written: %q", n, got)
 		}
 	}
 }
@@ -776,6 +1007,22 @@ func TestT12ObservedFinalizerRequestCarriesTheMeasurementTableCheck(t *testing.T
 		if _, twin := twins[id]; twin {
 			t.Errorf("the request names a repeated publication: %s", id)
 		}
+	}
+	// Fix-up N-7: the check counts the twin record ids the request names
+	// (whole tokens, any surface) — none here, one when a line names one.
+	if len(check.NamedTwins) != 0 {
+		t.Errorf("the observed request names twin record ids: %v", check.NamedTwins)
+	}
+	for twin := range twins {
+		named := answerRequestMeasurementTables(ctx, append(append([]llm.Message(nil), seen[0].Messages...), llm.Message{Role: "user", Content: "see " + twin + "."}), seen[0].Tools)
+		if !reflect.DeepEqual(named.NamedTwins, []string{twin}) {
+			t.Errorf("a named twin record id is not counted: %v", named.NamedTwins)
+		}
+		break
+	}
+	// Fix-up X2: the observer carries the request's own call-capacity check.
+	if again := answerRequestCallCapacityStamps(ctx, seen[0].Messages); !reflect.DeepEqual(again, seen[0].CallCapacityStamps) || len(again.NamedNotVisible) != 0 {
+		t.Fatalf("the observed call-capacity check is not the request's own, or a stamped call is named without its fact:\n observed=%+v\n of request=%+v", seen[0].CallCapacityStamps, again)
 	}
 }
 

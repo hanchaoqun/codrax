@@ -113,11 +113,18 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 	nativeReferencesCurrent := false
 	var factSources boundedInvestigationFactSources
 	var referenceContexts map[int][]investigationNativeReferenceContext
+	// §391 B1: the units are printed with the selectors this request lists,
+	// through the one window-table twin decision (the offer's). A current
+	// handoff reads it from the contract it binds to; a restored one from the
+	// decision over the same results.
+	var twins map[string]string
+	twinsRead := false
 	// Only the private current completion credential plus fresh source binding
 	// can own the current narrative. Restored JSON and stale references retain
 	// their conservative advisory/legacy path, independent of display budgets.
 	if accepted {
 		if view := types.BuildAnswerSemanticViewForAgentContext(ctx); view != nil {
+			twins, twinsRead = view.RuntimeMeasurementContract.TraceWindowTableRecordTwins(), true
 			if selected, ok := types.BindInvestigationNativeFactHandoff(h, view.RuntimeMeasurementContract); ok {
 				factSources = investigationFactSources(ctx, selected)
 				projection.ownsCurrentNarrative = true
@@ -158,7 +165,10 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 		// does not enlarge the total narrative budget or independent note slots.
 		budget += 900
 	}
-	preview := previewInvestigationFactNarrative(h, budget, sanitizePriorDraftForSummary, nativeReferencesCurrent, referenceContexts, factSources)
+	if !twinsRead && investigationUnitsCarryReferences(h) {
+		twins = types.TraceWindowTableRecordTwinsForAgentContext(ctx)
+	}
+	preview := previewInvestigationFactNarrativeWithOfferedSelectors(h, budget, sanitizePriorDraftForSummary, nativeReferencesCurrent, referenceContexts, factSources, twins)
 	projection.sanitized = preview.sanitized
 	projection.interpretationBytes = preview.totalBytes
 	projection.publishedInterpretationBytes = preview.publishedBytes
@@ -180,4 +190,18 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 	}
 	projection.text = prose.String()
 	return projection
+}
+
+// investigationUnitsCarryReferences reports whether a unit of the handoff
+// names a native reference or a support reference.
+func investigationUnitsCarryReferences(h *types.InvestigationNativeFactHandoff) bool {
+	if h == nil {
+		return false
+	}
+	for _, unit := range h.InterpretationUnits {
+		if len(unit.NativeRefs) > 0 || len(unit.SupportRefs) > 0 {
+			return true
+		}
+	}
+	return false
 }

@@ -65,6 +65,46 @@ func (s boundedInvestigationFactSources) wholeViewOnly(u types.InvestigationInte
 }
 
 func previewInvestigationFactNarrative(h *types.InvestigationNativeFactHandoff, budget int, sanitize func(string) string, nativeReferencesCurrent bool, contexts map[int][]investigationNativeReferenceContext, factSources boundedInvestigationFactSources) investigationInterpretationPreview {
+	return previewInvestigationFactNarrativeWithOfferedSelectors(h, budget, sanitize, nativeReferencesCurrent, contexts, factSources, nil)
+}
+
+// investigationUnitWithOfferedSelectors is the copy of a unit a request whose
+// listings and answer schema name one selector per typed window-table
+// identity (§391 T2) prints (§391 B1): every native_refs observation_id and
+// every support_refs entry that names a later witness of a table is printed
+// as the selector the request lists for that table — the one window-table
+// twin decision (twins: RuntimeMeasurementContract.TraceWindowTableRecordTwins,
+// the map OfferedSelector reads; a native reference keeps its view). Only the
+// printed copy changes: the explorer's stored handoff, its binding and
+// digests, the unit's eligibility and budget checks and its current-address
+// status read the explorer's own selectors, and a reference's row_indices
+// stay valid because twin tables carry identical rows (the table guard). A
+// nil or empty map returns the unit unchanged.
+func investigationUnitWithOfferedSelectors(u types.InvestigationInterpretationUnit, twins map[string]string) types.InvestigationInterpretationUnit {
+	if len(twins) == 0 {
+		return u
+	}
+	out := u
+	out.NativeRefs = append([]types.InvestigationNativeRowReference(nil), u.NativeRefs...)
+	for i, ref := range out.NativeRefs {
+		if rep, twin := twins[ref.ObservationID]; twin {
+			out.NativeRefs[i].ObservationID = rep
+		}
+	}
+	out.SupportRefs = append([]string(nil), u.SupportRefs...)
+	for i, ref := range out.SupportRefs {
+		if rep, twin := twins[strings.TrimSpace(ref)]; twin {
+			out.SupportRefs[i] = rep
+		}
+	}
+	return out
+}
+
+// previewInvestigationFactNarrativeWithOfferedSelectors is
+// previewInvestigationFactNarrative for a request that lists one selector
+// per typed window-table identity: each unit is printed through
+// investigationUnitWithOfferedSelectors with that request's twin decision.
+func previewInvestigationFactNarrativeWithOfferedSelectors(h *types.InvestigationNativeFactHandoff, budget int, sanitize func(string) string, nativeReferencesCurrent bool, contexts map[int][]investigationNativeReferenceContext, factSources boundedInvestigationFactSources, twins map[string]string) investigationInterpretationPreview {
 	var out investigationInterpretationPreview
 	if h == nil || h.InterpretationRole == types.InvestigationNativeRestatement {
 		return out
@@ -86,7 +126,7 @@ func previewInvestigationFactNarrative(h *types.InvestigationNativeFactHandoff, 
 			return interpretationParagraphWhitespace(sanitize(s)) == interpretationParagraphWhitespace(s)
 		}
 		for i, unit := range h.InterpretationUnits {
-			raw, _ := json.Marshal(unit)
+			raw, _ := json.Marshal(investigationUnitWithOfferedSelectors(unit, twins))
 			// A current handoff selector does not bind an unreferenced unit.
 			// Keep this status in the atomic unit, not in a shared header that
 			// could lend another unit's source identity to independent reasoning.

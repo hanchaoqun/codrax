@@ -832,6 +832,17 @@ func TestReplayWitnessSelectorResolvesTheOfferedSelectorByPlace(t *testing.T) {
 	if got, err := replayWitnessSelectorParams(`{"reason":"W1"}`, "emit_investigation_complete", selectors, tools); err != nil || got != `{"reason":"W1"}` {
 		t.Fatalf("a call without the token changed: %s %v", got, err)
 	}
+	// An interpretation unit's native_refs and support_refs carry the token
+	// too; a string outside those two places is untouched.
+	units := `{"reason":"W0","native_fact_handoff":{"interpretation_units":[{"text":"W0","native_refs":[{"observation_id":"W0","view":"timeline","row_indices":[0]}],"support_refs":["x","W0"]}]}}`
+	wantUnits := `{"reason":"W0","native_fact_handoff":{"interpretation_units":[{"text":"W0","native_refs":[{"observation_id":"trace_query:publication-a#thread_timeline_observation","view":"timeline","row_indices":[0]}],"support_refs":["x","trace_query:publication-a#thread_timeline_observation"]}]}}`
+	if got, err := replayWitnessSelectorParams(units, "emit_investigation_complete", selectors, tools); err != nil || got != wantUnits {
+		t.Fatalf("unit references resolved %s, %v", got, err)
+	}
+	onlySupport := `{"native_fact_handoff":{"interpretation_units":[{"text":"t","support_refs":["W1"]}]}}`
+	if got, err := replayWitnessSelectorParams(onlySupport, "emit_investigation_complete", selectors, tools); err != nil || got != `{"native_fact_handoff":{"interpretation_units":[{"text":"t","support_refs":["trace_query:publication-c#thread_timeline_observation"]}]}}` {
+		t.Fatalf("a support_refs-only token resolved %s, %v", got, err)
+	}
 	if _, err := replayWitnessSelectorParams(`{"observation_id":"W1"}`, "trace_query", selectors, tools); err == nil {
 		t.Fatal("a token another tool's schema does not offer was sent")
 	}

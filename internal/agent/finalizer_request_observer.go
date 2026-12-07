@@ -58,6 +58,10 @@ type FinalizerRequest struct {
 	// MeasurementTables is the §391 B2 instrument check of the request
 	// (answerRequestMeasurementTables), computed only for an observer.
 	MeasurementTables AnswerRequestMeasurementTables
+	// CallCapacityStamps is the §391 B2 instrument check of the call-level
+	// truncation fact (answerRequestCallCapacityStamps), computed only for an
+	// observer.
+	CallCapacityStamps AnswerRequestCallCapacityStamps
 }
 
 // FinalizerRequestObserver receives every request a finalizer dispatch hands

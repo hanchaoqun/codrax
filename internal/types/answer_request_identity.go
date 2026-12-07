@@ -64,6 +64,12 @@ type answerRequestCapture struct {
 type answerRequestQuery struct {
 	publication string
 	key         answerRequestQueryKey
+	// capacityTruncated: a record of this publication holds its call's typed
+	// capacity stamp (§391 B2): the call-level fact is stated once on the
+	// query's own line, which every request naming the query renders, so a
+	// row note limit or a repeated publication left out of a listing never
+	// hides it.
+	capacityTruncated bool
 }
 
 // answerRequestQueryKey is the complete stored record of one publication as
@@ -202,8 +208,9 @@ func NewAnswerRequestIdentity(records []ObservationRecord, namesake func(label, 
 		owners[label][canon] = true
 	}
 	type queryFacts struct {
-		key     answerRequestQueryKey
-		uniform bool
+		key       answerRequestQueryKey
+		uniform   bool
+		truncated bool
 	}
 	queries := map[string]*queryFacts{}
 	var queryOrder []string
@@ -244,13 +251,14 @@ func NewAnswerRequestIdentity(records []ObservationRecord, namesake func(label, 
 		key := answerRequestQueryKey{toolCallID: ref.ToolCallID, payloadRef: ref.PayloadRef, rawRef: ref.RawRef, queryScopeID: ref.QueryScopeID}
 		facts := queries[publication]
 		if facts == nil {
-			queries[publication] = &queryFacts{key: key, uniform: true}
+			queries[publication] = &queryFacts{key: key, uniform: true, truncated: record.TraceQueryCallCapacityStamped()}
 			queryOrder = append(queryOrder, publication)
 			continue
 		}
 		if facts.key != key {
 			facts.uniform = false
 		}
+		facts.truncated = facts.truncated || record.TraceQueryCallCapacityStamped()
 	}
 	s := &AnswerRequestIdentity{captures: map[string]*answerRequestCapture{}, queries: map[string]*answerRequestQuery{},
 		idless: map[answerRequestStoredRecord]*answerRequestQuery{}}
@@ -282,7 +290,7 @@ func NewAnswerRequestIdentity(records []ObservationRecord, namesake func(label, 
 		if facts.key.payloadRef == "" && facts.key.rawRef == "" && facts.key.queryScopeID == "" {
 			continue
 		}
-		query := &answerRequestQuery{publication: publication, key: facts.key}
+		query := &answerRequestQuery{publication: publication, key: facts.key, capacityTruncated: facts.truncated}
 		s.queries[publication] = query
 		s.queryOrder = append(s.queryOrder, query)
 		if _, seen := s.idless[facts.key.stored()]; seen {
@@ -656,9 +664,16 @@ const AnswerRequestIdentityStatementHeading = "## Trace Files And Query Records"
 // only fields its own lines and the rows print.
 const answerRequestIdentityStatementTeaching = "- Rows below name a trace file by its file name, and a query by its `query_record` value listed here: a row's observation_id starts with that value, and a row without an observation_id carries it as `query_record`. Each file's full location and each query's stored record are listed once here and hold for every such row. They are locations only and add no fact; the file name and the full location name the same file.\n"
 
+// answerRequestIdentityStatementCapacityTeaching is the unit's second
+// sentence, written only when a query line it states carries its call's
+// capacity stamp (§391 B2): the one field of a query line that is not a
+// location.
+const answerRequestIdentityStatementCapacityTeaching = "- `" + TraceQueryCallCapacityStampNote + "` on a query_record line is that query's own note, stated once here: it holds for every row of that query, also where a row's shown notes leave it out.\n"
+
 // Statement renders the one required unit for the given uses: one line per
 // trace file and one per query record they name, in ledger order. It is
-// empty when they name none.
+// empty when they name none. A query whose call was capacity-truncated
+// (typed producer stamp) carries that call-level fact on its own line.
 func (s *AnswerRequestIdentity) Statement(uses AnswerRequestIdentityUses) string {
 	if s == nil || uses.Empty() {
 		return ""
@@ -666,6 +681,12 @@ func (s *AnswerRequestIdentity) Statement(uses AnswerRequestIdentityUses) string
 	var b strings.Builder
 	b.WriteString(AnswerRequestIdentityStatementHeading + "\n\n")
 	b.WriteString(answerRequestIdentityStatementTeaching)
+	for _, query := range s.queryOrder {
+		if uses.Queries[query.publication] > 0 && query.capacityTruncated {
+			b.WriteString(answerRequestIdentityStatementCapacityTeaching)
+			break
+		}
+	}
 	for _, capture := range s.labels {
 		if uses.Labels[capture.label] > 0 {
 			fmt.Fprintf(&b, "- trace_file=`%s`; path=`%s`\n", capture.label, capture.path)
@@ -689,6 +710,9 @@ func (s *AnswerRequestIdentity) Statement(uses AnswerRequestIdentityUses) string
 		// file: a row's record expands to exactly its own two fields.
 		if query.key.rawRef != "" {
 			fmt.Fprintf(&b, "; raw_ref=`%s`", query.key.rawRef)
+		}
+		if query.capacityTruncated {
+			b.WriteString("; " + TraceQueryCallCapacityStampNote)
 		}
 		b.WriteString("\n")
 	}
