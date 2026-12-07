@@ -222,8 +222,8 @@ func renderVerifiedTraceComparison(b *strings.Builder, evidence *types.TraceFram
 		tid           int
 	}{{"baseline", label("基线", "Baseline"), evidence.Pair.Baseline.TID}, {"current", label("目标", "Target"), evidence.Pair.Current.TID}} {
 		if edge, ok := FrameComparisonReportWakeup(evidence, side.role, side.tid); ok {
-			fmt.Fprintf(b, label("%s侧观察到 `%s` 唤醒 `%s`（`%s:%d`，%.6f s），等待依赖未证实。\n\n",
-				"%s: `%s` woke `%s` (`%s:%d`, %.6f s); the wait dependency remains unproven.\n\n"), side.display,
+			fmt.Fprintf(b, label("%s侧观察到 `%s` 唤醒 `%s`（`%s:%d`，%.6f s）。\n\n",
+				"%s: `%s` woke `%s` (`%s:%d`, %.6f s).\n\n"), side.display,
 				edge.Subject, edge.Object, filepath.Base(edge.Source), edge.Span.LineStart, edge.Span.StartTs)
 		}
 	}
@@ -252,10 +252,10 @@ func renderFrameComparisonLead(b *strings.Builder, fact *types.TraceComparisonFa
 	}
 	baseline, current, magnitude := float64(*fact.Baseline.Value)/1e6, float64(*fact.Current.Value)/1e6, float64(delta)/1e6
 	if lang == answerDocLangZH {
-		fmt.Fprintf(b, "**目标侧 `%s` 区间耗时%s %.3f ms**，基线为 %.3f ms，目标为 %.3f ms。两侧使用各自参考帧内的测量，差异原因尚未证实。\n\n", fact.Metric, verbZH, magnitude, baseline, current)
+		fmt.Fprintf(b, "**目标侧 `%s` 区间耗时%s %.3f ms**，基线为 %.3f ms，目标为 %.3f ms。两侧使用各自参考帧内的测量。\n\n", fact.Metric, verbZH, magnitude, baseline, current)
 		return
 	}
-	fmt.Fprintf(b, "**The target `%s` span %s by %.3f ms**, from %.3f ms on the baseline side to %.3f ms on the target side. Each measurement is from its own reference frame. The cause of the difference remains unproven.\n\n", fact.Metric, verb, magnitude, baseline, current)
+	fmt.Fprintf(b, "**The target `%s` span %s by %.3f ms**, from %.3f ms on the baseline side to %.3f ms on the target side. Each measurement is from its own reference frame.\n\n", fact.Metric, verb, magnitude, baseline, current)
 }
 
 func answerDocumentDuplicatedSectionItemBlocks(doc *types.AnswerDocumentV2) map[string]bool {

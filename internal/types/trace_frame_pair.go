@@ -161,7 +161,7 @@ func (c *RuntimeComparisonCatalog) FramePairState() (TraceFramePair, [2]bool, bo
 	return *c.framePair, c.framePairUnavailable, true
 }
 
-func resolveTraceFramePair(request *RequestModel, results []ToolResult, mutable *MutableState) (TraceFramePair, [2]bool, bool) {
+func resolveTraceFramePair(request *RequestModel, results []ToolResult, mutable *MutableState, repoRoot string) (TraceFramePair, [2]bool, bool) {
 	pair, ok := request.RequestedTraceFramePair()
 	if !ok {
 		return pair, [2]bool{}, false
@@ -177,26 +177,50 @@ func resolveTraceFramePair(request *RequestModel, results []ToolResult, mutable 
 		}
 	}
 	for _, result := range results {
-		report, valid := result.RuntimeMeasurementPair.reportFor(mutable)
+		ref := result.RuntimeMeasurementPair
+		report, valid := ref.reportFor(mutable)
 		if !valid {
 			continue
 		}
 		anchors := [2]TraceFrameAnchor{pair.Baseline, pair.Current}
 		for j, side := range report.Sides {
-			if side.Status != "unavailable" || len(side.ProducerStates) == 0 {
+			var query struct {
+				View      string      `json:"view"`
+				Path      string      `json:"path"`
+				PID       int         `json:"pid"`
+				LineStart int         `json:"line_start"`
+				LineEnd   int         `json:"line_end"`
+				Start     json.Number `json:"time_start"`
+				End       json.Number `json:"time_end"`
+			}
+			if json.Unmarshal(side.Request, &query) != nil {
 				continue
 			}
-			var query struct {
-				PID   int         `json:"pid"`
-				Start json.Number `json:"time_start"`
-				End   json.Number `json:"time_end"`
+			lo, loErr := query.Start.Float64()
+			hi, hiErr := query.End.Float64()
+			start, loOK := TraceComparisonTimeNS(lo)
+			end, hiOK := TraceComparisonTimeNS(hi)
+			if loErr != nil || hiErr != nil || !loOK || !hiOK || !anchors[j].MatchesWindow(query.PID, start, end) {
+				continue
 			}
-			if json.Unmarshal(side.Request, &query) == nil {
-				lo, loErr := query.Start.Float64()
-				hi, hiErr := query.End.Float64()
-				start, loOK := TraceComparisonTimeNS(lo)
-				end, hiOK := TraceComparisonTimeNS(hi)
-				unavailable[j] = unavailable[j] || loErr == nil && hiErr == nil && loOK && hiOK && anchors[j].MatchesWindow(query.PID, start, end)
+			if side.Status == "unavailable" && len(side.ProducerStates) > 0 {
+				unavailable[j] = true
+			}
+			// An exact window_stats may publish events or business spans but
+			// leave the full state account incomplete. Keep that verified gap
+			// separate from marker coverage and from successful state operands.
+			if query.View == "window_stats" && query.LineStart == 0 && query.LineEnd == 0 && ref.comparisonResults[j] != nil &&
+				RuntimeArtifactComparisonPathEqual(query.Path, request.RuntimeArtifactScopeProfile.Comparison.Sides()[j].Path, repoRoot) {
+				result := *ref.comparisonResults[j]
+				if _, current := nativeFactCurrentPublication(mutable, result); current {
+					complete := false
+					for _, row := range result.Observations {
+						for _, measured := range row.TraceComparisonMeasurements {
+							complete = complete || measured.Metric == "frame.window_duration" && matchesFrameStateAccount(anchors[j], measured)
+						}
+					}
+					unavailable[j] = unavailable[j] || !complete
+				}
 			}
 		}
 	}

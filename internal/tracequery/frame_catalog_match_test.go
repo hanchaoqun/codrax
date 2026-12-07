@@ -2,6 +2,48 @@ package tracequery
 
 import "testing"
 
+func TestMatchFrameCatalogSelectsReferenceWithoutUniqueEvidence(t *testing.T) {
+	target := FrameCatalog{Frames: []FrameCatalogEntry{{
+		ID: "target", Vsync: 10, TID: 7, StartLine: 1, StartNS: 100, EndNS: 110,
+		Points: []string{"draw-VRI[Main]"},
+	}}}
+	first := FrameCatalogEntry{ID: "first", TID: 8, StartLine: 1, StartNS: 200, EndNS: 210}
+	second := FrameCatalogEntry{ID: "second", TID: 9, StartLine: 2, StartNS: 220, EndNS: 230, Points: []string{"draw-VRI[Main]"}}
+	third := FrameCatalogEntry{ID: "third", TID: 10, StartLine: 3, StartNS: 240, EndNS: 250, Points: second.Points}
+	conflict := FrameCatalogEntry{ID: "other-window", TID: 11, StartLine: 4, StartNS: 260, EndNS: 270, Points: []string{"draw-VRI[Other]"}}
+	invalid := FrameCatalogEntry{ID: "empty-window", TID: 12, StartLine: 5, StartNS: 280, EndNS: 280, Points: second.Points}
+	for _, tc := range []struct {
+		name   string
+		frames []FrameCatalogEntry
+		want   string
+	}{
+		{"no shared work", []FrameCatalogEntry{invalid, first}, "first"},
+		{"tied highest scores", []FrameCatalogEntry{first, second, third}, "second"},
+		{"only conflicting window", []FrameCatalogEntry{conflict}, "other-window"},
+		{"compatible window preferred", []FrameCatalogEntry{conflict, first}, "first"},
+		{"no usable frame", []FrameCatalogEntry{invalid}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := MatchFrameCatalog(target, FrameCatalog{Frames: tc.frames}, 10, 5)
+			if err != nil || got.SelectedID != tc.want {
+				t.Fatalf("selection = %+v, error = %v, want %q", got, err, tc.want)
+			}
+			if tc.want == "" {
+				if got.Status != "unresolved" || len(got.Candidates) != 0 {
+					t.Fatalf("unexpected candidate: %+v", got)
+				}
+				return
+			}
+			if got.Status != "reference_only" || got.Candidates[0].Frame.ID != tc.want {
+				t.Fatalf("expected the selected reference first: %+v", got)
+			}
+			if tc.name == "tied highest scores" && (got.Candidates[0].Score != got.Candidates[1].Score || got.Candidates[0].Score <= got.Candidates[2].Score) {
+				t.Fatalf("fixture must have exactly two tied leaders: %+v", got.Candidates)
+			}
+		})
+	}
+}
+
 func TestMatchFrameCatalogUsesIncomingGapForRepeatedWork(t *testing.T) {
 	catalog := func(times []uint64) FrameCatalog {
 		var out FrameCatalog

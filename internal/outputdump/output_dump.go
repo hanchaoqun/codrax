@@ -242,6 +242,23 @@ func BuildBody(a Args) string {
 		b.WriteString(labels.Empty)
 		b.WriteString("\n")
 	} else {
+		// A frame dispatch can carry an internal evidence packet after the
+		// task description. Only the frame and scenario identify the public task.
+		description, packet, framed := strings.Cut(req, "\n只打开以下 Trace 裁片，每侧最多一份。\n")
+		if framed && strings.Contains(packet, "目标 Trace 裁片：") {
+			for _, line := range strings.Split(packet, "\n") {
+				frame, _, hasThread := strings.Cut(line, "：线程号 ")
+				if hasThread && strings.HasPrefix(frame, "目标帧 ") {
+					req = frame + " 耗时分析"
+					for _, line := range strings.Split(description, "\n") {
+						if strings.HasPrefix(line, "本次操作记录（场景信息）：") {
+							req += "\n" + line
+						}
+					}
+					break
+				}
+			}
+		}
 		b.WriteString(questionVerbatimFence(req))
 		b.WriteString("\n")
 	}

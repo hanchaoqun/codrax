@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -112,7 +113,7 @@ func matchFrameCatalog(target, baseline FrameCatalog, targetVsync uint64, limit 
 			}
 		}
 	}
-	windowUpdateMatched := false
+	var windowConflicts []FrameMatchCandidate
 	var leftCadence float64
 	if baselineVideoPath != "" {
 		leftCadence = frameMatchNominalCadence(left)
@@ -128,16 +129,15 @@ func matchFrameCatalog(target, baseline FrameCatalog, targetVsync uint64, limit 
 			windowUpdates = frameWindowUpdates(baseline, lane.rows[0].frame.TID)
 		}
 		for j, candidate := range lane.rows {
-			agrees, differs := frameMatchWindows(left[targetIndex].windows, candidate.windows)
-			if differs {
+			if candidate.frame.EndNS <= candidate.frame.StartNS {
 				continue
 			}
+			agrees, differs := frameMatchWindows(left[targetIndex].windows, candidate.windows)
 			evidence := frameMatchEvidence(left, lane.rows, targetIndex, j, weights, anchors, leftCadence, rightCadence)
 			if update := windowUpdates[candidate.frame.StartLine]; update.generation != 0 &&
 				update.window == targetUpdate.window && update.generation == targetUpdate.generation {
 				if update.parameters == targetUpdate.parameters {
 					evidence["window_update_role"] = 1
-					windowUpdateMatched = true
 				} else {
 					evidence["window_update_role_conflict"] = 1
 				}
@@ -162,14 +162,23 @@ func matchFrameCatalog(target, baseline FrameCatalog, targetVsync uint64, limit 
 					score += .2 * evidence["render_points"]
 				}
 			}
-			result.Candidates = append(result.Candidates, FrameMatchCandidate{
+			match := FrameMatchCandidate{
 				Frame: candidate.frame, Score: score, Evidence: evidence, WindowAgrees: agrees,
-			})
+			}
+			if differs {
+				match.Evidence["window_conflict"] = 1
+				windowConflicts = append(windowConflicts, match)
+				continue
+			}
+			result.Candidates = append(result.Candidates, match)
 		}
+	}
+	if len(result.Candidates) == 0 {
+		result.Candidates = windowConflicts
 	}
 	applyFrameMatchTrajectorySupport(result.Candidates)
 	applyFrameMatchEpisodeSupport(result.Candidates)
-	if windowUpdateMatched {
+	if slices.ContainsFunc(result.Candidates, func(c FrameMatchCandidate) bool { return c.Evidence["window_update_role"] != 0 }) {
 		for i := range result.Candidates {
 			c := &result.Candidates[i]
 			c.Score = .6*c.Score + .4*c.Evidence["window_update_role"]
@@ -206,15 +215,9 @@ func matchFrameCatalog(target, baseline FrameCatalog, targetVsync uint64, limit 
 	}
 	if n := len(result.Candidates); n > 0 {
 		best := result.Candidates[0]
-		// A usable reference needs shared work as well as a distinguishing
-		// ordering signal. Applying the same evidence never proves identity.
-		if best.Evidence["local_points"] > 0 &&
-			(best.Evidence["before_gaps"] > 0 || best.Evidence["anchor_position"] > 0) &&
-			(n == 1 || best.Score > result.Candidates[1].Score) {
-			result.Status = "reference_only"
-			result.SelectedID = best.Frame.ID
-		}
-		if baselineVideoPath == "" && result.SelectedID != "" && result.Target.VideoOutputPath != "" &&
+		result.Status = "reference_only"
+		result.SelectedID = best.Frame.ID
+		if baselineVideoPath == "" && result.Target.VideoOutputPath != "" &&
 			best.Frame.VideoOutputPath != "" && best.Frame.VideoOutputPath != result.Target.VideoOutputPath {
 			// A long gap is less comparable when one video is composed into
 			// the application window and the other uses a separate surface.
@@ -223,7 +226,7 @@ func matchFrameCatalog(target, baseline FrameCatalog, targetVsync uint64, limit 
 				return alternate, nil
 			}
 		}
-		if baselineVideoPath == "" && result.SelectedID != "" {
+		if baselineVideoPath == "" {
 			rerankByFrameHostComposition(result.Target, result.Candidates)
 			result.SelectedID = result.Candidates[0].Frame.ID
 		}

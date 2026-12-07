@@ -122,7 +122,12 @@ func bindAnswerRuntimeComparisons(doc *types.AnswerDocumentV2, ctx *types.BusCon
 	var verified *types.TraceFrameComparisonEvidence
 	if ctx != nil && ctx.AnalysisIR != nil {
 		if sel := ctx.AnalysisIR.RequestModel.NativeFrameSelection; sel != nil && sel.Workbench != nil && sel.Workbench.Selection.Target.Verified {
+			retainPairedFrameLead(doc, sel.Workbench, answerDocumentRequiresChinese(requestedAnswerDocumentLanguage(ctx)))
 			if err := checkWorkbenchFrameAnswer(doc, sel.Workbench, ctx); err != nil {
+				if _, paired := frameCallbackComparison(sel.Workbench); paired {
+					rememberRejectedAnswerDocumentDraft(ctx, doc)
+					return err, &types.ToolRepair{Code: "paired_frame_evidence", Hint: "Use emit_answer_document_patch on the retained draft. Edit only the sentences named in the diagnostics; keep measured causes, phase operands, limits of evidence and other blocks intact. " + err.Error()}
+				}
 				return err, nil
 			}
 		}

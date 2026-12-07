@@ -687,6 +687,11 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		trace.promptBudget = e.promptBudget
 		nativePresentation.promptBudget = e.promptBudget
 	}
+	if ctx != nil && ctx.Stage == types.StageFinalize {
+		ledger := answerDocObservationLedger(ctx)
+		ctx.FinalizerPromptLedger = &ledger
+		defer func() { ctx.FinalizerPromptLedger = nil }()
+	}
 	// The plan of a first request states the long identities its rows name
 	// once (R-378-7 §3 (cap), (unit)): the table is built from the ledger's
 	// typed fields for the answer-composition dispatch alone.
@@ -750,7 +755,9 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		return b.String()
 	}
 	if view != nil && view.Family == types.QFRootCauseTrace {
-		b.WriteString("- Keep wakeup and blocking distinct in the opening summary. Keep saved and recomputed state partitions separate.\n\n")
+		b.WriteString("- For a frame investigation, explain the target's own cost in the opening: name the dominant work or wait, thread, measured amount, and window. When a baseline exists, separately explain the comparable stage and state deltas. A costly stage common to both sides still explains the target's own cost. Honor the pair's selection grade.\n")
+		b.WriteString("- For saved preanalysis, report the target cost in its original event or analysis window before describing a shorter closed callback. Preserve measured, estimated and candidate status. For each measured local wait, give its duration and each reported contributor, mechanism and supplied duration together, even below the whole-frame admission threshold. Integrate each finding into the corresponding target work, wait, or baseline comparison in a single diagnosis. Readers need the thread, time window, measurement and causal limit. Omit internal handoff labels, separate preanalysis sections, admission bookkeeping and agreement between components. Label missing mechanisms individually. The threshold qualifies only whole-frame attribution; keep measured local causes as findings. Contributions within a wait can overlap. For CPU supply, use the supported mechanism in the finding: a binding frequency cap and its recorded origin, slow frequency ramp, or placement on a lower-capacity core while eligible higher-capacity cores were idle or occupied. Name witnessed occupants when available. Occupancy alone does not prove preemption. Report distinct estimates and measured overlaps at their own scope; the frequency/thermal optimization category alone is not a diagnosis.\n")
+		b.WriteString("- The first paragraph must explain the cause of the target delay and where any observed baseline difference accumulated. Name established local causes even when their contribution to the full delay is unresolved. Place remediation after this explanation. Apply the same causal boundary in the opening and body: occupancy in a lookback window alone establishes neither delayed callback entry nor a missed deadline. Present the supported cost first; attach uncertainty only to the missing link (such as wait object, holder, completion endpoint, or impact on the deadline). For conflicting accounts, give both definitions and the unresolved mapping. A zero in a narrower state bucket cannot rule out the broader mechanism. Keep wakeup, runnable delay and proven blocking distinct.\n\n")
 	}
 	var headerEvidence []types.EvidenceItem
 	headerEvidenceLoaded := false
@@ -8077,6 +8084,9 @@ func answerDocSourceInventoryObservation(ctx *types.AgentContext) types.SourceIn
 func answerDocObservationLedger(ctx *types.AgentContext) types.ObservationLedger {
 	if ctx == nil {
 		return types.ObservationLedger{}
+	}
+	if ctx.FinalizerPromptLedger != nil {
+		return *ctx.FinalizerPromptLedger
 	}
 	input := types.ObservationLedgerInputFromAgentContext(ctx, 64)
 	input.AggregateFacts = answerDocStableAggregateFacts(ctx)
@@ -20758,6 +20768,9 @@ func (e *answerDocumentEvaluator) emitAnswerDocumentRejectSignal(ctx *types.Agen
 
 	hasPatchBase := answerDocumentPatchBaseAvailable(ctx, e.mu)
 	relationLeaseInstalled := false
+	if hasPatchBase && rejectCode == "paired_frame_evidence" {
+		e.preferPatchNext = true
+	}
 	if hasPatchBase {
 		relationLeaseInstalled = installAnswerDocDiagramRelationRepairLease(ctx, e.mu, obs.LastToolResult, e.diagramRequired)
 	}

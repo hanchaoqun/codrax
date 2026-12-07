@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +27,24 @@ func (t *TraceQuery) finishFrameCatalogMatch(ctx *types.BusContext, inputs [2]ty
 		}
 		catalogs[i] = catalog
 	}
+	var scope *types.RuntimeArtifactScopeProfile
+	if ctx != nil && ctx.AnalysisIR != nil {
+		scope = ctx.AnalysisIR.RequestModel.RuntimeArtifactScopeProfile
+	}
+	var baseline traceQueryParams
+	_ = json.Unmarshal(inputs[0].Request, &baseline) // Already decoded by executeMeasurementPair.
+	catalogs[0].Frames = slices.DeleteFunc(catalogs[0].Frames, func(frame tracequery.FrameCatalogEntry) bool {
+		start, end := float64(frame.StartNS)/1e9, float64(frame.EndNS)/1e9
+		if baseline.LineStart.Int() > 0 || baseline.LineEnd.Int() > 0 {
+			if baseline.LineEnd.Int() > 0 && frame.EndLine > baseline.LineEnd.Int() {
+				return true
+			}
+		} else if baseline.TimeEnd.Set() && end > baseline.TimeEnd.Seconds() {
+			return true
+		}
+		return scope != nil && scope.Comparison != nil &&
+			!scope.ComparisonWindowAllows(scope.Comparison.Baseline.Path, ctx.RepoRoot, start, end)
+	})
 	result, err := tracequery.MatchFrameCatalog(catalogs[1], catalogs[0], targetVsync, 5)
 	if err != nil {
 		out.Summary = err.Error()
@@ -37,22 +56,11 @@ func (t *TraceQuery) finishFrameCatalogMatch(ctx *types.BusContext, inputs [2]ty
 	out.NativeFrameSelection = &types.NativeFrameSelection{Status: result.Status}
 	if result.SelectedID != "" {
 		frames := [2]tracequery.FrameCatalogEntry{result.Candidates[0].Frame, result.Target}
-		var scope *types.RuntimeArtifactScopeProfile
-		if ctx != nil && ctx.AnalysisIR != nil {
-			scope = ctx.AnalysisIR.RequestModel.RuntimeArtifactScopeProfile
-		}
-		for i, frame := range frames {
-			if frame.EndNS <= frame.StartNS {
-				investigationUnavailable = "a selected frame does not have a positive-duration window"
-				break
-			}
-			if scope != nil && scope.Comparison != nil {
-				side := scope.Comparison.Sides()[i]
-				if !scope.ComparisonWindowAllows(side.Path, ctx.RepoRoot, float64(frame.StartNS)/1e9, float64(frame.EndNS)/1e9) {
-					investigationUnavailable = "a selected frame extends outside its requested comparison window"
-					break
-				}
-			}
+		if result.Target.EndNS <= result.Target.StartNS {
+			investigationUnavailable = "a selected frame does not have a positive-duration window"
+		} else if scope != nil && scope.Comparison != nil &&
+			!scope.ComparisonWindowAllows(scope.Comparison.Current.Path, ctx.RepoRoot, float64(result.Target.StartNS)/1e9, float64(result.Target.EndNS)/1e9) {
+			investigationUnavailable = "a selected frame extends outside its requested comparison window"
 		}
 		if investigationUnavailable == "" {
 			selected := types.TraceFramePair{

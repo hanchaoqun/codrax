@@ -57,3 +57,27 @@ func TestFrameMeasurementsSurviveAuthoredOmission(t *testing.T) {
 		t.Fatal("frame report appeared without a selection")
 	}
 }
+
+func TestWholeFrameDenominatorInReport(t *testing.T) {
+	ctx := blobEscapeObservationOnlyContext(t, types.NewMutableState("frame"))
+	mainCPU, callbackCPU := int64(10_000_000), int64(2_000_000)
+	side := types.WorkbenchFrameSide{
+		Frame:           &types.TraceFrameAnchor{ID: 42, TID: 88, StartNS: 23_000_000, EndNS: 26_000_000},
+		Window:          &types.WorkbenchFrameWindow{WorkbenchFrameRange: types.WorkbenchFrameRange{StartNS: 10_000_000, EndNS: 30_000_000}, Rule: types.WorkbenchJankMarkerWindowRule, Coverage: "complete"},
+		Metrics:         map[string]types.WorkbenchFrameMetric{"main.running": {ValueNS: &mainCPU, Coverage: "complete"}},
+		JankEvent:       &types.WorkbenchFrameJankEvent{Frames: 1, MarkerNS: 26_600_000, RenderEndNS: 30_000_000, RenderTID: 99, Line: 10, RenderEndLine: 12},
+		ClosedRunningNS: &callbackCPU,
+	}
+	ctx.AnalysisIR.RequestModel.NativeFrameSelection = &types.NativeFrameSelection{Workbench: &types.WorkbenchFrameResult{Selection: types.WorkbenchFrameReceipt{Target: types.WorkbenchFrameIdentity{Verified: true}}, Target: side}}
+	doc := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{{Kind: types.BlockSummary, Text: "目标帧 42。"}}}
+	report := RenderAnswerDocumentWithLastMileSupplements(ctx, doc, nil, "zh")
+	page, err := preview.RenderStandaloneMarkdownHTML("Frame", []byte(report))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"10.000 ms / 20.000 ms = 50.0%", "doFrame 3.000 ms", "doFrame 闭区间内主线程 CPU 运行 2.000 ms", "RenderThread TID 99", "0.030000000 s (L12)"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("HTML missing %q", want)
+		}
+	}
+}

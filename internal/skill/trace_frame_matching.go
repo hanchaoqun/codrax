@@ -2,7 +2,7 @@ package skill
 
 // TraceFrameMatchingSelectionTeaching combines the PerfSage preanalysis
 // features and the frame review procedure for a Codrax-generated catalog.
-const TraceFrameMatchingSelectionTeaching = `任务。给定目标 Trace 的一帧，在基线 Trace 中选择一个可对照的目录 ID。只做选帧。程序按 ID 校验来源并回填原始线程与边界。证据不足时返回 {"id":"none"}。
+const TraceFrameMatchingSelectionTeaching = `任务。给定目标 Trace 的一帧，在基线 Trace 中选择一个可对照的目录 ID。只做选帧。程序按 ID 校验来源并回填原始线程与边界。搜索范围内有可用基线帧时，证据不足或并列也按排序选一帧作为参考。没有可用基线帧时返回 {"id":"none"}。
 
 一、核对两侧应用、采集层和帧角色。
 - 鸿蒙原生按已观测的 Ability、WindowStage、ArkUI 等事件定位应用和页面阶段。分开核对应用侧绘制、提交和 RenderService。用已证实的帧、对象或链路连接它们。
@@ -28,7 +28,7 @@ const TraceFrameMatchingSelectionTeaching = `任务。给定目标 Trace 的一�
 - 对目标、首选和最强替代帧取同来源同逻辑线程前后各四帧。找同一具名点位或同一窗口动作的连续出现段。已采集的邻帧确认没出现该点位时才能确定段边界。比如 [无 measure, 有 measure, 中心帧有 measure, 有 measure, 无 measure] 的中心是三连 measure 的第二帧。比对中心距段首、段尾的帧数。
 - 比较同一具名点位自身的逐帧用时。至少三个有效样本才判断趋势。8→5→3 ms 与 6→4→2 ms 支持同一下降阶段，2→4→6 ms 不支持这项依据。段内位置优先于趋势，完整帧耗时不能替代单点耗时。
 - 分开核对前后三帧的实际起点间隔、窗口更新和动画起止。复用程序给出的跨帧点位组相对时序、邻域行为相似度和竞争信息。比较点位组相对中心帧的位置和过渡次序。相似的丢帧间隔或 resync 模式需要结合实际回调、渲染内容和阶段复核。确认首选不更适合解释另一轮重复操作或另一个目标帧。缺少这些字段时，标未知并使用已观测的证据。
-- 提交前指出哪一条实测观测支持首选并能区分最强替代帧。连续段、趋势或普通点位组可支撑同阶段对照样本。确认唯一对应还需要同一业务动作或同序窗口更新的独立证据。只有位置接近、共享通用绘制点位或存在未解决歧义时返回 none。
+- 有可区分候选的实测证据时，说明它如何支持首选。连续段、趋势或普通点位组可支撑同阶段对照样本。确认唯一对应还需要同一业务动作或同序窗口更新的独立证据。只有位置接近、共享通用绘制点位或存在未解决歧义时，按排序返回参考帧。
 
 五、只提交 {"id":"<基线目录 ID>"} 或 {"id":"none"}。不可从下一帧、resync 或缺失的结束事件推算真实边界。帧间隔不视为线程阻塞时间。`
 

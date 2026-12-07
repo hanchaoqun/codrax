@@ -33,12 +33,29 @@ func renderAnswerFrameMeasurements(b *strings.Builder, m *types.AnswerFrameMeasu
 		}
 		title := fmt.Sprintf("%s %d", role, scope.Frame.ID)
 		header = append(header, title)
+		windowLabel := label("统计窗", "measurement window")
+		wall := scope.Window.EndNS - scope.Window.StartNS
+		if scope.WindowRule == types.WorkbenchJankMarkerWindowRule {
+			windowLabel = label("整帧分析窗（卡顿点回推至同帧 RenderThread DrawFrame 结束）", "whole frame (jank marker lookback to the end of the matching RenderThread DrawFrame)")
+		}
 		fmt.Fprintf(b, "- %s · TID %d · %s %.3f ms [%.9f, %.9f) s · doFrame %.3f ms [%.9f, %.9f) s\n",
-			title, scope.Frame.TID, label("统计窗", "measurement window"), float64(scope.Window.EndNS-scope.Window.StartNS)/1e6, float64(scope.Window.StartNS)/1e9, float64(scope.Window.EndNS)/1e9,
+			title, scope.Frame.TID, windowLabel, float64(wall)/1e6, float64(scope.Window.StartNS)/1e9, float64(scope.Window.EndNS)/1e9,
 			float64(scope.Frame.EndNS-scope.Frame.StartNS)/1e6, float64(scope.Frame.StartNS)/1e9, float64(scope.Frame.EndNS)/1e9)
-		if jank := scope.JankEvent; jank != nil {
+		wholeWindow, wholeRunning := scope.Window, scope.MainRunningNS
+		whole := scope.WindowRule == types.WorkbenchJankMarkerWindowRule
+		if original := scope.OriginalJankWindow; original != nil {
+			wholeWindow, wholeRunning, whole = original.Window.WorkbenchFrameRange, original.MainRunningNS, true
+			fmt.Fprintf(b, "  - %s [%.9f, %.9f) s · %.3f ms\n", label("参照帧整帧分析窗", "Comparison frame's original jank window"), float64(wholeWindow.StartNS)/1e9, float64(wholeWindow.EndNS)/1e9, float64(wholeWindow.EndNS-wholeWindow.StartNS)/1e6)
+		}
+		if duration := wholeWindow.EndNS - wholeWindow.StartNS; whole && wholeRunning != nil && duration > 0 {
+			fmt.Fprintf(b, "  - %s %.3f ms / %.3f ms = %.1f%%\n", label("整帧主线程 Running", "Whole-frame main-thread Running"), float64(*wholeRunning)/1e6, float64(duration)/1e6, 100*float64(*wholeRunning)/float64(duration))
+		}
+		if jank := scope.JankEvent; jank != nil && jank.EndNS > jank.StartNS {
 			fmt.Fprintf(b, "  - %s `jank_event_sync` · TID %d · L%d · `jank_frames=%d` · [%.9f, %.9f) s · %.6f ms\n",
-				label("卡顿记录", "Recorded jank"), scope.Frame.TID, jank.Line, jank.Frames, float64(jank.StartNS)/1e9, float64(jank.EndNS)/1e9, float64(jank.EndNS-jank.StartNS)/1e6)
+				label("卡顿记录载荷区间", "Recorded jank payload interval"), scope.Frame.TID, jank.Line, jank.Frames, float64(jank.StartNS)/1e9, float64(jank.EndNS)/1e9, float64(jank.EndNS-jank.StartNS)/1e6)
+		}
+		if j := scope.JankEvent; j != nil && whole {
+			fmt.Fprintf(b, "  - %s %.9f s (L%d) · RenderThread TID %d · DrawFrame %s %.9f s (L%d)\n", label("卡顿点", "Jank marker"), float64(j.MarkerNS)/1e9, j.Line, j.RenderTID, label("结束", "end"), float64(j.RenderEndNS)/1e9, j.RenderEndLine)
 		}
 		if scope.ClosedRunningNS != nil {
 			fmt.Fprintf(b, "  - %s %.3f ms\n", label("doFrame 闭区间内主线程 CPU 运行", "Main-thread CPU running within the closed doFrame"), float64(*scope.ClosedRunningNS)/1e6)
@@ -107,7 +124,7 @@ func renderAnswerFrameMeasurements(b *strings.Builder, m *types.AnswerFrameMeasu
 			}
 			writeRow(cells)
 			if row.Kind == "function" {
-				counts := []string{label("调用次数（总计 / 帧前 / 与帧重叠 / 帧后）", "Calls (total / before / overlapping / after doFrame)")}
+				counts := []string{label("调用次数（总计 / doFrame 前 / 与 doFrame 重叠 / doFrame 后）", "Calls (total / before / overlapping / after doFrame)")}
 				hasCounts := false
 				for _, c := range row.Cells {
 					if c == nil || c.BusinessCalls == nil {

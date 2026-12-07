@@ -121,9 +121,11 @@ func TestTraceQuerySelectsFromBothFrameCatalogs(t *testing.T) {
 		}},
 	}}
 	clipped, err := query.Execute(ctx, args)
-	if err != nil || !clipped.Success || !strings.Contains(clipped.Summary, "outside its requested comparison window") ||
-		strings.Contains(clipped.Summary, "prepared pair of frame windows") {
-		t.Fatalf("frame selection should retain its result without preparing an out-of-scope investigation: %v, %s", err, clipped.Summary)
+	if err != nil || !clipped.Success || clipped.NativeFrameSelection == nil || clipped.NativeFrameSelection.Pair == nil {
+		t.Fatalf("frame selection should still prepare an in-scope reference: %v, %s", err, clipped.Summary)
+	}
+	if pair := clipped.NativeFrameSelection.Pair; pair.SelectionStatus != "reference_only" || pair.Baseline.EndNS > 2_102_000_000 {
+		t.Fatalf("frame selection used an out-of-scope reference: %+v", pair)
 	}
 
 	raw := fmt.Sprintf("目标 Trace 裁片：%s\n基线 Trace 裁片：%s\n目标帧 doFrame 12：线程号 7，时间范围 [1100000000, 1103000000) ns。\n基线帧 doFrame 100：线程号 8，时间范围 [2000000000, 2003000000) ns。\n目标 current：time_start=1.0，time_end=1.2。\n基线 baseline：time_start=2.0，time_end=2.2。\n目标帧 doFrame 12：comparison.target_frame_vsync=12，目标 current.pid=7（TID）。", current, baseline)

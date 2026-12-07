@@ -469,7 +469,7 @@ func TestPairedFrameArchivedDraftEvidenceConsistency(t *testing.T) {
 	}
 	if scopedDraft {
 		if strings.Contains(out.FinalAnswer, "目标侧 measure 内部") || strings.Contains(out.FinalAnswer, "等一个同进程辅助线程") ||
-			!strings.Contains(out.FinalAnswer, "等待依赖未证实") ||
+			!strings.Contains(out.FinalAnswer, "等待对象") ||
 			!strings.Contains(out.FinalAnswer, "Account-ApiDisp-57053 → .ugc.aweme.lite-56888") {
 			t.Fatal("the published answer did not replace the unsupported waiting claim with its observed wakeup")
 		}
@@ -573,7 +573,8 @@ func TestWorkbenchFrameSharedFinalizerDispatch(t *testing.T) {
 				Comparison: "single",
 			}
 			request := "分析目标帧丢帧的原因。"
-			want := []string{"IO wait on the frame thread", "event/L123", "wake/L133", "total I/O-classified time (A ∪ B) = 4.321 ms",
+			want := []string{"Write the opening summary as a short conclusion in prose", "call the mechanism a candidate throughout the report",
+				"IO wait on the frame thread", "event/L123", "wake/L133", "total I/O-classified time (A ∪ B) = 4.321 ms",
 				"Closed invocation [0.047000000, 0.055000000) s = 8.000 ms", "Analysis window [0.040000000, 0.055000000) s = 15.000 ms",
 				"Participants combined, cumulative unclassified work = 0.010 ms", "Independent investigation scalar (supporting assessment, check against its scoped Trace events): Kernel-marked D = 1.500 ms, window=0.041-0.043 s"}
 			if name == "pair" {

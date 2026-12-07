@@ -8,8 +8,102 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hanchaoqun/codrax/internal/traceinput"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
+
+func TestFrameCompletionReusesSealedSchedulerCoverageWithoutFrameMarkers(t *testing.T) {
+	t.Setenv("GOTMPDIR", "")
+	dir := t.TempDir()
+	traceBytes, err := os.ReadFile(b1625TargetOutsideTopNTrace(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	trace := string(traceBytes)
+	for _, file := range []string{"target.ftrace", "baseline.ftrace"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(trace), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw := "目标 Trace 裁片：" + filepath.Join(dir, "target.ftrace") + "\n基线 Trace 裁片：" + filepath.Join(dir, "baseline.ftrace") + `
+目标帧 doFrame 1：线程号 42，时间范围 [1000000000, 1020000000) ns。
+基线帧 Choreographer#doFrame 2：线程号 42，时间范围 [1000000000, 1020000000) ns。`
+	scope, pair := bindInputTraceFramePair(raw, dir)
+	model := types.RequestModel{RawRequest: raw, RuntimeArtifactScopeProfile: scope}
+	ctx := &types.BusContext{RepoRoot: dir, WorkDir: dir, PipelineStage: types.StageExplore, Mutable: types.NewMutableState(raw),
+		TraceInputPreparer: traceinput.NewCoordinator(traceinput.Options{RuntimeAnchor: filepath.Join(dir, "prepared")}),
+		AnalysisIR:         &types.AnalysisIR{RequestModel: model}}
+	ctx.Mutable.SetRequestModel(model)
+	// Seed the native result memo without publishing the pair to the dispatch.
+	// The completion acquisition must register the sealed children even on reuse.
+	side := func(file string) map[string]any {
+		return map[string]any{"source": "path", "path": filepath.Join(dir, file), "view": "window_stats", "pid": 42, "time_start": 1, "time_end": 1.02}
+	}
+	seed, _ := json.Marshal(map[string]any{"comparison": map[string]any{"baseline": side("baseline.ftrace"), "current": side("target.ftrace")}})
+	out, err := (&TraceQuery{}).Execute(ctx, seed)
+	if err != nil || !out.Success {
+		t.Fatalf("cannot seed the paired native result: %v %s", err, out.Summary)
+	}
+	acquireMissingFrameCompletionCoverage(ctx)
+	catalog := types.BuildRuntimeComparisonCatalog(ctx)
+	if got := catalog.FrameWindowOperands(pair); got[0] == "" || got[1] == "" {
+		one, _ := json.Marshal(side("target.ftrace"))
+		query, _ := (&TraceQuery{}).Execute(ctx, one)
+		path, replay, current := ctx.Mutable.ResolveTraceQueryWindowReplay(query.TraceQueryWindowReplay)
+		t.Logf("Direct native query: current=%t path=%q selector=%s native=%t rows=%d memo=%t summary=%.1600s",
+			current, path, replay, ctx.Mutable.CurrentNativeTracePublication(query), len(query.Observations), query.ReusedFromRunMemo, query.Summary)
+		detail, _ := out.RuntimeMeasurementPair.Report()
+		t.Fatalf("scheduler measurement should seal both selected windows without B/E frame markers: %v, pair=%+v, baseline=%d current=%d, statuses=%s/%s, details=%s / %s",
+			got, pair, len(catalog.Baseline), len(catalog.Current), detail.Sides[0].Status, detail.Sides[1].Status, detail.Sides[0].Detail, detail.Sides[1].Detail)
+	}
+	if failure := traceFramePairCompletionFailure(ctx, nil, ""); failure != nil {
+		t.Fatalf("verified scheduler windows should pass the completion gate: %s", failure.Summary)
+	}
+	prior := len(ctx.Mutable.DispatchToolResults())
+	acquireMissingFrameCompletionCoverage(ctx)
+	if got := len(ctx.Mutable.DispatchToolResults()); got != prior {
+		t.Fatalf("completion reacquired already registered windows: %d -> %d", prior, got)
+	}
+
+	// Marker evidence survives a malformed scheduler row, but it cannot
+	// supply a missing whole-window scheduler account.
+	broken := strings.Replace(trace, "sched_wakeup: comm=target pid=42 prio=120 target_cpu=004",
+		"sched_switch: malformed scheduler record", 1)
+	broken = strings.Replace(broken, " target-42 (42) [012] .... 1.001000:",
+		" target-42 (42) [012] .... 1.000100: tracing_mark_write: B|42|traversal\n"+
+			" target-42 (42) [012] .... 1.000300: tracing_mark_write: E|42\n"+
+			" target-42 (42) [012] .... 1.000500: block_rq_issue: 8,0 R 4096 () 123 + 8 [target]\n"+
+			" worker-88 (88) [004] .... 1.000800: block_rq_complete: 8,0 R () 123 + 8 [0]\n"+
+			" target-42 (42) [012] .... 1.001000:", 1)
+	for _, file := range []string{"target.ftrace", "baseline.ftrace"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(broken), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx.Mutable = types.NewMutableState(raw)
+	ctx.Mutable.SetRequestModel(model)
+	ctx.TraceInputPreparer = traceinput.NewCoordinator(traceinput.Options{RuntimeAnchor: filepath.Join(dir, "prepared-broken")})
+	acquireMissingFrameCompletionCoverage(ctx)
+	results := ctx.Mutable.DispatchToolResults()
+	if len(results) != 1 {
+		t.Fatalf("expected one paired acquisition with two partial publications, got %d", len(results))
+	}
+	report, ok := results[0].RuntimeMeasurementPair.Report()
+	if !ok || report.Sides[0].Status != "available" || report.Sides[1].Status != "available" {
+		t.Fatalf("fixture did not reproduce the available pair with missing state coverage: %+v", report.Sides)
+	}
+	catalog = types.BuildRuntimeComparisonCatalog(ctx)
+	_, missing, _ := catalog.FramePairState()
+	if got := catalog.FrameWindowOperands(pair); got != ([2]string{}) || missing != ([2]bool{true, true}) {
+		t.Fatalf("partial publications must not acquire scheduler authority; expected two verified gaps: operands=%v gaps=%v", got, missing)
+	}
+	if failure := traceFramePairCompletionFailure(ctx, nil, ""); failure == nil {
+		t.Fatal("unacknowledged scheduler gaps silently completed")
+	}
+	if failure := traceFramePairCompletionFailure(ctx, nil, "Malformed scheduler records withheld full-window coverage.", "current", "baseline"); failure != nil {
+		t.Fatalf("explicitly acknowledged scheduler gaps got stuck in the completion gate: %s", failure.Summary)
+	}
+}
 
 func TestWorkbenchLockedFrameDefaultsBothOmittedBounds(t *testing.T) {
 	side := func(path string, start int64) types.WorkbenchFrameSide {

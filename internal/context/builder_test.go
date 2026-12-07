@@ -11,6 +11,15 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+func TestOmitTraceAttachmentPreview(t *testing.T) {
+	t.Setenv("CODRAX_OMIT_TRACE_ATTACHMENT_PREVIEW", "1")
+	for _, name := range []types.AgentName{types.AgentPerfTriager, types.AgentExplorer, types.AgentFinalizer} {
+		if !shouldSuppressAttachedRuntimeTrace(&types.AgentContext{AgentName: name}, false) {
+			t.Fatalf("raw trace preview enabled for %s", name)
+		}
+	}
+}
+
 func TestBuildAgentContext(t *testing.T) {
 	bus := &types.BusContext{
 		PipelineStage:      types.StageExplore,

@@ -16,12 +16,12 @@ import (
 func frameFinalizerMeasurements(frame *types.WorkbenchFrameResult, facts []types.AnswerAggregateFact, records []types.ObservationRecord) string {
 	var b strings.Builder
 	b.WriteString("\n\nWrite one frame analysis in the usual answer document. Weigh the possible explanations against the observations. " +
-		"Open with the result in prose. Then use ordinary narrative sections to explain the sequence of events, what each measurement establishes, and which causal link remains open. Keep the measured tables and the complete timeline as supporting detail after that explanation. " +
-		"Apply the comparison grade from the first sentence onward. For a reference-only pair or a difference without a verified frame critical path, lead with the material measured window difference and state that its causal effect on frame duration is unresolved. " +
-		"Use a percentage only with an explicit numerator and denominator for that quantity, subject and window. Otherwise give the measured values. " +
+		"In the first prose paragraph state why the target frame was slow and, when there is a reference, where the extra time accumulated. Name the strongest evidenced cause, its thread or stage and its measured effect. If only a local mechanism is established, name it here with its scope and identify the particular missing link to whole-frame latency. Give governance or optimization advice only after this causal explanation. Preserve measured local causes even below the whole-frame threshold; do not promote an unlinked background activity into a lead cause or optimization priority. Then use ordinary narrative sections to explain the sequence of events, what each measurement establishes, and which causal link remains open. Keep the measured tables and the complete timeline as supporting detail after that explanation. " +
+		"Apply the comparison grade when interpreting the lead finding. For a reference-only pair, present the material measured difference as a comparison of the observed windows. When a frame critical-path link is missing, call the mechanism a candidate throughout the report and state which frame dependency still needs verification. " +
+		"Include Sleep when describing total waiting. A small D or I/O value says nothing about the amount of Sleep. Use a percentage only with an explicit numerator and denominator for that quantity, subject and window. Otherwise give the measured values. " +
 		"A marker count counts records. Individual state intervals and their durations require matched endpoints.\n" +
-		"Locate findings for the reader by frame, thread, time interval and Trace event. Producer names, protocol keys and analysis stages belong to internal provenance.\n" +
-		"Explain each material contribution at the deepest level reached in the investigation. Name measured business symbols with self CPU and their timing relative to the frame. For I/O distinguish a waiting caller from a linked file, device or request, and give the searched scope when attribution is unresolved. For CPU supply explain actual core placement, eligibility and frequency evidence separately from modeled savings. Only link these to a missed frame or a frame-to-frame difference when the frame dependency is evidenced.\n" +
+		"Place frame, thread, time interval and Trace event references alongside the supporting evidence. Producer names, protocol keys and analysis stages belong to internal provenance.\n" +
+		"Explain each material contribution at the deepest level reached in the investigation. Name measured business symbols with self CPU and their timing relative to the frame. For I/O distinguish a waiting caller from a linked file, device or request, and give the searched scope when attribution is unresolved. For CPU supply identify the effective cap and its recorded origin when available, delayed frequency rise, an eligible idle higher-capacity core, or occupied eligible cores with their measured occupants, CPU IDs and overlap. Distinguish occupancy from actual preemption, and observed durations from modeled savings. A cap in force alone does not establish throttling, thermal origin, or impact on a frame. Only link these to a missed frame or a frame-to-frame difference when the frame dependency is evidenced.\n" +
 		"## Frame measurements\n" +
 		"Main-thread I/O-classified time is the sum over the analysis window of two disjoint kinds of interval. Either condition qualifies independently:\n" +
 		"A. A closed S interval whose waker is udk-irq-N. This condition needs no kernel iowait flag.\n" +
@@ -50,7 +50,7 @@ func frameFinalizerMeasurements(frame *types.WorkbenchFrameResult, facts []types
 			fmt.Fprintf(&b, "Frame %d, TID %d, marker %q", a.ID, a.TID, a.Marker)
 			if a.EndNS > a.StartNS {
 				lo, hi := a.Seconds()
-				fmt.Fprintf(&b, ". Closed invocation [%.9f, %.9f) s = %.3f ms", lo, hi, float64(a.EndNS-a.StartNS)/1e6)
+				fmt.Fprintf(&b, ". Closed invocation [%.9f, %.9f) s = %.3f ms (main-thread callback)", lo, hi, float64(a.EndNS-a.StartNS)/1e6)
 			}
 			b.WriteString(".\n")
 		}
@@ -169,15 +169,18 @@ func frameFinalizerMeasurements(frame *types.WorkbenchFrameResult, facts []types
 		if frame.Comparison == "descriptive" {
 			b.WriteString("These are independent observations on different invocations. Compare totals descriptively. A change between totals provides no evidence that one state or interval replaced another or that it caused the frame difference.\n")
 		}
+		if p := frame.PairedTarget; p != nil && p.Window != nil && frame.Baseline != nil && frame.Baseline.Window != nil {
+			fmt.Fprintf(&b, "Every paired difference below uses target [%d,%d) and baseline [%d,%d), rule %s. Keep the operand values and rule together in the very same comparison sentence. Do not combine original jank-window numbers with this delta. Use closed callbacks for the opening phase comparison.\n", p.Window.StartNS, p.Window.EndNS, frame.Baseline.Window.StartNS, frame.Baseline.Window.EndNS, p.Window.Rule)
+		}
 		for _, name := range slices.Sorted(maps.Keys(frame.Deltas)) {
 			d := frame.Deltas[name]
 			if d.BaselineStatus == "assumed_zero" {
-				fmt.Fprintf(&b, "  %s: target %.3f ms, baseline unmeasured (%s). Difference of %+.3f ms assumes zero baseline.\n",
-					frameFinalizerQuantity(name, d.Caliber), float64(d.TargetNS)/1e6, d.BaselineReason, float64(d.DeltaNS)/1e6)
+				fmt.Fprintf(&b, "  %s: target %.3f ms, baseline unmeasured (%s). No measured difference.\n",
+					frameFinalizerQuantity(name, d.Caliber), float64(d.TargetNS)/1e6, d.BaselineReason)
 				continue
 			}
 			fmt.Fprintf(&b, "  %s: target %.3f ms, baseline %.3f ms (%s), target minus baseline %+.3f ms\n",
-				frameFinalizerQuantity(name, d.Caliber), float64(d.TargetNS)/1e6, float64(d.BaselineNS)/1e6, d.BaselineStatus, float64(d.DeltaNS)/1e6)
+				frameFinalizerQuantity(name, d.Caliber), float64(d.TargetNS)/1e6, float64(d.BaselineNS)/1e6, d.BaselineStatus, float64(d.TargetNS-d.BaselineNS)/1e6)
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(frame.Missing)) {

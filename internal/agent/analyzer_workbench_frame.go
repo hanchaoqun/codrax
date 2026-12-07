@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hanchaoqun/codrax/internal/tool"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -13,6 +14,10 @@ import (
 // measurements on a verified side can retire measurement work for that side.
 func workbenchFrameInvestigationPlan(frame *types.WorkbenchFrameResult) string {
 	var b strings.Builder
+	pair := tool.WorkbenchFramePairFocus(frame)
+	if pair != "" {
+		b.WriteString(pair)
+	}
 	b.WriteString("Use the accepted frame measurements below with their original scope and definition; skip recalculating them. A measurement can be complete while its cause remains open.\n")
 	leads := make(map[string]bool)
 	for _, item := range []struct {
@@ -73,6 +78,10 @@ func workbenchFrameInvestigationPlan(frame *types.WorkbenchFrameResult) string {
 		appendWorkbenchIOComparison(&b, frame)
 	}
 	b.WriteString("For causal questions, prioritize material candidates for which a more specific cause could change the answer. Reuse any supplied attribution; query only the unanswered links.\n")
+	if pair != "" {
+		b.WriteString("Use the aligned callback pair first. Rank observed same-stage excess before opening an ownership investigation. Only chase a remaining endpoint when it changes attribution of that excess or the target's dominant independent cost. Retain secondary positive observations and specific boundaries when stopping.")
+		return b.String()
+	}
 	if leads["function_load"] {
 		b.WriteString("- Business work: use the measured symbols, exclusive running and timing on each side. If either breakdown is missing, expand the group for that side. When both are resolved, investigate only the missing link to callback readiness or the deadline.\n")
 	}

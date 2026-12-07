@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -9,6 +10,53 @@ import (
 
 	"github.com/hanchaoqun/codrax/internal/types"
 )
+
+// A completion gate owns the exact frame coordinates. Acquire any still
+// missing full-frame accounts through the same sealed pair producer that the
+// gate consumes, so the model does not have to vary window_stats parameters.
+func acquireMissingFrameCompletionCoverage(ctx *types.BusContext) {
+	if ctx.PipelineStage != types.StageExplore || ctx.AnalysisIR == nil || contextFromBus(ctx).Err() != nil {
+		return
+	}
+	request := &ctx.AnalysisIR.RequestModel
+	if _, paired := request.RequestedTraceFramePair(); !paired {
+		return
+	}
+	catalog := types.BuildRuntimeComparisonCatalog(ctx)
+	pair, unavailable, active := catalog.FramePairState()
+	if !active {
+		return
+	}
+	operands := catalog.FrameWindowOperands(pair)
+	sides := map[string]any{}
+	for i, side := range request.RuntimeArtifactScopeProfile.Comparison.Sides() {
+		anchor := [2]types.TraceFrameAnchor{pair.Baseline, pair.Current}[i]
+		if operands[i] != "" || unavailable[i] || !anchor.HasWindow() {
+			continue
+		}
+		lo, hi := anchor.Seconds()
+		sides[[2]string{"baseline", "current"}[i]] = map[string]any{
+			"source": "path", "path": side.Path, "view": "window_stats",
+			"pid": anchor.TID, "time_start": lo, "time_end": hi,
+		}
+	}
+	if len(sides) == 0 {
+		return
+	}
+	params, _ := json.Marshal(map[string]any{"comparison": sides})
+	const memo = "frame_completion_coverage_attempt"
+	if _, attempted := ctx.Mutable.ToolResultMemo(memo, string(params)); attempted {
+		return
+	}
+	query := &TraceQuery{}
+	result, err := query.Execute(ctx, params)
+	if err == nil && contextFromBus(ctx).Err() == nil {
+		ctx.Mutable.StoreToolResultMemo(memo, string(params), result)
+		if result.Success {
+			ctx.Mutable.AppendDispatchToolResult(result)
+		}
+	}
+}
 
 // Only producer-bound frame state measurements elect the automatic handoff.
 // Additional model addresses survive only when they seal against the same
@@ -102,9 +150,9 @@ func traceFramePairCompletionFailure(ctx *types.BusContext, handoff *types.Inves
 		anchor := [...]types.TraceFrameAnchor{pair.Baseline, pair.Current}[i]
 		action := "Resolve the native frame selector before measuring this side."
 		if unavailable[i] {
-			action = "Name this side in missing_frame_measurement_sides and disclose the verified gap in absence_justification."
+			action = fmt.Sprintf("The exact scheduler-state account for %s is unavailable. Name this side in missing_frame_measurement_sides and disclose the gap in absence_justification.", anchor)
 		} else if anchor.HasWindow() {
-			action = fmt.Sprintf("Use window_stats for %s on this capture.", anchor)
+			action = fmt.Sprintf("No complete scheduler-state account is registered for %s on this capture. Use these exact bounds for window_stats. Marker or business-span coverage is a separate measurement.", anchor)
 		}
 		gaps = append(gaps, role+": "+action)
 		targets = append(targets, types.ToolRepairTarget{File: side.Path, Action: action})

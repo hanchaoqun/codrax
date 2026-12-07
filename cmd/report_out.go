@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/hanchaoqun/codrax/internal/config"
 	"github.com/hanchaoqun/codrax/internal/logging"
 	"github.com/hanchaoqun/codrax/internal/outputdump"
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -149,6 +150,16 @@ func explicitReportFlagConflicts() []string {
 // a recording stub (*orchestrator.Orchestrator satisfies it).
 type outputDumpArmer interface {
 	SetOutputDump(dir string, max int)
+}
+
+func runtimeOutputDumpEnabled(settings *config.RuntimeSettings) bool {
+	if os.Getenv("CODRAX_DISABLE_OUTPUT_DUMP") == "1" {
+		return false
+	}
+	if settings != nil && settings.OutputDumpEnabled != nil {
+		return *settings.OutputDumpEnabled
+	}
+	return defaultOutputDumpOn
 }
 
 // armExplicitReportOutputs applies an active registration: installs the

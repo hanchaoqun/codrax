@@ -8,6 +8,30 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+func TestFinalizerValidatesWholeJankFrameAndCallbackSeparately(t *testing.T) {
+	whole, callback := int64(243856000), int64(4519000)
+	frame := &types.WorkbenchFrameResult{Target: types.WorkbenchFrameSide{
+		Frame:           &types.TraceFrameAnchor{ID: 4206, StartNS: 1000000000, EndNS: 1005178000},
+		Window:          &types.WorkbenchFrameWindow{WorkbenchFrameRange: types.WorkbenchFrameRange{StartNS: 750000000, EndNS: 1006140000}, Rule: types.WorkbenchJankMarkerWindowRule},
+		Metrics:         map[string]types.WorkbenchFrameMetric{"main.running": {ValueNS: &whole, Coverage: "complete"}},
+		ClosedRunningNS: &callback,
+	}}
+	for _, tc := range []struct {
+		text  string
+		valid bool
+	}{
+		{"目标整帧内运行 243.856 ms。闭帧内运行 4.519 ms。", true},
+		{"目标整帧内运行 4.519 ms。", false},
+		{"目标闭帧内运行 243.856 ms。", false},
+	} {
+		doc := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{{ID: "lead", Text: tc.text}}}
+		if err := checkWorkbenchFrameAnswer(doc, frame, nil); (err == nil) != tc.valid {
+			t.Errorf("%s: %v", tc.text, err)
+		}
+	}
+
+}
+
 func TestWorkbenchFinalizerKeepsRecordedJankAndExactRunning(t *testing.T) {
 	running := int64(2301000)
 	frame := types.WorkbenchFrameResult{Target: types.WorkbenchFrameSide{
@@ -38,7 +62,7 @@ func TestWorkbenchFinalizerChecksOnlyExplicitFrameContradictions(t *testing.T) {
 	for _, tc := range []struct {
 		name, text, conflict string
 	}{
-		{"wrong window", "闭区间内主线程运行 9.4 ms", "closed invocation"},
+		{"wrong window", "闭区间内主线程运行 9.4 ms", "doFrame bound (2.600 ms)"},
 		{"causal lead", "该帧的丢帧主因是**帧前的 I/O 类等待**", "frame dependency"},
 		{"full occupancy", "I/O 类等待占满了判定窗口", "I/O occupancy"},
 		{"D membership", "三条 D 态计 2.71 ms，与 I/O 分类里的 D 分量吻合", "different measured population"},
@@ -163,5 +187,86 @@ func TestWorkbenchFinalizerChecksMeasuredIRQSleepTotal(t *testing.T) {
 	doc := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{{ID: "summary", Kind: types.BlockSummary, Text: "目标侧 IRQ 唤醒 S 段合计 3.407 ms。"}}}
 	if err := checkWorkbenchFrameAnswer(doc, frame, nil); err != nil {
 		t.Errorf("incomplete receipt treated as a measured total: %v", err)
+	}
+}
+
+func TestWorkbenchFrameAnswerRequiresObservedSupplySubtype(t *testing.T) {
+	raw := json.RawMessage(`{"window":{"start_ns":1000000000,"end_ns":1020000000},"participants":[{"thread_id":77,"frequency":{"limit_saved_ns":2500000,"limit_intervals":[{"cpu":7,"frequency":1800000,"frequency_cap":1800000,"start_ns":1001000000,"end_ns":1010000000,"limit_origin":"ipa","limit_source_line":18,"limit_origin_source_line":19}]}}]}`)
+	frame := &types.WorkbenchFrameResult{Target: types.WorkbenchFrameSide{Frame: &types.TraceFrameAnchor{ID: 5, TID: 77, StartNS: 1000000000, EndNS: 1020000000}, Facts: map[string]json.RawMessage{"original_frame_supply": raw}}}
+	frame.Selection.Target.Verified = true
+	facts := WorkbenchFrameAnswerEvidence(frame, nil)
+	for _, want := range []string{"IPA 限频", "L18", "L19", "2.500 ms", "CPU7"} {
+		if !strings.Contains(facts, want) {
+			t.Fatalf("missing %q in writing evidence", want)
+		}
+	}
+	doc := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{{ID: "lead", Text: "主线程长时间运行，频率治理优先验证。"}}}
+	if err := checkWorkbenchFrameAnswer(doc, frame, nil); err == nil {
+		t.Fatal("accepted a generic direction despite a measured IPA cap")
+	}
+	doc.Blocks[0].Text = "主线程在 CPU7 执行时受到 IPA 限频，折算损失 2.5 ms。"
+	if err := checkWorkbenchFrameAnswer(doc, frame, nil); err != nil {
+		t.Fatal(err)
+	}
+	doc.Blocks[0].Text += "仍缺目标运行片段与策略的绑定证据。"
+	if err := checkWorkbenchFrameAnswer(doc, frame, nil); err == nil {
+		t.Fatal("accepted a denial of the observed target Running overlap")
+	}
+}
+
+func TestFrameLeadUsesComparableCallbackAndPairedRunningOperands(t *testing.T) {
+	frame := &types.WorkbenchFrameResult{
+		Selection:    types.WorkbenchFrameReceipt{Target: types.WorkbenchFrameIdentity{Verified: true}, Baseline: &types.WorkbenchFrameIdentity{Verified: true}},
+		Target:       types.WorkbenchFrameSide{Frame: &types.TraceFrameAnchor{StartNS: 1000000, EndNS: 6000000}},
+		Baseline:     &types.WorkbenchFrameSide{Frame: &types.TraceFrameAnchor{StartNS: 8000000, EndNS: 11000000}},
+		PairedTarget: &types.WorkbenchFrameSide{Window: &types.WorkbenchFrameWindow{Rule: "previous_do_frame_end_to_do_frame_end"}},
+		Comparison:   "descriptive",
+		Deltas:       map[string]types.WorkbenchFrameDelta{"main.running": {TargetNS: 22000000, BaselineNS: 8000000, BaselineStatus: "measured"}},
+	}
+	const lead = "doFrame 目标 5.000 ms、基线 3.000 ms，多 2.000 ms。"
+	doc := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{{Text: "遍历工作增加。\n\n待核实具体请求。"}, {Text: "已核对的阶段明细。"}}}
+	retainPairedFrameLead(doc, frame, true)
+	enriched := doc.Blocks[0].Text
+	retainPairedFrameLead(doc, frame, true)
+	if doc.Blocks[0].Text != enriched || !strings.HasPrefix(enriched, "遍历工作增加。") || !strings.Contains(enriched, "+2.000 ms") || !strings.HasSuffix(enriched, "\n\n待核实具体请求。") || doc.Blocks[1].Text != "已核对的阶段明细。" {
+		t.Fatalf("scoped lead projection changed authored evidence or repeated its measurement: %v", doc.Blocks)
+	}
+	for _, tc := range []struct {
+		text  string
+		valid bool
+	}{
+		{lead + "配对窗 Running 22.000 ms 对 8.000 ms，差 14.000 ms。", true},
+		{lead + "原窗 Running 20.000 ms 对 8.000 ms，差 14.000 ms。", false},
+		{"目标运行占比很高。\n\n" + lead, false},
+	} {
+		doc := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{{Kind: types.BlockSummary, Text: tc.text}}}
+		if err := checkWorkbenchFrameAnswer(doc, frame, nil); (err == nil) != tc.valid {
+			t.Errorf("%s: %v", tc.text, err)
+		}
+	}
+	frame.Target.Window = &types.WorkbenchFrameWindow{Rule: "jank_marker_lookback_to_render_end", WorkbenchFrameRange: types.WorkbenchFrameRange{EndNS: 24000000}}
+	frame.PairedTarget.Window.WorkbenchFrameRange = types.WorkbenchFrameRange{EndNS: 30000000}
+	for _, tc := range []struct {
+		duration string
+		valid    bool
+	}{{"24.000", false}, {"30.000", true}} {
+		doc := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{{Text: lead}, {Text: "配对窗 " + tc.duration + " ms，Running 22.000 ms 对 8.000 ms，差 14.000 ms。"}}}
+		if err := checkWorkbenchFrameAnswer(doc, frame, nil); (err == nil) != tc.valid {
+			t.Errorf("paired window %s: %v", tc.duration, err)
+		}
+	}
+}
+
+func TestWorkbenchFrameLocalCostsKeepTheirMeasurementWindows(t *testing.T) {
+	frame := &types.WorkbenchFrameResult{Target: types.WorkbenchFrameSide{Frame: &types.TraceFrameAnchor{ID: 8, TID: 3},
+		Facts: map[string]json.RawMessage{"local_causes_by_window": json.RawMessage(`{"window":{"start_ns":1000000000,"end_ns":1100000000},"conclusions":[{"root_cause_id":"function_load","status":"supported","scheduler_state":"running","function":"measure","thread_id":3,"impact_duration_ns":14260000},{"root_cause_id":"sleep_dependency","status":"supported","scheduler_state":"sleep","thread_id":3,"impact_duration_ns":11500000,"saved_sleep_dependency":{"blocker_name":"worker","blocker_tid":4,"observed_wait_ns":12800000}}]}`)}}}
+	frame.Selection.Target.Verified = true
+	doc := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{{Text: "measure 墙钟 62 ms。"}}}
+	if err := checkWorkbenchFrameAnswer(doc, frame, nil); err == nil {
+		t.Fatal("wall duration substituted for measured CPU and observed wait")
+	}
+	doc.Blocks[0].Text = "在 1.0–1.1 s 窗口中，measure 运行 14.26 ms，另有与 worker 对应的 12.8 ms 等待。"
+	if err := checkWorkbenchFrameAnswer(doc, frame, nil); err != nil {
+		t.Fatal(err)
 	}
 }

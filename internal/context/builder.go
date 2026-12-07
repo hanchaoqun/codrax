@@ -1388,6 +1388,9 @@ func shouldSuppressAttachedRuntimeLog(ac *types.AgentContext, typedAnswerSupport
 // payload (thread ids, hex addresses, μs timestamps) only bait the
 // LLM into rationalising those numbers as causation.
 func shouldSuppressAttachedRuntimeTrace(ac *types.AgentContext, typedAnswerSupport bool) bool {
+	if os.Getenv("CODRAX_OMIT_TRACE_ATTACHMENT_PREVIEW") == "1" {
+		return true
+	}
 	if ac == nil {
 		return false
 	}
@@ -1526,6 +1529,16 @@ func formatRuntimeArtifactSelection(ac *types.AgentContext, view types.RuntimeAr
 	if !view.ShouldRender() {
 		return ""
 	}
+	if os.Getenv("CODRAX_OMIT_TRACE_ATTACHMENT_PREVIEW") == "1" {
+		if item, ok := view.SingleTraceArtifact(); ok {
+			for _, carrier := range item.Carriers {
+				if carrier == "attached_trace" {
+					return "One local trace attachment is available. In exploration use trace_query with source=attached_trace and omit path."
+				}
+			}
+		}
+		return fmt.Sprintf("Local artifacts: %d traces, %d logs. Use only the role-specific paths supplied by the investigation request.", view.TraceCount, view.LogCount)
+	}
 	analyzeStage := ac != nil && (ac.Stage == types.StageAnalyze || ac.AgentName == types.AgentAnalyzer)
 	lines := []string{
 		"Typed runtime artifact set. Use this view for artifact selection; do not infer a different artifact from raw prose, prior conversation, or tool summaries.",
@@ -1591,11 +1604,12 @@ func formatRuntimeArtifactSelection(ac *types.AgentContext, view types.RuntimeAr
 }
 
 // TraceAnalysisWritingGuidance applies to both full and compact Trace requests.
-const TraceAnalysisWritingGuidance = "Use the user's scenario to state the most important supported finding in the first sentence, before listing figures or identifiers. " +
-	"Put the measurements next to the judgment they support, with their scope. Use the supplied values and differences where available. " +
-	"Organize the body around findings, with competing explanations and missing evidence where they affect a judgment. " +
+const TraceAnalysisWritingGuidance = "Write the opening summary as a short conclusion in prose. In the first sentence, use the user's scenario to state the most important supported finding. Quantify the finding beside the judgment, then give the most useful next check or supported optimization. " +
+	"Reserve frame and thread IDs, exact timestamps, and event inventories for supporting detail. Keep only figures needed to understand the finding in the summary. " +
+	"Organize the body around findings. Answer related parts of the request together when they rely on the same evidence. Discuss competing explanations and missing evidence where they affect a judgment. " +
+	"For each finding that materially affects the outcome, explain the magnitude alongside the finding and give the optimization supported by the evidence or the specific check needed to decide one. " +
 	"Attribute scheduler states to a mechanism only when the evidence establishes the link. A wakeup edge identifies a waker; it does not verify a lock holder or a blocking mechanism. " +
-	"Put frame IDs, timestamps, full thread timelines and raw lines in the supporting detail."
+	"Put full thread timelines and raw lines in the supporting detail."
 
 func renderSystemSections(sections []types.PromptSection) string {
 	var systemParts []string

@@ -3867,6 +3867,7 @@ func renderExplorerTraceFramePairGuide(ctx *types.AgentContext) string {
 	} else if pair.Current.HasWindow() && pair.Baseline.HasWindow() {
 		b.WriteString("- Start with one paired window_stats query for the capture paths, frame TIDs and intervals above.\n")
 	}
+	b.WriteString("- A closed marker returned by frame_window describes frame or business spans. Once the frame identity and bounds are locked, an empty frame_window result leaves only span evidence open. It does not invalidate scheduler states measured by window_stats on that side's exact interval. Reuse bound window_stats results, including cache hits. If frame state coverage is missing at completion, the host tries the exact missing side; do not vary buckets or span selectors to manufacture coverage.\n")
 	b.WriteString("- Check each requested comparison axis on both sides. Keep thread totals and marker-local work separate. Retain independent causal findings and their original row references. Repair only missing evidence or describe a verified measurement gap in absence_justification.\n")
 	if rm.RuntimeQuestionProfile.RequestsFrameCausality() {
 		fmt.Fprintf(&b, "- %s\n", skill.TraceFrameJointEvidenceTeaching)

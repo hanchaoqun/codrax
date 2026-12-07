@@ -2655,10 +2655,7 @@ func initApp(cmd *cobra.Command, args []string) error {
 	// off (output_dump_enabled: false); the orchestrator no-ops when
 	// it sees an empty dir. Failures here only WARN — the dump must
 	// never block startup.
-	outputDumpEnabled := defaultOutputDumpOn
-	if rs != nil && rs.OutputDumpEnabled != nil {
-		outputDumpEnabled = *rs.OutputDumpEnabled
-	}
+	outputDumpEnabled := runtimeOutputDumpEnabled(rs)
 	outputMaxFiles := defaultOutputMaxFiles
 	if rs != nil && rs.OutputMaxFiles != nil && *rs.OutputMaxFiles > 0 {
 		outputMaxFiles = *rs.OutputMaxFiles

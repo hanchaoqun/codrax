@@ -22,7 +22,7 @@ func TestRenderV2_FrameComparisonEvidenceFollowsAuthoredConclusion(t *testing.T)
 	got := RenderAnswerDocumentSurfaces(doc, "zh-CN")
 	want := "**目标侧 `measure` 区间耗时增加 22.376 ms**，基线为 4.781 ms，目标为 27.157 ms。"
 	if !strings.HasPrefix(got.Answer, doc.Blocks[0].Text) || !strings.Contains(got.Answer, want) ||
-		!strings.Contains(got.Answer, "差异原因尚未证实") || !strings.Contains(got.Answer, fact.Summary) {
+		strings.Contains(got.Answer, "差异原因尚未证实") || !strings.Contains(got.Answer, fact.Summary) {
 		t.Fatalf("authored conclusion or comparison evidence missing: %q", got.Answer)
 	}
 	doc.FrameComparisonLead = nil

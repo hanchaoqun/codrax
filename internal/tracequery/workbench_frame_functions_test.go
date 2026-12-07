@@ -140,4 +140,14 @@ RenderThread-8 (7) [001] .... 1.011000: sched_switch: prev_comm=RenderThread pre
 		!strings.Contains(d.CompactText(), "work 31 4.000 ms") {
 		t.Fatalf("physical marker breakdown after delegation = %+v", d)
 	}
+	side.Window.StartNS, side.Window.EndNS, side.Window.Rule = 1_005_000_000, 1_009_000_000, types.WorkbenchJankMarkerWindowRule
+	side.JankEvent = &types.WorkbenchFrameJankEvent{RenderTID: 8, RenderStartLine: 7, RenderEndLine: 17}
+	got, err = MeasureWorkbenchFrameFunctions(t.Context(), idx, &side, []string{"work <number>"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = got["work <number>"]
+	if m.Reason != "" || m.InclusiveWallNS != 4_000_000 || m.ExclusiveRunningNS != 3_900_000 || len(m.Calls) != 2 {
+		t.Fatalf("calls began before the marker lookback: %+v", m)
+	}
 }

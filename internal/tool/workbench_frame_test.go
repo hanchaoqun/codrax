@@ -225,7 +225,7 @@ func TestWorkbenchFrameReselectedBaselineEvidence(t *testing.T) {
 		left, right := workbenchIdentity(target), workbenchIdentity(base)
 		left.Verified, right.Verified, right.Frame = true, true, chosen
 		receipt := types.WorkbenchFrameReceipt{Target: left, Baseline: &right, BaselineClue: old, Grade: "reference_only", Needed: make(map[string][]string)}
-		bindWorkbenchSelectedSources(&req, &receipt)
+		bindWorkbenchSelectedSources(&req, &receipt, [2]workbenchFrameWindows{})
 		got := analyzeWorkbenchFrame(req, receipt)
 		if got.Baseline.Frame != chosen || got.Selection.BaselineClue != old || got.Target.Window != target.Window ||
 			len(got.Baseline.Candidates) != 0 || len(got.Baseline.Facts) != 0 || got.Baseline.Step != nil {
@@ -314,6 +314,34 @@ func TestWorkbenchFrameSelectedBusinessStep(t *testing.T) {
 	}
 }
 
+func TestWorkbenchFrameReturnsWeakReferencePair(t *testing.T) {
+	dir := t.TempDir()
+	scope := types.WorkbenchFrameRange{StartNS: 1_000_000_000, EndNS: 1_030_000_000}
+	write := func(name string, first int) types.WorkbenchFrameSide {
+		t.Helper()
+		path := filepath.Join(dir, name+".ftrace")
+		trace := fmt.Sprintf("app-7 (7) [000] .... 1.000: tracing_mark_write: B|7|Choreographer#doFrame %d\napp-7 (7) [000] .... 1.003: tracing_mark_write: E|7\napp-7 (7) [000] .... 1.010: tracing_mark_write: B|7|Choreographer#doFrame %d\napp-7 (7) [000] .... 1.013: tracing_mark_write: E|7\n", first, first+1)
+		if err := os.WriteFile(path, []byte(trace), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return types.WorkbenchFrameSide{SourceID: name, SourceVersion: "v1", Path: path, Platform: "aosp", Search: scope, Coverage: scope}
+	}
+	target, baseline := write("target", 10), write("baseline", 100)
+	target.Frame = &types.TraceFrameAnchor{ID: 11, TID: 7, StartNS: 1_010_000_000, EndNS: 1_013_000_000}
+	req := types.WorkbenchFrameRequest{Schema: types.WorkbenchFrameSchema, InvestigationID: "weak-reference", Target: target, Baseline: &baseline}
+	got, err := PrepareWorkbenchFrame(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Pair == nil || got.Pair.Current.ID != 11 || got.Pair.Baseline.ID != 101 || got.Pair.SelectionStatus != "reference_only" {
+		t.Fatalf("missing workbench reference pair: %+v", got.Pair)
+	}
+	receipt := got.Workbench.Selection
+	if receipt.Grade != "reference_only" || !receipt.Baseline.Verified || receipt.Evidence["local_points"] != 0 || got.Workbench.Comparison != "descriptive" {
+		t.Fatalf("weak pair must be verified on both traces and compared as a reference: %+v, comparison=%s", receipt, got.Workbench.Comparison)
+	}
+}
+
 func TestWorkbenchFrameSingleRequestVerifiesTrace(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "single.ftrace")
 	if err := os.WriteFile(path, []byte("app-7 (7) [000] .... 1.000: tracing_mark_write: B|7|Choreographer#doFrame 9\napp-7 (7) [000] .... 1.003: tracing_mark_write: E|7\n"), 0600); err != nil {
@@ -370,7 +398,7 @@ func TestWorkbenchFrameCaliberMismatchRetainsAudit(t *testing.T) {
 	id := workbenchIdentity(request.Target)
 	id.Verified = true
 	receipt := types.WorkbenchFrameReceipt{Target: id, Needed: make(map[string][]string)}
-	bindWorkbenchSelectedSources(&request, &receipt)
+	bindWorkbenchSelectedSources(&request, &receipt, [2]workbenchFrameWindows{})
 	got := analyzeWorkbenchFrame(request, receipt)
 	for _, name := range request.RequiredMetrics {
 		raw := got.Target.UnacceptedMetrics[name]
@@ -390,7 +418,7 @@ func TestWorkbenchFrameCaliberMismatchRetainsAudit(t *testing.T) {
 	request.RequiredMetrics = nil
 	receipt.Baseline = &id
 	receipt.Grade = "reference_only"
-	bindWorkbenchSelectedSources(&request, &receipt)
+	bindWorkbenchSelectedSources(&request, &receipt, [2]workbenchFrameWindows{})
 	got = analyzeWorkbenchFrame(request, receipt)
 	if _, exists := got.Deltas["main.io"]; exists || got.Missing["baseline.main.io"] != "metric_caliber_mismatch" {
 		t.Fatalf("mismatched optional metric became an assumed-zero difference: %+v", got)

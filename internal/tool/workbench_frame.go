@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -52,7 +53,7 @@ func ValidateWorkbenchFrameRequest(req types.WorkbenchFrameRequest) error {
 			return fmt.Errorf("frame anchor falls outside the declared search or coverage")
 		}
 		if w := side.Window; w != nil && (!w.Valid() || w.Rule == "" || side.Frame == nil ||
-			!w.Contains(side.Frame.StartNS, side.Frame.EndNS) || !side.Search.Contains(w.StartNS, w.EndNS) ||
+			w.Rule != types.WorkbenchJankMarkerWindowRule && !w.Contains(side.Frame.StartNS, side.Frame.EndNS) || !side.Search.Contains(w.StartNS, w.EndNS) ||
 			w.Coverage == "complete" && !side.Coverage.Contains(w.StartNS, w.EndNS)) {
 			return fmt.Errorf("invalid Workbench analysis window")
 		}
@@ -126,13 +127,17 @@ func selectWorkbenchFrame(ctx context.Context, req types.WorkbenchFrameRequest) 
 	frame, err := tracequery.FrameCatalogTarget(current, req.Target.Frame.ID)
 	if err == nil && req.Target.Frame.MatchesWindow(frame.TID, int64(frame.StartNS), int64(frame.EndNS)) {
 		out.Target.Verified = true
-		windows[0] = workbenchObservedWindows(current, req.Target, out.Target.Frame, req.JankFramePeriodMS)
+		windows[0] = workbenchObservedWindows(current, req.Target, out.Target.Frame)
 		out.Reason = "target_point_verified"
 		if req.Baseline != nil {
 			baseline, err := readCatalog(*req.Baseline, 0, frame.Thread)
 			if err != nil {
 				return out, windows, err
 			}
+			baseline.Frames = slices.DeleteFunc(baseline.Frames, func(frame tracequery.FrameCatalogEntry) bool {
+				start, end := int64(frame.StartNS), int64(frame.EndNS)
+				return !req.Baseline.Search.Contains(start, end) || !req.Baseline.Coverage.Contains(start, end)
+			})
 			match, err := tracequery.MatchFrameCatalog(current, baseline, req.Target.Frame.ID, 5)
 			out.Reason = "baseline_selection_unresolved"
 			if clue := req.Baseline.Frame; clue != nil {
@@ -147,18 +152,15 @@ func selectWorkbenchFrame(ctx context.Context, req types.WorkbenchFrameRequest) 
 				pick := match.Candidates[0].Frame
 				out.Baseline.Frame = &types.TraceFrameAnchor{ID: pick.Vsync, TID: pick.TID,
 					StartNS: int64(pick.StartNS), EndNS: int64(pick.EndNS)}
-				out.Baseline.Verified = req.Baseline.Search.Contains(int64(pick.StartNS), int64(pick.EndNS)) &&
-					req.Baseline.Coverage.Contains(int64(pick.StartNS), int64(pick.EndNS))
-				if out.Baseline.Verified {
-					out.Grade, out.Reason = "reference_only", "native_frame_catalog_rank"
-					out.Evidence = match.Candidates[0].Evidence
-					if req.Baseline.Frame != nil && !sameWorkbenchFrame(out.Baseline.Frame, req.Baseline.Frame) {
-						out.Reason = "native_frame_catalog_rank_replaced_workbench_clue"
-					}
+				out.Baseline.Verified = true
+				out.Grade, out.Reason = "reference_only", "native_frame_catalog_rank"
+				out.Evidence = match.Candidates[0].Evidence
+				if req.Baseline.Frame != nil && !sameWorkbenchFrame(out.Baseline.Frame, req.Baseline.Frame) {
+					out.Reason = "native_frame_catalog_rank_replaced_workbench_clue"
 				}
 			}
 			if out.Baseline.Verified {
-				windows[1] = workbenchObservedWindows(baseline, *req.Baseline, out.Baseline.Frame, req.JankFramePeriodMS)
+				windows[1] = workbenchObservedWindows(baseline, *req.Baseline, out.Baseline.Frame)
 			}
 		}
 	}
@@ -169,8 +171,8 @@ func selectWorkbenchFrame(ctx context.Context, req types.WorkbenchFrameRequest) 
 }
 
 // Bind evidence only after the native catalog has resolved the actual frame identities.
-func bindWorkbenchSelectedSources(req *types.WorkbenchFrameRequest, out *types.WorkbenchFrameReceipt) {
-	for _, item := range []struct {
+func bindWorkbenchSelectedSources(req *types.WorkbenchFrameRequest, out *types.WorkbenchFrameReceipt, windows [2]workbenchFrameWindows) {
+	for i, item := range []struct {
 		role     string
 		side     *types.WorkbenchFrameSide
 		identity *types.WorkbenchFrameIdentity
@@ -180,9 +182,13 @@ func bindWorkbenchSelectedSources(req *types.WorkbenchFrameRequest, out *types.W
 		}
 		side := item.side
 		if !item.identity.Verified || !sameWorkbenchFrame(side.Frame, item.identity.Frame) {
+			caps := side.Facts["clip_frequency_caps"]
 			*side = types.WorkbenchFrameSide{SourceID: side.SourceID, SourceVersion: side.SourceVersion,
 				Path: side.Path, Platform: side.Platform, Search: side.Search, Coverage: side.Coverage,
 				Frame: item.identity.Frame, WindowMissing: "selected_frame_requires_wide_window"}
+			if caps != nil && item.identity.Verified {
+				side.Facts = map[string]json.RawMessage{"clip_frequency_caps": caps}
+			}
 			if item.role == "target" {
 				req.PairedTarget = nil
 			}
@@ -198,6 +204,38 @@ func bindWorkbenchSelectedSources(req *types.WorkbenchFrameRequest, out *types.W
 				}
 			}
 		}
+		w := windows[i]
+		side.OriginalJankWindow = nil
+		if i == 1 && w.jankEvent != nil && w.original != nil {
+			original := &types.WorkbenchOriginalJankWindow{Window: *w.original}
+			if side.Window != nil && *side.Window == *w.original {
+				m := side.Metrics["main.running"]
+				if m.Caliber == "workbench_main_scheduler" && m.Coverage == "complete" {
+					original.MainRunningNS = m.ValueNS
+				}
+			}
+			side.OriginalJankWindow = original
+		}
+		pairBaseline := i == 1 && req.PairedTarget != nil && side.Window != nil && w.common != nil && side.Window.Rule == w.common.Rule
+		if pairBaseline {
+			setWorkbenchMeasuredWindow(side, w.common)
+		} else if w.observed {
+			oldJank := side.Window != nil && (side.Window.Rule == "severity_fixed_periods_ending_at_do_frame_end" || side.Window.Rule == "jank_counter_or_actual_start_to_frame_end" || side.Window.Rule == types.WorkbenchJankMarkerWindowRule)
+			switch {
+			case w.jankEvent != nil || w.missing != "":
+				setWorkbenchMeasuredWindow(side, w.original)
+				side.WindowMissing = w.missing
+			case oldJank:
+				setWorkbenchMeasuredWindow(side, nil)
+				side.WindowMissing = "jank_marker_unavailable"
+			case side.WindowMissing == "legacy_jank_window_requires_remeasurement" || side.WindowMissing == "jank_marker_or_unique_same_frame_render_end_unavailable":
+				reason := side.WindowMissing
+				setWorkbenchMeasuredWindow(side, nil)
+				side.WindowMissing = reason
+			case !workbenchWindowReady(side) && w.original != nil:
+				setWorkbenchMeasuredWindow(side, w.original)
+			}
+		}
 		if !workbenchWindowReady(side) {
 			out.Needed[item.role] = append(out.Needed[item.role], "wide_window")
 		}
@@ -209,6 +247,14 @@ func bindWorkbenchSelectedSources(req *types.WorkbenchFrameRequest, out *types.W
 		}
 	}
 	if req.PairedTarget != nil {
+		if w := windows[0]; w.observed && req.PairedTarget.Window != nil {
+			switch req.PairedTarget.Window.Rule {
+			case "previous_do_frame_end_to_do_frame_end":
+				setWorkbenchMeasuredWindow(req.PairedTarget, w.common)
+			case types.WorkbenchJankMarkerWindowRule, "severity_fixed_periods_ending_at_do_frame_end", "jank_counter_or_actual_start_to_frame_end":
+				setWorkbenchMeasuredWindow(req.PairedTarget, w.original)
+			}
+		}
 		acceptWorkbenchMetricCalibers(req.PairedTarget)
 	}
 	if out.Target.Verified && out.Baseline != nil && out.Baseline.Verified && matchedWorkbenchStep(req.Target.Step, req.Baseline.Step) {
@@ -272,7 +318,7 @@ func PrepareWorkbenchFrame(ctx context.Context, req types.WorkbenchFrameRequest)
 		base := *req.Baseline
 		req.Baseline = &base
 	}
-	bindWorkbenchSelectedSources(&req, &r)
+	bindWorkbenchSelectedSources(&req, &r, windows)
 	if err := completeWorkbenchFrameGaps(ctx, &req, r, windows); err != nil {
 		return nil, err
 	}

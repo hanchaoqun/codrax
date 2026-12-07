@@ -33,7 +33,8 @@ func TestWorkbenchFrameWindowRenderOwner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(frame.PostAndWait) != 1 || (frame.LinkedRenderEndNS != 0) != (owner == 7) {
+			if len(frame.PostAndWait) != 1 || (frame.LinkedRenderEndNS != 0) != (owner == 7) ||
+				frame.WorkbenchDraw == nil || frame.WorkbenchDraw.TID != 8 || frame.WorkbenchDraw.EndNS != 1_007_000_000 || frame.WorkbenchDraw.EndLine != 6 {
 				t.Fatalf("owner=%d frame=%+v", owner, frame)
 			}
 		})
@@ -45,30 +46,127 @@ func TestWorkbenchFrameObservedWindows(t *testing.T) {
 	cat := tracequery.FrameCatalog{
 		Frames: []tracequery.FrameCatalogEntry{
 			{Vsync: 8, TID: 7, ProcessID: 7, StartLine: 10, StartNS: 45e6, EndNS: 50e6},
-			{Vsync: 9, TID: 7, ProcessID: 7, StartLine: 20, StartNS: 100e6, EndNS: 110e6, LinkedRenderEndNS: 113e6},
-		},
-		PointSpans: []tracequery.FrameCatalogPoint{
-			{TID: 7, FrameLine: 20, StartLine: 24, Name: "jank_event_sync: start_ts=81000001, end_ts=109000005, jank_frames=3, appid=20", StartNS: 101e6, EndNS: 102e6},
+			{Vsync: 9, TID: 7, ProcessID: 7, StartLine: 20, StartNS: 100e6, EndNS: 110e6, LinkedRenderEndNS: 113e6,
+				WorkbenchDraw: &tracequery.FrameCatalogPoint{TID: 8, StartNS: 108e6, EndNS: 113e6, StartLine: 27, EndLine: 42},
+				JankMarkers:   []tracequery.FrameCatalogPoint{{TID: 7, FrameLine: 20, StartLine: 24, Name: "jank_event_sync: start_ts=81000001, end_ts=109000005, jank_frames=3, appid=20", StartNS: 101e6}}},
 		},
 	}
 	r := types.WorkbenchFrameRange{StartNS: 1, EndNS: 120e6}
 	side := types.WorkbenchFrameSide{Platform: "aosp", Search: r, Coverage: r}
-	w := workbenchObservedWindows(cat, side, anchor, 8)
-	if w.jankEvent == nil || w.jankEvent.StartNS != 81000001 || w.jankEvent.EndNS != 109000005 || w.jankEvent.Frames != 3 || w.jankEvent.Line != 24 {
+	w := workbenchObservedWindows(cat, side, anchor)
+	if w.jankEvent == nil || w.jankEvent.StartNS != 81000001 || w.jankEvent.EndNS != 109000005 || w.jankEvent.Frames != 3 || w.jankEvent.Line != 24 ||
+		w.jankEvent.MarkerNS != 101e6 || w.jankEvent.RenderTID != 8 || w.jankEvent.RenderEndLine != 42 {
 		t.Fatalf("missing jank event payload: %+v", w.jankEvent)
 	}
-	if w.original == nil || w.original.StartNS != 86e6 || w.original.EndNS != 113e6 || w.original.Rule != "jank_counter_or_actual_start_to_frame_end" ||
+	if w.original == nil || w.original.StartNS != 51_200_000 || w.original.EndNS != 113e6 || w.original.Rule != types.WorkbenchJankMarkerWindowRule ||
 		w.common == nil || w.common.StartNS != 50e6 || w.common.EndNS != 113e6 {
 		t.Fatalf("windows %+v %+v", w.original, w.common)
 	}
-	cat.PointSpans[0].FrameLine = 10
-	w = workbenchObservedWindows(cat, side, anchor, 8)
+	draw := cat.Frames[1].WorkbenchDraw
+	cat.Frames[1].WorkbenchDraw = nil
+	w = workbenchObservedWindows(cat, side, anchor)
+	if w.original != nil || w.missing != "same_frame_render_end_unavailable" {
+		t.Fatalf("missing render endpoint published an explicit jank window: %+v", w)
+	}
+	cat.Frames[1].WorkbenchDraw = draw
+	cat.Frames[0].JankMarkers, cat.Frames[1].JankMarkers = cat.Frames[1].JankMarkers, nil
+	w = workbenchObservedWindows(cat, side, anchor)
 	if w.original != w.common || w.jankEvent != nil {
 		t.Fatal("used previous frame's jank marker")
 	}
 	side.Coverage.EndNS = 111e6
-	if w = workbenchObservedWindows(cat, side, anchor, 8); w.original != nil || w.common != nil {
+	if w = workbenchObservedWindows(cat, side, anchor); w.original != nil || w.common != nil {
 		t.Fatal("published window with uncovered render tail")
+	}
+}
+
+func TestWorkbenchJankWindowReplacesLegacyMeasurements(t *testing.T) {
+	const draw = "RenderThread-8 (7) [001] .... 1.020000: tracing_mark_write: B|2205|DrawFrames 9\n" +
+		"RenderThread-8 (7) [001] .... 1.023000: tracing_mark_write: E|2205\n"
+	for _, tc := range []struct {
+		name, draw string
+		ok         bool
+	}{
+		{"render_ends_before_doFrame", draw, true},
+		{"missing_end", strings.SplitAfterN(draw, "\n", 2)[0], false},
+		{"different_process", strings.ReplaceAll(draw, "(7)", "(19)"), false},
+		{"worker_draw", strings.ReplaceAll(draw, "RenderThread-8", "worker-8"), false},
+		{"different_frame", strings.Replace(draw, "DrawFrames 9", "DrawFrames 10", 1), false},
+		{"sync_wrapper", strings.Replace(draw, "DrawFrames 9", "syncAndDrawFrame 9", 1), false},
+		{"two_closed_draws", draw + strings.ReplaceAll(draw, "RenderThread-8", "RenderThread-11"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "trace.ftrace")
+			data := "main-7 (7) [000] .... 1.000000: tracing_mark_write: B|2205|Choreographer#doFrame 9\n" +
+				tc.draw + "main-7 (7) [000] .... 1.024000: tracing_mark_write: B|2205|jank_event_sync: jank_frames=1, appid=2205\n" +
+				"main-7 (7) [000] .... 1.024000: tracing_mark_write: E|2205\n" +
+				"main-7 (7) [000] .... 1.030000: tracing_mark_write: E|2205\n"
+			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			scope := types.WorkbenchFrameRange{StartNS: 900e6, EndNS: 1100e6}
+			v := int64(23)
+			req := types.WorkbenchFrameRequest{Schema: types.WorkbenchFrameSchema, InvestigationID: "legacy", JankFramePeriodMS: 16,
+				Target: types.WorkbenchFrameSide{Path: path, Platform: "guest", SourceID: "s", SourceVersion: "1", Search: scope, Coverage: scope,
+					Frame:   &types.TraceFrameAnchor{ID: 9, TID: 7, StartNS: 1000e6, EndNS: 1030e6},
+					Window:  &types.WorkbenchFrameWindow{WorkbenchFrameRange: scope, Rule: "severity_fixed_periods_ending_at_do_frame_end", Coverage: "complete"},
+					Metrics: map[string]types.WorkbenchFrameMetric{"main.running": {ValueNS: &v, Caliber: "workbench_main_scheduler", Coverage: "complete", EvidenceRef: "old"}},
+					Facts:   map[string]json.RawMessage{"stale": json.RawMessage("1")}}}
+			if err := ValidateWorkbenchFrameRequest(req); err != nil {
+				t.Fatal(err)
+			}
+			s, err := PrepareWorkbenchFrame(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			side := s.Workbench.Target
+			if !s.Workbench.Selection.Target.Verified || side.Frame.EndNS != 1030e6 || side.Metrics["main.running"].ValueNS == &v || len(side.Facts["stale"]) != 0 {
+				t.Fatalf("legacy evidence or identity: %+v", side)
+			}
+			if tc.ok {
+				if side.Window == nil || side.Window.StartNS != 1007400000 || side.Window.EndNS != 1023e6 || side.Window.Rule != types.WorkbenchJankMarkerWindowRule || side.JankEvent == nil || side.JankEvent.MarkerNS != 1024e6 || side.JankEvent.RenderTID != 8 {
+					t.Fatalf("unexpected jank window: %+v", side)
+				}
+				req.Target = side
+				req.Target.Metrics = nil
+				if err := ValidateWorkbenchFrameRequest(req); err != nil {
+					t.Fatal(err)
+				}
+			} else if side.Window != nil || side.WindowMissing != "same_frame_render_end_unavailable" {
+				t.Fatalf("unproven render endpoint: %+v", side)
+			}
+		})
+	}
+}
+
+func TestWorkbenchJankWindowPreservesOriginalBaselineRunning(t *testing.T) {
+	anchor := &types.TraceFrameAnchor{ID: 9, TID: 7, StartNS: 1_020_000_000, EndNS: 1_030_000_000}
+	full := &types.WorkbenchFrameWindow{WorkbenchFrameRange: types.WorkbenchFrameRange{StartNS: 1_000_000_000, EndNS: 1_050_000_000}, Rule: types.WorkbenchJankMarkerWindowRule, Coverage: "complete"}
+	common := &types.WorkbenchFrameWindow{WorkbenchFrameRange: types.WorkbenchFrameRange{StartNS: 1_010_000_000, EndNS: 1_030_000_000}, Rule: "previous_do_frame_end_to_do_frame_end", Coverage: "complete"}
+	running := int64(40_000_000)
+	side := types.WorkbenchFrameSide{Frame: anchor, Window: full, Metrics: map[string]types.WorkbenchFrameMetric{"main.running": {ValueNS: &running, Caliber: "workbench_main_scheduler", Coverage: "complete", EvidenceRef: "original"}}}
+	paired := side
+	paired.Window, paired.Metrics = common, nil
+	baseline := side
+	req := types.WorkbenchFrameRequest{Target: side, Baseline: &baseline, PairedTarget: &paired}
+	id := types.WorkbenchFrameIdentity{Frame: anchor, Verified: true}
+	r := types.WorkbenchFrameReceipt{Target: id, Baseline: &id, Grade: "reference_only", Needed: map[string][]string{}}
+	w := workbenchFrameWindows{observed: true, original: full, common: common, jankEvent: &types.WorkbenchFrameJankEvent{Frames: 3}}
+	windows := [2]workbenchFrameWindows{w, w}
+	bindWorkbenchSelectedSources(&req, &r, windows)
+	if err := completeWorkbenchFrameGaps(t.Context(), &req, r, windows); err != nil {
+		t.Fatal(err)
+	}
+	original := req.Baseline.OriginalJankWindow
+	if original == nil || original.Window != *full || original.MainRunningNS == nil || *original.MainRunningNS != running || *req.Baseline.Window != *common || req.Baseline.Metrics["main.running"].ValueNS != nil {
+		t.Fatalf("original baseline and comparison evidence mixed: %+v", req.Baseline)
+	}
+	for _, reason := range []string{"legacy_jank_window_requires_remeasurement", "jank_marker_or_unique_same_frame_render_end_unavailable"} {
+		s := types.WorkbenchFrameRequest{Target: types.WorkbenchFrameSide{Frame: anchor, WindowMissing: reason}}
+		bindWorkbenchSelectedSources(&s, &r, [2]workbenchFrameWindows{{observed: true, original: common, common: common}, {}})
+		if s.Target.Window != nil || s.Target.WindowMissing != reason {
+			t.Fatalf("lost explicit absence: %+v", s.Target)
+		}
 	}
 }
 

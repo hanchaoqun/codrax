@@ -2,6 +2,7 @@ package tool
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -16,9 +17,13 @@ import (
 )
 
 type workbenchFrameWindows struct {
-	original, common *types.WorkbenchFrameWindow
-	functionScope    *tracequery.WorkbenchFunctionScope
-	jankEvent        *types.WorkbenchFrameJankEvent
+	original, common   *types.WorkbenchFrameWindow
+	functionScope      *tracequery.WorkbenchFunctionScope
+	jankEvent          *types.WorkbenchFrameJankEvent
+	closedPhaseWallNS  map[string]int64
+	closedPhaseWindows map[string]types.WorkbenchFrameRange
+	missing            string
+	observed           bool
 }
 
 var workbenchVsyncCallback = regexp.MustCompile(`(?i)^\s*(?:H:)?(?:Choreographer[#.]onVsync|onVsync)\s+([0-9]+)\b`)
@@ -27,7 +32,7 @@ var workbenchJankBounds = regexp.MustCompile(`(?i)\bstart_ts\s*=\s*([0-9]+)\s*,\
 
 // Reuse the same catalog that identified the frame. A marker on another
 // thread or in the next frame cannot establish this frame's severity window.
-func workbenchObservedWindows(cat tracequery.FrameCatalog, side types.WorkbenchFrameSide, anchor *types.TraceFrameAnchor, periodMS float64) workbenchFrameWindows {
+func workbenchObservedWindows(cat tracequery.FrameCatalog, side types.WorkbenchFrameSide, anchor *types.TraceFrameAnchor) workbenchFrameWindows {
 	var windows workbenchFrameWindows
 	if anchor == nil || strings.EqualFold(side.Platform, "harmony") || strings.EqualFold(side.Platform, "openharmony") {
 		return windows
@@ -35,6 +40,13 @@ func workbenchObservedWindows(cat tracequery.FrameCatalog, side types.WorkbenchF
 	frame, err := tracequery.FrameCatalogTarget(cat, anchor.ID)
 	if err != nil || !anchor.MatchesWindow(frame.TID, int64(frame.StartNS), int64(frame.EndNS)) {
 		return windows
+	}
+	windows.observed = true
+	totals, unique := cat.ClosedPhaseWallNS(frame)
+	windows.closedPhaseWallNS = totals
+	windows.closedPhaseWindows = make(map[string]types.WorkbenchFrameRange, len(unique))
+	for name, point := range unique {
+		windows.closedPhaseWindows[name] = types.WorkbenchFrameRange{StartNS: int64(point.StartNS), EndNS: int64(point.EndNS)}
 	}
 	if frame.ProcessID > 0 && len(frame.PostAndWait) > 0 {
 		windows.functionScope = &tracequery.WorkbenchFunctionScope{MainTID: frame.TID,
@@ -56,44 +68,55 @@ func workbenchObservedWindows(cat tracequery.FrameCatalog, side types.WorkbenchF
 	if previous > 0 && previous < anchor.StartNS {
 		windows.common = window(previous, "previous_do_frame_end_to_do_frame_end")
 	}
+	for _, point := range frame.JankMarkers {
+		match := workbenchJankCount.FindStringSubmatch(point.Name)
+		if len(match) != 2 {
+			continue
+		}
+		count, err := strconv.ParseInt(match[1], 10, 64)
+		if err != nil || count <= 0 {
+			continue
+		}
+		if windows.jankEvent != nil {
+			windows.original, windows.jankEvent, windows.missing = nil, nil, "ambiguous_jank_marker"
+			return windows
+		}
+		event := &types.WorkbenchFrameJankEvent{Frames: count, Line: point.StartLine, MarkerNS: int64(point.StartNS)}
+		windows.jankEvent = event
+		if bounds := workbenchJankBounds.FindStringSubmatch(point.Name); len(bounds) == 3 {
+			lo, loErr := strconv.ParseInt(bounds[1], 10, 64)
+			hi, hiErr := strconv.ParseInt(bounds[2], 10, 64)
+			if loErr == nil && hiErr == nil && hi > lo {
+				event.StartNS, event.EndNS = lo, hi
+			}
+		}
+		draw := frame.WorkbenchDraw
+		if draw == nil {
+			windows.missing = "same_frame_render_end_unavailable"
+			continue
+		}
+		event.RenderTID, event.RenderStartNS, event.RenderEndNS = draw.TID, int64(draw.StartNS), int64(draw.EndNS)
+		event.RenderStartLine, event.RenderEndLine = draw.StartLine, draw.EndLine
+		const jankPeriodNS = 16_600_000
+		if count > event.MarkerNS/jankPeriodNS {
+			windows.missing = "jank_marker_window_not_covered"
+			continue
+		}
+		lo, hi := event.MarkerNS-count*jankPeriodNS, event.RenderEndNS
+		if !side.Search.Contains(lo, hi) || !side.Coverage.Contains(lo, hi) {
+			windows.missing = "jank_marker_window_not_covered"
+			continue
+		}
+		windows.original = &types.WorkbenchFrameWindow{WorkbenchFrameRange: types.WorkbenchFrameRange{StartNS: lo, EndNS: hi}, Rule: types.WorkbenchJankMarkerWindowRule, Coverage: "complete"}
+	}
+	if windows.jankEvent != nil {
+		return windows
+	}
 	var callbacks int
 	var callbackNS int64
 	for _, point := range cat.PointSpans {
 		if point.TID != anchor.TID || point.EndNS <= point.StartNS {
 			continue
-		}
-		if point.FrameLine == frame.StartLine && strings.HasPrefix(strings.ToLower(point.Name), "jank_event_sync:") {
-			match := workbenchJankCount.FindStringSubmatch(point.Name)
-			if len(match) == 2 {
-				count, err := strconv.ParseInt(match[1], 10, 64)
-				if err != nil {
-					continue
-				}
-				if bounds := workbenchJankBounds.FindStringSubmatch(point.Name); len(bounds) == 3 {
-					lo, loErr := strconv.ParseInt(bounds[1], 10, 64)
-					hi, hiErr := strconv.ParseInt(bounds[2], 10, 64)
-					if loErr == nil && hiErr == nil && hi > lo && count > 0 {
-						windows.jankEvent = &types.WorkbenchFrameJankEvent{StartNS: lo, EndNS: hi, Frames: count, Line: point.StartLine}
-					}
-				}
-				if periodMS == 0 {
-					periodMS = 16
-				} // Workbench detection.jank_frame_period_ms default.
-				duration := math.Round(float64(count) * periodMS * 1e6)
-				if duration > float64(anchor.EndNS) {
-					return windows
-				}
-				start := anchor.EndNS - max(1, int64(duration))
-				rule := "severity_fixed_periods_ending_at_do_frame_end"
-				if anchor.StartNS < start || end > anchor.EndNS {
-					rule = "jank_counter_or_actual_start_to_frame_end"
-				}
-				if start > anchor.StartNS {
-					start = anchor.StartNS
-				}
-				windows.original = window(start, rule)
-				return windows
-			}
 		}
 		if int64(point.StartNS) >= previous && point.StartNS <= frame.StartNS {
 			if m := workbenchVsyncCallback.FindStringSubmatch(point.Name); len(m) == 2 && m[1] == strconv.FormatUint(anchor.ID, 10) {
@@ -112,15 +135,15 @@ func workbenchObservedWindows(cat tracequery.FrameCatalog, side types.WorkbenchF
 
 func completeWorkbenchFrameGaps(ctx context.Context, req *types.WorkbenchFrameRequest, receipt types.WorkbenchFrameReceipt, windows [2]workbenchFrameWindows) error {
 	for i, side := range []*types.WorkbenchFrameSide{&req.Target, req.Baseline} {
-		if side != nil && !workbenchWindowReady(side) && windows[i].original != nil {
-			setWorkbenchMeasuredWindow(side, windows[i].original)
-		}
 		if side != nil {
 			side.JankEvent, side.ClosedRunningNS = windows[i].jankEvent, nil
+			side.ClosedPhaseWallNS = windows[i].closedPhaseWallNS
+			side.ClosedPhaseWindows = windows[i].closedPhaseWindows
 		}
 	}
 	if req.PairedTarget != nil {
 		req.PairedTarget.JankEvent, req.PairedTarget.ClosedRunningNS = windows[0].jankEvent, nil
+		req.PairedTarget.OriginalJankWindow = nil
 	}
 	// Keep the target's original accounting when a different common rule is
 	// needed for the pair. Measurements cannot travel between different windows.
@@ -141,6 +164,9 @@ func completeWorkbenchFrameGaps(ctx context.Context, req *types.WorkbenchFrameRe
 				setWorkbenchMeasuredWindow(req.Baseline, windows[1].common)
 			}
 		}
+	}
+	if b := req.Baseline; b != nil && b.OriginalJankWindow != nil && b.Window != nil && *b.Window == b.OriginalJankWindow.Window {
+		b.OriginalJankWindow = nil
 	}
 	var sides []*types.WorkbenchFrameSide
 	var functionGroups []string
@@ -171,6 +197,9 @@ func completeWorkbenchFrameGaps(ctx context.Context, req *types.WorkbenchFrameRe
 				functions = append(functions, name)
 			}
 		}
+		if m := side.Metrics["main.running"]; side.Window.Rule == types.WorkbenchJankMarkerWindowRule && (m.ValueNS == nil || m.Coverage != "complete") && !slices.Contains(missing, "main.running") {
+			missing = append(missing, "main.running")
+		}
 		known := workbenchKnownFunctionBreakdowns(side)
 		for _, key := range functionGroups {
 			name := "function." + key
@@ -191,7 +220,9 @@ func completeWorkbenchFrameGaps(ctx context.Context, req *types.WorkbenchFrameRe
 				Coverage: "complete", Basis: "accepted_zero_total", EvidenceRef: ioMetric.EvidenceRef})
 			needIO = false
 		}
-		if len(missing) == 0 && len(functions) == 0 && !needIO {
+		original := side.OriginalJankWindow
+		needOriginalRunning := original != nil && original.MainRunningNS == nil
+		if len(missing) == 0 && len(functions) == 0 && !needIO && !needOriginalRunning {
 			continue
 		}
 		lo, hi := float64(side.Window.StartNS)/1e9, float64(side.Window.EndNS)/1e9
@@ -238,8 +269,23 @@ func completeWorkbenchFrameGaps(ctx context.Context, req *types.WorkbenchFrameRe
 				collectSleep = &sleeps
 			}
 			states = workbenchSchedulerAccount(scheduler, side.Frame.TID, side.Window.WorkbenchFrameRange, collectSleep, ioDetail)
+			if needOriginalRunning {
+				events := scheduler
+				bounds := original.Window.WorkbenchFrameRange
+				if idx != nil && (float64(bounds.StartNS)/1e9 < idx.IndexTimeStart || float64(bounds.EndNS)/1e9 > idx.IndexTimeEnd) {
+					scope := types.WorkbenchFrameRange{StartNS: max(side.Search.StartNS, side.Coverage.StartNS), EndNS: min(side.Search.EndNS, side.Coverage.EndNS)}
+					events, _ = tracequery.ReadWorkbenchSchedulerEvents(ctx, side.Path, side.Frame.TID, scope, false)
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+				}
+				if exact := workbenchSchedulerStates(events, side.Frame.TID, bounds, nil); exact != nil {
+					running := exact["running"]
+					original.MainRunningNS = &running
+				}
+			}
 			closed := types.WorkbenchFrameRange{StartNS: side.Frame.StartNS, EndNS: side.Frame.EndNS}
-			if side.Window.Contains(closed.StartNS, closed.EndNS) {
+			if side.Window.Rule == types.WorkbenchJankMarkerWindowRule || side.Window.Contains(closed.StartNS, closed.EndNS) {
 				if exact := workbenchSchedulerStates(scheduler, side.Frame.TID, closed, nil); exact != nil {
 					running := exact["running"]
 					side.ClosedRunningNS = &running
@@ -283,8 +329,18 @@ func completeWorkbenchFrameGaps(ctx context.Context, req *types.WorkbenchFrameRe
 func setWorkbenchMeasuredWindow(side *types.WorkbenchFrameSide, window *types.WorkbenchFrameWindow) {
 	// A partial receipt may already contain independently measured facts on
 	// these exact bounds. Retain them when the new catalog confirms its window.
-	if side.Window == nil || side.Window.WorkbenchFrameRange != window.WorkbenchFrameRange || side.Window.Rule != window.Rule {
-		side.Metrics, side.Facts, side.Candidates = nil, nil, nil
+	if window == nil || side.Window == nil || side.Window.WorkbenchFrameRange != window.WorkbenchFrameRange || side.Window.Rule != window.Rule {
+		var scoped map[string]json.RawMessage
+		for _, key := range []string{"clip_frequency_caps", "original_frame_supply", "local_causes_by_window"} {
+			if raw := side.Facts[key]; raw != nil {
+				if scoped == nil {
+					scoped = make(map[string]json.RawMessage)
+				}
+				scoped[key] = raw
+			}
+		}
+		side.Metrics, side.UnacceptedMetrics, side.Facts, side.Candidates = nil, nil, scoped, nil
+		side.ClosedRunningNS = nil
 	}
 	side.Window, side.WindowMissing = window, ""
 }

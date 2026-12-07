@@ -75,7 +75,7 @@ func TestWorkbenchFrameInvestigationPlanAtAnalyzerEntryAndEvidenceNode(t *testin
 		pair.Selection.Grade, pair.Comparison = "reference_only", "descriptive"
 		pair.Missing = map[string]string{"baseline.main.io": "missing"}
 		run(t, &types.NativeFrameSelection{Workbench: &pair},
-			[]string{"target frame 41 TID 70", "baseline frame 52 TID 81", "baseline/wait resource=baseline-fence", "descriptive (reference_only)", "baseline.main.io", "CPU supply:"}, nil)
+			[]string{"target frame 41 TID 70", "baseline frame 52 TID 81", "baseline/wait resource=baseline-fence", "descriptive (reference_only)", "baseline.main.io", "Aligned closed callbacks", "Rank observed same-stage excess"}, nil)
 		pair.Selection.Baseline.Verified = false
 		run(t, &types.NativeFrameSelection{Workbench: &pair}, []string{"baseline: frame identity unresolved"}, []string{"baseline frame 52", "baseline-fence", "CPU supply:"})
 	})

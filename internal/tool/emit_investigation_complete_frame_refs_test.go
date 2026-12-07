@@ -115,3 +115,32 @@ func TestWorkbenchCompletionPreservesAssignedReferencesAndRejectsUnassigned(t *t
 		t.Fatal("Workbench-only normalization reached a personal investigation")
 	}
 }
+
+func TestWorkbenchCompletionMovesUnambiguousInterpretationFields(t *testing.T) {
+	ctx := nativeMeasurementHandoffContext(t)
+	ctx.AnalysisIR.RequestModel.NativeFrameSelection = &types.NativeFrameSelection{Workbench: &types.WorkbenchFrameResult{}}
+	choice := NativeFactHandoffChoices(ctx)[0]
+	handoff := map[string]any{"runtime_measurements": []types.AnswerRuntimeMeasurementReceipt{choice}}
+	fields := map[string]any{
+		"reason": "investigation complete", "native_fact_handoff": handoff,
+		"interpretation_role":  "independent_analysis",
+		"interpretation_units": []map[string]any{{"text": "The phase excess is measured; the dependency is unresolved."}},
+	}
+	emit := &EmitInvestigationComplete{}
+	decode := func() (emitInvestigationCompleteParams, *types.ToolResult, error) {
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return decodeEmitInvestigationCompleteParamsStrict(ctx, emit.Name(), raw, emit.Parameters())
+	}
+	got, _, err := decode()
+	if err != nil || got.NativeFactHandoff == nil || len(got.NativeFactHandoff.InterpretationUnits) != 1 ||
+		got.NativeFactHandoff.RuntimeMeasurements[0] != choice {
+		t.Fatalf("explicit findings and evidence were not retained: %+v, %v", got, err)
+	}
+	handoff["interpretation_role"] = "native_fact_restatement"
+	if _, _, err := decode(); err == nil {
+		t.Fatal("accepted ambiguous interpretation role")
+	}
+}

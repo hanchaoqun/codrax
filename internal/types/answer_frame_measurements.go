@@ -10,11 +10,14 @@ type AnswerFrameMeasurements struct {
 }
 
 type AnswerFrameMeasurementScope struct {
-	Role            string
-	Frame           TraceFrameAnchor
-	Window          WorkbenchFrameRange
-	JankEvent       *WorkbenchFrameJankEvent
-	ClosedRunningNS *int64
+	Role               string
+	Frame              TraceFrameAnchor
+	Window             WorkbenchFrameRange
+	WindowRule         string
+	OriginalJankWindow *WorkbenchOriginalJankWindow
+	MainRunningNS      *int64
+	JankEvent          *WorkbenchFrameJankEvent
+	ClosedRunningNS    *int64
 }
 
 type AnswerFrameMeasurementKey struct {

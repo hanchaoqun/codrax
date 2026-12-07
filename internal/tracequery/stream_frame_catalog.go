@@ -29,7 +29,9 @@ type FrameCatalogEntry struct {
 	PostAndWait     []FrameHandoff        `json:"post_and_wait,omitempty"`
 	Mechanisms      []FrameMechanism      `json:"mechanisms,omitempty"`
 	// LinkedRenderEndNS is retained for Workbench window reconstruction only.
-	LinkedRenderEndNS uint64 `json:"-"`
+	LinkedRenderEndNS uint64              `json:"-"`
+	WorkbenchDraw     *FrameCatalogPoint  `json:"-"`
+	JankMarkers       []FrameCatalogPoint `json:"-"`
 	markerOwnerPID    int
 }
 
@@ -38,6 +40,38 @@ type FrameCatalog struct {
 	PointSpans   []FrameCatalogPoint `json:"point_spans,omitempty"`
 	ScannedLines int                 `json:"scanned_lines"`
 	Unclosed     int                 `json:"unclosed_frames"`
+}
+
+// ClosedPhaseWallNS measures time covered by identically named markers on
+// the selected callback thread. Nested markers of the same name count once.
+func (c FrameCatalog) ClosedPhaseWallNS(frame FrameCatalogEntry) (map[string]int64, map[string]FrameCatalogPoint) {
+	grouped := map[string][]FrameCatalogPoint{}
+	for _, p := range c.PointSpans {
+		if p.TID != frame.TID || p.FrameLine != frame.StartLine || p.StartNS < frame.StartNS || p.EndNS > frame.EndNS || p.EndNS <= p.StartNS {
+			continue
+		}
+		name := frameCatalogPoint(p.Name)
+		if name != "" && name != "resync" && name != "frame-rate-category" {
+			grouped[name] = append(grouped[name], p)
+		}
+	}
+	totals := make(map[string]int64, len(grouped))
+	unique := make(map[string]FrameCatalogPoint)
+	for name, points := range grouped {
+		if len(points) == 1 {
+			unique[name] = points[0]
+		}
+		sort.Slice(points, func(i, j int) bool { return points[i].StartNS < points[j].StartNS })
+		var end uint64
+		for _, p := range points {
+			start := max(end, p.StartNS)
+			if p.EndNS > start {
+				totals[name] += int64(p.EndNS - start)
+				end = p.EndNS
+			}
+		}
+	}
+	return totals, unique
 }
 
 // FrameCatalogPoint retains one observed marker interval on the physical emitter.
@@ -54,6 +88,7 @@ type FrameCatalogPoint struct {
 }
 
 var frameCatalogDrawID = regexp.MustCompile(`(?i)(?:^|[#.: ])(?:syncAndDrawFrame|drawFrames?)\s+([0-9]+)\b`)
+var workbenchDrawID = regexp.MustCompile(`(?i)(?:^|[#.: ])drawFrames?\s+([0-9]+)\b`)
 var workbenchHarmonyFrameID = regexp.MustCompile(`(?i)^(?:H:)?ReceiveVsync\s+name:WM_.*?\bvsyncId:\s*([0-9]+)\b`)
 
 type frameCatalogRender struct {
@@ -91,6 +126,7 @@ func streamFrameCatalog(ctx context.Context, path string, q Query, platform stri
 		render *frameCatalogRender
 		point  FrameCatalogPoint
 		jit    bool
+		draw   *FrameCatalogPoint
 	}
 	stacks := make(map[int][]openSpan)
 	active := make(map[int][]*FrameCatalogEntry)
@@ -103,6 +139,11 @@ func streamFrameCatalog(ctx context.Context, path string, q Query, platform stri
 		hostQuery.TimeEnd += .1
 	}
 	var renders []*frameCatalogRender
+	type frameKey struct {
+		process int
+		vsync   uint64
+	}
+	workbenchDraws := make(map[frameKey][]*FrameCatalogPoint)
 	jitSpans := make(map[int][]FrameCatalogPoint)
 	var result FrameCatalog
 	scan, err := StreamAdmittedTraceTextLines(ctx, path, func(line AdmittedTraceTextLine) bool {
@@ -147,6 +188,15 @@ func streamFrameCatalog(ctx context.Context, path string, q Query, platform stri
 		switch mark.action {
 		case "B":
 			span := openSpan{}
+			if platform != "" && processes[tgid] && strings.EqualFold(comm, "RenderThread") && frameCatalogInScope(q, line.Number, ns) && strings.Contains(strings.ToLower(mark.name), "drawframe") {
+				if m := workbenchDrawID.FindStringSubmatch(mark.name); m != nil {
+					if id, err := strconv.ParseUint(m[1], 10, 64); err == nil {
+						span.draw = &FrameCatalogPoint{Name: mark.name, TID: tid, StartNS: ns, StartLine: line.Number}
+						key := frameKey{tgid, id}
+						workbenchDraws[key] = append(workbenchDraws[key], span.draw)
+					}
+				}
+			}
 			inScope := selected && frameCatalogInScope(q, line.Number, ns)
 			value, hasFrame := strings.CutPrefix(mark.name, "Choreographer#doFrame ")
 			switch platform {
@@ -183,6 +233,9 @@ func streamFrameCatalog(ctx context.Context, path string, q Query, platform stri
 				span.point = FrameCatalogPoint{Name: clampString(mark.name, 160), TID: tid, StartNS: ns, StartLine: line.Number}
 				if n := len(frames); n > 0 {
 					span.point.FrameLine = frames[n-1].StartLine
+					if platform != "" && strings.HasPrefix(strings.ToLower(mark.name), "jank_event_sync:") {
+						frames[n-1].JankMarkers = append(frames[n-1].JankMarkers, span.point)
+					}
 					if label := frameCatalogPoint(mark.name); label != "" {
 						for _, frame := range frames {
 							if len(frame.Points) < 24 {
@@ -200,6 +253,9 @@ func streamFrameCatalog(ctx context.Context, path string, q Query, platform stri
 			}
 			span := stack[n-1]
 			stacks[tid] = stack[:n-1]
+			if d := span.draw; d != nil && ns > d.StartNS {
+				d.EndNS, d.EndLine = ns, line.Number
+			}
 			if span.frame != nil {
 				if ns >= span.frame.StartNS {
 					span.frame.EndNS, span.frame.EndLine = ns, line.Number
@@ -238,6 +294,12 @@ func streamFrameCatalog(ctx context.Context, path string, q Query, platform stri
 	}
 	result.ScannedLines = scan.ScannedLines
 	linkFrameCatalogRender(&result, renders)
+	for i := range result.Frames {
+		frame := &result.Frames[i]
+		if draws := workbenchDraws[frameKey{frame.ProcessID, frame.Vsync}]; len(draws) == 1 && draws[0].EndLine > 0 && draws[0].TID != frame.TID && draws[0].StartNS >= frame.StartNS {
+			frame.WorkbenchDraw = draws[0]
+		}
+	}
 	attachFrameMechanisms(&result, jitSpans)
 	host.attach(&result, video.attach(result.Frames))
 	sort.Slice(result.Frames, func(i, j int) bool { return result.Frames[i].StartLine < result.Frames[j].StartLine })

@@ -8,6 +8,7 @@ import (
 )
 
 const WorkbenchFrameSchema = "workbench-frame/1"
+const WorkbenchJankMarkerWindowRule = "jank_marker_lookback_to_render_end"
 
 type WorkbenchFrameRange struct {
 	StartNS int64 `json:"start_ns"`
@@ -32,29 +33,45 @@ type WorkbenchFrameStep struct {
 }
 
 type WorkbenchFrameSide struct {
-	SourceID          string                          `json:"source_id"`
-	SourceVersion     string                          `json:"source_version"`
-	Path              string                          `json:"path"`
-	Platform          string                          `json:"platform"`
-	Search            WorkbenchFrameRange             `json:"search"`
-	Coverage          WorkbenchFrameRange             `json:"coverage"`
-	Frame             *TraceFrameAnchor               `json:"frame,omitempty"`
-	Window            *WorkbenchFrameWindow           `json:"window,omitempty"`
-	WindowMissing     string                          `json:"window_missing,omitempty"`
-	Step              *WorkbenchFrameStep             `json:"business_step,omitempty"`
-	Metrics           map[string]WorkbenchFrameMetric `json:"metrics,omitempty"`
-	UnacceptedMetrics map[string]WorkbenchFrameMetric `json:"unaccepted_metrics,omitempty"`
-	Facts             map[string]json.RawMessage      `json:"facts,omitempty"`
-	Candidates        []WorkbenchFrameCandidate       `json:"candidates,omitempty"`
-	JankEvent         *WorkbenchFrameJankEvent        `json:"observed_jank_event,omitempty"`
-	ClosedRunningNS   *int64                          `json:"closed_frame_running_ns,omitempty"`
-	ioWaitBreakdown   *WorkbenchIOWaitBreakdown
+	SourceID           string                          `json:"source_id"`
+	SourceVersion      string                          `json:"source_version"`
+	Path               string                          `json:"path"`
+	Platform           string                          `json:"platform"`
+	Search             WorkbenchFrameRange             `json:"search"`
+	Coverage           WorkbenchFrameRange             `json:"coverage"`
+	Frame              *TraceFrameAnchor               `json:"frame,omitempty"`
+	Window             *WorkbenchFrameWindow           `json:"window,omitempty"`
+	WindowMissing      string                          `json:"window_missing,omitempty"`
+	Step               *WorkbenchFrameStep             `json:"business_step,omitempty"`
+	Metrics            map[string]WorkbenchFrameMetric `json:"metrics,omitempty"`
+	UnacceptedMetrics  map[string]WorkbenchFrameMetric `json:"unaccepted_metrics,omitempty"`
+	Facts              map[string]json.RawMessage      `json:"facts,omitempty"`
+	Candidates         []WorkbenchFrameCandidate       `json:"candidates,omitempty"`
+	JankEvent          *WorkbenchFrameJankEvent        `json:"observed_jank_event,omitempty"`
+	ClosedRunningNS    *int64                          `json:"closed_frame_running_ns,omitempty"`
+	ClosedPhaseWallNS  map[string]int64                `json:"closed_phase_wall_ns,omitempty"`
+	ClosedPhaseWindows map[string]WorkbenchFrameRange  `json:"closed_phase_windows,omitempty"`
+	OriginalJankWindow *WorkbenchOriginalJankWindow    `json:"original_jank_window,omitempty"`
+	ioWaitBreakdown    *WorkbenchIOWaitBreakdown
+}
+
+// The baseline's own marker window remains independently measured when a
+// different comparison window supplies the paired deltas.
+type WorkbenchOriginalJankWindow struct {
+	Window        WorkbenchFrameWindow `json:"window"`
+	MainRunningNS *int64               `json:"main_running_ns,omitempty"`
 }
 
 type WorkbenchFrameJankEvent struct {
-	StartNS, EndNS int64
-	Frames         int64
-	Line           int
+	StartNS, EndNS  int64
+	Frames          int64
+	Line            int
+	MarkerNS        int64 `json:",omitempty"`
+	RenderTID       int   `json:",omitempty"`
+	RenderStartNS   int64 `json:",omitempty"`
+	RenderEndNS     int64 `json:",omitempty"`
+	RenderStartLine int   `json:",omitempty"`
+	RenderEndLine   int   `json:",omitempty"`
 }
 
 type WorkbenchFrameMetric struct {

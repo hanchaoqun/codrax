@@ -173,17 +173,29 @@ func MeasureWorkbenchFrameFunctions(ctx context.Context, idx *Index, side *types
 			if err != nil || vsync != side.Frame.ID {
 				continue
 			}
+			if j := side.JankEvent; side.Window.Rule == types.WorkbenchJankMarkerWindowRule && j != nil &&
+				(n.Thread.PID != j.RenderTID || n.StartLine != j.RenderStartLine || n.EndLine != j.RenderEndLine) {
+				continue
+			}
 			if render != nil {
 				return pending("function_render_participant_ambiguous")
 			}
 			render = n
+		}
+		if side.Window.Rule == types.WorkbenchJankMarkerWindowRule && render == nil {
+			return pending("function_render_window_not_covered")
 		}
 		if render != nil {
 			a, b := jointTimeNS(render.ActualStartTs), jointTimeNS(*render.ActualEndTs)
 			if !side.Search.Contains(a, b) || !side.Coverage.Contains(a, b) {
 				return pending("function_render_window_not_covered")
 			}
-			participants = append(participants, participant{render.Thread.PID, TimeWindow{StartTs: render.ActualStartTs, EndTs: *render.ActualEndTs}})
+			renderWindow := TimeWindow{StartTs: render.ActualStartTs, EndTs: *render.ActualEndTs}
+			if side.Window.Rule == types.WorkbenchJankMarkerWindowRule {
+				renderWindow.StartTs = max(renderWindow.StartTs, window.StartTs)
+				renderWindow.EndTs = min(renderWindow.EndTs, window.EndTs)
+			}
+			participants = append(participants, participant{render.Thread.PID, renderWindow})
 			for i := range tree.entries {
 				n := &tree.entries[i].node
 				if n.Thread.PID != side.Frame.TID || n.ActualEndTs == nil || !postAndWaitMarker.MatchString(n.Name) {

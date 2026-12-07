@@ -178,7 +178,7 @@ func BuildRuntimeComparisonCatalog(bus *BusContext, currentResults ...ToolResult
 	if selection := input.RequestModel.NativeFrameSelection; selection != nil {
 		out.UnresolvedFrameSelection = selection.Pair == nil
 	}
-	pair, unavailable, paired := resolveTraceFramePair(input.RequestModel, input.ToolResults, input.runtimeMeasurementPairConsumer)
+	pair, unavailable, paired := resolveTraceFramePair(input.RequestModel, input.ToolResults, input.runtimeMeasurementPairConsumer, input.RepoRoot)
 	if paired {
 		out.framePair, out.framePairUnavailable = &pair, unavailable
 		out.framePairObservations = make(map[string]bool)

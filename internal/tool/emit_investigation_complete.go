@@ -117,6 +117,7 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 		).Replace(`{
 		"type": "object",
 		"properties": {
+			"repair_patch": {"type":"object","minProperties":1,"description":"Use alone after a field-level rejection. Keys are the exact JSON pointers listed by the rejection; values replace only those fields. Unchanged findings stay in the retained submission."},
 			"missing_frame_measurement_sides": {"type":"array","maxItems":2,"items":{"type":"string","enum":["baseline","current"]},"description":"For the locked frame pair only, name each side that the native measurement producer confirmed unavailable and explain the verified gaps in absence_justification."},
 			"native_fact_handoff": {
 				"type":"object", "additionalProperties":false,
@@ -283,7 +284,7 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 				"description": "OPTIONAL. Set true only to explicitly retract a previously declared principal_span_waiver after new investigation shows intermediate evidence DOES exist and can be emitted. Do not set this together with principal_span_waiver."
 			}
 			},
-			"required": ["reason", "confidence", "result_kind"]
+			"anyOf": [{"required": ["reason", "confidence", "result_kind"]}, {"required": ["repair_patch"]}]
 		}`))
 	})
 	return cloneJSONRawMessage(emitInvestigationCompleteParametersCached)
@@ -2042,6 +2043,16 @@ func decodeEmitInvestigationCompleteParamsStrict(ctx *types.BusContext, name str
 			}
 			if hasHandoff {
 				handoffChanged := false
+				// These fields have no top-level meaning. Move them only when
+				// the caller supplied a handoff and left its destination empty.
+				// Strict decoding and receipt validation still own their values.
+				for _, key := range []string{"interpretation_role", "interpretation_units", "interpretation", "answer_display"} {
+					if fields[key] != nil && handoff[key] == nil {
+						handoff[key] = fields[key]
+						delete(fields, key)
+						handoffChanged = true
+					}
+				}
 				if (workbench || paired) && fields["runtime_measurements"] != nil &&
 					handoff["runtime_measurements"] == nil && handoff["measurement_refs"] == nil {
 					handoff["runtime_measurements"] = fields["runtime_measurements"]
@@ -2304,6 +2315,11 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		}, nil
 	}
 
+	params, err = applyInvestigationCompletionPatch(ctx, params)
+	if err != nil {
+		return types.ToolResult{ToolName: t.Name(), Summary: err.Error(), Success: false, Timestamp: time.Now()}, nil
+	}
+	ctx.Mutable.SetInvestigationCompletionDraft(nil, nil)
 	decodeStart := time.Now()
 	p, decodeFailure, err := decodeEmitInvestigationCompleteParamsStrict(ctx, t.Name(), params, t.Parameters())
 	if err != nil {
@@ -2318,9 +2334,9 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 			ToolName: t.Name(),
 			Summary: fmt.Sprintf(
 				"emit_investigation_complete rejected: confidence=%q is not accepted. "+
-					"Only 'high' or 'medium' are valid. If you are unsure, continue "+
-					"investigating — read more files, run more greps, collect more evidence.",
+					"Only 'high' or 'medium' are valid. Keep the existing evidence and correct the confidence field.",
 				p.Confidence),
+			Repair:    retainCompletionRepair(ctx, params, nil, []string{"/confidence"}),
 			Success:   false,
 			Timestamp: time.Now(),
 		}, nil
@@ -2333,6 +2349,7 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 				"emit_investigation_complete rejected: result_kind=%q is not accepted. "+
 					"Use 'resolved' for positive/citable answers, 'absence' for supported zero/no-such-target answers, or 'unresolved' when the dominant-sleep check identifies a missing link after follow-up.",
 				p.ResultKind),
+			Repair:    retainCompletionRepair(ctx, params, nil, []string{"/result_kind"}),
 			Success:   false,
 			Timestamp: time.Now(),
 		}, nil
@@ -2343,6 +2360,7 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		return types.ToolResult{
 			ToolName:  t.Name(),
 			Summary:   "emit_investigation_complete rejected: reason is required",
+			Repair:    retainCompletionRepair(ctx, params, nil, []string{"/reason"}),
 			Success:   false,
 			Timestamp: time.Now(),
 		}, nil
@@ -2681,9 +2699,24 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 	if measurementMemberSetErr != nil {
 		return types.ToolResult{ToolName: t.Name(), Summary: measurementMemberSetErr.Error(), Success: false, Timestamp: time.Now()}, nil
 	}
+	acquireMissingFrameCompletionCoverage(ctx)
 	nativeFactHandoff, nativeFactHandoffErr := completionNativeFactHandoffSelection(ctx, p.NativeFactHandoff, reason)
 	if nativeFactHandoffErr != nil {
-		return types.ToolResult{ToolName: t.Name(), Summary: nativeFactHandoffErr.Error(), Repair: managedDeliveryNativeHandoffRepair(nativeFactHandoffErr), Success: false, Timestamp: time.Now()}, nil
+		repair := managedDeliveryNativeHandoffRepair(nativeFactHandoffErr)
+		if failure, ok := nativeFactHandoffErr.(managedDeliveryNativeHandoffError); ok && len(failure.choices) > 0 {
+			var fields []string
+			if len(failure.invalidRows) != 0 {
+				for _, row := range failure.invalidRows {
+					fields = append(fields, fmt.Sprintf("/native_fact_handoff/interpretation_units/%d/native_refs/%d", row.Unit, row.Ref))
+				}
+			} else {
+				for _, issue := range failure.violations {
+					fields = append(fields, completionPatchPath(issue.Field))
+				}
+			}
+			repair = retainCompletionRepair(ctx, params, repair, fields)
+		}
+		return types.ToolResult{ToolName: t.Name(), Summary: nativeFactHandoffErr.Error(), Repair: repair, Success: false, Timestamp: time.Now()}, nil
 	}
 	// has_per_member_table completion obligation (2026-06-12
 	// sequence-table forensics): the analyzer-declared typed shape

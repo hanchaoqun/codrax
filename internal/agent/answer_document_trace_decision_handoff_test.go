@@ -1012,7 +1012,10 @@ func TestFinalizerInitialInstructionWiresTraceDecisionHandoff(t *testing.T) {
 	}}})
 	prompt := (&answerDocumentEvaluator{}).BuildInitialInstruction(ctx, nil)
 	for _, want := range []string{
-		"Keep wakeup and blocking distinct in the opening summary",
+		"Keep wakeup, runnable delay and proven blocking distinct",
+		"explain the target's own cost in the opening",
+		"separately explain the comparable stage and state deltas",
+		"even below the whole-frame admission threshold",
 		"## Trace Decision Inputs (Model Owns The Conclusion)",
 		"axis_A_actual_occupancy_candidates",
 		"subject=`worker-200`; kind=`runnable`; measured_state_occupancy=7.000ms; locator_range=`10.000000..10.020000`; locator_role=\"record range (single occurrence unproven)\"",

@@ -28,7 +28,11 @@ func WorkbenchFrameReportMeasurements(frame *types.WorkbenchFrameResult) *types.
 			continue
 		}
 		col := len(out.Scopes)
-		out.Scopes = append(out.Scopes, types.AnswerFrameMeasurementScope{Role: side.role, Frame: *s.Frame, Window: s.Window.WorkbenchFrameRange, JankEvent: s.JankEvent, ClosedRunningNS: s.ClosedRunningNS})
+		scope := types.AnswerFrameMeasurementScope{Role: side.role, Frame: *s.Frame, Window: s.Window.WorkbenchFrameRange, WindowRule: s.Window.Rule, OriginalJankWindow: s.OriginalJankWindow, JankEvent: s.JankEvent, ClosedRunningNS: s.ClosedRunningNS}
+		if cpu := s.Metrics["main.running"]; cpu.Coverage == "complete" {
+			scope.MainRunningNS = cpu.ValueNS
+		}
+		out.Scopes = append(out.Scopes, scope)
 		if side.role == "baseline" {
 			compareBase = col
 		} else if side.role == "paired_target" || frame.PairedTarget == nil {
@@ -72,7 +76,9 @@ func WorkbenchFrameReportMeasurements(frame *types.WorkbenchFrameResult) *types.
 			}
 		}
 	}
-	if len(out.Rows) == 0 {
+	if len(out.Rows) == 0 && !slices.ContainsFunc(out.Scopes, func(s types.AnswerFrameMeasurementScope) bool {
+		return s.WindowRule == types.WorkbenchJankMarkerWindowRule || s.OriginalJankWindow != nil
+	}) {
 		return nil
 	}
 	for i := range out.Rows {

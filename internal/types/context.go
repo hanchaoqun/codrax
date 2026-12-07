@@ -344,7 +344,9 @@ type MutableState struct {
 	// appends to this buffer on every successful result, and
 	// ResetDispatchToolResults clears it at loop entry so cross-
 	// dispatch leakage is impossible.
-	dispatchToolResults []ToolResult
+	dispatchToolResults    []ToolResult
+	completionRepairDraft  []byte
+	completionRepairFields []string
 	// Immutable native facts have a separate bounded run-local lifetime. A
 	// fork shares storage capacity, but only inherits its parent's visible
 	// handles; siblings become visible only through an explicit merge.
@@ -3125,11 +3127,24 @@ func (m *MutableState) ResetDispatchToolResults() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.dispatchToolResults = nil
+	m.completionRepairDraft, m.completionRepairFields = nil, nil
 	m.dispatchRepositoryFileReads = nil
 	m.dispatchRepositoryFileReadVersions = nil
 	m.dispatchRepositoryDeliveredReadVersions = nil
 	m.dispatchRepositoryFileReadGeneration++
 	m.dispatchToolResultsRevision++
+}
+
+func (m *MutableState) InvestigationCompletionDraft() ([]byte, []string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return append([]byte(nil), m.completionRepairDraft...), append([]string(nil), m.completionRepairFields...)
+}
+
+func (m *MutableState) SetInvestigationCompletionDraft(draft []byte, fields []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.completionRepairDraft, m.completionRepairFields = append([]byte(nil), draft...), append([]string(nil), fields...)
 }
 
 // Result returns the finalizer's final answer recorded for this run.
@@ -9024,6 +9039,10 @@ type AgentContext struct {
 	// finalizer's dispatch sets it when it plans its first request; it is nil
 	// for every other stage, and with nil every producer writes today's text.
 	AnswerRequestIdentity *AnswerRequestIdentity `json:"-"`
+
+	// FinalizerPromptLedger is the evidence snapshot used while building one
+	// initial Finalizer request. Renderers treat its contents as read-only.
+	FinalizerPromptLedger *ObservationLedger `json:"-"`
 
 	// Successful tool documentation is a scoped prompt input, never evidence.
 	ToolDocumentationCarriers []ToolHandoffCarrier `json:"tool_documentation_carriers,omitempty"`
