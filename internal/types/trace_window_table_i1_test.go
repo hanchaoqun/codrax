@@ -66,10 +66,12 @@ func TestI1RecordGuardRemovesLocatorsStructurally(t *testing.T) {
 		t.Fatal("a field naming the witness's own publication is a locator difference only")
 	}
 	// Inside a longer word it is content.
-	la, lb := a, b
-	la.Summary, lb.Summary = "xpublication-a1", "xpublication-b2"
-	if windowTableI1Twins(la, lb) {
-		t.Fatal("a locator spelled inside a longer word was removed as a locator")
+	for _, spelled := range [][2]string{{"xpublication-a1", "xpublication-b2"}, {"publication-a1z", "publication-b2z"}} {
+		la, lb := a, b
+		la.Summary, lb.Summary = spelled[0], spelled[1]
+		if windowTableI1Twins(la, lb) {
+			t.Fatalf("a locator spelled inside a longer word (%q) was removed as a locator", spelled[0])
+		}
 	}
 	// Short tool-call ids never erase content that spells them.
 	for _, ids := range [][2]string{{"1", "2"}, {"q-left", "q-right"}} {
@@ -149,8 +151,10 @@ func TestI1TableGuardRemovesThePublicationScopeAsAWholeOccurrence(t *testing.T) 
 	if !folds(ta, tb) {
 		t.Fatal("a table field naming its own publication is a locator difference only")
 	}
-	ta.Label, tb.Label = "xpublication-a1", "xpublication-b2"
-	if folds(ta, tb) {
-		t.Fatal("a publication spelled inside a longer word was removed as a locator")
+	for _, spelled := range [][2]string{{"xpublication-a1", "xpublication-b2"}, {"publication-a1z", "publication-b2z"}} {
+		ta.Label, tb.Label = spelled[0], spelled[1]
+		if folds(ta, tb) {
+			t.Fatalf("a publication spelled inside a longer word (%q) was removed as a locator", spelled[0])
+		}
 	}
 }
