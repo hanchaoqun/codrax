@@ -246,6 +246,27 @@ func TestT12ExplorerSelectedWitnessIsEchoedAsTheOfferedSelector(t *testing.T) {
 						t.Errorf("the request names a later witness the answer schema does not offer: %s", r.ObservationID)
 					}
 				}
+				if strings.HasPrefix(mode, "units_") {
+					// Only the printed copy changes: the handoff the
+					// finalizer read (live or restored) still names the
+					// explorer's own selectors, in order.
+					h, _ := currentInvestigationNarrativeHandoff(ctx)
+					if h == nil || len(h.InterpretationUnits) != 1 {
+						t.Fatal("fixture: the handoff the finalizer reads has no unit")
+					}
+					var stored []string
+					for _, ref := range h.InterpretationUnits[0].NativeRefs {
+						stored = append(stored, ref.ObservationID)
+					}
+					stored = append(stored, h.InterpretationUnits[0].SupportRefs...)
+					var want []string
+					for _, r := range selected {
+						want = append(want, r.ObservationID)
+					}
+					if !reflect.DeepEqual(stored, want) {
+						t.Errorf("printing the unit changed the explorer's stored handoff: %v, want %v", stored, want)
+					}
+				}
 				switch mode {
 				case "member_set":
 					if !strings.Contains(messages, "Selected during investigation for a requested member set: "+t12SelectorText(byCall[calls[0]][0].ObservationID, types.RuntimeMeasurementMembers)) {
@@ -825,6 +846,13 @@ func TestT12TruncatedCallFactStaysVisibleWithAPrincipalOnlyKeptRecord(t *testing
 	if !reflect.DeepEqual(check.Stamped, []string{truncated}) || !reflect.DeepEqual(check.LineStated, []string{truncated}) || len(check.NamedNotVisible) != 0 {
 		t.Fatalf("the request's own check of the call's truncation fact: %+v", check)
 	}
+	// The check sees the class it guards: the same request without the query
+	// line's fact names the truncated call without it (the shape before the
+	// fix-up).
+	if hidden := answerRequestCallCapacityStamps(ctx, []llm.Message{{Role: "user", Content: strings.ReplaceAll(messages, "; "+types.TraceQueryCallCapacityStampNote, "")}}); !reflect.DeepEqual(hidden.Named, []string{truncated}) ||
+		len(hidden.LineStated) != 0 || !reflect.DeepEqual(hidden.NamedNotVisible, []string{truncated}) {
+		t.Fatalf("the check does not see a truncated call named without its fact: %+v", hidden)
+	}
 	// The shape: the call's kept principal row is listed, and its bounded
 	// notes leave the stamp out — no row line of the call shows it.
 	if !strings.Contains(messages, kept[0].ID+"`") || rowStamps != 0 {
@@ -1161,5 +1189,24 @@ func TestT12RepairedAnswerArgumentsCheckTwinSelectorsAsOffered(t *testing.T) {
 		if got := normalize(call(unknown)); got.ParamSchemaValidationError == "" {
 			t.Errorf("%s: a selector no witness has passed the check", name)
 		}
+	}
+}
+
+// §391 T2 (R-391-2 ③ N-8): building a finalizer request reads one twin
+// decision for the whole request and closes that scope when the request is
+// built, so the same context decides afresh afterwards.
+func TestT12FinalizerRequestBuildClosesItsTwinDecisionScope(t *testing.T) {
+	ctx, results := hmc302MeasurementContext(t)
+	if len(types.TraceWindowTableRecordTwinsForAgentContext(ctx)) == 0 {
+		t.Fatal("fixture: no repeated publication")
+	}
+	if prompt := (&answerDocumentEvaluator{}).BuildInitialInstruction(ctx, nil); prompt == "" {
+		t.Fatal("no request was built")
+	}
+	// Only the first call stays: nothing repeats another publication.
+	first := results[:1]
+	ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: first, HandoffCarriers: types.ToolHandoffCarriersFromTurnAInputs(first, nil, nil)})
+	if twins := types.TraceWindowTableRecordTwinsForAgentContext(ctx); len(twins) != 0 {
+		t.Fatalf("a built request left its twin decision open on the context: %v", twins)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strings"
+	"sync"
 )
 
 // §391 T1 — one identity per window-scoped table.
@@ -420,12 +421,61 @@ func TraceWindowTableRecordTwinsFor(input ObservationLedgerInput) map[string]str
 }
 
 // TraceWindowTableRecordTwinsForAgentContext is TraceWindowTableRecordTwinsFor
-// over the input the agent's answer semantic view reads.
+// over the input the agent's answer semantic view reads. Inside a request
+// scope (DecideTraceWindowTableTwinsOncePerRequest) every call reads the one
+// decision the scope's first call made.
 func TraceWindowTableRecordTwinsForAgentContext(ctx *AgentContext) map[string]string {
 	if ctx == nil {
 		return nil
 	}
+	if scope := ctx.traceWindowTableTwins; scope != nil {
+		scope.mu.Lock()
+		defer scope.mu.Unlock()
+		if !scope.decided {
+			scope.twins = traceWindowTableRecordTwinsForAgentContext(ctx)
+			scope.decided = true
+		}
+		return copyTraceWindowTableRecordTwins(scope.twins)
+	}
+	return traceWindowTableRecordTwinsForAgentContext(ctx)
+}
+
+func traceWindowTableRecordTwinsForAgentContext(ctx *AgentContext) map[string]string {
 	return TraceWindowTableRecordTwinsFor(ObservationLedgerInputFromAgentContext(ctx, ObservationPromptRecordLimit))
+}
+
+// traceWindowTableTwinsScope is one request's twin decision, made on its first
+// read (N-8: the request's surfaces each rebuilt the contract to read it).
+type traceWindowTableTwinsScope struct {
+	mu      sync.Mutex
+	decided bool
+	twins   map[string]string
+}
+
+// DecideTraceWindowTableTwinsOncePerRequest opens a scope in which every
+// TraceWindowTableRecordTwinsForAgentContext call over ctx reads one decision,
+// made on the first read; the returned end closes it and restores the scope
+// it replaced. The caller owns a span in which the agent's ledger input does
+// not change: the building of one request, during which no tool runs. Outside
+// a scope every call decides afresh.
+func DecideTraceWindowTableTwinsOncePerRequest(ctx *AgentContext) (end func()) {
+	if ctx == nil {
+		return func() {}
+	}
+	outer := ctx.traceWindowTableTwins
+	ctx.traceWindowTableTwins = &traceWindowTableTwinsScope{}
+	return func() { ctx.traceWindowTableTwins = outer }
+}
+
+func copyTraceWindowTableRecordTwins(twins map[string]string) map[string]string {
+	if len(twins) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(twins))
+	for id, rep := range twins {
+		out[id] = rep
+	}
+	return out
 }
 
 // ObservationRecordsWithoutTraceWindowTableTwins keeps every record the

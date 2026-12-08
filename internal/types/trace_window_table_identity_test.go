@@ -517,3 +517,54 @@ func TestTraceWindowTableDecisionReadsOnlySuccessfulCalls(t *testing.T) {
 		t.Fatalf("another tool's records are no witnesses: %v", twins)
 	}
 }
+
+// §391 T2 (R-391-2 ③ N-8): inside one request scope every read of the agent's
+// twin decision is the decision the scope's first read made; the scope's end
+// restores the scope it replaced, and outside a scope every read decides
+// afresh. Each read is the caller's own copy.
+func TestTraceWindowTableTwinsAreDecidedOncePerRequestScope(t *testing.T) {
+	a := windowTableTestRecord("publication-a1", "top_running:1", "face-1", "5")
+	b := windowTableTestRecord("publication-b2", "top_running:1", "face-1", "5")
+	one := []ToolResult{{ToolName: "trace_query", Success: true, Observations: []ObservationRecord{a}}}
+	both := append(append([]ToolResult(nil), one...), ToolResult{ToolName: "trace_query", Success: true, Observations: []ObservationRecord{b}})
+	ctx := &AgentContext{Mutable: NewMutableState("t12")}
+	ctx.Mutable.SetTurnAArtifacts(TurnAArtifacts{ToolResults: one})
+
+	outerEnd := DecideTraceWindowTableTwinsOncePerRequest(ctx)
+	if twins := TraceWindowTableRecordTwinsForAgentContext(ctx); len(twins) != 0 {
+		t.Fatalf("one witness: %v", twins)
+	}
+	ctx.Mutable.SetTurnAArtifacts(TurnAArtifacts{ToolResults: both})
+	if twins := TraceWindowTableRecordTwinsForAgentContext(ctx); len(twins) != 0 {
+		t.Fatalf("a request scope reads its first decision: %v", twins)
+	}
+	innerEnd := DecideTraceWindowTableTwinsOncePerRequest(ctx)
+	twins := TraceWindowTableRecordTwinsForAgentContext(ctx)
+	if len(twins) != 1 || twins[b.ID] != a.ID {
+		t.Fatalf("a new scope decides afresh: %v", twins)
+	}
+	twins[a.ID] = b.ID
+	delete(twins, b.ID)
+	if again := TraceWindowTableRecordTwinsForAgentContext(ctx); len(again) != 1 || again[b.ID] != a.ID {
+		t.Fatalf("a read is the caller's copy: %v", again)
+	}
+	innerEnd()
+	if twins := TraceWindowTableRecordTwinsForAgentContext(ctx); len(twins) != 0 {
+		t.Fatalf("an ended scope restores the scope it replaced: %v", twins)
+	}
+	outerEnd()
+	if ctx.traceWindowTableTwins != nil {
+		t.Fatal("the outermost end leaves no scope open")
+	}
+	if twins := TraceWindowTableRecordTwinsForAgentContext(ctx); len(twins) != 1 || twins[b.ID] != a.ID {
+		t.Fatalf("outside a scope every read decides afresh: %v", twins)
+	}
+	ctx.Mutable.SetTurnAArtifacts(TurnAArtifacts{ToolResults: one})
+	if twins := TraceWindowTableRecordTwinsForAgentContext(ctx); len(twins) != 0 {
+		t.Fatalf("outside a scope every read decides afresh: %v", twins)
+	}
+	DecideTraceWindowTableTwinsOncePerRequest(nil)()
+	if TraceWindowTableRecordTwinsForAgentContext(nil) != nil {
+		t.Fatal("no context, no decision")
+	}
+}

@@ -227,6 +227,15 @@ func TestAnswerRequestIdentityStatementStatesACallsCapacityStampOnItsQueryLine(t
 	if got != want || strings.Count(got, TraceQueryCallCapacityStampNote) != 2 {
 		t.Fatalf("the stamped query's statement:\n%s\nwant\n%s", got, want)
 	}
+	// Any record of the query holds the call's fact: a query whose first
+	// record in the listing carries no typed stamp (a record the producer
+	// appended after stamping, or a listing that starts later) still states
+	// it, once.
+	laterOnly := identityTestLedger()
+	StampTraceQueryCallCapacityTruncated(laterOnly[1:2])
+	if later := statement(laterOnly, 0); later != got {
+		t.Fatalf("a query whose later record carries the stamp:\n%s\nwant\n%s", later, got)
+	}
 	// The sentence's exact bytes (model-facing; prompt red-line checklist):
 	// it names itself the one exception to "locations only and add no fact".
 	if teaching := "- `capacity_truncated=true` on a query_record line is the one exception: it is not a location but that query's own note, stated once here, and it holds for every row of that query, also where a row's shown notes leave it out.\n"; answerRequestIdentityStatementCapacityTeaching != teaching ||

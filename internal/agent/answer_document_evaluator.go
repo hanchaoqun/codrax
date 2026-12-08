@@ -670,6 +670,10 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		// the request that builds them.
 		ctx.AnswerRequestIdentity = nil
 		ctx.Mutable.SetAnswerRequestTraceFiles(nil)
+		// §391 T2 (R-391-2 ③ N-8): every surface of this request reads one
+		// twin decision; no tool runs while a request is built. Deferred
+		// before the construction's own finish, so it closes after it.
+		defer types.DecideTraceWindowTableTwinsOncePerRequest(ctx)()
 	}
 
 	var b strings.Builder

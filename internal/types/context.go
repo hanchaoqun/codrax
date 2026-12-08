@@ -9008,6 +9008,10 @@ type AgentContext struct {
 	// for every other stage, and with nil every producer writes today's text.
 	AnswerRequestIdentity *AnswerRequestIdentity `json:"-"`
 
+	// traceWindowTableTwins is the open request scope of the §391 T2 twin
+	// decision (DecideTraceWindowTableTwinsOncePerRequest); nil outside one.
+	traceWindowTableTwins *traceWindowTableTwinsScope
+
 	// Successful tool documentation is a scoped prompt input, never evidence.
 	ToolDocumentationCarriers []ToolHandoffCarrier `json:"tool_documentation_carriers,omitempty"`
 
