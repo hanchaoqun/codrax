@@ -41,6 +41,11 @@ func TestTypedHandoffAccountsContentPresentedUnderAnotherID(t *testing.T) {
 	if !strings.Contains(first, "  - 1 observation(s) already published in the fact/coverage sections;") || !strings.Contains(first, i2ContentRepeatLine(2)) || strings.Contains(out, "repeat a window measurement") {
 		t.Fatalf("own id, content and twin accounting:\n%s", out)
 	}
+	// The content line stands right below the own-id line it is read
+	// against.
+	if published := strings.Index(first, "  - 1 observation(s) already published in the fact/coverage sections;"); !strings.HasPrefix(first[strings.Index(first[published:], "\n")+published+1:], i2ContentRepeatLine(2)) {
+		t.Fatalf("the content line does not follow the own-id line:\n%s", out)
+	}
 	for id, n := range map[string]int{"trace_query:d#cpu": 0, "trace_query:d#own": 0, "trace_query:d#table": 0, "trace_query:a#table": 0, "trace_query:d#valued": 1, "trace_query:d#row1": 1, "trace_query:d#row2": 1} {
 		if got := t12HandoffNamed(first, id); got != n {
 			t.Fatalf("%s named %d times in its carrier, want %d:\n%s", id, got, n, out)
