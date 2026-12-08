@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -139,4 +140,61 @@ func TestToolHandoffPresentedContentElsewhereOverRecords(t *testing.T) {
 	if got := toolHandoffPresentedContentElsewhere(records, carriers, map[string]bool{"log:error:0": true}); got != nil {
 		t.Fatalf("with no guarded record presented nothing maps: %v", got)
 	}
+	// Ids are compared trimmed, as the renderer looks a ref up.
+	spaced := []types.ToolHandoffCarrier{{ToolName: "trace_query", ObservationRefs: []types.ToolObservationRef{{ID: " trace_query:publication-c#cpu:1 "}}}}
+	if got := toolHandoffPresentedContentElsewhere(records, spaced, presented); fmt.Sprint(got) != fmt.Sprint(map[string]string{"trace_query:publication-c#cpu:1": "trace_query:publication-a#cpu:1"}) {
+		t.Fatalf("a ref id with surrounding space: %v", got)
+	}
+	spacedRecord := append([]types.ObservationRecord{}, records...)
+	spacedRecord[0].ID += " "
+	spacedRecord[2].ID += " "
+	if got := toolHandoffPresentedContentElsewhere(spacedRecord, carriers, presented); fmt.Sprint(got) != fmt.Sprint(map[string]string{"trace_query:publication-c#cpu:1": "trace_query:publication-a#cpu:1"}) {
+		t.Fatalf("a record id with surrounding space: %v", got)
+	}
 }
+
+// The two handoff forms are rendered from one options value (§391 R-391-4):
+// both name a capture as the request's identity table names it, so a row's
+// anchor is the table's short capture name, not the capture's path.
+func TestRenderAnswerDocToolHandoffCarriersNamesCapturesByTheRequestIdentityInBothForms(t *testing.T) {
+	for _, form := range i2HandoffForms {
+		t.Run(form.name, func(t *testing.T) {
+			f, _, _, _ := i2LossShape(t, true, false, form.compact)
+			ctx := f.ctx
+			ctx.AnswerRequestIdentity = types.NewAnswerRequestIdentity(answerDocObservationLedger(ctx).Records, answerRequestTraceFileNamesake(ctx), answerRequestMaterialisedAttachmentPaths(ctx)...)
+			// The table names a capture inside a recorded render, as the
+			// request's own construction renders its sections.
+			var section string
+			uses := ctx.AnswerRequestIdentity.Record(func() { section = renderAnswerDocToolHandoffCarriers(ctx) })
+			if len(uses.Labels) == 0 {
+				t.Errorf("the handoff named no capture through the request's identity table")
+			}
+			rows := 0
+			for _, line := range strings.Split(section, "\n") {
+				m := i2RowAnchor.FindStringSubmatch(line)
+				if m == nil {
+					continue
+				}
+				id, anchor := m[1], m[2]
+				record, ok := f.records[id]
+				if !ok || record.SourceRef.Path == "" {
+					continue
+				}
+				var short string
+				ctx.AnswerRequestIdentity.Record(func() { short = ctx.AnswerRequestIdentity.Capture(record.SourceRef.Path) })
+				if short == record.SourceRef.Path {
+					t.Fatalf("fixture: the identity table has no short name for %s", record.SourceRef.Path)
+				}
+				if path, _, _ := strings.Cut(anchor, ":"); path != short {
+					t.Fatalf("row %s is anchored at %q, not at the identity table's capture name %q", id, anchor, short)
+				}
+				rows++
+			}
+			if rows == 0 {
+				t.Fatalf("fixture: no anchored row in\n%s", section)
+			}
+		})
+	}
+}
+
+var i2RowAnchor = regexp.MustCompile("^  - observation=`([^`]+)` @ `([^`]+)`")
