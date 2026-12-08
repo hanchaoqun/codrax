@@ -842,14 +842,14 @@ func TestT12TruncatedCallFactStaysVisibleWithAPrincipalOnlyKeptRecord(t *testing
 	if stated != 1 {
 		t.Fatalf("the truncated call's query line is stated %d times", stated)
 	}
-	check := answerRequestCallCapacityStamps(ctx, []llm.Message{{Role: "user", Content: messages}})
+	check := answerRequestCallCapacityStamps(t12LedgerInput(ctx), []llm.Message{{Role: "user", Content: messages}})
 	if !reflect.DeepEqual(check.Stamped, []string{truncated}) || !reflect.DeepEqual(check.LineStated, []string{truncated}) || len(check.NamedNotVisible) != 0 {
 		t.Fatalf("the request's own check of the call's truncation fact: %+v", check)
 	}
 	// The check sees the class it guards: the same request without the query
 	// line's fact names the truncated call without it (the shape before the
 	// fix-up).
-	if hidden := answerRequestCallCapacityStamps(ctx, []llm.Message{{Role: "user", Content: strings.ReplaceAll(messages, "; "+types.TraceQueryCallCapacityStampNote, "")}}); !reflect.DeepEqual(hidden.Named, []string{truncated}) ||
+	if hidden := answerRequestCallCapacityStamps(t12LedgerInput(ctx), []llm.Message{{Role: "user", Content: strings.ReplaceAll(messages, "; "+types.TraceQueryCallCapacityStampNote, "")}}); !reflect.DeepEqual(hidden.Named, []string{truncated}) ||
 		len(hidden.LineStated) != 0 || !reflect.DeepEqual(hidden.NamedNotVisible, []string{truncated}) {
 		t.Fatalf("the check does not see a truncated call named without its fact: %+v", hidden)
 	}
@@ -907,7 +907,7 @@ func TestT12TypedHandoffCountsARepeatedPublicationAsItsFirstWitness(t *testing.T
 	if want := fmt.Sprintf("  - %d observation(s) already published in the fact/coverage sections;", already); !strings.Contains(section, want) {
 		t.Errorf("a repeated publication of a presented table is not counted as already published (want %q):\n%s", want, section)
 	}
-	if want := fmt.Sprintf("  - %d observation(s) republish a table already listed above under its first observation;", republished); !strings.Contains(section, want) {
+	if want := t12HandoffRepeatLine(republished); !strings.Contains(section, want) {
 		t.Errorf("a repeated publication of a listed table is not counted as a republication (want %q):\n%s", want, section)
 	}
 	for twin := range twins {
@@ -1028,7 +1028,7 @@ func TestT12ObservedFinalizerRequestCarriesTheMeasurementTableCheck(t *testing.T
 	if len(check.TableIDs) == 0 || len(check.Named) == 0 || len(check.ShownNotOffered) != 0 {
 		t.Fatalf("the observed request carries no clean measurement-table check: tables %d, named %d, shown but not offered %v", len(check.TableIDs), len(check.Named), check.ShownNotOffered)
 	}
-	if again := answerRequestMeasurementTables(ctx, seen[0].Messages, seen[0].Tools); !reflect.DeepEqual(again, check) {
+	if again := answerRequestMeasurementTables(t12LedgerInput(ctx), seen[0].Messages, seen[0].Tools); !reflect.DeepEqual(again, check) {
 		t.Fatalf("the observed check is not the check of the observed request:\n observed=%+v\n of request=%+v", check, again)
 	}
 	for _, id := range check.Named {
@@ -1042,14 +1042,14 @@ func TestT12ObservedFinalizerRequestCarriesTheMeasurementTableCheck(t *testing.T
 		t.Errorf("the observed request names twin record ids: %v", check.NamedTwins)
 	}
 	for twin := range twins {
-		named := answerRequestMeasurementTables(ctx, append(append([]llm.Message(nil), seen[0].Messages...), llm.Message{Role: "user", Content: "see " + twin + "."}), seen[0].Tools)
+		named := answerRequestMeasurementTables(t12LedgerInput(ctx), append(append([]llm.Message(nil), seen[0].Messages...), llm.Message{Role: "user", Content: "see " + twin + "."}), seen[0].Tools)
 		if !reflect.DeepEqual(named.NamedTwins, []string{twin}) {
 			t.Errorf("a named twin record id is not counted: %v", named.NamedTwins)
 		}
 		break
 	}
 	// Fix-up X2: the observer carries the request's own call-capacity check.
-	if again := answerRequestCallCapacityStamps(ctx, seen[0].Messages); !reflect.DeepEqual(again, seen[0].CallCapacityStamps) || len(again.NamedNotVisible) != 0 {
+	if again := answerRequestCallCapacityStamps(t12LedgerInput(ctx), seen[0].Messages); !reflect.DeepEqual(again, seen[0].CallCapacityStamps) || len(again.NamedNotVisible) != 0 {
 		t.Fatalf("the observed call-capacity check is not the request's own, or a stamped call is named without its fact:\n observed=%+v\n of request=%+v", seen[0].CallCapacityStamps, again)
 	}
 }
@@ -1092,7 +1092,7 @@ func TestT12MemoServedResultTakesTheSameDecision(t *testing.T) {
 		t.Fatal("fixture: no measurement table of the memo-served copy is a twin")
 	}
 	messages, tools := t12FinalizerRequest(t, ctx)
-	check := answerRequestMeasurementTables(ctx, []llm.Message{{Role: "user", Content: messages}}, tools)
+	check := answerRequestMeasurementTables(t12LedgerInput(ctx), []llm.Message{{Role: "user", Content: messages}}, tools)
 	if len(check.Named) == 0 || len(check.ShownNotOffered) > 0 {
 		t.Fatalf("B2 instrument at the entry: named %d table ids, %d shown but neither offered nor mapped: %v", len(check.Named), len(check.ShownNotOffered), check.ShownNotOffered)
 	}

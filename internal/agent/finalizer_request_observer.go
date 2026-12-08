@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/hanchaoqun/codrax/internal/llm"
+	"github.com/hanchaoqun/codrax/internal/types"
 )
 
 // DynamicContextUnit is one unit of a finalizer dispatch's dynamic context,
@@ -67,6 +68,15 @@ type FinalizerRequest struct {
 // FinalizerRequestObserver receives every request a finalizer dispatch hands
 // to its byte guard, after the guard has measured it.
 type FinalizerRequestObserver func(FinalizerRequest)
+
+// observedRequestLedgerInput is the ledger input the current dispatch's
+// dynamic context was built from, kept only for an observed dispatch.
+func (e *answerDocumentEvaluator) observedRequestLedgerInput() (types.ObservationLedgerInput, bool) {
+	if e == nil {
+		return types.ObservationLedgerInput{}, false
+	}
+	return e.requestLedgerInput, e.requestLedgerInputKept
+}
 
 // finalizerRequestObservation describes one guarded request of the current
 // dispatch. guardErr is what the guard returned for it.

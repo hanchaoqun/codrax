@@ -471,9 +471,13 @@ func runtimeMeasurementRosterKeys(ctx *types.AgentContext, publication *answerDo
 }
 
 // runtimeMeasurementDistinctPreviewRowsTiered allocates the 128 preview rows
-// first among the tables in first (exactly today's allocation over them) and
-// then the remainder among the rest, in roster order. With no repeated
-// publication every roster table is in first and this is today's allocation.
+// first among the tables in first, by today's allocation rule applied to them
+// alone, and then the remainder among the rest, in roster order. With no
+// repeated publication every roster table is in first and this is today's
+// allocation. With repeated publications left out of the roster, first holds
+// fewer tables than today's roster did, so its rows are today's rule over that
+// smaller set, not today's figures (integration fix-up, review CR-8 (b): the
+// earlier comment called this "exactly today's allocation").
 func runtimeMeasurementDistinctPreviewRowsTiered(tables []types.RuntimeMeasurementTable, keys []string, first map[string]bool) []int {
 	distinct := append([]types.RuntimeMeasurementTable(nil), tables...)
 	seen := map[string]bool{}

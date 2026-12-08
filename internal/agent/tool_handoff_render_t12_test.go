@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -10,52 +11,156 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
-// §391 T2 handoff elision. A ref of a repeated publication of a witnessed
-// table is listed as the table's first witness, once across all carriers, and
-// only a ref inside a carrier's bounded preview counts as listing its table;
-// refs of other records are listed exactly as before.
+// §391 T2 handoff elision, as the integration fix-up re-pinned it (review
+// FACES-1 / CR-1 / CR-6): a witnessed table is listed once in the whole
+// handoff, under the observation that published it first. That observation's
+// own ref is listed in its own carrier and is never counted as a repeat; a
+// later witness's ref is left out of its carrier when the handoff carries the
+// first observation's ref (wherever that carrier ranks), and counted on a
+// line that names no place in the handoff. Refs of other records are listed
+// exactly as before.
 func TestTypedHandoffListsAWitnessedTableOnceByItsFirstWitness(t *testing.T) {
-	ref := func(id string) types.ToolObservationRef {
-		return types.ToolObservationRef{ID: id, Producer: "trace_query", Source: "capture.ftrace", ClaimKey: "claim:" + id}
-	}
 	carriers := func() []types.ToolHandoffCarrier {
 		return []types.ToolHandoffCarrier{
-			{ToolName: "trace_query", ReasonCode: "trace_query_result_compacted", ObservationRefs: []types.ToolObservationRef{ref("trace_query:b#other"), ref("trace_query:b#table"), ref("trace_query:shared#x")}},
-			{ToolName: "trace_query", ReasonCode: "tool_observation_handoff", ObservationRefs: []types.ToolObservationRef{ref("trace_query:a#table"), ref("trace_query:shared#x")}},
+			{ToolName: "trace_query", ReasonCode: "trace_query_result_compacted", ObservationRefs: []types.ToolObservationRef{t12HandoffRef("trace_query:b#other"), t12HandoffRef("trace_query:b#table"), t12HandoffRef("trace_query:shared#x")}},
+			{ToolName: "trace_query", ReasonCode: "tool_observation_handoff", ObservationRefs: []types.ToolObservationRef{t12HandoffRef("trace_query:a#table"), t12HandoffRef("trace_query:shared#x")}},
 		}
 	}
 	twins := map[string]string{"trace_query:b#table": "trace_query:a#table"}
-	count := func(out, id string) int { return strings.Count(out, "observation=`"+id+"`") }
 
 	out := renderTypedToolHandoffCarriers("## H", carriers(), toolHandoffRenderOptions{WindowTableTwins: twins})
-	if count(out, "trace_query:b#table") != 0 || count(out, "trace_query:a#table") != 1 {
+	if t12HandoffNamed(out, "trace_query:b#table") != 0 || t12HandoffNamed(out, "trace_query:a#table") != 1 {
 		t.Fatalf("the witnessed table must be listed once, by its first witness:\n%s", out)
 	}
 	first, second, _ := strings.Cut(out, "reason=`tool_observation_handoff`")
-	if count(first, "trace_query:a#table") != 1 || !strings.Contains(second, "1 observation(s) republish a table already listed above") || strings.Contains(out, "already published") {
-		t.Fatalf("the first carrier lists the table by its first witness; the second takes no slot for it and says why:\n%s", out)
+	if t12HandoffNamed(first, "trace_query:a#table") != 0 || !strings.Contains(first, t12HandoffRepeatLine(1)) {
+		t.Fatalf("the later witness's carrier must not list the first witness's ref, and must count its repeat:\n%s", out)
 	}
-	if count(out, "trace_query:shared#x") != 2 {
+	if t12HandoffNamed(second, "trace_query:a#table") != 1 || strings.Contains(second, "repeat") || strings.Contains(out, "already published") || strings.Contains(out, "above") {
+		t.Fatalf("the first witness's carrier lists it as before and calls nothing a repeat:\n%s", out)
+	}
+	if t12HandoffNamed(out, "trace_query:shared#x") != 2 {
 		t.Fatalf("a record that is no witnessed table keeps today's listing in every carrier:\n%s", out)
 	}
 
-	// The twin's ref falls outside the first carrier's one-ref preview: the
-	// table is listed by the carrier that shows it.
+	// Each carrier's bounded preview (one ref) does not move the listing: the
+	// first witness keeps its own carrier, the later witness stays a repeat.
 	out = renderTypedToolHandoffCarriers("## H", carriers(), toolHandoffRenderOptions{WindowTableTwins: twins, MaxRefs: 1})
-	if count(out, "trace_query:a#table") != 1 || count(out, "trace_query:b#table") != 0 {
-		t.Fatalf("a ref past a carrier's bound must not count as listing its table:\n%s", out)
+	first, second, _ = strings.Cut(out, "reason=`tool_observation_handoff`")
+	if t12HandoffNamed(out, "trace_query:b#table") != 0 || t12HandoffNamed(second, "trace_query:a#table") != 1 || t12HandoffNamed(first, "trace_query:a#table") != 0 || !strings.Contains(first, t12HandoffRepeatLine(1)) {
+		t.Fatalf("a carrier's bound must not move a table's listing:\n%s", out)
 	}
 
 	// A table already presented takes no ref slot under either witness, and is
 	// said to be published.
 	out = renderTypedToolHandoffCarriers("## H", carriers(), toolHandoffRenderOptions{WindowTableTwins: twins, PresentedObservationIDs: map[string]bool{"trace_query:a#table": true}})
-	if count(out, "trace_query:a#table")+count(out, "trace_query:b#table") != 0 || strings.Count(out, "1 observation(s) already published") != 2 || strings.Contains(out, "republish") {
+	if t12HandoffNamed(out, "trace_query:a#table")+t12HandoffNamed(out, "trace_query:b#table") != 0 || strings.Count(out, "1 observation(s) already published") != 2 || strings.Contains(out, "repeat") {
 		t.Fatalf("a presented table must take no ref slot:\n%s", out)
 	}
 	// Without a repeated publication the handoff is today's.
 	plain := carriers()
-	if got, want := renderTypedToolHandoffCarriers("## H", plain, toolHandoffRenderOptions{}), renderTypedToolHandoffCarriers("## H", carriers(), toolHandoffRenderOptions{WindowTableTwins: map[string]string{}}); got != want || strings.Contains(got, "republish") {
+	if got, want := renderTypedToolHandoffCarriers("## H", plain, toolHandoffRenderOptions{}), renderTypedToolHandoffCarriers("## H", carriers(), toolHandoffRenderOptions{WindowTableTwins: map[string]string{}}); got != want || strings.Contains(got, "repeat") {
 		t.Fatalf("no twin, no change:\n%s", got)
+	}
+}
+
+func t12HandoffRef(id string) types.ToolObservationRef {
+	return types.ToolObservationRef{ID: id, Producer: "trace_query", Source: "capture.ftrace", ClaimKey: "claim:" + id}
+}
+
+func t12HandoffNamed(out, id string) int { return strings.Count(out, "observation=`"+id+"`") }
+
+func t12HandoffRepeatLine(n int) string {
+	return fmt.Sprintf("  - %d observation(s) repeat a window measurement that another observation in this handoff published first; duplicate listings omitted.\n", n)
+}
+
+// The listing follows the decision, not the carriers' rank order (review
+// CR-1, the s376B shape): a capacity-truncated later call's refinement
+// carrier ranks first and holds a twin whose first witness's own ref stands in
+// the plain carrier ranked after it. The first witness is listed only in its
+// own carrier, never under the other call's refinement flags, and no line
+// calls it a repeat; the later witness is counted as one in its own carrier.
+func TestTypedHandoffListingFollowsTheDecisionNotTheCarrierRank(t *testing.T) {
+	plain := types.ToolHandoffCarrier{ToolName: "trace_query", ReasonCode: "tool_observation_handoff",
+		ObservationRefs: []types.ToolObservationRef{t12HandoffRef("trace_query:a#thread"), t12HandoffRef("trace_query:a#cpu"), t12HandoffRef("trace_query:a#other")}}
+	refined := types.ToolHandoffCarrier{ToolName: "trace_query", ReasonCode: "trace_query_result_compacted", Refinement: &types.ToolRefinementHint{ReasonCode: "trace_query_result_compacted", ResultTruncated: true},
+		ObservationRefs: []types.ToolObservationRef{t12HandoffRef("trace_query:b#thread"), t12HandoffRef("trace_query:b#cpu"), t12HandoffRef("trace_query:b#rank")}}
+	twins := map[string]string{"trace_query:b#cpu": "trace_query:a#cpu"}
+	if types.ToolHandoffCarrierProjectionRank(refined) >= types.ToolHandoffCarrierProjectionRank(plain) {
+		t.Fatal("fixture: the refinement carrier must rank first")
+	}
+	for name, maxRefs := range map[string]int{"wide": 0, "one_ref": 1} {
+		t.Run(name, func(t *testing.T) {
+			// The plain carrier is given first; the renderer ranks it second.
+			out := renderTypedToolHandoffCarriers("## H", []types.ToolHandoffCarrier{plain, refined}, toolHandoffRenderOptions{WindowTableTwins: twins, MaxRefs: maxRefs})
+			refinedPart, plainPart, found := strings.Cut(out, "reason=`tool_observation_handoff`")
+			if !found || !strings.Contains(refinedPart, "refine_flags=`result_truncated`") {
+				t.Fatalf("fixture: the refinement carrier does not render first:\n%s", out)
+			}
+			if t12HandoffNamed(refinedPart, "trace_query:a#cpu") != 0 {
+				t.Fatalf("the first witness is listed under the later call's refinement flags:\n%s", out)
+			}
+			if !strings.Contains(refinedPart, t12HandoffRepeatLine(1)) {
+				t.Fatalf("the later witness is not counted as a repeat in its own carrier:\n%s", out)
+			}
+			if strings.Contains(plainPart, "repeat") || strings.Contains(out, "republish") || strings.Contains(out, "above") {
+				t.Fatalf("the first witness's carrier calls an observation a repeat:\n%s", out)
+			}
+			if t12HandoffNamed(out, "trace_query:b#cpu") != 0 {
+				t.Fatalf("the later witness is named:\n%s", out)
+			}
+			if maxRefs == 0 && t12HandoffNamed(plainPart, "trace_query:a#cpu") != 1 {
+				t.Fatalf("the first witness is not listed in its own carrier:\n%s", out)
+			}
+		})
+	}
+}
+
+// Same-carrier order (review FACES-1 (4)): the count line stands before the
+// refs it accounts for, so its wording names no place; the first witness's
+// own ref is listed in the same carrier below it, once.
+func TestTypedHandoffRepeatLineInTheFirstWitnessCarrierNamesNoPlace(t *testing.T) {
+	for name, refs := range map[string][]types.ToolObservationRef{
+		"first_then_later": {t12HandoffRef("trace_query:a#table"), t12HandoffRef("trace_query:b#table")},
+		"later_then_first": {t12HandoffRef("trace_query:b#table"), t12HandoffRef("trace_query:a#table")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := renderTypedToolHandoffCarriers("## H", []types.ToolHandoffCarrier{{ToolName: "trace_query", ReasonCode: "tool_observation_handoff", ObservationRefs: refs}},
+				toolHandoffRenderOptions{WindowTableTwins: map[string]string{"trace_query:b#table": "trace_query:a#table"}})
+			line := strings.Index(out, t12HandoffRepeatLine(1))
+			listed := strings.Index(out, "observation=`trace_query:a#table`")
+			if line < 0 || listed < line || t12HandoffNamed(out, "trace_query:a#table") != 1 || t12HandoffNamed(out, "trace_query:b#table") != 0 {
+				t.Fatalf("one carrier: the repeat is counted before the refs and the first witness listed once below it:\n%s", out)
+			}
+		})
+	}
+}
+
+// When no carrier holds the first witness's own ref, its first later witness
+// met lists the table under the first witness's id, once in the whole handoff
+// (review CR-6: also past a carrier's bounded preview, one id is never
+// appended twice), and every further later witness is a repeat.
+func TestTypedHandoffListsAnUncarriedFirstWitnessOnceThroughItsLaterWitnesses(t *testing.T) {
+	twins := map[string]string{"trace_query:b#table": "trace_query:a#table", "trace_query:c#table": "trace_query:a#table", "trace_query:d#table": "trace_query:a#table"}
+	carriers := []types.ToolHandoffCarrier{
+		{ToolName: "trace_query", ReasonCode: "trace_query_result_compacted", ObservationRefs: []types.ToolObservationRef{t12HandoffRef("trace_query:b#other"), t12HandoffRef("trace_query:b#table"), t12HandoffRef("trace_query:c#table")}},
+		{ToolName: "trace_query", ReasonCode: "tool_observation_handoff", ObservationRefs: []types.ToolObservationRef{t12HandoffRef("trace_query:d#table")}},
+	}
+	out := renderTypedToolHandoffCarriers("## H", carriers, toolHandoffRenderOptions{WindowTableTwins: twins})
+	first, second, _ := strings.Cut(out, "reason=`tool_observation_handoff`")
+	if t12HandoffNamed(out, "trace_query:a#table") != 1 || t12HandoffNamed(first, "trace_query:a#table") != 1 || !strings.Contains(first, t12HandoffRepeatLine(1)) || !strings.Contains(second, t12HandoffRepeatLine(1)) {
+		t.Fatalf("an uncarried first witness is listed once through its first later witness; the others are repeats:\n%s", out)
+	}
+	for _, twin := range []string{"trace_query:b#table", "trace_query:c#table", "trace_query:d#table"} {
+		if t12HandoffNamed(out, twin) != 0 {
+			t.Fatalf("a later witness is named: %s\n%s", twin, out)
+		}
+	}
+	// Past the bound: the first witness's id is appended once, so the
+	// preview's omitted count counts it once.
+	out = renderTypedToolHandoffCarriers("## H", carriers, toolHandoffRenderOptions{WindowTableTwins: twins, MaxRefs: 1})
+	if !strings.Contains(out, "Additional observation identities omitted from this bounded carrier preview: 1 (not absent facts).") || strings.Contains(out, "omitted from this bounded carrier preview: 2") {
+		t.Fatalf("one identity past the bound is counted once:\n%s", out)
 	}
 }
 
@@ -155,15 +260,15 @@ func TestAnswerRequestMeasurementTablesMapsOnlyTwinsToTheOffer(t *testing.T) {
 		return []llm.ToolSchema{{Name: "emit_answer_document", Parameters: raw}}
 	}
 	message := []llm.Message{{Role: "user", Content: "see " + twin + " and " + rep}}
-	got := answerRequestMeasurementTables(ctx, message, schema(rep))
+	got := answerRequestMeasurementTables(t12LedgerInput(ctx), message, schema(rep))
 	if len(got.Named) != 2 || len(got.ShownNotOffered) != 0 {
 		t.Fatalf("a twin named beside its offered selector is mapped: %+v", got)
 	}
-	got = answerRequestMeasurementTables(ctx, message, schema())
+	got = answerRequestMeasurementTables(t12LedgerInput(ctx), message, schema())
 	if len(got.ShownNotOffered) != 2 {
 		t.Fatalf("with nothing offered both named tables are reported: %+v", got)
 	}
-	got = answerRequestMeasurementTables(ctx, []llm.Message{{Role: "user", Content: "see " + rep}}, schema(twin))
+	got = answerRequestMeasurementTables(t12LedgerInput(ctx), []llm.Message{{Role: "user", Content: "see " + rep}}, schema(twin))
 	if len(got.ShownNotOffered) != 1 || got.ShownNotOffered[0] != rep {
 		t.Fatalf("a representative is never mapped to its twin: %+v", got)
 	}

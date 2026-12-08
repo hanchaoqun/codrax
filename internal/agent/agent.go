@@ -2506,8 +2506,9 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 					finalizerRequestObservation([]llm.Message, []llm.ToolSchema, error) FinalizerRequest
 				}); ok {
 					request := owner.finalizerRequestObservation(requestMessages, effectiveTools, guardErr)
-					request.MeasurementTables = answerRequestMeasurementTables(ctx, requestMessages, effectiveTools)
-					request.CallCapacityStamps = answerRequestCallCapacityStamps(ctx, requestMessages)
+					input := answerRequestObservedLedgerInput(b.eval, ctx)
+					request.MeasurementTables = answerRequestMeasurementTables(input, requestMessages, effectiveTools)
+					request.CallCapacityStamps = answerRequestCallCapacityStamps(input, requestMessages)
 					observe(request)
 				}
 			}

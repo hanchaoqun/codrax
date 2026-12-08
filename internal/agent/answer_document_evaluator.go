@@ -232,6 +232,12 @@ type answerDocumentEvaluator struct {
 	observeRequests bool
 	dynamicContext  string
 	dynamicUnits    []DynamicContextUnit
+	// requestLedgerInput is, for an observed dispatch only, the ledger input
+	// its dynamic context was built from (requestLedgerInputKept): the set of
+	// tool results the request presents, kept for the observer's instrument
+	// (answerRequestObservedLedgerInput). Nothing in a request reads it.
+	requestLedgerInput     types.ObservationLedgerInput
+	requestLedgerInputKept bool
 	// requestIdentityOff leaves a dispatch without its identity table, so its
 	// request is written with every value expanded (tests compare the two).
 	requestIdentityOff bool
@@ -639,6 +645,7 @@ func (e *answerDocumentEvaluator) BuildInitialInstructionWithBudget(ctx *types.A
 
 func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContext, sk *skill.Config, resolve func() *finalizerPromptBudget) (instruction string) {
 	e.promptBudget = nil
+	e.requestLedgerInput, e.requestLedgerInputKept = types.ObservationLedgerInput{}, false
 	e.dynamicContextStop, e.dynamicUnitsNotExecuted = nil, nil
 	e.dispatchAnswerAttempts = 0
 	e.retriesUsed = 0
@@ -674,6 +681,13 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		// twin decision; no tool runs while a request is built. Deferred
 		// before the construction's own finish, so it closes after it.
 		defer types.DecideTraceWindowTableTwinsOncePerRequest(ctx)()
+		// An observed request's instrument reads the input this request is
+		// built from (integration fix-up, review FACES-2 / BYTES-1): the
+		// dispatch resets its running tool-result buffer after the build,
+		// before its observer runs.
+		if e.observeRequests {
+			e.requestLedgerInput, e.requestLedgerInputKept = types.ObservationLedgerInputFromAgentContext(ctx, types.ObservationPromptRecordLimit), true
+		}
 	}
 
 	var b strings.Builder

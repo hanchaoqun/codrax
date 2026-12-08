@@ -11,7 +11,8 @@ import (
 
 // AnswerRequestMeasurementTables is the §391 B2 instrument check of one
 // answer request: the trace_query observation ids that carry a measurement
-// table in the request's current contract, those the request's messages name
+// table in the contract of the input the request was built from
+// (answerRequestObservedLedgerInput), those the request's messages name
 // (as a whole token), and those it names that its answer schema neither
 // offers nor maps, through the one window-table twin decision, to an offered
 // selector. It is a check for the gate and the tests; nothing in a request
@@ -30,7 +31,9 @@ type AnswerRequestMeasurementTables struct {
 
 // AnswerRequestCallCapacityStamps is the §391 B2 instrument check of the
 // call-level truncation fact in one answer request: the trace_query calls
-// (publications) a record of which holds its call's typed capacity stamp;
+// (publications) of the input the request was built from
+// (answerRequestObservedLedgerInput) a record of which holds its call's typed
+// capacity stamp;
 // those the request names; those whose query_record line in the request's
 // trace-file unit carries the fact; and those the request names on no line
 // that also carries the fact (required: none). It reads the request's text
@@ -42,6 +45,26 @@ type AnswerRequestCallCapacityStamps struct {
 	NamedNotVisible []string
 }
 
+// answerRequestObservedLedgerInput is the ledger input an observed request
+// presents: the input its dispatch's dynamic context was built from, as the
+// evaluator kept it for its observer (integration fix-up, review FACES-2 /
+// BYTES-1 / CR-2). The dispatch resets its running tool-result buffer after
+// the request's messages are built and before the observer runs, so the
+// agent context read at observation time can lack a call the request
+// presents (a result Turn A dropped that only the previous dispatch's buffer
+// still held: §391 T3, F-P1). The instrument reads the request's own set;
+// only a dispatch that kept none falls back to the context.
+func answerRequestObservedLedgerInput(eval any, ctx *types.AgentContext) types.ObservationLedgerInput {
+	if owner, ok := eval.(interface {
+		observedRequestLedgerInput() (types.ObservationLedgerInput, bool)
+	}); ok {
+		if input, kept := owner.observedRequestLedgerInput(); kept {
+			return input
+		}
+	}
+	return types.ObservationLedgerInputFromAgentContext(ctx, types.ObservationPromptRecordLimit)
+}
+
 func answerRequestText(messages []llm.Message) string {
 	var text strings.Builder
 	for _, message := range messages {
@@ -51,12 +74,8 @@ func answerRequestText(messages []llm.Message) string {
 	return text.String()
 }
 
-func answerRequestCallCapacityStamps(ctx *types.AgentContext, messages []llm.Message) AnswerRequestCallCapacityStamps {
+func answerRequestCallCapacityStamps(input types.ObservationLedgerInput, messages []llm.Message) AnswerRequestCallCapacityStamps {
 	var out AnswerRequestCallCapacityStamps
-	if ctx == nil {
-		return out
-	}
-	input := types.ObservationLedgerInputFromAgentContext(ctx, types.ObservationPromptRecordLimit)
 	seen := map[string]bool{}
 	for _, results := range [][]types.ToolResult{input.ToolResults, input.SystemTraceSupplementResults} {
 		for _, result := range results {
@@ -102,12 +121,8 @@ func answerRequestCallCapacityStamps(ctx *types.AgentContext, messages []llm.Mes
 	return out
 }
 
-func answerRequestMeasurementTables(ctx *types.AgentContext, messages []llm.Message, tools []llm.ToolSchema) AnswerRequestMeasurementTables {
+func answerRequestMeasurementTables(input types.ObservationLedgerInput, messages []llm.Message, tools []llm.ToolSchema) AnswerRequestMeasurementTables {
 	var out AnswerRequestMeasurementTables
-	if ctx == nil {
-		return out
-	}
-	input := types.ObservationLedgerInputFromAgentContext(ctx, types.ObservationPromptRecordLimit)
 	contract := types.BuildRuntimeMeasurementContract(input)
 	shown := answerRequestText(messages)
 	var twins map[string]string

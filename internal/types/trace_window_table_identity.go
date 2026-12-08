@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -160,12 +161,26 @@ func (r ObservationRecord) RichNotesWithoutTraceQueryCallCapacityStamp() (notes 
 }
 
 // traceWindowTableRecordGuard is the refusal-only consistency check beside the
-// identity: the complete record with only the witnessing call's locators
-// removed (its publication coordinate, raw/payload refs, query scope, tool
-// call, capture time, dispatch lane and the call's typed capacity stamp).
-// Equal identity with a different guard is a producer defect and is never
-// treated as a twin: both copies stay listed. The guard never makes two
-// records twins on its own.
+// identity: the record as it is serialized, plus the producer's exported
+// in-process typed carriers (integrity caveat forms, IO request endpoints,
+// rank subjects, priority overlap, own-work account), with only the
+// witnessing call's locators removed (its publication coordinate, raw/payload
+// refs, query scope, tool call, row-set and page refs, capture time, dispatch
+// lane and the call's typed capacity stamp). The producer's unexported
+// publication witnesses are digests over the call's own publication (its
+// selector included), so they differ between witnesses by construction; the
+// table guard compares them as "seals this table". Equal identity with a
+// different guard is a producer defect and is never treated as a twin: both
+// copies stay listed. The guard never makes two records twins on its own.
+//
+// Locators are removed structurally (integration fix-up, review CR-4): the
+// record's own locator fields are blanked, its id is reduced to its member,
+// and only where the producer repeats a locator inside another field (the
+// publication scope in a claim key, the query scope and payload/raw refs in
+// the measurement note) is a whole occurrence (one not inside a longer word)
+// replaced by one locator marker. The tool call, row-set and
+// page refs are blanked as fields only and never removed from text, so a
+// short locator can never erase the content it happens to spell.
 func traceWindowTableRecordGuard(r ObservationRecord) string {
 	scope, member, ok := traceWindowTablePublicationCoordinate(r.ID)
 	if !ok {
@@ -175,24 +190,66 @@ func traceWindowTableRecordGuard(r ObservationRecord) string {
 	if !consistent {
 		return ""
 	}
-	// The call's locators are also removed wherever another field of the
-	// record repeats them; the capture time is only the record's own field.
-	locators := []string{r.SourceRef.QueryScopeID, r.SourceRef.PayloadRef, r.SourceRef.RawRef, r.SourceRef.ToolCallID, r.SourceRef.RowSetRef, r.SourceRef.PageRef, scope}
+	locators := []string{r.SourceRef.QueryScopeID, r.SourceRef.PayloadRef, r.SourceRef.RawRef, scope}
 	c := r
 	c.ID = member
 	c.RichNotes = notes
 	c.SourceRef.RawRef, c.SourceRef.PayloadRef, c.SourceRef.QueryScopeID, c.SourceRef.ToolCallID, c.SourceRef.RowSetRef, c.SourceRef.PageRef = "", "", "", "", "", ""
 	c.ObservedAt = ""
 	c.SystemSupplement = false
-	raw, err := json.Marshal(c)
+	raw, err := json.Marshal(struct {
+		Record             ObservationRecord
+		IntegrityCaveats   []TraceIntegrityCaveatForm
+		IORequestEndpoints *TraceIORequestEndpoints
+		RankSubjects       *TraceRankSubjects
+		PriorityOverlap    *TraceRunnablePriorityOverlap
+		OwnWorkAccount     *TraceOwnWorkAccountRef
+	}{c, c.TraceIntegrityCaveatForms, c.IORequestEndpoints, c.TraceRankSubjects, c.TracePriorityOverlap, c.TraceOwnWorkAccount})
 	if err != nil {
 		return ""
 	}
-	s := string(raw)
+	return replaceWholeTraceWindowTableLocators(string(raw), locators...)
+}
+
+// traceWindowTableLocatorMarker stands where a whole locator occurrence was.
+const traceWindowTableLocatorMarker = "\x00locator\x00"
+
+// replaceWholeTraceWindowTableLocators replaces every occurrence of a locator
+// in s that is not inside a longer word (neither neighbour is a letter or
+// digit) by one marker, longer locators first (so a locator that spells part
+// of another is never matched inside it); an empty locator replaces nothing.
+// The marker is the same for every locator: one witness's refs may coincide
+// (a raw ref equal to its payload ref) where another's differ, and that is
+// still a locator difference, not content.
+func replaceWholeTraceWindowTableLocators(s string, locators ...string) string {
+	var ordered []string
 	for _, locator := range locators {
-		if strings.TrimSpace(locator) != "" {
-			s = strings.ReplaceAll(s, locator, "")
+		if locator = strings.TrimSpace(locator); locator != "" {
+			ordered = append(ordered, locator)
 		}
+	}
+	sort.SliceStable(ordered, func(i, j int) bool { return len(ordered[i]) > len(ordered[j]) })
+	word := func(c byte) bool { return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+	for _, locator := range ordered {
+		var b strings.Builder
+		rest := s
+		for {
+			i := strings.Index(rest, locator)
+			if i < 0 {
+				b.WriteString(rest)
+				break
+			}
+			end := i + len(locator)
+			b.WriteString(rest[:i])
+			written := b.String()
+			if len(written) > 0 && word(written[len(written)-1]) || end < len(rest) && word(rest[end]) {
+				b.WriteString(locator)
+			} else {
+				b.WriteString(traceWindowTableLocatorMarker)
+			}
+			rest = rest[end:]
+		}
+		s = b.String()
 	}
 	return s
 }
@@ -277,11 +334,9 @@ func traceWindowTableTableGuard(t RuntimeMeasurementTable) string {
 	}
 	// A keyed table always carries its call's publication scope (the seal
 	// keys only a publication coordinate); an empty locator removes nothing.
-	s := string(raw)
-	for _, locator := range []string{query, scope} {
-		s = strings.ReplaceAll(s, locator, "")
-	}
-	return s
+	// As in the record guard, only a whole occurrence is a locator, and it is
+	// replaced by the locator marker (integration fix-up, review CR-4).
+	return replaceWholeTraceWindowTableLocators(string(raw), query, scope)
 }
 
 // traceWindowTableDecision is the one §391 T2 twin decision every surface
