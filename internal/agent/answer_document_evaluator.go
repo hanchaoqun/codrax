@@ -8277,14 +8277,18 @@ func answerDocSelectedWindowObservationRecords(ctx *types.AgentContext, records 
 
 // answerDocRepeatedWindowTablesNote words the counts of a view built from
 // the throat truthfully (§391 N9): n records left the view because each
-// republishes, verbatim, a window table another query published first (the
-// one twin decision, typed). Empty when nothing left, so a view without
+// repeats a window table another query published first (the one twin
+// decision, typed: equal tables by the table guard; the record may still
+// differ by its call's capacity stamp, so it is not called verbatim). It
+// follows the convention of the view's neighbouring count lines (English,
+// "deterministic query observation(s)", "this answer-writing view", "the
+// full ledger"; R-391-2 ③ N-6). Empty when nothing left, so a view without
 // repeated publications keeps today's bytes.
 func answerDocRepeatedWindowTablesNote(n int) string {
 	if n <= 0 {
 		return ""
 	}
-	return fmt.Sprintf("- %d deterministic query observation(s) republish verbatim a window measurement that another query published first. This answer-writing view and the counts in it leave these republications out and keep each such measurement only under the query that published it first; the republications remain in the full ledger and audit trail.\n\n", n)
+	return fmt.Sprintf("- %d deterministic query observation(s) repeat a window measurement that another query published first; this answer-writing view and its counts leave them out. They remain in the full ledger.\n\n", n)
 }
 
 // answerDocFinalizerObservationRecords removes model-extracted

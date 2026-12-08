@@ -898,7 +898,7 @@ func TestT12RepublicationLeadIsWrittenFromOneRepublicationOn(t *testing.T) {
 		}
 	}
 	for _, n := range []int{1, 2} {
-		if got := answerDocRepeatedWindowTablesNote(n); !strings.HasPrefix(got, fmt.Sprintf("- %d deterministic query observation(s) republish ", n)) {
+		if got := answerDocRepeatedWindowTablesNote(n); got != fmt.Sprintf("- %d deterministic query observation(s) repeat a window measurement that another query published first; this answer-writing view and its counts leave them out. They remain in the full ledger.\n\n", n) {
 			t.Fatalf("%d republication(s): the lead is not written: %q", n, got)
 		}
 	}
@@ -913,7 +913,7 @@ func TestT12RepublicationLeadIsWrittenFromOneRepublicationOn(t *testing.T) {
 // render; a view without any keeps today's bytes.
 func TestT12ObservationViewSaysItsCountsLeaveRepeatedPublicationsOut(t *testing.T) {
 	path := hmc275IOPath(t)
-	const lead = " deterministic query observation(s) republish verbatim a window measurement that another query published first. This answer-writing view and the counts in it leave these republications out"
+	const lead = " deterministic query observation(s) repeat a window measurement that another query published first; this answer-writing view and its counts leave them out. They remain in the full ledger.\n\n"
 	elsewhere := func(ctx *types.AgentContext) {
 		start, end := 5.0, 6.0
 		window := types.RuntimeArtifactTimeWindow{TimeStart: &start, TimeEnd: &end, SourceQuote: "5-6"}

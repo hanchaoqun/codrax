@@ -227,6 +227,12 @@ func TestAnswerRequestIdentityStatementStatesACallsCapacityStampOnItsQueryLine(t
 	if got != want || strings.Count(got, TraceQueryCallCapacityStampNote) != 2 {
 		t.Fatalf("the stamped query's statement:\n%s\nwant\n%s", got, want)
 	}
+	// The sentence's exact bytes (model-facing; prompt red-line checklist):
+	// it names itself the one exception to "locations only and add no fact".
+	if teaching := "- `capacity_truncated=true` on a query_record line is the one exception: it is not a location but that query's own note, stated once here, and it holds for every row of that query, also where a row's shown notes leave it out.\n"; answerRequestIdentityStatementCapacityTeaching != teaching ||
+		!strings.Contains(answerRequestIdentityStatementTeaching, "They are locations only and add no fact") {
+		t.Fatalf("the capacity sentence's bytes moved: %q", answerRequestIdentityStatementCapacityTeaching)
+	}
 }
 
 func TestAnswerRequestIdentityJSONRefKeepsTheBytesOfAnUncompactedSource(t *testing.T) {

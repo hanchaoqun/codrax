@@ -76,10 +76,10 @@ func TestBusinessAccountNoveltyIgnoresOnlyTheCallCompactionStamp(t *testing.T) {
 }
 
 // §391 N9: the business account count wording says that another query's
-// verbatim repeat of a window-scoped account was not counted only when the
+// repeat of a window-scoped account was not counted only when the
 // records the listing read lack such a repeat; otherwise it is today's.
 func TestT12BusinessAccountCountWordingSaysWhenRepeatsAreLeftOut(t *testing.T) {
-	const today, repeats = "这是保留各查询身份的记录数", "另一查询对同一窗口测量的逐字重复发布（仅查询定位不同）不另计"
+	const today, repeats = "这是保留各查询身份的记录数", "另一查询对同一窗口测量的重复发布不另计"
 	ctx, path := hmc323BusinessBudgetContext(t)
 	window := map[string]any{"pid": 700, "time_start": 5.0, "time_end": 5.111487}
 	hmc320BusinessQuery(t, ctx, path, window)

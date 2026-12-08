@@ -667,8 +667,10 @@ const answerRequestIdentityStatementTeaching = "- Rows below name a trace file b
 // answerRequestIdentityStatementCapacityTeaching is the unit's second
 // sentence, written only when a query line it states carries its call's
 // capacity stamp (§391 B2): the one field of a query line that is not a
-// location.
-const answerRequestIdentityStatementCapacityTeaching = "- `" + TraceQueryCallCapacityStampNote + "` on a query_record line is that query's own note, stated once here: it holds for every row of that query, also where a row's shown notes leave it out.\n"
+// location, so it names itself the exception to the first sentence's
+// "locations only and add no fact" (prompt red-line R7: no statement left
+// that the new field contradicts).
+const answerRequestIdentityStatementCapacityTeaching = "- `" + TraceQueryCallCapacityStampNote + "` on a query_record line is the one exception: it is not a location but that query's own note, stated once here, and it holds for every row of that query, also where a row's shown notes leave it out.\n"
 
 // Statement renders the one required unit for the given uses: one line per
 // trace file and one per query record they name, in ledger order. It is

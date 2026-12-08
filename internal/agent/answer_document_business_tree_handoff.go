@@ -326,9 +326,12 @@ func renderAnswerDocBusinessAccountPlanWithIdentity(plan answerDocBusinessAccoun
 			fmt.Fprintf(&b, "- 最终上下文独立展示 %d 条查询发布记录、另省略 %d 条已发布记录；这是保留各查询身份的记录数，不是跨查询去重后的物理实例总数。原生与上下文省略不可混为无打点或完整覆盖。未闭合行仅保存已观测身份，不证明跨窗仍活动。\n", shown, plan.accepted-shown)
 			fmt.Fprintf(&b, "- 独立账户预算仍为16条，覆盖来源查询组=%d/%d、未进入展示的组=%d；其余完整账户保留在各自原始查询载荷，不由已展示分段补算。\n\n", plan.shownGroups, plan.groups, plan.groups-plan.shownGroups)
 		} else {
-			// §391 N9: these counts left out another query's verbatim
-			// repeat of a window-scoped account; the wording says so.
-			fmt.Fprintf(&b, "- 最终上下文独立展示 %d 条查询发布记录、另省略 %d 条已发布记录；记录按各查询身份计数，另一查询对同一窗口测量的逐字重复发布（仅查询定位不同）不另计；这不是跨查询去重后的物理实例总数。原生与上下文省略不可混为无打点或完整覆盖。未闭合行仅保存已观测身份，不证明跨窗仍活动。\n", shown, plan.accepted-shown)
+			// §391 N9: these counts left out another query's repeat of a
+			// window-scoped account; the wording says so. A repeat may differ
+			// from the account it repeats by its call's capacity stamp as well
+			// as by query locators, so it is not called verbatim (R-391-2 ③
+			// N-6, the lead's exactness rule applied to this sibling wording).
+			fmt.Fprintf(&b, "- 最终上下文独立展示 %d 条查询发布记录、另省略 %d 条已发布记录；记录按各查询身份计数，另一查询对同一窗口测量的重复发布不另计；这不是跨查询去重后的物理实例总数。原生与上下文省略不可混为无打点或完整覆盖。未闭合行仅保存已观测身份，不证明跨窗仍活动。\n", shown, plan.accepted-shown)
 			fmt.Fprintf(&b, "- 独立账户预算仍为16条，覆盖来源查询组=%d/%d、未进入展示的组=%d（只含重复发布的查询不另成组）；其余完整账户保留在各自原始查询载荷，不由已展示分段补算。\n\n", plan.shownGroups, plan.groups, plan.groups-plan.shownGroups)
 		}
 	}
