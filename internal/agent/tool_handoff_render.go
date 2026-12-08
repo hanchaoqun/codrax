@@ -20,6 +20,15 @@ const (
 // window measurement that another query published first").
 const toolHandoffRepeatedWindowMeasurementLine = "  - %d observation(s) repeat a window measurement that another observation in this handoff published first; duplicate listings omitted.\n"
 
+// toolHandoffContentPublishedElsewhereLine counts the refs a carrier leaves
+// out because the fact/coverage sections publish their content under another
+// observation id: a record equal to theirs by the record guard
+// (types.TraceQueryRecordContentKey), or their window table's first witness
+// (§391 R-391-4). Model-facing. It says "repeat the content of another
+// observation", never "already published": the ref's own id is published
+// nowhere, which is what the own-id line above it says of its refs.
+const toolHandoffContentPublishedElsewhereLine = "  - %d observation(s) repeat the content of another observation published in the fact/coverage sections; duplicate identity listings omitted.\n"
+
 type toolHandoffRenderOptions struct {
 	HistoricalProducerLabels bool
 	CurrentStageAllowedTools []string
@@ -39,6 +48,11 @@ type toolHandoffRenderOptions struct {
 	// WindowTableTwins maps a repeated publication of one window-scoped table
 	// to its first witness (§391 T2): refs are listed once per table.
 	WindowTableTwins map[string]string
+	// PresentedContentElsewhere maps a ref whose own id is not presented to a
+	// presented observation whose record carries the same content (equal
+	// non-empty record guards, types.TraceQueryRecordContentKey; §391
+	// R-391-4): such a ref takes no preview slot. nil keeps today's listing.
+	PresentedContentElsewhere map[string]string
 }
 
 func renderTypedToolHandoffCarriers(title string, carriers []types.ToolHandoffCarrier, options ...toolHandoffRenderOptions) string {
@@ -136,18 +150,28 @@ func renderTypedToolHandoffCarriers(title string, carriers []types.ToolHandoffCa
 			b.WriteString(refs)
 		}
 		observationRefs := make([]types.ToolObservationRef, 0, len(carrier.ObservationRefs))
-		alreadyPublished, repeats := 0, 0
+		alreadyPublished, publishedElsewhere, repeats := 0, 0, 0
 		for _, ref := range carrier.ObservationRefs {
 			id := strings.TrimSpace(ref.ID)
 			presented := opts.PresentedObservationIDs[id]
+			_, elsewhere := opts.PresentedContentElsewhere[id]
 			rep, twin := opts.WindowTableTwins[id]
 			if twin {
 				id = rep
-				presented = presented || opts.PresentedObservationIDs[rep]
+				elsewhere = elsewhere || opts.PresentedObservationIDs[rep]
 			}
 			_, hasDedicatedDetails := opts.ObservationDetails[id]
+			// §391 R-391-4: the fact/coverage sections present this ref's
+			// content under its own id (counted as published) or under another
+			// observation id — its window table's first witness, or a record
+			// equal to its own by the record guard (counted as a repeat of that
+			// content). Either way it takes no bounded preview slot.
 			if presented && !hasDedicatedDetails {
 				alreadyPublished++
+				continue
+			}
+			if elsewhere && !hasDedicatedDetails {
+				publishedElsewhere++
 				continue
 			}
 			if twin {
@@ -162,6 +186,9 @@ func renderTypedToolHandoffCarriers(title string, carriers []types.ToolHandoffCa
 		}
 		if alreadyPublished > 0 {
 			fmt.Fprintf(&b, "  - %d observation(s) already published in the fact/coverage sections; duplicate identity listings omitted.\n", alreadyPublished)
+		}
+		if publishedElsewhere > 0 {
+			fmt.Fprintf(&b, toolHandoffContentPublishedElsewhereLine, publishedElsewhere)
 		}
 		// §391 N9: a later witness left out because the handoff carries its
 		// table under the observation that published it first is said to be

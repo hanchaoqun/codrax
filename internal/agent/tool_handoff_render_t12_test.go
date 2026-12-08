@@ -51,11 +51,17 @@ func TestTypedHandoffListsAWitnessedTableOnceByItsFirstWitness(t *testing.T) {
 		t.Fatalf("a carrier's bound must not move a table's listing:\n%s", out)
 	}
 
-	// A table already presented takes no ref slot under either witness, and is
-	// said to be published.
+	// A table already presented takes no ref slot under either witness: the
+	// first witness's own ref is said to be published, the later witness's
+	// ref to repeat content published under another observation id (§391
+	// R-391-4; its own id is published nowhere).
 	out = renderTypedToolHandoffCarriers("## H", carriers(), toolHandoffRenderOptions{WindowTableTwins: twins, PresentedObservationIDs: map[string]bool{"trace_query:a#table": true}})
-	if t12HandoffNamed(out, "trace_query:a#table")+t12HandoffNamed(out, "trace_query:b#table") != 0 || strings.Count(out, "1 observation(s) already published") != 2 || strings.Contains(out, "repeat") {
-		t.Fatalf("a presented table must take no ref slot:\n%s", out)
+	first, second, _ = strings.Cut(out, "reason=`tool_observation_handoff`")
+	if t12HandoffNamed(out, "trace_query:a#table")+t12HandoffNamed(out, "trace_query:b#table") != 0 ||
+		!strings.Contains(second, "  - 1 observation(s) already published in the fact/coverage sections;") || strings.Contains(first, "observation(s) already published") ||
+		!strings.Contains(first, "  - 1 observation(s) repeat the content of another observation published in the fact/coverage sections;") || strings.Contains(second, "repeat") ||
+		strings.Contains(out, "repeat a window measurement") {
+		t.Fatalf("a presented table must take no ref slot, counted by the id it is published under:\n%s", out)
 	}
 	// Without a repeated publication the handoff is today's.
 	plain := carriers()

@@ -861,11 +861,13 @@ func TestT12TruncatedCallFactStaysVisibleWithAPrincipalOnlyKeptRecord(t *testing
 }
 
 // §391 T2 at the finalizer entry: the typed handoff accounts a ref to a
-// repeated publication of a table exactly as a ref to the table's first
-// witness. When that table is presented in the fact/coverage sections the ref
-// is counted as already published; when it is not presented but already
-// listed above, the ref is counted on its own line as a republication; it
-// never takes a preview slot of its own.
+// repeated publication of a table by the table's first witness. When the
+// first witness is presented in the fact/coverage sections the ref is counted
+// as a repeat of content published there under another observation id (§391
+// R-391-4: "already published" counts refs presented under their own id
+// only); when it is not presented but already listed above, the ref is
+// counted on its own line as a republication; it never takes a preview slot
+// of its own.
 func TestT12TypedHandoffCountsARepeatedPublicationAsItsFirstWitness(t *testing.T) {
 	path := hmc275IOPath(t)
 	ctx, _ := hmc275IOContext(t, []string{path, path}, []map[string]any{{"time_start": 1.0, "time_end": 1.01}, {}})
@@ -884,16 +886,25 @@ func TestT12TypedHandoffCountsARepeatedPublicationAsItsFirstWitness(t *testing.T
 	if len(carriers) != 1 {
 		t.Fatalf("fixture: one handoff carrier, got %d", len(carriers))
 	}
-	already, republished, repeats := 0, 0, 0
+	f := i2ReadHandoff(t, ctx)
+	already, elsewhere, presentedTwins, republished, repeats := 0, 0, 0, 0, 0
 	for _, ref := range carriers[0].ObservationRefs {
 		id := strings.TrimSpace(ref.ID)
 		rep, twin := twins[id]
+		listedAs := id
 		if twin {
 			repeats++
+			listedAs = rep
 		}
+		_, detailed := f.details[listedAs]
 		switch {
-		case presented[id] || twin && presented[rep]:
+		case presented[id] && !detailed:
 			already++
+		case twin && presented[rep] && !detailed:
+			elsewhere++
+			presentedTwins++
+		case f.elsewhere[id] != "" && !detailed:
+			elsewhere++
 		case twin:
 			if !strings.Contains(section, "observation=`"+rep+"`") {
 				t.Fatalf("fixture: the first witness %s of an unpresented repeat is not listed above", rep)
@@ -901,11 +912,14 @@ func TestT12TypedHandoffCountsARepeatedPublicationAsItsFirstWitness(t *testing.T
 			republished++
 		}
 	}
-	if repeats == 0 || republished == 0 || already == 0 {
-		t.Fatalf("fixture: repeats %d, of them republished %d; already published %d", repeats, republished, already)
+	if repeats == 0 || republished == 0 || already == 0 || presentedTwins == 0 {
+		t.Fatalf("fixture: repeats %d, of them republished %d, of a presented first witness %d; already published %d", repeats, republished, presentedTwins, already)
 	}
 	if want := fmt.Sprintf("  - %d observation(s) already published in the fact/coverage sections;", already); !strings.Contains(section, want) {
-		t.Errorf("a repeated publication of a presented table is not counted as already published (want %q):\n%s", want, section)
+		t.Errorf("the refs presented under their own id are not counted as already published (want %q):\n%s", want, section)
+	}
+	if want := fmt.Sprintf("  - %d observation(s) repeat the content of another observation published in the fact/coverage sections;", elsewhere); !strings.Contains(section, want) {
+		t.Errorf("a repeated publication of a presented table is not counted as a repeat of content published under another id (want %q):\n%s", want, section)
 	}
 	if want := t12HandoffRepeatLine(republished); !strings.Contains(section, want) {
 		t.Errorf("a repeated publication of a listed table is not counted as a republication (want %q):\n%s", want, section)

@@ -7754,22 +7754,70 @@ func renderAnswerDocToolHandoffCarriers(ctx *types.AgentContext) string {
 	twins := types.TraceWindowTableRecordTwinsForAgentContext(ctx)
 	observationDetails := answerDocToolHandoffObservationDetails(ctx, carriers, twins)
 	presented := answerDocPresentedNativeObservationIDs(ctx)
-	if answerDocRuntimeSourceAuthorityUsesCompactToolHandoff(ctx) {
-		return access + renderTypedToolHandoffCarriers("## Typed Repair And Evidence Handoff", carriers, toolHandoffRenderOptions{
-			MaxCarriers:             4,
-			MaxRefs:                 6,
-			ObservationDetails:      observationDetails,
-			PresentedObservationIDs: presented,
-			Identity:                ctx.AnswerRequestIdentity,
-			WindowTableTwins:        twins,
-		})
+	opts := toolHandoffRenderOptions{
+		ObservationDetails:        observationDetails,
+		PresentedObservationIDs:   presented,
+		Identity:                  ctx.AnswerRequestIdentity,
+		WindowTableTwins:          twins,
+		PresentedContentElsewhere: answerDocToolHandoffPresentedContentElsewhere(ctx, carriers, presented),
 	}
-	return access + renderTypedToolHandoffCarriers("## Typed Repair And Evidence Handoff", carriers, toolHandoffRenderOptions{
-		ObservationDetails:      observationDetails,
-		PresentedObservationIDs: presented,
-		Identity:                ctx.AnswerRequestIdentity,
-		WindowTableTwins:        twins,
-	})
+	if answerDocRuntimeSourceAuthorityUsesCompactToolHandoff(ctx) {
+		opts.MaxCarriers, opts.MaxRefs = 4, 6
+	}
+	return access + renderTypedToolHandoffCarriers("## Typed Repair And Evidence Handoff", carriers, opts)
+}
+
+// answerDocToolHandoffPresentedContentElsewhere maps every carrier ref whose
+// own id the fact/coverage sections do not present to a presented record that
+// carries the same content: equal non-empty record guards
+// (types.TraceQueryRecordContentKey — the record minus its call's locators,
+// the comparison the T1 twin decision makes; §391 R-391-4). The first
+// presented record in ledger order is named; the name is never rendered.
+// Records without a guard (no trace_query publication) are never equal.
+func answerDocToolHandoffPresentedContentElsewhere(ctx *types.AgentContext, carriers []types.ToolHandoffCarrier, presented map[string]bool) map[string]string {
+	if len(presented) == 0 {
+		return nil
+	}
+	wanted := map[string]bool{}
+	for _, carrier := range carriers {
+		for _, ref := range carrier.ObservationRefs {
+			if id := strings.TrimSpace(ref.ID); id != "" && !presented[id] {
+				wanted[id] = true
+			}
+		}
+	}
+	if len(wanted) == 0 {
+		return nil
+	}
+	shown := map[string]string{}
+	refKeys := map[string]string{}
+	for _, record := range answerDocObservationLedger(ctx).Records {
+		id := strings.TrimSpace(record.ID)
+		if !presented[id] && !wanted[id] {
+			continue
+		}
+		key := types.TraceQueryRecordContentKey(record)
+		if key == "" {
+			continue
+		}
+		if presented[id] {
+			if _, known := shown[key]; !known {
+				shown[key] = id
+			}
+			continue
+		}
+		refKeys[id] = key
+	}
+	var out map[string]string
+	for id, key := range refKeys {
+		if other, ok := shown[key]; ok {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[id] = other
+		}
+	}
+	return out
 }
 
 func answerDocToolHandoffObservationDetails(ctx *types.AgentContext, carriers []types.ToolHandoffCarrier, twins map[string]string) map[string]types.ObservationPromptRecord {

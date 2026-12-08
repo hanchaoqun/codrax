@@ -1,0 +1,105 @@
+package agent
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/hanchaoqun/codrax/internal/types"
+)
+
+func i2ContentRepeatLine(n int) string {
+	return fmt.Sprintf("  - %d observation(s) repeat the content of another observation published in the fact/coverage sections; duplicate identity listings omitted.\n", n)
+}
+
+// §391 R-391-4 at the renderer: the order of the accounting per ref is own id
+// presented (published), then content presented under another id (a content
+// map hit, or a twin whose first witness is presented), then the T2 twin
+// rules; refs with dedicated values keep their listing; nil keeps today's
+// handoff byte for byte.
+func TestTypedHandoffAccountsContentPresentedUnderAnotherID(t *testing.T) {
+	carriers := func() []types.ToolHandoffCarrier {
+		return []types.ToolHandoffCarrier{
+			{ToolName: "trace_query", ReasonCode: "trace_query_result_compacted", ObservationRefs: []types.ToolObservationRef{
+				t12HandoffRef("trace_query:d#cpu"), t12HandoffRef("trace_query:d#own"), t12HandoffRef("trace_query:d#table"), t12HandoffRef("trace_query:d#valued"),
+				t12HandoffRef("trace_query:d#row1"), t12HandoffRef("trace_query:d#row2")}},
+			{ToolName: "trace_query", ReasonCode: "tool_observation_handoff", ObservationRefs: []types.ToolObservationRef{t12HandoffRef("trace_query:a#table"), t12HandoffRef("trace_query:a#x")}},
+		}
+	}
+	twins := map[string]string{"trace_query:d#table": "trace_query:a#table"}
+	presented := map[string]bool{"trace_query:c#cpu": true, "trace_query:d#own": true, "trace_query:c#valued": true}
+	content := map[string]string{"trace_query:d#cpu": "trace_query:c#cpu", "trace_query:d#own": "trace_query:c#own", "trace_query:d#table": "trace_query:c#table", "trace_query:d#valued": "trace_query:c#valued"}
+	details := map[string]types.ObservationPromptRecord{"trace_query:d#valued": {ID: "trace_query:d#valued"}}
+
+	out := renderTypedToolHandoffCarriers("## H", carriers(), toolHandoffRenderOptions{MaxRefs: 3, WindowTableTwins: twins, PresentedObservationIDs: presented, PresentedContentElsewhere: content, ObservationDetails: details})
+	first, second, _ := strings.Cut(out, "reason=`tool_observation_handoff`")
+	// d#own: own id presented → published (its content hit is not counted
+	// twice); d#cpu, d#table: content presented under another id → one line,
+	// d#table before the twin rules (no repeat line); d#valued keeps its
+	// dedicated values; the freed slots go to the rows behind them.
+	if !strings.Contains(first, "  - 1 observation(s) already published in the fact/coverage sections;") || !strings.Contains(first, i2ContentRepeatLine(2)) || strings.Contains(out, "repeat a window measurement") {
+		t.Fatalf("own id, content and twin accounting:\n%s", out)
+	}
+	for id, n := range map[string]int{"trace_query:d#cpu": 0, "trace_query:d#own": 0, "trace_query:d#table": 0, "trace_query:a#table": 0, "trace_query:d#valued": 1, "trace_query:d#row1": 1, "trace_query:d#row2": 1} {
+		if got := t12HandoffNamed(first, id); got != n {
+			t.Fatalf("%s named %d times in its carrier, want %d:\n%s", id, got, n, out)
+		}
+	}
+	if strings.Contains(first, "omitted from this bounded carrier preview") || t12HandoffNamed(second, "trace_query:a#table") != 1 || strings.Contains(second, "repeat") {
+		t.Fatalf("the preview holds the three remaining refs; the first witness keeps its own listing:\n%s", out)
+	}
+
+	// The first witness presented: the twin's ref is a content repeat by its
+	// first witness even without a content map entry; the first witness's
+	// own ref is published.
+	out = renderTypedToolHandoffCarriers("## H", carriers(), toolHandoffRenderOptions{WindowTableTwins: twins, PresentedObservationIDs: map[string]bool{"trace_query:a#table": true}, PresentedContentElsewhere: map[string]string{}})
+	first, second, _ = strings.Cut(out, "reason=`tool_observation_handoff`")
+	if !strings.Contains(first, i2ContentRepeatLine(1)) || strings.Contains(first, "observation(s) already published") || !strings.Contains(second, "  - 1 observation(s) already published in the fact/coverage sections;") || strings.Contains(second, "repeat") {
+		t.Fatalf("a twin of a presented first witness:\n%s", out)
+	}
+
+	// No content map: today's handoff, byte for byte.
+	plain := toolHandoffRenderOptions{MaxRefs: 3, WindowTableTwins: twins, PresentedObservationIDs: presented, ObservationDetails: details}
+	withEmpty := plain
+	withEmpty.PresentedContentElsewhere = map[string]string{}
+	if got, want := renderTypedToolHandoffCarriers("## H", carriers(), withEmpty), renderTypedToolHandoffCarriers("## H", carriers(), plain); got != want || strings.Contains(got, "repeat the content") {
+		t.Fatalf("an empty content map changes the handoff:\n%s\n---\n%s", got, want)
+	}
+}
+
+// The map is built from the record guard of the ledger's records: a carrier
+// ref whose own id is not presented maps to the first presented record (in
+// ledger order) with an equal non-empty guard; a presented ref, a ref without
+// a guard and a ref of different content map to nothing.
+func TestAnswerDocToolHandoffPresentedContentElsewhereReadsTheRecordGuard(t *testing.T) {
+	f, carrier, taker, presentedTwin := i2LossShape(t, false)
+	elsewhere := answerDocToolHandoffPresentedContentElsewhere(f.ctx, f.carriers, f.presented)
+	if elsewhere[taker] == "" || types.TraceQueryRecordContentKey(f.records[elsewhere[taker]]) != types.TraceQueryRecordContentKey(f.records[taker]) || !f.presented[elsewhere[taker]] {
+		t.Fatalf("the slot-taker %s is not mapped to a presented record of its content (%s): %q", taker, presentedTwin, elsewhere[taker])
+	}
+	for id, other := range elsewhere {
+		if f.presented[id] || !f.presented[other] || types.TraceQueryRecordContentKey(f.records[id]) == "" || types.TraceQueryRecordContentKey(f.records[id]) != types.TraceQueryRecordContentKey(f.records[other]) {
+			t.Fatalf("%s mapped to %s: presented %t/%t", id, other, f.presented[id], f.presented[other])
+		}
+		for _, record := range answerDocObservationLedger(f.ctx).Records {
+			if record.ID == other {
+				break
+			}
+			if f.presented[record.ID] && types.TraceQueryRecordContentKey(record) == types.TraceQueryRecordContentKey(f.records[id]) {
+				t.Fatalf("%s mapped to %s, not to the first presented record of its content %s", id, other, record.ID)
+			}
+		}
+	}
+	for id := range f.elsewhere {
+		if elsewhere[id] == "" {
+			t.Fatalf("the oracle's content repeat %s is not mapped", id)
+		}
+	}
+	if len(carrier.ObservationRefs) == 0 || answerDocToolHandoffPresentedContentElsewhere(f.ctx, f.carriers, nil) != nil || answerDocToolHandoffPresentedContentElsewhere(f.ctx, nil, f.presented) != nil {
+		t.Fatal("no presented set or no carrier: no map")
+	}
+	g, _, changed, _ := i2LossShape(t, true)
+	if got := answerDocToolHandoffPresentedContentElsewhere(g.ctx, g.carriers, g.presented); got[changed] != "" {
+		t.Fatalf("a ref equal by claim and anchor only is mapped to %s", got[changed])
+	}
+}

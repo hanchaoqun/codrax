@@ -211,6 +211,18 @@ func traceWindowTableRecordGuard(r ObservationRecord) string {
 	return replaceWholeTraceWindowTableLocators(string(raw), locators...)
 }
 
+// TraceQueryRecordContentKey is the record guard above, exported unchanged: a
+// trace_query publication record's content with only its witnessing call's
+// locators removed. Two records whose non-empty keys are equal present the
+// same content under two observation ids (§391 R-391-4: the typed handoff
+// counts such a ref as presented when the other record is). "" when the record
+// is no trace_query publication or its capacity stamp cannot be placed; an
+// empty key equals nothing. Equal keys never make two records twins: the twin
+// decision also needs one typed identity and equal tables.
+func TraceQueryRecordContentKey(r ObservationRecord) string {
+	return traceWindowTableRecordGuard(r)
+}
+
 // traceWindowTableLocatorMarker stands where a whole locator occurrence was.
 const traceWindowTableLocatorMarker = "\x00locator\x00"
 
