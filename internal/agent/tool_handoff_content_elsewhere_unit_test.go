@@ -72,7 +72,7 @@ func TestTypedHandoffAccountsContentPresentedUnderAnotherID(t *testing.T) {
 // ledger order) with an equal non-empty guard; a presented ref, a ref without
 // a guard and a ref of different content map to nothing.
 func TestAnswerDocToolHandoffPresentedContentElsewhereReadsTheRecordGuard(t *testing.T) {
-	f, carrier, taker, presentedTwin := i2LossShape(t, false)
+	f, carrier, taker, presentedTwin := i2LossShape(t, true, false, false)
 	elsewhere := answerDocToolHandoffPresentedContentElsewhere(f.ctx, f.carriers, f.presented)
 	if elsewhere[taker] == "" || types.TraceQueryRecordContentKey(f.records[elsewhere[taker]]) != types.TraceQueryRecordContentKey(f.records[taker]) || !f.presented[elsewhere[taker]] {
 		t.Fatalf("the slot-taker %s is not mapped to a presented record of its content (%s): %q", taker, presentedTwin, elsewhere[taker])
@@ -98,8 +98,45 @@ func TestAnswerDocToolHandoffPresentedContentElsewhereReadsTheRecordGuard(t *tes
 	if len(carrier.ObservationRefs) == 0 || answerDocToolHandoffPresentedContentElsewhere(f.ctx, f.carriers, nil) != nil || answerDocToolHandoffPresentedContentElsewhere(f.ctx, nil, f.presented) != nil {
 		t.Fatal("no presented set or no carrier: no map")
 	}
-	g, _, changed, _ := i2LossShape(t, true)
+	g, _, changed, _ := i2LossShape(t, true, true, false)
 	if got := answerDocToolHandoffPresentedContentElsewhere(g.ctx, g.carriers, g.presented); got[changed] != "" {
 		t.Fatalf("a ref equal by claim and anchor only is mapped to %s", got[changed])
+	}
+}
+
+// Over synthetic records: a record without a guard (no trace_query
+// publication) is equal to nothing, even beside another unguarded presented
+// record; of two presented records with the ref's content the first in ledger
+// order is named; a presented ref, a ref of other content and a record no
+// carrier holds are not mapped.
+func TestToolHandoffPresentedContentElsewhereOverRecords(t *testing.T) {
+	record := func(id, value string) types.ObservationRecord {
+		scope := strings.SplitN(id, "#", 2)[0]
+		return types.ObservationRecord{ID: id, Origin: types.AnswerEvidenceOriginRuntimeArtifact, Producer: "trace_query", Predicate: "cpu", Value: value,
+			SourceRef: types.ObservationSourceRef{Path: "/c/trace.ftrace", QueryScopeID: scope + ".json:query"}}
+	}
+	records := []types.ObservationRecord{
+		record("trace_query:publication-a#cpu:1", "5"), record("trace_query:publication-b#cpu:1", "5"), record("trace_query:publication-c#cpu:1", "5"),
+		record("trace_query:publication-c#cpu:2", "6"), record("trace_query:publication-d#cpu:2", "7"), record("trace_query:publication-e#cpu:1", "5"),
+		{ID: "log:error:0", Producer: "log_query", Value: "x"}, {ID: "log:error:1", Producer: "log_query", Value: "x"},
+	}
+	for _, r := range records[:6] {
+		if types.TraceQueryRecordContentKey(r) == "" {
+			t.Fatalf("fixture: %s has no content key", r.ID)
+		}
+	}
+	if types.TraceQueryRecordContentKey(records[0]) != types.TraceQueryRecordContentKey(records[2]) || types.TraceQueryRecordContentKey(records[6]) != "" {
+		t.Fatal("fixture: content keys")
+	}
+	presented := map[string]bool{"trace_query:publication-a#cpu:1": true, "trace_query:publication-b#cpu:1": true, "trace_query:publication-c#cpu:2": true, "log:error:0": true}
+	carriers := []types.ToolHandoffCarrier{{ToolName: "trace_query", ObservationRefs: []types.ToolObservationRef{
+		t12HandoffRef("trace_query:publication-c#cpu:1"), t12HandoffRef("trace_query:publication-d#cpu:2"), t12HandoffRef("trace_query:publication-b#cpu:1")}},
+		{ToolName: "log_query", ObservationRefs: []types.ToolObservationRef{{ID: "log:error:1", Producer: "log_query"}}}}
+	got := toolHandoffPresentedContentElsewhere(records, carriers, presented)
+	if fmt.Sprint(got) != fmt.Sprint(map[string]string{"trace_query:publication-c#cpu:1": "trace_query:publication-a#cpu:1"}) {
+		t.Fatalf("content map: %v", got)
+	}
+	if got := toolHandoffPresentedContentElsewhere(records, carriers, map[string]bool{"log:error:0": true}); got != nil {
+		t.Fatalf("with no guarded record presented nothing maps: %v", got)
 	}
 }

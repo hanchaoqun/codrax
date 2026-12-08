@@ -21,6 +21,13 @@ import (
 // preview shows.
 var i2ContentElsewhereQueries = []map[string]any{{"view": "window_stats"}, {"view": "wakeup_chain"}, {"view": "root_cause_rank", "limit": 3}, {"view": "critical_blocking_calls", "limit": 3}}
 
+// i2ContentElsewhereQueriesNoTable is the same request without the window
+// table. In the compact handoff of the four-query request every content-
+// identical ref is a window-table twin or a twin's first witness, whose
+// removal would change how its twins are counted; without the table the
+// compact handoff holds a plain content-identical ref.
+var i2ContentElsewhereQueriesNoTable = i2ContentElsewhereQueries[1:]
+
 // i2RecordContent is this test's own content oracle, written apart from the
 // product's record guard: the record as serialized with the publication
 // coordinate reduced to its member, the call's locator fields blanked, every
@@ -71,6 +78,25 @@ type i2HandoffFixture struct {
 	elsewhere map[string]string
 	section   string
 	bound     int
+	// call numbers each trace_query call in ledger order: a call's
+	// publication id differs between two builds of one request.
+	call map[string]int
+}
+
+// canon names an observation by its call's ledger position and its member,
+// so the ids of two builds of one request compare.
+func (f i2HandoffFixture) canon(ids ...string) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		coordinate, member, _ := strings.Cut(id, "#")
+		n, ok := f.call[coordinate]
+		if !ok {
+			out = append(out, id)
+			continue
+		}
+		out = append(out, fmt.Sprintf("call%d#%s", n, member))
+	}
+	return out
 }
 
 func i2ReadHandoff(t *testing.T, ctx *types.AgentContext) i2HandoffFixture {
@@ -83,9 +109,15 @@ func i2ReadHandoff(t *testing.T, ctx *types.AgentContext) i2HandoffFixture {
 	}
 	f.details = answerDocToolHandoffObservationDetails(ctx, f.carriers, f.twins)
 	shown := map[string]string{}
+	f.call = map[string]int{}
 	for _, record := range answerDocObservationLedger(ctx).Records {
 		id := strings.TrimSpace(record.ID)
 		f.records[id] = record
+		if coordinate, _, _ := strings.Cut(id, "#"); strings.HasPrefix(coordinate, "trace_query:") {
+			if _, known := f.call[coordinate]; !known {
+				f.call[coordinate] = len(f.call)
+			}
+		}
 		if content := i2RecordContent(t, record); content != "" && f.presented[id] {
 			if _, known := shown[content]; !known {
 				shown[content] = id
@@ -133,26 +165,50 @@ func (f i2HandoffFixture) block(t *testing.T, carrier types.ToolHandoffCarrier) 
 	return found, named
 }
 
-// i2ContentElsewhereTaker returns the first carrier that holds a non-twin
-// ref whose content the fact/coverage sections present under another call's
-// observation id only, and that ref.
+var i2CountLines = map[string]*regexp.Regexp{
+	"published": regexp.MustCompile(`(?m)^  - (\d+) observation\(s\) already published in the fact/coverage sections; duplicate identity listings omitted\.$`),
+	"content":   regexp.MustCompile(`(?m)^  - (\d+) observation\(s\) repeat the content of another observation published in the fact/coverage sections; duplicate identity listings omitted\.$`),
+	"repeat":    regexp.MustCompile(`(?m)^  - (\d+) observation\(s\) repeat a window measurement that another observation in this handoff published first; duplicate listings omitted\.$`),
+	"omitted":   regexp.MustCompile(`(?m)^  - Additional observation identities omitted from this bounded carrier preview: (\d+) \(not absent facts\)\.$`),
+}
+
+// i2Counts reads a block's count lines (0 when a line is absent).
+func i2Counts(t *testing.T, block string) map[string]int {
+	t.Helper()
+	out := map[string]int{}
+	for name, rx := range i2CountLines {
+		ms := rx.FindAllStringSubmatch(block, -1)
+		if len(ms) > 1 {
+			t.Fatalf("two %s lines in one carrier:\n%s", name, block)
+		}
+		if len(ms) == 1 {
+			n := 0
+			fmt.Sscan(ms[0][1], &n)
+			out[name] = n
+		}
+	}
+	return out
+}
+
+// i2ContentElsewhereTaker returns the first carrier ref that is no window-
+// table twin and no twin's first witness, carries no dedicated values, and
+// whose content the fact/coverage sections present under another call's
+// observation id only (by this test's oracle).
 func i2ContentElsewhereTaker(t *testing.T, f i2HandoffFixture) (types.ToolHandoffCarrier, string) {
 	t.Helper()
+	reps := map[string]bool{}
+	for _, rep := range f.twins {
+		reps[rep] = true
+	}
 	for _, carrier := range f.carriers {
-		twin := false
-		for _, ref := range carrier.ObservationRefs {
-			if _, ok := f.twins[strings.TrimSpace(ref.ID)]; ok {
-				twin = true
-			}
-		}
 		for _, ref := range carrier.ObservationRefs {
 			id := strings.TrimSpace(ref.ID)
 			other, ok := f.elsewhere[id]
-			if _, detailed := f.details[id]; !ok || detailed || twin {
+			if _, detailed := f.details[id]; !ok || detailed || f.twins[id] != "" || reps[id] {
 				continue
 			}
-			if f.presented[id] || f.twins[other] == id || strings.SplitN(id, "#", 2)[0] == strings.SplitN(other, "#", 2)[0] {
-				t.Fatalf("fixture: %s is presented, a twin, or of the presented record's call", id)
+			if f.presented[id] || strings.SplitN(id, "#", 2)[0] == strings.SplitN(other, "#", 2)[0] {
+				t.Fatalf("fixture: %s is presented or of the presented record's call", id)
 			}
 			return carrier, id
 		}
@@ -165,12 +221,27 @@ func i2ContentElsewhereTaker(t *testing.T, f i2HandoffFixture) (types.ToolHandof
 // queries' own results and carriers, with the slot-taker standing first in
 // its carrier (as the target rows stand before the evidence rows in the
 // critical-blocking carrier of n11w, n24w, w59w2, zc05 and w14w1; the
-// renderer keeps a carrier's ref order). With changed, the slot-taker's value
-// is changed first: its claim key, source and line stay those of the
-// presented record.
-func i2LossShape(t *testing.T, changed bool) (i2HandoffFixture, types.ToolHandoffCarrier, string, string) {
+// renderer keeps a carrier's ref order) or last, past the preview's bound.
+// The fixture moves the ref and never removes it: the request derives its
+// carriers from the tool results as well, so a ref removed from its Turn A
+// carrier comes back at the carrier's end. With changed, the slot-taker's
+// value is changed first: its claim key, source and line stay those of the
+// presented record. With compact, the request also asks to check the current
+// code, so the finalizer renders the compact handoff (4 carriers, 6 refs).
+func i2LossShape(t *testing.T, first, changed, compact bool) (i2HandoffFixture, types.ToolHandoffCarrier, string, string) {
 	t.Helper()
-	ctx, results := hmc302MeasurementContextFromParams(t, hmc302Trace(t), i2ContentElsewhereQueries)
+	queries := i2ContentElsewhereQueries
+	if compact {
+		queries = i2ContentElsewhereQueriesNoTable
+	}
+	ctx, results := hmc302MeasurementContextFromParams(t, hmc302Trace(t), queries)
+	if compact {
+		rm := ctx.AnalysisIR.RequestModel
+		rm.DiagnosticProfile.CurrentVersionCheck = true
+		ctx.AnalysisIR.RequestModel = rm
+		ctx.Mutable.SetRequestModel(rm)
+		ctx = ctxbuilder.BuildAgentContext(types.ToolBusContext(ctx, types.AgentFinalizer), types.AgentFinalizer, types.StageFinalize)
+	}
 	f := i2ReadHandoff(t, ctx)
 	carrier, taker := i2ContentElsewhereTaker(t, f)
 	presentedTwin := f.elsewhere[taker]
@@ -195,17 +266,27 @@ func i2LossShape(t *testing.T, changed bool) (i2HandoffFixture, types.ToolHandof
 		}
 	}
 	carriers := types.ToolHandoffCarriersFromTurnAInputs(results, nil, nil)
+	var want []string
 	moved := 0
 	for i := range carriers {
 		if carriers[i].ReasonCode != carrier.ReasonCode {
 			continue
 		}
 		for j, ref := range carriers[i].ObservationRefs {
-			if strings.TrimSpace(ref.ID) == taker {
-				refs := append([]types.ToolObservationRef{ref}, carriers[i].ObservationRefs[:j]...)
-				carriers[i].ObservationRefs = append(refs, carriers[i].ObservationRefs[j+1:]...)
-				moved++
+			if strings.TrimSpace(ref.ID) != taker {
+				continue
 			}
+			rest := append(append([]types.ToolObservationRef{}, carriers[i].ObservationRefs[:j]...), carriers[i].ObservationRefs[j+1:]...)
+			if first {
+				carriers[i].ObservationRefs = append([]types.ToolObservationRef{ref}, rest...)
+			} else {
+				carriers[i].ObservationRefs = append(rest, ref)
+			}
+			for _, r := range carriers[i].ObservationRefs {
+				want = append(want, strings.TrimSpace(r.ID))
+			}
+			moved++
+			break
 		}
 	}
 	if moved != 1 {
@@ -213,77 +294,102 @@ func i2LossShape(t *testing.T, changed bool) (i2HandoffFixture, types.ToolHandof
 	}
 	ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: results, HandoffCarriers: carriers})
 	g := i2ReadHandoff(t, ctxbuilder.BuildAgentContext(types.ToolBusContext(ctx, types.AgentFinalizer), types.AgentFinalizer, types.StageFinalize))
+	// The finalizer's carrier of that reason (it may hold fewer refs than
+	// Turn A's: refs of calls it does not hand off are dropped, order kept).
 	found := 0
 	for _, c := range g.carriers {
-		if c.ReasonCode == carrier.ReasonCode && len(c.ObservationRefs) > 0 && strings.TrimSpace(c.ObservationRefs[0].ID) == taker {
-			carrier = c
-			found++
+		if c.ReasonCode != carrier.ReasonCode {
+			continue
 		}
+		carrier = c
+		found++
 	}
 	if found != 1 {
-		t.Fatalf("fixture: the slot-taker does not stand first in its carrier")
+		t.Fatalf("fixture: %d rendered carriers of reason %s", found, carrier.ReasonCode)
+	}
+	var ids []string
+	for _, r := range carrier.ObservationRefs {
+		ids = append(ids, strings.TrimSpace(r.ID))
+	}
+	if !i2Subsequence(ids, want) {
+		t.Fatalf("fixture: the rendered carrier's refs are not those of the shaped carrier, in order\n got %d %v\nwant %d %v", len(ids), ids, len(want), want)
+	}
+	if at := map[bool]string{true: ids[0], false: ids[len(ids)-1]}[first]; at != taker || len(ids) <= g.bound {
+		t.Fatalf("fixture: the rendered carrier does not hold the slot-taker as shaped (%s at the shaped end, %d refs)", at, len(ids))
 	}
 	if g.presented[taker] || g.twins[taker] != "" || !g.presented[presentedTwin] {
 		t.Fatalf("fixture: the slot-taker is presented or a twin, or %s is not presented", presentedTwin)
 	}
+	if answerDocRuntimeSourceAuthorityUsesCompactToolHandoff(g.ctx) != compact || compact != (g.bound == 6) {
+		t.Fatalf("fixture: compact handoff %t, preview bound %d", compact, g.bound)
+	}
 	return g, carrier, taker, presentedTwin
 }
 
-// i2Eligible lists the carrier's refs whose content the fact/coverage
-// sections do not present (by own id, or under another id by the oracle),
-// in carrier order; refs with dedicated values always stay.
-func i2Eligible(f i2HandoffFixture, carrier types.ToolHandoffCarrier) (eligible []string, published, elsewhere int) {
-	for _, ref := range carrier.ObservationRefs {
-		id := strings.TrimSpace(ref.ID)
-		_, detailed := f.details[id]
-		switch {
-		case f.presented[id] && !detailed:
-			published++
-		case f.elsewhere[id] != "" && !detailed:
-			elsewhere++
-		default:
-			eligible = append(eligible, id)
+// i2Subsequence reports whether got lists ids of want in want's order.
+func i2Subsequence(got, want []string) bool {
+	j := 0
+	for _, id := range got {
+		for j < len(want) && want[j] != id {
+			j++
 		}
+		if j == len(want) {
+			return false
+		}
+		j++
 	}
-	return eligible, published, elsewhere
+	return true
 }
 
-// The n11w shape: a ref of one call whose content the fact/coverage sections
-// present under another call's observation id (content-identical, not its
-// twin) stands before its carrier's bound. It takes no preview slot and is
-// counted on its own line; the preview lists the carrier's first refs whose
-// content the sections do not present, so the row the slot-taker pushed past
+var i2HandoffForms = []struct {
+	name    string
+	compact bool
+}{{"full", false}, {"compact", true}}
+
+// The n11w shape, in both handoff forms: a ref of one call whose content the
+// fact/coverage sections present under another call's observation id
+// (content-identical, not a twin) stands before its carrier's bound. It takes
+// no preview slot: the carrier renders exactly as it does with that ref past
+// the bound, and the ref is counted on its own line. So the row it pushed past
 // the bound — presented nowhere else in the request — stays listed.
 func TestTypedHandoffContentPresentedUnderAnotherIDTakesNoPreviewSlot(t *testing.T) {
-	f, carrier, taker, presentedTwin := i2LossShape(t, false)
-	if f.elsewhere[taker] != presentedTwin {
-		t.Fatalf("fixture: %s is not content-identical to %s", taker, presentedTwin)
+	for _, form := range i2HandoffForms {
+		t.Run(form.name, func(t *testing.T) { i2ContentPresentedUnderAnotherID(t, form.compact) })
 	}
-	eligible, published, elsewhere := i2Eligible(f, carrier)
-	if elsewhere == 0 || len(eligible) <= f.bound {
-		t.Fatalf("fixture: %d content repeats, %d eligible refs for %d preview slots", elsewhere, len(eligible), f.bound)
+}
+
+func i2ContentPresentedUnderAnotherID(t *testing.T, compact bool) {
+	f, carrier, taker, presentedTwin := i2LossShape(t, true, false, compact)
+	l, past, ltaker, lpresentedTwin := i2LossShape(t, false, false, compact)
+	if fmt.Sprint(f.canon(taker, presentedTwin)) != fmt.Sprint(l.canon(ltaker, lpresentedTwin)) || f.elsewhere[taker] != presentedTwin || l.elsewhere[ltaker] != lpresentedTwin {
+		t.Fatalf("fixture: %s is not content-identical to %s in both builds", taker, presentedTwin)
 	}
 	block, named := f.block(t, carrier)
-	if want := eligible[:f.bound]; fmt.Sprint(named) != fmt.Sprint(want) {
-		t.Errorf("the preview does not list the carrier's first refs whose content the sections do not present:\n got %v\nwant %v\n%s", named, want, block)
+	lblock, lnamed := l.block(t, past)
+	named, lnamed = f.canon(named...), l.canon(lnamed...)
+	got, want := i2Counts(t, block), i2Counts(t, lblock)
+	if want["omitted"] == 0 || len(lnamed) != f.bound {
+		t.Fatalf("fixture: the carrier's preview is not full with the slot-taker past the bound (%d rows, %d omitted)", len(lnamed), want["omitted"])
+	}
+	if fmt.Sprint(named) != fmt.Sprint(lnamed) {
+		t.Errorf("the slot-taker takes a preview slot:\n got %v\nwant %v\n%s", named, lnamed, block)
 	}
 	if strings.Contains(f.section, "observation=`"+taker+"`") {
-		t.Errorf("a ref whose content the sections present under %s takes a preview slot: %s", presentedTwin, taker)
+		t.Errorf("a ref whose content the sections present under %s is listed: %s", presentedTwin, taker)
 	}
-	if line := fmt.Sprintf("  - %d observation(s) repeat the content of another observation published in the fact/coverage sections; duplicate identity listings omitted.\n", elsewhere); !strings.Contains(block, line) {
-		t.Errorf("the content repeats are not counted on their own line (want %q):\n%s", line, block)
-	}
-	if line := fmt.Sprintf("  - %d observation(s) already published in the fact/coverage sections;", published); published > 0 && !strings.Contains(block, line) {
-		t.Errorf("the own-id count changed (want %q):\n%s", line, block)
-	}
-	if line := fmt.Sprintf("  - Additional observation identities omitted from this bounded carrier preview: %d (not absent facts).", len(eligible)-f.bound); !strings.Contains(block, line) {
-		t.Errorf("the omitted count does not count the refs past the bound (want %q):\n%s", line, block)
+	if got["content"] == 0 || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("count lines: got %v, want those of the carrier with the ref past the bound %v, the ref counted as a content repeat:\n%s", got, want, block)
 	}
 	// The row the slot-taker would push out is presented nowhere else: no
 	// fact/coverage row carries its id or its content. It is in the request,
 	// listed in this preview.
-	last := eligible[f.bound-1]
-	if f.presented[last] || f.elsewhere[last] != "" {
+	last := ""
+	for id := range f.records {
+		if f.canon(id)[0] == lnamed[len(lnamed)-1] {
+			last = id
+		}
+	}
+	if last == "" || f.presented[last] || f.elsewhere[last] != "" || f.twins[last] != "" {
 		t.Fatalf("fixture: the row %s is presented in the fact/coverage sections", last)
 	}
 	if messages := dependencyObservationMessages(t, f.ctx); !strings.Contains(messages, "observation=`"+last+"`") {
@@ -294,10 +400,18 @@ func TestTypedHandoffContentPresentedUnderAnotherIDTakesNoPreviewSlot(t *testing
 // Content, not claim and anchor, decides. The same state with the slot-
 // taker's value changed (its claim key, source and line unchanged): its
 // record no longer equals the presented one, so it keeps its place at the
-// head of the preview and no line counts it as a repeat.
+// head of the preview, pushes the bound's last row out as any listed ref
+// does, and no line counts it as a repeat.
 func TestTypedHandoffEqualClaimAndAnchorWithDifferentContentIsNotPresented(t *testing.T) {
-	f, carrier, taker, presentedTwin := i2LossShape(t, true)
-	if f.elsewhere[taker] != "" {
+	for _, form := range i2HandoffForms {
+		t.Run(form.name, func(t *testing.T) { i2EqualClaimAndAnchorWithDifferentContent(t, form.compact) })
+	}
+}
+
+func i2EqualClaimAndAnchorWithDifferentContent(t *testing.T, compact bool) {
+	f, carrier, taker, presentedTwin := i2LossShape(t, true, true, compact)
+	l, past, ltaker, _ := i2LossShape(t, false, true, compact)
+	if f.canon(taker)[0] != l.canon(ltaker)[0] || f.elsewhere[taker] != "" || l.elsewhere[ltaker] != "" {
 		t.Fatalf("fixture: the changed %s is still content-identical to a presented record", taker)
 	}
 	other, mine := f.records[presentedTwin], f.records[taker]
@@ -305,11 +419,16 @@ func TestTypedHandoffEqualClaimAndAnchorWithDifferentContentIsNotPresented(t *te
 		t.Fatalf("fixture: %s and %s no longer share claim and anchor", taker, presentedTwin)
 	}
 	block, named := f.block(t, carrier)
-	if strings.Contains(block, "repeat the content of another observation") {
-		t.Errorf("a ref equal by claim and anchor only is counted as a content repeat:\n%s", block)
+	lblock, lnamed := l.block(t, past)
+	named, lnamed = f.canon(named...), l.canon(lnamed...)
+	got, want := i2Counts(t, block), i2Counts(t, lblock)
+	if want["omitted"] == 0 || len(lnamed) != f.bound {
+		t.Fatalf("fixture: the carrier's preview is not full with the slot-taker past the bound (%d rows, %d omitted)", len(lnamed), want["omitted"])
 	}
-	eligible, _, _ := i2Eligible(f, carrier)
-	if len(named) == 0 || named[0] != taker || fmt.Sprint(named) != fmt.Sprint(eligible[:f.bound]) {
-		t.Errorf("a ref equal by claim and anchor only lost its preview slot:\n got %v\nwant %v\n%s", named, eligible[:f.bound], block)
+	if len(named) == 0 || named[0] != f.canon(taker)[0] || fmt.Sprint(named[1:]) != fmt.Sprint(lnamed[:len(lnamed)-1]) {
+		t.Errorf("a ref equal by claim and anchor only lost its preview slot:\n got %v\npast the bound %v\n%s", named, lnamed, block)
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("count lines: got %v, want those of the carrier with the ref past the bound %v:\n%s", got, want, block)
 	}
 }

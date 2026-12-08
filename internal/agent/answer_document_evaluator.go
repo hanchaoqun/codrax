@@ -7778,38 +7778,39 @@ func answerDocToolHandoffPresentedContentElsewhere(ctx *types.AgentContext, carr
 	if len(presented) == 0 {
 		return nil
 	}
-	wanted := map[string]bool{}
+	return toolHandoffPresentedContentElsewhere(answerDocObservationLedger(ctx).Records, carriers, presented)
+}
+
+// toolHandoffPresentedContentElsewhere is that map over the ledger's records,
+// in ledger order: only carrier refs are mapped, only presented records are
+// named.
+func toolHandoffPresentedContentElsewhere(records []types.ObservationRecord, carriers []types.ToolHandoffCarrier, presented map[string]bool) map[string]string {
+	refs := map[string]bool{}
 	for _, carrier := range carriers {
 		for _, ref := range carrier.ObservationRefs {
-			if id := strings.TrimSpace(ref.ID); id != "" && !presented[id] {
-				wanted[id] = true
-			}
+			refs[strings.TrimSpace(ref.ID)] = true
 		}
 	}
-	if len(wanted) == 0 {
-		return nil
-	}
 	shown := map[string]string{}
-	refKeys := map[string]string{}
-	for _, record := range answerDocObservationLedger(ctx).Records {
+	keys := map[string]string{}
+	for _, record := range records {
 		id := strings.TrimSpace(record.ID)
-		if !presented[id] && !wanted[id] {
+		if !presented[id] && !refs[id] {
 			continue
 		}
 		key := types.TraceQueryRecordContentKey(record)
-		if key == "" {
-			continue
-		}
-		if presented[id] {
+		switch {
+		case key == "":
+		case presented[id]:
 			if _, known := shown[key]; !known {
 				shown[key] = id
 			}
-			continue
+		default:
+			keys[id] = key
 		}
-		refKeys[id] = key
 	}
 	var out map[string]string
-	for id, key := range refKeys {
+	for id, key := range keys {
 		if other, ok := shown[key]; ok {
 			if out == nil {
 				out = map[string]string{}
