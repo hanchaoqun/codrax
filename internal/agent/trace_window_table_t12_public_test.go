@@ -1210,3 +1210,30 @@ func TestT12FinalizerRequestBuildClosesItsTwinDecisionScope(t *testing.T) {
 		t.Fatalf("a built request left its twin decision open on the context: %v", twins)
 	}
 }
+
+// §391 B1 (critic X1): a unit is printed with the offered selectors as its
+// own copy. Its native reference and its support reference (as authored,
+// surrounding spaces included) name the first witness; the unit it was given,
+// and so any handoff it belongs to, keeps the explorer's own selectors.
+func TestT12UnitPrintedWithOfferedSelectorsIsItsOwnCopy(t *testing.T) {
+	later := "trace_query:publication-b#scheduler_concurrency:1"
+	first := "trace_query:publication-a#scheduler_concurrency:1"
+	unit := types.InvestigationInterpretationUnit{
+		Text:        "unit",
+		NativeRefs:  []types.InvestigationNativeRowReference{{ObservationID: later, View: types.RuntimeMeasurementSummary, RowIndices: []int{0}}},
+		SupportRefs: []string{" " + later + " ", "trace_query:publication-c#other:1"},
+	}
+	got := investigationUnitWithOfferedSelectors(unit, map[string]string{later: first})
+	if got.NativeRefs[0].ObservationID != first || got.NativeRefs[0].View != types.RuntimeMeasurementSummary || !reflect.DeepEqual(got.NativeRefs[0].RowIndices, []int{0}) {
+		t.Fatalf("native reference not printed as the offered selector: %+v", got.NativeRefs)
+	}
+	if !reflect.DeepEqual(got.SupportRefs, []string{first, "trace_query:publication-c#other:1"}) {
+		t.Fatalf("support references not printed as the offered selector: %q", got.SupportRefs)
+	}
+	if unit.NativeRefs[0].ObservationID != later || !reflect.DeepEqual(unit.SupportRefs, []string{" " + later + " ", "trace_query:publication-c#other:1"}) {
+		t.Fatalf("the given unit changed: %+v %q", unit.NativeRefs, unit.SupportRefs)
+	}
+	if same := investigationUnitWithOfferedSelectors(unit, nil); !reflect.DeepEqual(same, unit) {
+		t.Fatalf("no decision, no change: %+v", same)
+	}
+}

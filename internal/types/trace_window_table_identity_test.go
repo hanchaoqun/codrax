@@ -459,6 +459,14 @@ func TestTraceWindowTableDecisionComparesEveryTableOfBothWitnesses(t *testing.T)
 	if folds(ta, tb, extra) {
 		t.Fatal("a later witness publishing one more table is not a twin")
 	}
+	// The view is part of the table (fix-up N-5): a witness whose table
+	// differs only in its view is not a twin. The table guard encodes the
+	// view; the view comparison before it is a shortcut.
+	otherView := tb
+	otherView.View = RuntimeMeasurementMembers
+	if folds(ta, otherView) {
+		t.Fatal("a table of another view is not a twin")
+	}
 	otherIdentity := tb
 	otherIdentity.traceWindowTable = "window-table:other"
 	if folds(ta, otherIdentity) {
