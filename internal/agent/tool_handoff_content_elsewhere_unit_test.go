@@ -78,7 +78,7 @@ func TestTypedHandoffAccountsContentPresentedUnderAnotherID(t *testing.T) {
 // ledger order) with an equal non-empty guard; a presented ref, a ref without
 // a guard and a ref of different content map to nothing.
 func TestAnswerDocToolHandoffPresentedContentElsewhereReadsTheRecordGuard(t *testing.T) {
-	f, carrier, taker, presentedTwin := i2LossShape(t, true, false, false)
+	f, carrier, taker, presentedTwin := i2LossShape(t, true, i2Unchanged, false)
 	elsewhere := answerDocToolHandoffPresentedContentElsewhere(f.ctx, f.carriers, f.presented)
 	if elsewhere[taker] == "" || types.TraceQueryRecordContentKey(f.records[elsewhere[taker]]) != types.TraceQueryRecordContentKey(f.records[taker]) || !f.presented[elsewhere[taker]] {
 		t.Fatalf("the slot-taker %s is not mapped to a presented record of its content (%s): %q", taker, presentedTwin, elsewhere[taker])
@@ -104,9 +104,51 @@ func TestAnswerDocToolHandoffPresentedContentElsewhereReadsTheRecordGuard(t *tes
 	if len(carrier.ObservationRefs) == 0 || answerDocToolHandoffPresentedContentElsewhere(f.ctx, f.carriers, nil) != nil || answerDocToolHandoffPresentedContentElsewhere(f.ctx, nil, f.presented) != nil {
 		t.Fatal("no presented set or no carrier: no map")
 	}
-	g, _, changed, _ := i2LossShape(t, true, true, false)
-	if got := answerDocToolHandoffPresentedContentElsewhere(g.ctx, g.carriers, g.presented); got[changed] != "" {
-		t.Fatalf("a ref equal by claim and anchor only is mapped to %s", got[changed])
+	for _, change := range []i2Change{i2ChangeValue, i2ChangeSpan} {
+		g, _, changed, _ := i2LossShape(t, true, change, false)
+		if got := answerDocToolHandoffPresentedContentElsewhere(g.ctx, g.carriers, g.presented); got[changed] != "" {
+			t.Fatalf("a ref of another %s at the presented record's claim is mapped to %s", change, got[changed])
+		}
+	}
+}
+
+// One presented record is enough (critic CRIT2-3): the map has no threshold
+// on the size of the presented set. With the presented record of the slot-
+// taker's content as the only presented id, the request's map names it for
+// the slot-taker (and for nothing of other content), and the renderer counts
+// the slot-taker on the content line instead of listing it: one more than the
+// same render without that entry, where it heads the preview.
+func TestAnswerDocToolHandoffMapsAContentRepeatOfTheOnlyPresentedRecord(t *testing.T) {
+	f, carrier, taker, presentedTwin := i2LossShape(t, true, i2Unchanged, false)
+	single := map[string]bool{presentedTwin: true}
+	one := answerDocToolHandoffPresentedContentElsewhere(f.ctx, f.carriers, single)
+	if one[taker] != presentedTwin {
+		t.Fatalf("with one presented record the slot-taker %s is not mapped to it (%s): %v", taker, presentedTwin, one)
+	}
+	for id, other := range one {
+		if other != presentedTwin || types.TraceQueryRecordContentKey(f.records[id]) != types.TraceQueryRecordContentKey(f.records[presentedTwin]) {
+			t.Fatalf("with one presented record %s is mapped to %s", id, other)
+		}
+	}
+	rest := map[string]string{}
+	for id, other := range one {
+		if id != taker {
+			rest[id] = other
+		}
+	}
+	opts := toolHandoffRenderOptions{MaxRefs: f.bound, WindowTableTwins: f.twins, ObservationDetails: f.details, PresentedObservationIDs: single, PresentedContentElsewhere: one}
+	without := opts
+	without.PresentedContentElsewhere = rest
+	with, plain := f, f
+	with.section = renderTypedToolHandoffCarriers("## Typed Repair And Evidence Handoff", f.carriers, opts)
+	plain.section = renderTypedToolHandoffCarriers("## Typed Repair And Evidence Handoff", f.carriers, without)
+	block, _ := with.block(t, carrier)
+	pblock, pnamed := plain.block(t, carrier)
+	if len(pnamed) == 0 || pnamed[0] != taker {
+		t.Fatalf("fixture: without its map entry the slot-taker does not head the preview: %v\n%s", pnamed, pblock)
+	}
+	if got, want := i2Counts(t, block)["content"], i2Counts(t, pblock)["content"]+1; got != want || t12HandoffNamed(block, taker) != 0 {
+		t.Fatalf("the slot-taker is not counted as a content repeat of the only presented record (content line %d, want %d; listed %d):\n%s", got, want, t12HandoffNamed(block, taker), block)
 	}
 }
 
@@ -164,7 +206,7 @@ func TestToolHandoffPresentedContentElsewhereOverRecords(t *testing.T) {
 func TestRenderAnswerDocToolHandoffCarriersNamesCapturesByTheRequestIdentityInBothForms(t *testing.T) {
 	for _, form := range i2HandoffForms {
 		t.Run(form.name, func(t *testing.T) {
-			f, _, _, _ := i2LossShape(t, true, false, form.compact)
+			f, _, _, _ := i2LossShape(t, true, i2Unchanged, form.compact)
 			ctx := f.ctx
 			ctx.AnswerRequestIdentity = types.NewAnswerRequestIdentity(answerDocObservationLedger(ctx).Records, answerRequestTraceFileNamesake(ctx), answerRequestMaterialisedAttachmentPaths(ctx)...)
 			// The table names a capture inside a recorded render, as the

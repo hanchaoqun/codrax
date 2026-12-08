@@ -224,11 +224,11 @@ func i2ContentElsewhereTaker(t *testing.T, f i2HandoffFixture) (types.ToolHandof
 // renderer keeps a carrier's ref order) or last, past the preview's bound.
 // The fixture moves the ref and never removes it: the request derives its
 // carriers from the tool results as well, so a ref removed from its Turn A
-// carrier comes back at the carrier's end. With changed, the slot-taker's
-// value is changed first: its claim key, source and line stay those of the
-// presented record. With compact, the request also asks to check the current
-// code, so the finalizer renders the compact handoff (4 carriers, 6 refs).
-func i2LossShape(t *testing.T, first, changed, compact bool) (i2HandoffFixture, types.ToolHandoffCarrier, string, string) {
+// carrier comes back at the carrier's end. A change (i2Change) is made to the
+// slot-taker's record first. With compact, the request also asks to check the
+// current code, so the finalizer renders the compact handoff (4 carriers, 6
+// refs).
+func i2LossShape(t *testing.T, first bool, change i2Change, compact bool) (i2HandoffFixture, types.ToolHandoffCarrier, string, string) {
 	t.Helper()
 	queries := i2ContentElsewhereQueries
 	if compact {
@@ -245,7 +245,7 @@ func i2LossShape(t *testing.T, first, changed, compact bool) (i2HandoffFixture, 
 	f := i2ReadHandoff(t, ctx)
 	carrier, taker := i2ContentElsewhereTaker(t, f)
 	presentedTwin := f.elsewhere[taker]
-	if changed {
+	if change != i2Unchanged {
 		n := 0
 		for i := range results {
 			for j := range results[i].Observations {
@@ -254,10 +254,10 @@ func i2LossShape(t *testing.T, first, changed, compact bool) (i2HandoffFixture, 
 					continue
 				}
 				other := f.records[presentedTwin]
-				if record.ClaimKey != other.ClaimKey || record.SourceRef.Path != other.SourceRef.Path || record.Span != other.Span {
-					t.Fatalf("fixture: %s does not share claim and anchor with %s", taker, presentedTwin)
+				if record.ClaimKey != other.ClaimKey || record.SourceRef.Path != other.SourceRef.Path || record.Span != other.Span || record.Value != other.Value {
+					t.Fatalf("fixture: %s does not share claim, value and anchor with %s", taker, presentedTwin)
 				}
-				record.Value += " (changed)"
+				change.apply(t, record)
 				n++
 			}
 		}
@@ -341,6 +341,46 @@ func i2Subsequence(got, want []string) bool {
 	return true
 }
 
+// i2Change is what the fixture changes on the slot-taker's record before the
+// request is built from it.
+type i2Change int
+
+const (
+	i2Unchanged i2Change = iota
+	// i2ChangeValue: another value; its claim key, source and span (its
+	// anchor) stay those of the presented record.
+	i2ChangeValue
+	// i2ChangeSpan: another span of the same capture (its line range and its
+	// time each moved by one step); its claim key, value, source and query
+	// window stay those of the presented record.
+	i2ChangeSpan
+)
+
+func (c i2Change) String() string {
+	return map[i2Change]string{i2Unchanged: "unchanged", i2ChangeValue: "value", i2ChangeSpan: "span"}[c]
+}
+
+func (c i2Change) apply(t *testing.T, record *types.ObservationRecord) {
+	t.Helper()
+	switch c {
+	case i2ChangeValue:
+		record.Value += " (changed)"
+	case i2ChangeSpan:
+		span := &record.Span
+		if span.LineStart <= 0 || span.LineEnd < span.LineStart || span.EndTs < span.StartTs || span.StartTs <= 0 {
+			t.Fatalf("fixture: the slot-taker %s has no line range and time to move: %+v", record.ID, *span)
+		}
+		step := (span.EndTs - span.StartTs) / 2
+		if step <= 0 {
+			step = 1e-6
+		}
+		span.LineStart, span.LineEnd = span.LineStart+1, span.LineEnd+1
+		span.StartTs, span.EndTs = span.StartTs+step, span.EndTs+step
+	default:
+		t.Fatalf("fixture: change %d", c)
+	}
+}
+
 var i2HandoffForms = []struct {
 	name    string
 	compact bool
@@ -359,8 +399,8 @@ func TestTypedHandoffContentPresentedUnderAnotherIDTakesNoPreviewSlot(t *testing
 }
 
 func i2ContentPresentedUnderAnotherID(t *testing.T, compact bool) {
-	f, carrier, taker, presentedTwin := i2LossShape(t, true, false, compact)
-	l, past, ltaker, lpresentedTwin := i2LossShape(t, false, false, compact)
+	f, carrier, taker, presentedTwin := i2LossShape(t, true, i2Unchanged, compact)
+	l, past, ltaker, lpresentedTwin := i2LossShape(t, false, i2Unchanged, compact)
 	if fmt.Sprint(f.canon(taker, presentedTwin)) != fmt.Sprint(l.canon(ltaker, lpresentedTwin)) || f.elsewhere[taker] != presentedTwin || l.elsewhere[ltaker] != lpresentedTwin {
 		t.Fatalf("fixture: %s is not content-identical to %s in both builds", taker, presentedTwin)
 	}
@@ -404,19 +444,50 @@ func i2ContentPresentedUnderAnotherID(t *testing.T, compact bool) {
 // does, and no line counts it as a repeat.
 func TestTypedHandoffEqualClaimAndAnchorWithDifferentContentIsNotPresented(t *testing.T) {
 	for _, form := range i2HandoffForms {
-		t.Run(form.name, func(t *testing.T) { i2EqualClaimAndAnchorWithDifferentContent(t, form.compact) })
+		t.Run(form.name, func(t *testing.T) { i2DifferentContentKeepsItsSlot(t, i2ChangeValue, form.compact) })
 	}
 }
 
-func i2EqualClaimAndAnchorWithDifferentContent(t *testing.T, compact bool) {
-	f, carrier, taker, presentedTwin := i2LossShape(t, true, true, compact)
-	l, past, ltaker, _ := i2LossShape(t, false, true, compact)
+// The span is content too (critic CRIT2-1): the same state with only the
+// slot-taker's span changed — another line range and time of the same
+// capture, at the same claim key and value, from the same source and query
+// window — is another fact. Its record no longer equals the presented one, so
+// it keeps its place at the head of the preview, pushes the bound's last row
+// out as any listed ref does, and no line counts it as a repeat.
+func TestTypedHandoffEqualClaimAndValueAtAnotherSpanIsNotPresented(t *testing.T) {
+	for _, form := range i2HandoffForms {
+		t.Run(form.name, func(t *testing.T) { i2DifferentContentKeepsItsSlot(t, i2ChangeSpan, form.compact) })
+	}
+}
+
+func i2DifferentContentKeepsItsSlot(t *testing.T, change i2Change, compact bool) {
+	f, carrier, taker, presentedTwin := i2LossShape(t, true, change, compact)
+	l, past, ltaker, _ := i2LossShape(t, false, change, compact)
 	if f.canon(taker)[0] != l.canon(ltaker)[0] || f.elsewhere[taker] != "" || l.elsewhere[ltaker] != "" {
 		t.Fatalf("fixture: the changed %s is still content-identical to a presented record", taker)
 	}
 	other, mine := f.records[presentedTwin], f.records[taker]
-	if other.ClaimKey != mine.ClaimKey || other.SourceRef.Path != mine.SourceRef.Path || other.Span != mine.Span {
-		t.Fatalf("fixture: %s and %s no longer share claim and anchor", taker, presentedTwin)
+	if other.ClaimKey != mine.ClaimKey || other.SourceRef.Path != mine.SourceRef.Path {
+		t.Fatalf("fixture: %s and %s no longer share claim and source", taker, presentedTwin)
+	}
+	sameWindow := other.SourceRef.QueryWindowKnown == mine.SourceRef.QueryWindowKnown && other.SourceRef.QueryWindowStartTs == mine.SourceRef.QueryWindowStartTs && other.SourceRef.QueryWindowEndTs == mine.SourceRef.QueryWindowEndTs
+	// With the changed dimension put back, the two records are content-equal
+	// by this test's own oracle: they differ in that dimension only.
+	restored := mine
+	switch change {
+	case i2ChangeValue:
+		if other.Span != mine.Span || other.Value == mine.Value {
+			t.Fatalf("fixture: %s and %s do not differ by value only at one anchor", taker, presentedTwin)
+		}
+		restored.Value = other.Value
+	case i2ChangeSpan:
+		if other.Span == mine.Span || other.Value != mine.Value || !sameWindow || other.Span.LineStart == mine.Span.LineStart || other.Span.StartTs == mine.Span.StartTs {
+			t.Fatalf("fixture: %s and %s do not differ by span only (%+v / %+v)", taker, presentedTwin, mine.Span, other.Span)
+		}
+		restored.Span = other.Span
+	}
+	if content := i2RecordContent(t, restored); content == "" || content != i2RecordContent(t, other) || content == i2RecordContent(t, mine) {
+		t.Fatalf("fixture: %s differs from %s in more than its %s", taker, presentedTwin, change)
 	}
 	block, named := f.block(t, carrier)
 	lblock, lnamed := l.block(t, past)
@@ -426,7 +497,7 @@ func i2EqualClaimAndAnchorWithDifferentContent(t *testing.T, compact bool) {
 		t.Fatalf("fixture: the carrier's preview is not full with the slot-taker past the bound (%d rows, %d omitted)", len(lnamed), want["omitted"])
 	}
 	if len(named) == 0 || named[0] != f.canon(taker)[0] || fmt.Sprint(named[1:]) != fmt.Sprint(lnamed[:len(lnamed)-1]) {
-		t.Errorf("a ref equal by claim and anchor only lost its preview slot:\n got %v\npast the bound %v\n%s", named, lnamed, block)
+		t.Errorf("a ref of another %s at the presented record's claim lost its preview slot:\n got %v\npast the bound %v\n%s", change, named, lnamed, block)
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("count lines: got %v, want those of the carrier with the ref past the bound %v:\n%s", got, want, block)
