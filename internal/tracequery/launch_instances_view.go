@@ -415,7 +415,7 @@ func launchInstanceView(inst launchInstance, listedBy, relation string, w launch
 		Ordinal: inst.Ordinal, ListedBy: listedBy, WindowRelation: relation, PayloadPID: inst.PayloadPID, Name: inst.Name, Cookie: inst.Cookie,
 		Package: inst.Package, Class: inst.Class, Bundle: inst.Bundle, Anchor: launchRecordView(inst.Anchor, w, l), ParentID: inst.ParentID,
 		GenerationPhases: inst.GenerationPhases, ReportedType: inst.ReportedType, ReportedTypeBasis: inst.ReportedTypeBasis,
-		VendorColdAppStart: inst.VendorColdAppStart, PreActivityFrameCallbacks: inst.PreActivityFrames, Visibility: inst.Visibility,
+		VendorColdAppStart: launchPublicCompletion(inst.VendorColdAppStart), PreActivityFrameCallbacks: inst.PreActivityFrames, Visibility: inst.Visibility,
 		Endpoints: []LaunchEndpointView{}}
 	if inst.ProcessCreationOffsetMs != nil {
 		x := launchRoundMs(*inst.ProcessCreationOffsetMs)

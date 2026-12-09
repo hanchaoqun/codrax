@@ -54,6 +54,40 @@ func TestLaunchInstancesPublishStartBasisAsProtocolText(t *testing.T) {
 	}
 }
 
+// The vendor's own cold-app-start record bound to a launch is stated by its
+// public completion: a record still open at the capture end reads open.
+func TestLaunchInstancesVendorRecordUsesThePublicCompletion(t *testing.T) {
+	f := newLaunchFx()
+	sys := func(payload string) int { return f.mark(7001, launchFxSystem, payload) }
+	f.wakeupNew(1, 1, 600)
+	sys(fmt.Sprintf("S|%d|launching: com.g|2", launchFxSysPID))
+	sys(fmt.Sprintf("S|%d|ColdAppStart:com.g|4", launchFxSysPID))
+	f.containerProcess(600, 3131)
+	f.activity(600, 3131, "com.g.Main")
+	sys(fmt.Sprintf("F|%d|launching: com.g|2", launchFxSysPID))
+	path := f.write(t)
+	if l := f.ledger(t); !func() bool {
+		for _, inst := range l.Instances {
+			if inst.Package == "com.g" && inst.VendorColdAppStart == launchCompletionOpenAtCaptureEnd {
+				return true
+			}
+		}
+		return false
+	}() {
+		t.Fatal("fixture: the vendor record is not open at the capture end in the ledger")
+	}
+	p, _ := launchPublic(t, path, launchQ(0))
+	for _, inst := range p.Instances {
+		if inst.Package == "com.g" {
+			if inst.VendorColdAppStart != "open" {
+				t.Fatalf("vendor_cold_app_start=%q", inst.VendorColdAppStart)
+			}
+			return
+		}
+	}
+	t.Fatalf("launch of com.g not listed: %v", launchPublicIDs(p))
+}
+
 // One rule maps every identity basis to the listed host: a host pid lists
 // itself (also slice-only), a container pid of one host lists that host and
 // an ambiguous container pid lists no process.
