@@ -3610,7 +3610,7 @@ HMC254在路由声明中区分`delivery_owner=analysis_pipeline/independent_oper
 
 **公开视图（`launch_instances_view.go` / `launch_instances_exec.go`）。** `Run`（索引）与流式入口读同一份按物理源代次 + 协议表版本 + flavor 提示记忆化的账本（LRU 8，单飞），每个窗口只做投影，不重建。窗口只决定列出哪些实例，并在完整时长旁给出窗口内时长（两端都被证明时才给出；缺失即未知，不是 0；窗外为 0）。未设时间时窗口取所有行时间戳的最小/最大值。pid 选中一个宿主进程，并列出与之有精确关系（传递闭包）的实例；不带 pid 时列出窗口内全部实例并给出各进程计数。所有列表有上限（实例 12、记录 16、关系 24、进程 24），每个上限都以类型化计数说明省略，从不静默截断。T1 身份：`WindowTableFaces.Launch` 只由投影读取的输入构成（源代次、协议表版本、flavor、pid、有效窗口、发布路径、解析后的进程作用域），`TestLaunchInstancesReadsOnlyItsFaceInputs` 扰动其余每个查询字段并要求视图与 face 不变。
 
-**工具与交接。** `trace_query view=launch_instances` 只接受时间窗与可选进程 pid（线程、行号、名称选择器以 repair 拒绝）；发布一条窗口记录 + 每个列出实例一条记录，以 launch face 标记并随其它窗口表一起封印。答题阶段的启动实例小节只读经过定稿咽喉（T2）的记录：同 face 的重复调用只算一次，最多展示 4 次查询并以类型化省略行说明其余，记录不完整的调用整体拒绝；只有调用过该视图时才出现；启动记录不占通用事实清单的名额。schema 描述、skill 行与交接措辞都由同一教学源（`LaunchInstancesTeaching` / `LaunchInstancesHandoffTeaching`）生成；dispatch 描述不变。
+**工具与交接。** `trace_query view=launch_instances` 只接受时间窗与可选进程 pid（线程、行号、名称选择器以 repair 拒绝）；发布一条窗口记录 + 每个列出实例一条记录，以 launch face 标记并随其它窗口表一起封印。答题阶段的启动实例小节与事务交接、资源栈等专属小节一样直接读观测账本，而不是通用清单的投影行（有界事实问题的目标投影只保留主语点名目标的通用行，启动记录的主语是启动实例，会被整体去掉）；它与定稿咽喉共用 T2 重复判定：同 face 的重复调用只算一次。最多展示 4 次查询并以类型化省略行说明其余；记录不完整的调用整体拒绝并计数；不在所问来源或显式时间窗内的调用不展示并计数；只有调用过该视图时才出现（包括观测视图的两条短路径）；启动记录不占通用事实清单的名额。schema 描述、skill 行与交接措辞都由同一教学源（`LaunchInstancesTeaching` / `LaunchInstancesHandoffTeaching`）生成；dispatch 描述不变。
 
 **验证。** 公开入口测试覆盖维度 (a)–(j)（两入口字节一致、同一 face）；工具 JSON 与 `Run` 字节一致；75 份语料采集经公开视图与独立普查逐条一致（`TestHMC043X3LaunchInstancesViewCorpusCensus`，需 `CODRAX_HMC043_X3_*` 环境变量）。开放缺口台账 04.3 行在评测门之前保持 `[ ]`。
 
