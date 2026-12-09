@@ -367,10 +367,17 @@ func launchFlightWaiter(t *testing.T, key launchLedgerKey, wait func() (*launchL
 	}
 }
 
+// launchFlightEnd ends a flight the way a building call does: through
+// finish, with that call's context.
 func launchFlightEnd(fl *launchLedgerFlight, key launchLedgerKey, err error, leaderEnded bool) {
 	c := launchLedgerMemo
+	ctx, cancel := context.WithCancel(context.Background())
+	if leaderEnded {
+		cancel()
+	}
+	defer cancel()
 	c.mu.Lock()
-	fl.err, fl.leaderEnded = err, leaderEnded
+	fl.finish(ctx, nil, err)
 	delete(c.inflight, key)
 	c.mu.Unlock()
 	close(fl.done)

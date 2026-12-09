@@ -50,6 +50,7 @@ func LaunchPublicWordFields() []LaunchPublicWordField {
 		{Field: "namespace_basis", Part: launchTeachingInstance, Values: []string{launchNamespaceSame, launchNamespaceUnique, launchNamespaceAmbiguous, launchNamespaceNoEmission},
 			Defined: []string{launchNamespaceSame, launchNamespaceUnique, launchNamespaceAmbiguous, launchNamespaceNoEmission}},
 		{Field: "visibility", Part: launchTeachingInstance, Values: []string{launchVisibilityTypedCommentOnly}, Defined: []string{launchVisibilityTypedCommentOnly}},
+		{Field: "owner_issue", Part: launchTeachingInstance, Values: []string{"null_reference", "invalid_reference"}, Defined: []string{"null_reference", "invalid_reference"}},
 		{Field: "derived_status", Part: launchTeachingDerived, Values: append(append([]string(nil), derived...), "end_precedes_begin"), Defined: derived},
 		{Field: "derived_phase", Part: launchTeachingDerived, Values: []string{"process_create", "app_ability_load", "business_init", "page_load", "page_refresh", launchIntervalForkToSpecialization}},
 		{Field: "endpoint_status", Part: launchTeachingEndpoints, Values: endpoint, Defined: endpoint},

@@ -32,6 +32,12 @@ type launchLedgerFlight struct {
 	leaderEnded bool
 }
 
+// finish records the building call's result and whether that call's own
+// context had ended by then.
+func (fl *launchLedgerFlight) finish(ctx context.Context, l *launchLedger, err error) {
+	fl.ledger, fl.err, fl.leaderEnded = l, err, ctx.Err() != nil
+}
+
 const launchLedgerCacheMaxItems = 8
 
 type launchLedgerCache struct {
@@ -97,7 +103,7 @@ func launchLedgerFor(ctx context.Context, path string, expected traceFileIdentit
 	c.scans++
 	c.mu.Unlock()
 	l, err := buildLaunchLedgerHeld(ctx, path, expected, flavor)
-	fl.ledger, fl.err, fl.leaderEnded = l, err, ctx.Err() != nil
+	fl.finish(ctx, l, err)
 	c.mu.Lock()
 	delete(c.inflight, key)
 	if err == nil {

@@ -93,6 +93,7 @@ func launchPublicWordProblems(p LaunchInstancesResult) []string {
 	for _, c := range p.SourceComments {
 		check("window_relation", c.WindowRelation, "source comment", false)
 		check("visibility", c.Visibility, "source comment", false)
+		check("owner_issue", c.OwnerIssue, "source comment", true)
 	}
 	// Internal identifiers in every published string.
 	raw, err := json.Marshal(p)

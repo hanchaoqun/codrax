@@ -20,6 +20,13 @@ import (
 // names are long, so one query's text is tens of KiB.
 func launchHandoffLargeFixture(t *testing.T) (string, float64) {
 	t.Helper()
+	return launchHandoffFixtureOfNameLength(t, 40)
+}
+
+// launchHandoffFixtureOfNameLength: the large fixture with class names of n
+// repeated words, so one query's text grows with n.
+func launchHandoffFixtureOfNameLength(t *testing.T, n int) (string, float64) {
+	t.Helper()
 	var lines []string
 	ts := 10.0
 	row := func(tid, tgid int, event string) {
@@ -30,7 +37,7 @@ func launchHandoffLargeFixture(t *testing.T) (string, float64) {
 	row(600, 600, "tracing_mark_write: B|3131|ActivityThreadMain")
 	row(600, 600, "tracing_mark_write: E|3131")
 	for i := 0; i < tracequery.LaunchInstancesInstanceCap; i++ {
-		class := fmt.Sprintf("com.c.%s%02d", strings.Repeat("LongActivityName", 40), i)
+		class := fmt.Sprintf("com.c.%s%02d", strings.Repeat("LongActivityName", n), i)
 		row(600, 600, "tracing_mark_write: B|3131|activityStart")
 		row(600, 600, "tracing_mark_write: B|3131|performCreate:"+class)
 		row(600, 600, "tracing_mark_write: E|3131")
@@ -67,6 +74,48 @@ func TestLaunchInstancesHandoffByteCapIsCountedOnItsOwn(t *testing.T) {
 	}
 	if body := strings.Index(got, "启动实例查询："); body > answerDocLaunchInstancesByteLimit {
 		t.Fatalf("section before its omission line is %d B, over the cap %d", body, answerDocLaunchInstancesByteLimit)
+	}
+}
+
+// The heading and teaching count toward the cap: at the smallest name length
+// whose one query no longer fits, the query is counted over the cap, and one
+// length below, the shown section (heading, teaching and query) is within it.
+// Each step adds far fewer bytes than the heading and teaching, so a cap that
+// left them out would show a section over the cap at the step below.
+func TestLaunchInstancesHandoffHeadingCountsTowardTheCap(t *testing.T) {
+	render := func(n int) (string, int) {
+		path, last := launchHandoffFixtureOfNameLength(t, n)
+		ctx := launchHandoffCtx(t)
+		ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: []types.ToolResult{launchHandoffCall(t, ctx, path, last+0.001)}})
+		got := renderAnswerDocLaunchInstances(ctx, answerDocObservationLedger(ctx))
+		return got, strings.Count(got, "## 启动实例（launch_instances）")
+	}
+	lo, hi := 1, 400
+	if _, shown := render(lo); shown != 1 {
+		t.Fatalf("fixture: the shortest names do not fit (shown %d)", shown)
+	}
+	if _, shown := render(hi); shown != 0 {
+		t.Fatalf("fixture: the longest names still fit (shown %d)", shown)
+	}
+	for hi-lo > 1 {
+		if mid := (lo + hi) / 2; func() int { _, s := render(mid); return s }() == 1 {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	over, _ := render(hi)
+	if want := "已展示=0，另省略查询=1（其中超出本节长度上限=1）"; !strings.Contains(over, want) {
+		t.Fatalf("name length %d: want %q in\n%s", hi, want, over)
+	}
+	under, _ := render(lo)
+	body := strings.Index(under, "启动实例查询：")
+	if !strings.HasPrefix(under, "### 启动实例（来自精确启动协议记录）\n\n"+tracequery.LaunchInstancesHandoffTeaching) || body-1 > answerDocLaunchInstancesByteLimit {
+		t.Fatalf("name length %d: shown section %d B (cap %d) or heading/teaching missing", lo, body, answerDocLaunchInstancesByteLimit)
+	}
+	step, _ := render(lo - 1)
+	if d := body - strings.Index(step, "启动实例查询："); d <= 0 || d >= len(tracequery.LaunchInstancesHandoffTeaching) {
+		t.Fatalf("fixture: one name-length step adds %d B; the pin needs 0 < step < teaching (%d B)", d, len(tracequery.LaunchInstancesHandoffTeaching))
 	}
 }
 

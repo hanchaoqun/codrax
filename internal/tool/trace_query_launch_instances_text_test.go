@@ -227,6 +227,21 @@ func TestTraceLaunchInstancesTextStatesThePIDBasisInWords(t *testing.T) {
 	}
 }
 
+// A source-table comment row whose owner is unknown (listed when no pid is
+// selected) states its owner issue and names no process.
+func TestTraceLaunchInstancesTextOwnerlessCommentNamesNoProcess(t *testing.T) {
+	p := tracequery.LaunchInstancesResult{Status: "available", SourcePath: "<capture>", Instances: []tracequery.LaunchInstanceView{},
+		SourceComments: []tracequery.LaunchSourceCommentRow{{Table: "app_startup", RowID: 4, OwnerIssue: "null_reference", StartNS: 10_010_000_000, EndNS: 10_020_000_000,
+			WindowRelation: "inside", Visibility: "typed_comment_only"}},
+		Counts: tracequery.LaunchInstancesCounts{WindowSourceComments: 1, ListedSourceComments: 1}}
+	text := TraceLaunchInstancesText(p)
+	want := "- 来源表注释行（visibility=typed_comment_only）：table=app_startup row_id=4 owner_issue=\"null_reference\" start_ns=10010000000 end_ns=10020000000 窗口关系=inside。"
+	if !strings.Contains(text, want) || strings.Contains(text, "owner_pid=") {
+		t.Fatalf("ownerless comment row: want %q and no owner_pid in\n%s", want, text)
+	}
+	launchTextNegatives(t, "ownerless comment", text)
+}
+
 // The decoder refuses a window whose published target pid differs from its
 // record's and a window record carrying two launch notes.
 func TestDecodeTraceLaunchInstancesRefusesTargetAndNoteTampering(t *testing.T) {
