@@ -3591,6 +3591,29 @@ HMC254在路由声明中区分`delivery_owner=analysis_pipeline/independent_oper
 
 **边界**：请求文本与schema读不同的输入（F-P1）：请求文本读Turn A∪尚未复位的dispatch缓冲∪原生保留，答案schema、验证器与修补读复位后的输入；总线侧与agent侧的账本输入在Turn A不携结果时亦不同（CR-7），Turn A携结果时两侧孪生决定相同（已钉）；两者归T3。内容键只用于交接的已展示判定：有界列表本身（32行事实/覆盖列表的回填、12引用预览的次序与选择、唤醒复述）仍按位置选，内容相同的行可占多个槽位，以「(not absent facts)」省略的行中仍有内容在请求别处不展示者（R-391-4 ③，增量1头部315窗35,908行），唤醒别名与复述次序仍随发布摘要；归T2′。
 
+### 13.12 启动实例视图 `launch_instances`（HMC-04.3）
+
+**目的。** 从精确启动协议记录中列出启动实例：应用 ability 启动、extension 启动、容器进程起动与 activity、系统 `launching:` 记录、桌面图标场景。它只陈述协议行与其关系，不排名、不归因、不把最长阶段说成瓶颈；阶段之间的间隔不归属任何一方，启动类型只从系统完成记录原样转述。
+
+**账本（`internal/tracequery/launch_ledger*.go`）。** 整个采集一次 `StreamScan` 建成，不受索引预算约束：
+
+- 进程代次 = 宿主 TGID + 序号。创建（`sched_wakeup_new`）、应用孵化池特化、退出与 TID 复用切分代次；comm 漂移不推进代次。没有宿主 TGID 的协议行不归属任何代次，只计数（`launch_token_rows_without_host_tgid=N`）并令 `complete=false`。
+- 实例种类：`native_ability`、`native_extension`、`container_process`、`container_activity`、`container_system_launch`、`desktop_scene`。同代次多次启动各为一个实例（序号），时间上交错的其它进程启动永不并入。
+- 端点（7 种）状态：`witnessed`（精确行绑定到本实例）、`candidate`（精确行无法单独绑定到一个实例，列出并带与启动行的顺序）、`not_witnessed`（带原因）、`ambiguous`。渲染服务首帧报告：同一代次多次启动时每份报告都是 `candidate`（时间接近是噪声信号，不得决定端点）；单次启动时只有启动行之后、代次存活期间的第一份报告是 `witnessed`，更早与更晚的报告保留为 `candidate` 并带顺序（`before_launch_anchor` / `after_first_report`），从不丢弃。
+- 关系：`same_process_generation`、`self_reported_package`、`exact_package_token` 为精确关系；`time_overlap_only` 只表示时间重叠，从不表示归属或因果。
+- 记录完成度（公开枚举，定义只在一处教学源中）：`closed`、`open`、`begin_before_capture`、`end_only_in_capture`、`open_at_lifecycle_boundary`、`pairing_reset_by_malformed_row`、`ambiguous_duplicate_begin`、`instant`；派生阶段另有 `end_precedes_begin`。内部的 `open_at_capture_end` 对外发布为 `open`。
+- SQLite `app_startup` 区间是来源表注释行（`typed_comment_only`），不生成实例、阶段或端点，也不与协议记录比较。
+
+**协议表 v1（`launch_token_table.go`，`launch_tokens/v1`）。** 只认精确 token 行（动作 + 匹配方式 + 文本 + 参数）；新增一行需要语料证据与裁定（例：`ArkUIRunPageUrl` 语料 0 命中，不在 v1）。
+
+**NS-COLL-1 进程作用域。** pid 只经 `resolveProcessScopeIdentity` 解析（`host_tgid` / `namespace_pid_unique_emission_pair` / `namespace_pid_ambiguous` / `host_tgid_slice_only`），没有第二条身份规则；容器命名空间 pid 等于某宿主 TGID 时，两者不混合。异步 S/F 记录按"标记 pid + 名称 + cookie，在同一来源、同一宿主进程内"配对，不同宿主进程写下的开始与结束永不配对。
+
+**公开视图（`launch_instances_view.go` / `launch_instances_exec.go`）。** `Run`（索引）与流式入口读同一份按物理源代次 + 协议表版本 + flavor 提示记忆化的账本（LRU 8，单飞），每个窗口只做投影，不重建。窗口只决定列出哪些实例，并在完整时长旁给出窗口内时长（两端都被证明时才给出；缺失即未知，不是 0；窗外为 0）。未设时间时窗口取所有行时间戳的最小/最大值。pid 选中一个宿主进程，并列出与之有精确关系（传递闭包）的实例；不带 pid 时列出窗口内全部实例并给出各进程计数。所有列表有上限（实例 12、记录 16、关系 24、进程 24），每个上限都以类型化计数说明省略，从不静默截断。T1 身份：`WindowTableFaces.Launch` 只由投影读取的输入构成（源代次、协议表版本、flavor、pid、有效窗口、发布路径、解析后的进程作用域），`TestLaunchInstancesReadsOnlyItsFaceInputs` 扰动其余每个查询字段并要求视图与 face 不变。
+
+**工具与交接。** `trace_query view=launch_instances` 只接受时间窗与可选进程 pid（线程、行号、名称选择器以 repair 拒绝）；发布一条窗口记录 + 每个列出实例一条记录，以 launch face 标记并随其它窗口表一起封印。答题阶段的启动实例小节只读经过定稿咽喉（T2）的记录：同 face 的重复调用只算一次，最多展示 4 次查询并以类型化省略行说明其余，记录不完整的调用整体拒绝；只有调用过该视图时才出现；启动记录不占通用事实清单的名额。schema 描述、skill 行与交接措辞都由同一教学源（`LaunchInstancesTeaching` / `LaunchInstancesHandoffTeaching`）生成；dispatch 描述不变。
+
+**验证。** 公开入口测试覆盖维度 (a)–(j)（两入口字节一致、同一 face）；工具 JSON 与 `Run` 字节一致；75 份语料采集经公开视图与独立普查逐条一致（`TestHMC043X3LaunchInstancesViewCorpusCensus`，需 `CODRAX_HMC043_X3_*` 环境变量）。开放缺口台账 04.3 行在评测门之前保持 `[ ]`。
+
 ## 14. 配置
 
 ### 14.1 两个文件平铺在二进制同目录
