@@ -721,3 +721,69 @@ func TestLaunchInstancesTeachingSingleSource(t *testing.T) {
 		}
 	}
 }
+
+// A pid lists the instances tied to it by exact relations transitively (the
+// desktop scene reaches the process through the system launch); records of a
+// listed instance outside the window have a known zero in-window length.
+func TestLaunchInstancesPublicExactRelationClosureAndOutsideRecords(t *testing.T) {
+	f := newLaunchFx()
+	sys := func(payload string) int { return f.mark(7001, launchFxSystem, payload) }
+	f.s(3601, 3600, 3600, "H:[Window]startSceneFromIcon bundleName:com.f", "11")
+	sys(fmt.Sprintf("S|%d|launching: com.f|1", launchFxSysPID))
+	startProc := sys(fmt.Sprintf("B|%d|Start proc: com.f", launchFxSysPID))
+	sys(fmt.Sprintf("E|%d", launchFxSysPID))
+	f.wakeupNew(1, 1, 600)
+	f.containerProcess(600, 3131)
+	act := f.activity(600, 3131, "com.f.Main")
+	draw, _ := f.span(600, 600, 3131, "DrawFrames setSurfaceName com.f/com.f.Main")
+	sys(fmt.Sprintf("F|%d|launching: com.f|1", launchFxSysPID))
+	f.fin(3601, 3600, 3600, "H:[Window]startSceneFromIcon bundleName:com.f", "11")
+	path := f.write(t)
+	whole, _ := launchPublic(t, path, launchQ(600))
+	kinds := map[string]string{}
+	for _, inst := range whole.Instances {
+		kinds[inst.Kind] = inst.ListedBy
+	}
+	if kinds["desktop_scene"] != "exact_relation" || kinds["container_system_launch"] != "exact_relation" || kinds["container_activity"] != "target_process" {
+		t.Fatalf("exact relation closure %v (%v)", kinds, launchPublicIDs(whole))
+	}
+	var actTs, drawTs float64
+	for _, inst := range whole.Instances {
+		if inst.Kind == "container_activity" {
+			actTs = inst.Anchor.Begin.Ts
+		}
+	}
+	drawTs = actTs + float64(draw-act)*0.001
+	p, _ := launchPublic(t, path, launchQ(600, actTs, drawTs))
+	checked := false
+	for _, inst := range p.Instances {
+		if inst.Kind != "container_system_launch" {
+			continue
+		}
+		for _, o := range inst.Observations {
+			if o.Begin != nil && o.Begin.Line == startProc {
+				checked = true
+				if o.WindowRelation != launchWindowOutside || o.InWindowMs == nil || *o.InWindowMs != 0 {
+					t.Fatalf("outside record %+v", o)
+				}
+			}
+		}
+	}
+	if !checked {
+		t.Fatalf("system launch observation not listed: %v", launchPublicIDs(p))
+	}
+}
+
+// Several causally compatible trace artifacts are not joined: the view says so
+// instead of choosing one.
+func TestLaunchInstancesRefusesSeveralArtifacts(t *testing.T) {
+	idx := &Index{Path: "bundle", TraceArtifacts: []TraceArtifactSource{{Kind: "ftrace", CausalCompatible: true}, {Kind: "ftrace", CausalCompatible: true}, {Kind: "perftrace", CausalCompatible: true}}}
+	p, face := buildLaunchInstances(idx, launchQ(0, 1, 2))
+	if p.Status == "available" || !strings.HasPrefix(p.Reason, "launch_instances_multi_artifact=true; artifacts=2;") || face != "" || len(p.Instances) != 0 {
+		t.Fatalf("several artifacts: %+v face=%q", p, face)
+	}
+	idx.TraceArtifacts = idx.TraceArtifacts[2:]
+	if p, _ := buildLaunchInstances(idx, launchQ(0, 1, 2)); !strings.HasPrefix(p.Reason, "launch_instances_source_unavailable=true;") {
+		t.Fatalf("no source: %+v", p)
+	}
+}
