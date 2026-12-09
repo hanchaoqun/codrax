@@ -295,6 +295,32 @@ func launchRecordLine(r tracequery.LaunchRecordView) string {
 	return b.String()
 }
 
+// launchTargetPIDText states in plain words how the query's pid selected a
+// host process; the typed identity basis itself is a machine value and is
+// never printed.
+func launchTargetPIDText(p tracequery.LaunchInstancesResult) string {
+	switch p.MembershipAuthority {
+	case tracequery.LaunchPIDBasisHostProcess:
+		return "按宿主进程号匹配"
+	case tracequery.LaunchPIDBasisHostProcessSliceOnly:
+		return "按宿主进程号匹配；全采集的进程身份事实不可得，只核对了已加载的片段"
+	case tracequery.LaunchPIDBasisContainerPIDUnique:
+		return fmt.Sprintf("容器内进程号，属于唯一的宿主进程=%d", p.TargetHostPID)
+	case tracequery.LaunchPIDBasisContainerPIDAmbiguous:
+		return "容器内进程号，属于多个宿主进程，未按进程列出"
+	}
+	return fmt.Sprintf("宿主进程=%d", p.TargetHostPID)
+}
+
+// launchRefPoint renders one bounding side of a derived phase: the bounding
+// record's protocol text when it has one, then its row or "not recorded".
+func launchRefPoint(record string, p *tracequery.LaunchPointView) string {
+	if record == "" {
+		return launchPoint(p)
+	}
+	return fmt.Sprintf("%q %s", record, launchPoint(p))
+}
+
 // TraceLaunchInstancesText renders one published view (tool summary and the
 // answer-stage handoff use the same text). Instance and list limits are the
 // engine's; this renderer cuts nothing else.
@@ -306,7 +332,7 @@ func TraceLaunchInstancesText(p tracequery.LaunchInstancesResult) string {
 		return b.String()
 	}
 	if p.TargetPID > 0 {
-		fmt.Fprintf(&b, "；目标进程pid=%d（宿主进程=%d，归属依据=%s）", p.TargetPID, p.TargetHostPID, p.MembershipAuthority)
+		fmt.Fprintf(&b, "；目标进程pid=%d（%s）", p.TargetPID, launchTargetPIDText(p))
 	}
 	fmt.Fprintf(&b, "；采集范围=[%.6f,%.6f]秒；complete=%t。\n", p.Capture.StartTs, p.Capture.EndTs, p.Complete)
 	c := p.Counts
@@ -342,9 +368,12 @@ func TraceLaunchInstancesText(p tracequery.LaunchInstancesResult) string {
 			fmt.Fprintf(&b, "  另省略阶段=%d。\n", inst.OmittedPhases)
 		}
 		for _, d := range inst.DerivedPhases {
-			fmt.Fprintf(&b, "  派生阶段 %s：status=%s；起=%q %s；止=%q %s；时长=%s；窗口关系=%s 窗口内=%s", d.Phase, d.Status, d.BeginRecord, launchPoint(d.Begin), d.EndRecord, launchPoint(d.End), launchMs(d.DurationMs), d.WindowRelation, launchMs(d.InWindowMs))
-			if d.BelongsTo != "" {
-				fmt.Fprintf(&b, "；归属=%s", d.BelongsTo)
+			fmt.Fprintf(&b, "  派生阶段 %s：status=%s", d.Phase, d.Status)
+			if d.BeginRecord != "" || d.EndRecord != "" || d.Begin != nil || d.End != nil {
+				fmt.Fprintf(&b, "；起=%s；止=%s；时长=%s", launchRefPoint(d.BeginRecord, d.Begin), launchRefPoint(d.EndRecord, d.End), launchMs(d.DurationMs))
+			}
+			if d.WindowRelation != "" {
+				fmt.Fprintf(&b, "；窗口关系=%s 窗口内=%s", d.WindowRelation, launchMs(d.InWindowMs))
 			}
 			b.WriteString("。\n")
 		}
@@ -378,14 +407,29 @@ func TraceLaunchInstancesText(p tracequery.LaunchInstancesResult) string {
 		}
 	}
 	for _, g := range p.Generations {
-		fmt.Fprintf(&b, "- 进程 %d 第%d代：start_kind=%s（%s）start=%s creator_tid=%d creator_pid=%d specialization=%s；end_kind=%s end=%s；namespace_pid=%d（%s）；名称=%s",
-			g.HostPID, g.ProcessGeneration, g.StartKind, g.StartBasis, launchPoint(g.Start), g.CreatorTID, g.CreatorPID, launchPoint(g.Specialization), g.EndKind, launchPoint(g.End), g.NamespacePID, g.NamespaceBasis, strings.Join(g.Names, "/"))
+		fmt.Fprintf(&b, "- 进程 %d 第%d代：start_kind=%s（%s）start=%s", g.HostPID, g.ProcessGeneration, g.StartKind, g.StartBasis, launchPoint(g.Start))
+		if g.CreatorTID > 0 || g.CreatorPID > 0 {
+			fmt.Fprintf(&b, " creator_tid=%d creator_pid=%d", g.CreatorTID, g.CreatorPID)
+		}
+		fmt.Fprintf(&b, " specialization=%s；end_kind=%s end=%s；", launchPoint(g.Specialization), g.EndKind, launchPoint(g.End))
+		if g.NamespacePID > 0 {
+			fmt.Fprintf(&b, "namespace_pid=%d（%s）", g.NamespacePID, g.NamespaceBasis)
+		} else {
+			fmt.Fprintf(&b, "namespace_pid=未发布（%s）", g.NamespaceBasis)
+		}
+		if len(g.Names) > 0 {
+			fmt.Fprintf(&b, "；名称=%s", strings.Join(g.Names, "/"))
+		}
 		if g.OmittedNames > 0 {
 			fmt.Fprintf(&b, "（另省略名称=%d）", g.OmittedNames)
 		}
 		b.WriteString("。\n")
 		for _, d := range g.Intervals {
-			fmt.Fprintf(&b, "  进程区间 %s：status=%s；%s→%s；时长=%s；窗口内=%s。\n", d.Phase, d.Status, launchPoint(d.Begin), launchPoint(d.End), launchMs(d.DurationMs), launchMs(d.InWindowMs))
+			fmt.Fprintf(&b, "  进程区间 %s：status=%s；%s→%s；时长=%s", d.Phase, d.Status, launchPoint(d.Begin), launchPoint(d.End), launchMs(d.DurationMs))
+			if d.WindowRelation != "" {
+				fmt.Fprintf(&b, "；窗口内=%s", launchMs(d.InWindowMs))
+			}
+			b.WriteString("。\n")
 		}
 		for _, ph := range g.Phases {
 			fmt.Fprintf(&b, "  进程阶段：%s。\n", launchRecordLine(ph))
@@ -414,7 +458,16 @@ func TraceLaunchInstancesText(p tracequery.LaunchInstancesResult) string {
 	}
 	fmt.Fprintf(&b, "未归属记录：窗口内=%d，列出=%d，省略=%d。\n", c.WindowUnattributed, c.ListedUnattributed, c.OmittedUnattributed)
 	for _, s := range p.SourceComments {
-		fmt.Fprintf(&b, "- 来源表注释行（%s，visibility=%s）：table=%s row_id=%d name=%q owner_pid=%d owner_issue=%q start_ns=%d end_ns=%d 窗口关系=%s。\n", s.Table, s.Visibility, s.Table, s.RowID, s.Name, s.OwnerPID, s.OwnerIssue, s.StartNS, s.EndNS, s.WindowRelation)
+		fmt.Fprintf(&b, "- 来源表注释行（visibility=%s）：table=%s row_id=%d", s.Visibility, s.Table, s.RowID)
+		for _, kv := range [][2]string{{"name", s.Name}, {"owner_issue", s.OwnerIssue}} {
+			if kv[1] != "" {
+				fmt.Fprintf(&b, " %s=%q", kv[0], kv[1])
+			}
+		}
+		if s.OwnerPID > 0 {
+			fmt.Fprintf(&b, " owner_pid=%d", s.OwnerPID)
+		}
+		fmt.Fprintf(&b, " start_ns=%d end_ns=%d 窗口关系=%s。\n", s.StartNS, s.EndNS, s.WindowRelation)
 	}
 	if c.WindowSourceComments+c.OwnerUnknownComments > 0 {
 		fmt.Fprintf(&b, "来源表注释行：窗口内=%d，列出=%d，省略=%d，归属进程未知=%d；注释行不是启动实例。\n", c.WindowSourceComments, c.ListedSourceComments, c.OmittedSourceComments, c.OwnerUnknownComments)

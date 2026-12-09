@@ -65,6 +65,9 @@ func launchPublic(t *testing.T, path string, q Query) (LaunchInstancesResult, st
 		t.Fatalf("published view is not valid: %s", a)
 	}
 	launchPublicCountInvariants(t, p)
+	if problems := launchPublicWordProblems(p); len(problems) > 0 {
+		t.Fatalf("published view carries words outside its vocabulary or internal names: %v", problems)
+	}
 	return p, face
 }
 
@@ -709,7 +712,7 @@ func TestLaunchInstancesTeachingSingleSource(t *testing.T) {
 			t.Fatalf("completion %s missing from a teaching surface", value)
 		}
 	}
-	if strings.Count(LaunchInstancesCompletionTeaching, "end_precedes_begin means") != 1 {
+	if strings.Count(LaunchInstancesTeaching, "end_precedes_begin means") != 1 || strings.Count(launchTeachingDerived, "end_precedes_begin means") != 1 {
 		t.Fatal("derived end_precedes_begin must have one definition")
 	}
 	if !strings.Contains(LaunchInstancesTeaching, LaunchInstancesCompletionTeaching) || !strings.Contains(LaunchInstancesHandoffTeaching, LaunchInstancesCompletionTeaching) ||
@@ -719,7 +722,8 @@ func TestLaunchInstancesTeachingSingleSource(t *testing.T) {
 	// The answer stage reads every part a listed instance is stated in
 	// (completion, endpoints and relations, window relations, limits); the
 	// tool schema adds the scope and the async pairing rule.
-	for name, part := range map[string]string{"completion": LaunchInstancesCompletionTeaching, "endpoints": launchTeachingEndpoints, "window": launchTeachingWindow, "limits": launchTeachingLimits} {
+	for name, part := range map[string]string{"completion": LaunchInstancesCompletionTeaching, "instance": launchTeachingInstance, "derived": launchTeachingDerived,
+		"endpoints": launchTeachingEndpoints, "window": launchTeachingWindow, "limits": launchTeachingLimits} {
 		if !strings.Contains(LaunchInstancesHandoffTeaching, part) || !strings.Contains(LaunchInstancesTeaching, part) {
 			t.Fatalf("teaching part %s missing from a surface", name)
 		}

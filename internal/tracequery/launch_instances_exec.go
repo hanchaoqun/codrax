@@ -26,6 +26,10 @@ type launchLedgerFlight struct {
 	done   chan struct{}
 	ledger *launchLedger
 	err    error
+	// leaderEnded: the building call's own context had ended when its build
+	// returned, so a failure may be that call's cancellation, not the
+	// source's; a waiter whose context is live builds again.
+	leaderEnded bool
 }
 
 const launchLedgerCacheMaxItems = 8
@@ -53,25 +57,36 @@ func launchLedgerFor(ctx context.Context, path string, expected traceFileIdentit
 	if strings.TrimSpace(path) == "" || !expected.Initialized() {
 		return nil, fmt.Errorf("launch_instances: source path/identity unavailable")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	key := launchLedgerKey{anchor: traceAnchorKeyForIdentity(path, expected), version: launchTokenTableVersion, flavor: flavor}
 	c := launchLedgerMemo
-	c.mu.Lock()
-	if l, ok := c.items[key]; ok {
-		c.hits++
-		for i, k := range c.order {
-			if k == key {
-				c.order = append(append(c.order[:i:i], c.order[i+1:]...), key)
-				break
+	for {
+		c.mu.Lock()
+		if l, ok := c.items[key]; ok {
+			c.hits++
+			for i, k := range c.order {
+				if k == key {
+					c.order = append(append(c.order[:i:i], c.order[i+1:]...), key)
+					break
+				}
 			}
+			c.mu.Unlock()
+			return l, nil
 		}
-		c.mu.Unlock()
-		return l, nil
-	}
-	if fl, ok := c.inflight[key]; ok {
+		fl, ok := c.inflight[key]
+		if !ok {
+			break
+		}
 		c.hits++
 		c.mu.Unlock()
 		select {
 		case <-fl.done:
+			if fl.err != nil && fl.leaderEnded && ctx.Err() == nil {
+				// The leader's own cancellation is not this call's answer.
+				continue
+			}
 			return fl.ledger, fl.err
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -82,7 +97,7 @@ func launchLedgerFor(ctx context.Context, path string, expected traceFileIdentit
 	c.scans++
 	c.mu.Unlock()
 	l, err := buildLaunchLedgerHeld(ctx, path, expected, flavor)
-	fl.ledger, fl.err = l, err
+	fl.ledger, fl.err, fl.leaderEnded = l, err, ctx.Err() != nil
 	c.mu.Lock()
 	delete(c.inflight, key)
 	if err == nil {
@@ -163,7 +178,14 @@ func launchInstancesScopeFor(idx *Index, pid int) launchInstancesScope {
 	if pid <= 0 {
 		return launchInstancesScope{all: true}
 	}
-	id := resolveProcessScopeIdentity(idx, pid)
+	return launchInstancesScopeOf(resolveProcessScopeIdentity(idx, pid), pid)
+}
+
+// launchInstancesScopeOf is the one rule from a resolved identity to the
+// listed host: a host pid (also when only the loaded slice was checked)
+// lists itself, a container pid of exactly one host lists that host, and an
+// ambiguous container pid lists no process (host 0).
+func launchInstancesScopeOf(id processScopeIdentity, pid int) launchInstancesScope {
 	scope := launchInstancesScope{identity: id}
 	switch {
 	case id.SliceOnly, id.Basis == processScopeBasisHostTGID:
@@ -217,6 +239,10 @@ func buildLaunchInstances(idx *Index, q Query) (*LaunchInstancesResult, string) 
 	return &p, launchInstancesFace(traceAnchorKeyForIdentity(source.SourcePath, source.sourceIdentity), q.TraceFlavorHint, q.PID, w, idx.Path, scope)
 }
 
+// launchStreamBeforeValidateHook runs (tests only) after the projection and
+// before the source universe is validated.
+var launchStreamBeforeValidateHook func()
+
 // StreamLaunchInstances is the streamed entry of the view (single physical
 // source, no event index).
 func StreamLaunchInstances(ctx context.Context, path string, q Query) (Result, error) {
@@ -257,6 +283,9 @@ func StreamLaunchInstances(ctx context.Context, path string, q Query) (Result, e
 	p := projectLaunchInstances(l, idx.Path, w, q.PID, scope)
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
+	}
+	if launchStreamBeforeValidateHook != nil {
+		launchStreamBeforeValidateHook()
 	}
 	if err := errors.Join(selection.validate(ctx)); err != nil {
 		return Result{}, err

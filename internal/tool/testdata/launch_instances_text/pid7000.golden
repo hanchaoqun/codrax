@@ -1,0 +1,21 @@
+## 启动实例（launch_instances）
+查询窗口=[10.001000,10.046000]秒；来源="<capture>"；状态=available；目标进程pid=7000（按宿主进程号匹配）；采集范围=[10.001000,10.020000]秒；complete=true。
+实例：全采集=11，目标范围=4（其中窗口外=0），窗口内=4，列出=4，按上限省略=0。
+各进程窗口内实例数：7000=4（省略进程=0）。
+- 实例 container_system_launch:7000/g1:421:"launching: com.e":"9"#1；类型=container_system_launch；进程=7000 第1代 序号=1；列出依据=target_process；窗口关系=begins_before；package=com.e；reported_type_basis=no_completion_record；vendor_cold_app_start=absent。
+  启动记录："launching: " package="com.e"；TID=7001 进程=7000；begin=未记录 end=行3@10.003000秒；completion=begin_before_capture；时长=未知；窗口关系=begins_before 窗口内=2.000ms。
+  端点 system_reported_launch_complete：witnessed；依据=launching_async_end；位置=行3@10.003000秒；窗口关系=inside；记录="launching: " TID=7001 进程=7000。
+- 实例 container_system_launch:7000/g1:421:"launching: com.c":"1"#1；类型=container_system_launch；进程=7000 第1代 序号=1；列出依据=target_process；窗口关系=inside；package=com.c；reported_type=cold；reported_type_basis=relayed_from_completion_record；vendor_cold_app_start=absent。
+  启动记录："launching: " package="com.c"；TID=7001 进程=7000；begin=行4@10.004000秒 end=行36@10.036000秒；completion=closed；时长=32.000ms；窗口关系=inside 窗口内=32.000ms。
+  端点 system_reported_launch_complete：witnessed；依据=launching_async_end；位置=行36@10.036000秒；窗口关系=inside；记录="launching: " TID=7001 进程=7000。
+  关联记录："launchingActivity#" package="com.c" reported_type="cold"；TID=7001 进程=7000；begin=行35@10.035000秒 end=行35@10.035000秒；completion=instant；时长=0.000ms；窗口关系=inside 窗口内=0.000ms。
+- 实例 container_system_launch:7000/g1:421:"launching: com.j":"5"#1；类型=container_system_launch；进程=7000 第1代 序号=1；列出依据=target_process；窗口关系=ends_after；package=com.j；reported_type_basis=no_completion_record；vendor_cold_app_start=absent。
+  启动记录："launching: " package="com.j"；TID=7001 进程=7000；begin=行44@10.044000秒 end=未记录；completion=open；时长=未知；窗口关系=ends_after 窗口内=未知。
+  端点 system_reported_launch_complete：not_witnessed；依据=launching_async_end_not_in_capture:open。
+- 实例 container_system_launch:7000/g1:421:"launching: com.d":"8"#1；类型=container_system_launch；进程=7000 第1代 序号=1；列出依据=target_process；窗口关系=ends_after；package=com.d；reported_type_basis=no_completion_record；vendor_cold_app_start=absent。
+  启动记录："launching: " package="com.d"；TID=7001 进程=7000；begin=行46@10.046000秒 end=未记录；completion=open；时长=未知；窗口关系=ends_after 窗口内=未知。
+  端点 system_reported_launch_complete：not_witnessed；依据=launching_async_end_not_in_capture:open。
+- 进程 7000 第1代：start_kind=existed_before_capture（present_without_creation_record）start=未记录 specialization=未记录；end_kind=alive_at_capture_end end=未记录；namespace_pid=未发布（no_leader_emission）。
+- 关系 time_overlap_only（exact=false）：native_ability:2121/g1#1 → container_system_launch:7000/g1:421:"launching: com.c":"1"#1；time intervals intersect; not proven to be the same launch。
+关系：窗口内=1，列出=1，按上限省略=0。
+未归属记录：窗口内=0，列出=0，省略=0。

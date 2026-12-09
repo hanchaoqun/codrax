@@ -98,6 +98,11 @@ func launchAsyncInstanceID(kind launchProtocol, r *launchRecord, ordinal int) st
 	return fmt.Sprintf("%s:%d/g%d:%d:%q:%q#%d", kind, r.Generation.HostTGID, r.Generation.Ordinal, r.PayloadPID, r.Name, r.Cookie, ordinal)
 }
 
+// launchBasisNoPresentationRecord: no exact launch protocol record states
+// when a frame was presented on the display, so display_presented is never
+// witnessed. The reason names no table, version or row (it is published).
+const launchBasisNoPresentationRecord = "no_exact_presentation_record"
+
 func launchNotWitnessed(kind, basis string) launchEndpoint {
 	return launchEndpoint{Kind: kind, Status: launchStatusNotWitnessed, Basis: basis}
 }
@@ -397,7 +402,7 @@ func (a *launchAssembly) assembleProcessGeneration(g *launchGenerationRecords) {
 		inst := &launchInstance{Kind: launchProtocolNativeExtension, Generation: key, Ordinal: i + 1, Anchor: *seg.anchor, Bundle: seg.anchor.Bundle}
 		inst.ID = launchProcessInstanceID(inst.Kind, key, inst.Ordinal)
 		inst.Endpoints = append(inst.Endpoints,
-			launchNotWitnessed(launchEndpointDisplayPresented, "no_exact_presentation_record_in_token_table_v1"),
+			launchNotWitnessed(launchEndpointDisplayPresented, launchBasisNoPresentationRecord),
 			launchNotWitnessed(launchEndpointInteractive, "no_interactive_token_for_protocol"))
 		a.addInstance(inst)
 	}
@@ -475,7 +480,7 @@ func (a *launchAssembly) assembleProcessGeneration(g *launchGenerationRecords) {
 			inst.Endpoints = append(inst.Endpoints, launchWitnessedAt(launchEndpointAppFirstFrame, "first_leader_frame_callback_after_resume_in_instance_segment", frame, frame.Begin))
 		}
 		inst.Endpoints = append(inst.Endpoints, a.firstContentDraw(key, inst, seg, classCount, selfPackages))
-		inst.Endpoints = append(inst.Endpoints, launchNotWitnessed(launchEndpointDisplayPresented, "no_exact_presentation_record_in_token_table_v1"))
+		inst.Endpoints = append(inst.Endpoints, launchNotWitnessed(launchEndpointDisplayPresented, launchBasisNoPresentationRecord))
 		if interactive != nil {
 			inst.Endpoints = append(inst.Endpoints, launchWitnessedAt(launchEndpointInteractive, "leader_interactive_token_in_instance_segment", interactive, interactive.Begin))
 		} else {
@@ -743,7 +748,7 @@ func (a *launchAssembly) assembleSystemAndDesktop(records, splash []*launchRecor
 			// begin predates the capture (end_only / begin_before_capture).
 			inst.Endpoints = append(inst.Endpoints, launchWitnessedAt(launchEndpointSystemLaunchComplete, "launching_async_end", &inst.Anchor, inst.Anchor.End))
 		} else {
-			inst.Endpoints = append(inst.Endpoints, launchNotWitnessed(launchEndpointSystemLaunchComplete, "launching_async_end_not_in_capture:"+inst.Anchor.Completion))
+			inst.Endpoints = append(inst.Endpoints, launchNotWitnessed(launchEndpointSystemLaunchComplete, "launching_async_end_not_in_capture:"+launchPublicCompletion(inst.Anchor.Completion)))
 		}
 		sort.SliceStable(inst.Observations, func(i, j int) bool {
 			return inst.Observations[i].firstPoint().Line < inst.Observations[j].firstPoint().Line
@@ -879,7 +884,7 @@ func (a *launchAssembly) attributeRenderServiceReports(reports []*launchRecord) 
 				n.Endpoints = append(n.Endpoints, launchNotWitnessed(launchEndpointSystemFirstFrame, "no_first_frame_report_for_generation"))
 			}
 			n.Endpoints = append(n.Endpoints,
-				launchNotWitnessed(launchEndpointDisplayPresented, "no_exact_presentation_record_in_token_table_v1"),
+				launchNotWitnessed(launchEndpointDisplayPresented, launchBasisNoPresentationRecord),
 				launchNotWitnessed(launchEndpointInteractive, "no_interactive_token_for_protocol"))
 		}
 	}

@@ -29,24 +29,40 @@ const (
 // skill view row, the capability rows and the answer-stage handoff are all
 // built from these parts. Typed public words only.
 const (
-	launchTeachingScope = "launch_instances lists app launch instances recognised from exact launch protocol records over the whole capture (application ability launches, extension launches, container process starts and activities, system launch records, desktop icon scenes); the window only selects which instances are listed and adds in-window durations beside the full ones. pid selects one host process (the launched app's process id) and also lists instances tied to it by an exact relation; without pid every instance in the window is listed with a per-process count. Thread, line and name filters are not accepted."
+	launchTeachingScope = "launch_instances lists app launch instances recognised from exact launch protocol records over the whole capture; the window only selects which instances are listed and adds in-window durations beside the full ones; without time_start/time_end the window is the whole capture, so when the question names a time window, pass that window. pid selects one host process (the launched app's process id) and also lists instances tied to it by an exact relation; without pid every instance in the window is listed with a per-process count. Thread, line and name filters are not accepted."
 	// LaunchInstancesCompletionTeaching defines every public completion
 	// value (R-391-5 Q1).
-	LaunchInstancesCompletionTeaching = "Record completion: closed = begin and end both recorded; open = begin recorded and the capture ended before any end; begin_before_capture = only the end is recorded and no earlier row of the owning process exists, so the begin predates the capture; end_only_in_capture = only the end is recorded and why the begin is missing is not known; open_at_lifecycle_boundary = begin recorded and the thread that wrote it (for an async record, its owning process) exited or its id was reused before any end; pairing_reset_by_malformed_row = begin recorded and a malformed row of the same emitter reset exact pairing before any end; ambiguous_duplicate_begin = overlapping duplicate begins of one exact key, so no pair is chosen; instant = a single instant record. A derived phase spans two exact rows; end_precedes_begin means its end row precedes its begin row, so no length exists."
-	launchTeachingEndpoints           = "Endpoints: witnessed = an exact row bound to this instance; candidate = an exact row that cannot be bound to one instance alone, listed with its order against the instance's launch row (with several launches in one process every first-frame report stays a candidate; with one launch only the first report after its launch row is witnessed); not_witnessed = no such row, with the reason; interactive stays not_witnessed unless an exact interactive record exists. Relations: same_process_generation, self_reported_package and exact_package_token are exact; time_overlap_only means only that the times overlap, never ownership or cause."
-	launchTeachingWindow              = "Window relations: inside, begins_before, ends_after, spans, outside, end_only (only the end is recorded, at or after the window start, and whether the record began inside the window is unknown), begins_before_end_unknown and ends_after_begin_unknown (the only recorded side lies before or after the window and the other side is unknown, so the record may reach into the window); in-window lengths are given only when both clipped ends are proven, an absent length is unknown, not 0, and a record outside the window has in-window length 0."
-	launchTeachingLimits              = "Gaps between recorded phases are unattributed. The launch type is relayed verbatim from the system record, never inferred. No phase, gap or duration is a cause and the longest phase is not a bottleneck; other launches interleaved in time are separate instances and never counted into this one. Lists are capped (instances 12 per query, 16 records per list, relations 24), each with its omitted count; a missing row is not an absent fact."
-	launchTeachingAsync               = "Async records pair by " + AsyncSpanPairingRule + "."
+	LaunchInstancesCompletionTeaching = "Record completion: closed = begin and end both recorded; open = begin recorded and the capture ended before any end; begin_before_capture = only the end is recorded and no earlier row of the owning process exists, so the begin predates the capture; end_only_in_capture = only the end is recorded and why the begin is missing is not known; open_at_lifecycle_boundary = begin recorded and the thread that wrote it (for an async record, its owning process) exited or its id was reused before any end; pairing_reset_by_malformed_row = begin recorded and a malformed row of the same emitter reset exact pairing before any end; ambiguous_duplicate_begin = overlapping duplicate begins of one exact key, so no pair is chosen; instant = a single instant record."
+	// launchTeachingInstance defines every typed word of an instance and of
+	// its process (R-391-5 Q1; the launch type is relayed only, Q5).
+	launchTeachingInstance = "Instance kind: native_ability = an application ability launch; native_extension = an extension launch; container_process = a container app process start; container_activity = an activity start in a container app process; container_system_launch = the container system's launch record of one package; desktop_scene = a desktop icon scene. listed_by: target_process = an instance of the selected process; exact_relation = tied to a listed instance by an exact relation. reported_type is the launch type relayed verbatim from this launch's completion record; reported_type_basis: relayed_from_completion_record = taken from that record; no_completion_record = no such record exists; completion_record_not_bindable_launch_not_unique = one exists but its package has several launches; conflicting_completion_records_not_relayed = the bound records disagree. vendor_cold_app_start is the record completion of the vendor's own cold-app-start record bound to this launch, or absent = no such record; not_bindable_launch_not_unique = one exists but its package has several launches; ambiguous_multiple_records = several are bound; it describes that record only and is not the launch type. Process-level phases are listed once, under the process: process_phases_at: own = this is the process's first launch; first_launch_of_generation = they belong to the process's first launch. A process's start_kind: created_in_capture = its creation row is captured; pool_specialized = a pre-started pool process was specialized for the app inside the capture; existed_before_capture = present without a creation row; unknown = the capture cannot decide; end_kind: died_in_capture = its exit row is captured; alive_at_capture_end = no exit row up to the capture end; unknown as for start_kind. namespace_pid is the pid the process writes in its own launch rows: same_namespace = that pid is its host pid; leader_emission_pair_unique = one other pid, which belongs to this host process alone; ambiguous_not_published = other pids that do not belong to it alone, so none is stated; no_leader_emission = it writes none. A source-table comment row (visibility typed_comment_only = relayed from a source table's own interval) is never a launch instance and is never compared with a protocol record."
+	// launchTeachingDerived defines every derived-phase status (R-391-5 Q1).
+	launchTeachingDerived   = "A derived phase (process_create, app_ability_load, business_init, page_load, page_refresh; for a process, fork_to_specialization) spans two exact rows; status: witnessed = both rows recorded in order; begin_not_witnessed = only its end row is recorded; end_not_witnessed = only its begin row is recorded; not_witnessed = neither row is recorded; belongs_to_first_launch_of_generation = a process-level phase stated on the process's first launch; end_precedes_begin means its end row precedes its begin row, so no length exists."
+	launchTeachingEndpoints = "Endpoints: witnessed = an exact row bound to this instance; candidate = an exact row that cannot be bound to one instance alone; ambiguous = several exact rows qualify and none is structurally unique, so none is bound; not_witnessed = no such row, with the reason. A first-frame report is listed with its order against the instance's launch row (before_launch_anchor, first_after_launch_anchor, after_first_report, after_launch_anchor): with several launches in one process every report stays a candidate; with one launch only the first report after its launch row is witnessed. interactive stays not_witnessed unless an exact interactive record exists. Relations: same_process_generation, self_reported_package and exact_package_token are exact; time_overlap_only means only that the times overlap, never ownership or cause."
+	launchTeachingWindow    = "Window relations: inside, begins_before, ends_after, spans, outside, end_only (only the end is recorded, at or after the window start, and whether the record began inside the window is unknown), begins_before_end_unknown and ends_after_begin_unknown (the only recorded side lies before or after the window and the other side is unknown, so the record may reach into the window); in-window lengths are given only when both clipped ends are proven, an absent length is unknown, not 0, and a record outside the window has in-window length 0."
+	launchTeachingLimits    = "Gaps between recorded phases are unattributed. The launch type is relayed verbatim from the system record, never inferred. No phase, gap or duration is a cause and the longest phase is not a bottleneck; other launches interleaved in time are separate instances and never counted into this one. Lists are capped (instances 12 per query, 16 records per list, relations 24), each with its omitted count; a missing row is not an absent fact. complete=false means some launch protocol rows of the capture could not be admitted or exactly paired (a caveat says which), so instances or records may be missing."
+	launchTeachingAsync     = "Async records pair by " + AsyncSpanPairingRule + "."
 
 	// LaunchInstancesTeaching is the view's complete teaching text.
-	LaunchInstancesTeaching = launchTeachingScope + " " + LaunchInstancesCompletionTeaching + " " + launchTeachingEndpoints + " " + launchTeachingWindow + " " + launchTeachingLimits + " " + launchTeachingAsync
-	// LaunchInstancesHandoffTeaching is the answer-stage subset.
-	LaunchInstancesHandoffTeaching = LaunchInstancesCompletionTeaching + " " + launchTeachingEndpoints + " " + launchTeachingWindow + " " + launchTeachingLimits
+	LaunchInstancesTeaching = launchTeachingScope + " " + LaunchInstancesCompletionTeaching + " " + launchTeachingInstance + " " + launchTeachingDerived + " " + launchTeachingEndpoints + " " + launchTeachingWindow + " " + launchTeachingLimits + " " + launchTeachingAsync
+	// LaunchInstancesHandoffTeaching is the answer-stage subset: every part a
+	// listed instance is stated in.
+	LaunchInstancesHandoffTeaching = LaunchInstancesCompletionTeaching + " " + launchTeachingInstance + " " + launchTeachingDerived + " " + launchTeachingEndpoints + " " + launchTeachingWindow + " " + launchTeachingLimits
 
 	// AsyncSpanPairingRule is the one statement of async S/F pairing
 	// (N2): the marker pid, name and cookie within one source, and within one
 	// host process when the row header names one.
 	AsyncSpanPairingRule = "marker pid + name + cookie within one source and one host process (a begin and an end written by different host processes, as named by their row headers, never pair)"
+)
+
+// The machine values of LaunchInstancesResult.MembershipAuthority: the basis
+// a launch query's pid resolved by (NS-COLL-1). They are typed identity
+// bases, never model-facing words; the text states them in plain language.
+const (
+	LaunchPIDBasisHostProcess           = processScopeBasisHostTGID
+	LaunchPIDBasisHostProcessSliceOnly  = processScopeBasisHostTGID + "_slice_only"
+	LaunchPIDBasisContainerPIDUnique    = processScopeBasisNamespacePID
+	LaunchPIDBasisContainerPIDAmbiguous = processScopeBasisNamespaceAmbiguous
 )
 
 // Public completion value of an internal record completion.
@@ -338,11 +354,21 @@ func launchWindowFacts(r launchRecord, w launchWindow, l *launchLedger) (string,
 	return rel, launchDurationView(in)
 }
 
+// launchPublicBasis is the published form of a basis: a protocol table row
+// id becomes the row's protocol text (the source record name); every other
+// basis is already a public reason.
+func launchPublicBasis(basis string) string {
+	if tok := launchTokenTextByID[launchTokenID(basis)]; tok != nil {
+		return tok.Text
+	}
+	return basis
+}
+
 // launchPublicRef names a derived phase bound by the protocol text of its
 // bounding record and side (never an internal row id).
 func launchPublicRef(ref string) string {
 	if basis, ok := strings.CutPrefix(ref, "generation_start:"); ok {
-		return "process start (" + basis + ")"
+		return "process start (" + launchPublicBasis(basis) + ")"
 	}
 	id, side, ok := strings.Cut(ref, ":")
 	if !ok {
@@ -362,10 +388,9 @@ func launchDerivedView(d launchDerivedPhase, w launchWindow, l *launchLedger) La
 		// No row of the phase was recorded: no window relation exists.
 		return v
 	}
+	// A derived phase has no record completion: its window relation reads
+	// the witnessed rows only.
 	r := launchRecord{Begin: d.Begin, End: d.End}
-	if d.Status == launchStatusWitnessed {
-		r.Completion = launchCompletionClosed
-	}
 	if d.Status == "end_precedes_begin" {
 		// Both rows exist but out of order: no interval to project.
 		r.End = nil
@@ -427,7 +452,7 @@ func launchInstanceView(inst launchInstance, listedBy, relation string, w launch
 }
 
 func launchGenerationView(g launchProcessGeneration, w launchWindow, l *launchLedger) LaunchGenerationView {
-	v := LaunchGenerationView{HostPID: g.Key.HostTGID, ProcessGeneration: g.Key.Ordinal, StartKind: g.StartKind, StartBasis: g.StartBasis,
+	v := LaunchGenerationView{HostPID: g.Key.HostTGID, ProcessGeneration: g.Key.Ordinal, StartKind: g.StartKind, StartBasis: launchPublicBasis(g.StartBasis),
 		Start: launchPointView(g.Start), CreatorTID: g.CreatorTID, CreatorPID: g.CreatorTGID, Specialization: launchPointView(g.Specialization),
 		EndKind: g.EndKind, End: launchPointView(g.End), NamespacePID: g.NamespacePID, NamespaceBasis: g.NamespaceBasis, EventsBeyondKept: g.EventsTruncated}
 	const nameCap = 4
@@ -633,7 +658,8 @@ func projectLaunchInstances(l *launchLedger, path string, w launchWindow, pid in
 				out.Counts.OwnerUnknownComments++
 				continue
 			}
-			if c.OwnerPID != pid {
+			// The source table names the host process that owns the row.
+			if scope.host <= 0 || c.OwnerPID != scope.host {
 				continue
 			}
 		}

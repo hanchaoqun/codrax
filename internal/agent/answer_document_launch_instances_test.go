@@ -76,7 +76,7 @@ func TestLaunchInstancesHandoffAppearsOnlyWhenCalled(t *testing.T) {
 	ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: []types.ToolResult{plain, launch}})
 	with := (&answerDocumentEvaluator{}).BuildInitialInstruction(ctx, nil)
 	if strings.Count(with, "### 启动实例（来自精确启动协议记录）") != 1 || !strings.Contains(with, tracequery.LaunchInstancesHandoffTeaching) ||
-		!strings.Contains(with, "启动实例查询：可展示=1，已展示=1，另省略查询=0，记录不完整而未展示的查询=0，所问来源或时间窗之外而未展示的查询=0") {
+		!strings.Contains(with, "启动实例查询：可展示=1，已展示=1，另省略查询=0（其中超出本节长度上限=0），记录不完整而未展示的查询=0，所问来源或时间窗之外而未展示的查询=0") {
 		t.Fatalf("launch section missing or miscounted:\n%s", with)
 	}
 	if !strings.Contains(with, "container_activity:600/g1#1") {
@@ -169,7 +169,7 @@ func TestLaunchInstancesHandoffSurvivesTheBoundedTargetProjection(t *testing.T) 
 		}
 		prompt := (&answerDocumentEvaluator{}).BuildInitialInstruction(ctx, nil)
 		if strings.Count(prompt, "### 启动实例（来自精确启动协议记录）") != 1 || !strings.Contains(prompt, "container_activity:600/g1#1") ||
-			!strings.Contains(prompt, "启动实例查询：可展示=1，已展示=1，另省略查询=0，记录不完整而未展示的查询=0，所问来源或时间窗之外而未展示的查询=0") {
+			!strings.Contains(prompt, "启动实例查询：可展示=1，已展示=1，另省略查询=0（其中超出本节长度上限=0），记录不完整而未展示的查询=0，所问来源或时间窗之外而未展示的查询=0") {
 			t.Fatalf("launch section lost under a bounded named-target request (%d results):\n%s", len(results), prompt)
 		}
 	}
@@ -191,7 +191,7 @@ func TestLaunchInstancesHandoffCountsQueriesOutsideTheRequestedWindow(t *testing
 	ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: []types.ToolResult{inside, beyond}})
 	prompt := (&answerDocumentEvaluator{}).BuildInitialInstruction(ctx, nil)
 	if strings.Count(prompt, "## 启动实例（launch_instances）") != 1 ||
-		!strings.Contains(prompt, "启动实例查询：可展示=1，已展示=1，另省略查询=0，记录不完整而未展示的查询=0，所问来源或时间窗之外而未展示的查询=1") {
+		!strings.Contains(prompt, "启动实例查询：可展示=1，已展示=1，另省略查询=0（其中超出本节长度上限=0），记录不完整而未展示的查询=0，所问来源或时间窗之外而未展示的查询=1") {
 		t.Fatalf("outside query shown or not counted:\n%s", prompt)
 	}
 	ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: []types.ToolResult{beyond}})
@@ -246,7 +246,7 @@ func TestLaunchInstancesHandoffListsRepeatedPublicationsOnce(t *testing.T) {
 	}
 	prompt := (&answerDocumentEvaluator{}).BuildInitialInstruction(ctx, nil)
 	if n := strings.Count(prompt, "## 启动实例（launch_instances）"); n != 1 ||
-		!strings.Contains(prompt, "启动实例查询：可展示=1，已展示=1，另省略查询=0，记录不完整而未展示的查询=0，所问来源或时间窗之外而未展示的查询=0") {
+		!strings.Contains(prompt, "启动实例查询：可展示=1，已展示=1，另省略查询=0（其中超出本节长度上限=0），记录不完整而未展示的查询=0，所问来源或时间窗之外而未展示的查询=0") {
 		t.Fatalf("a repeated publication took a slot (%d shown):\n%s", n, prompt)
 	}
 	doubled := append(append([]types.ObservationRecord(nil), open.Observations...), open.Observations...)

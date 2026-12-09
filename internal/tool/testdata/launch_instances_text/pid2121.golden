@@ -1,0 +1,22 @@
+## 启动实例（launch_instances）
+查询窗口=[10.001000,10.046000]秒；来源="<capture>"；状态=available；目标进程pid=2121（按宿主进程号匹配）；采集范围=[10.001000,10.020000]秒；complete=true。
+实例：全采集=11，目标范围=1（其中窗口外=0），窗口内=1，列出=1，按上限省略=0。
+各进程窗口内实例数：2121=1（省略进程=0）。
+- 实例 native_ability:2121/g1#1；类型=native_ability；进程=2121 第1代 序号=1；列出依据=target_process；窗口关系=inside；bundle=com.n.app；process_phases_at=own。
+  启动记录："OHOS::AppExecFwk::MainThread::HandleLaunchAbility" bundle="com.n.app"；TID=2121 进程=2121；begin=行7@10.007000秒 end=行8@10.008000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  派生阶段 process_create：status=end_not_witnessed；起="process start (sched_wakeup_new)" 行1@10.001000秒；止="OHOS::AppExecFwk::MainThread::HandleLaunchApplication begin" 未记录；时长=未知；窗口关系=ends_after 窗口内=未知。
+  派生阶段 app_ability_load：status=begin_not_witnessed；起="OHOS::AppExecFwk::MainThread::HandleLaunchApplication begin" 未记录；止="OHOS::AppExecFwk::MainThread::HandleLaunchAbility end" 行8@10.008000秒；时长=未知；窗口关系=end_only 窗口内=未知。
+  派生阶段 business_init：status=end_not_witnessed；起="OHOS::AppExecFwk::MainThread::HandleLaunchAbility end" 行8@10.008000秒；止="OHOS::AbilityRuntime::UIAbilityThread::HandleAbilityTransaction end" 未记录；时长=未知；窗口关系=ends_after 窗口内=未知。
+  派生阶段 page_load：status=begin_not_witnessed；起="OHOS::AbilityRuntime::UIAbilityThread::HandleAbilityTransaction end" 未记录；止="ReceiveVsync name: end" 行10@10.010000秒；时长=未知；窗口关系=end_only 窗口内=未知。
+  派生阶段 page_refresh：status=end_not_witnessed；起="ReceiveVsync name: end" 行10@10.010000秒；止=未记录；时长=未知；窗口关系=ends_after 窗口内=未知。
+  端点 native_window_first_draw_callback：witnessed；依据=first_leader_window_vsync_in_instance_segment；位置=行9@10.009000秒；窗口关系=inside；记录="ReceiveVsync name:" TID=2121 进程=2121。
+  端点 system_first_frame_report：candidate；依据=exact_reported_pid_live_generation_report_precedes_launch_anchor；顺序=before_launch_anchor；位置=行5@10.005000秒；窗口关系=inside；记录="RSJankStats::ReportEventFirstFrame app pid " TID=1800 进程=1425。
+  端点 system_first_frame_report：witnessed；依据=exact_reported_pid_live_generation_single_instance；顺序=first_after_launch_anchor；位置=行11@10.011000秒；窗口关系=inside；记录="RSJankStats::ReportEventFirstFrame app pid " TID=1800 进程=1425。
+  端点 system_first_frame_report：candidate；依据=exact_reported_pid_live_generation_later_report；顺序=after_first_report；位置=行13@10.013000秒；窗口关系=inside；记录="RSJankStats::ReportEventFirstFrame app pid " TID=1800 进程=1425。
+  端点 display_presented：not_witnessed；依据=no_exact_presentation_record。
+  端点 interactive：not_witnessed；依据=no_interactive_token_for_protocol。
+- 进程 2121 第1代：start_kind=created_in_capture（sched_wakeup_new）start=行1@10.001000秒 creator_tid=300 creator_pid=300 specialization=未记录；end_kind=alive_at_capture_end end=未记录；namespace_pid=2121（same_namespace）；名称=new/t。
+- 关系 time_overlap_only（exact=false）：native_ability:2121/g1#1 → container_system_launch:7000/g1:421:"launching: com.c":"1"#1；time intervals intersect; not proven to be the same launch。
+关系：窗口内=1，列出=1，按上限省略=0。
+未归属记录：窗口内=0，列出=0，省略=0。
+- process_scope_namespace_collision=true; process_id=2121 foreign_host_tgids=600 foreign_rows=18; trace-mark rows in this trace whose payload pid equals 2121 but whose row-header host process differs belong to another pid namespace and were not admitted

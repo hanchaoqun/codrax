@@ -243,6 +243,11 @@ func TestHMC043X3LaunchInstancesViewCorpusCensus(t *testing.T) {
 			views = append(views, p)
 			queries++
 		}
+		for _, p := range views {
+			if problems := launchPublicWordProblems(p); len(problems) > 0 {
+				t.Errorf("%s pid=%d: published words outside the vocabulary or internal names: %v", c.rel, p.TargetPID, problems)
+			}
+		}
 		want := append([]string(nil), c.facts...)
 		sort.Strings(want)
 		got := launchPublicCensusFacts(views)
