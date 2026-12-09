@@ -1436,6 +1436,12 @@ func TestTraceNoteKeysEmittedSubsetOfRegistry(t *testing.T) {
 	// which one row yields its seat exercises it.
 	yieldResult, _ := hmc378ToolYieldQuery(t, 1)
 	records = append(records, yieldResult.Observations...)
+	// HMC-04.3: the launch_instances window and instance records through a
+	// public trace_query publication over the launch fixture.
+	launchPath, _ := launchToolFixture(t)
+	launchBus, _, _ := hmc17NamedPathContextIn(t, t.TempDir())
+	launchResult, _ := launchToolCall(t, launchBus, map[string]any{"source": "path", "path": launchPath, "view": "launch_instances", "pid": 600, "time_start": 10.0, "time_end": 10.05})
+	records = append(records, launchResult.Observations...)
 	sawBusinessAnnotation := false
 	for _, r := range businessResult.Observations {
 		for _, note := range r.RichNotes {

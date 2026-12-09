@@ -367,7 +367,7 @@ func TestDecodeTraceLaunchInstancesRefusesInconsistentCallsWhole(t *testing.T) {
 		t.Fatal("a window whose published source differs from its record's decoded")
 	}
 	window2, members2 := split(second)
-	all := append(append(append([]types.ObservationRecord(nil), first.Observations...), second.Observations...))
+	all := append(append([]types.ObservationRecord(nil), first.Observations...), second.Observations...)
 	p1, ok1 := DecodeTraceLaunchInstances(window, all)
 	p2, ok2 := DecodeTraceLaunchInstances(window2, all)
 	if !ok1 || !ok2 || len(p1.Instances) != len(members) || len(p2.Instances) != len(members2) || len(members2) == len(members) {
