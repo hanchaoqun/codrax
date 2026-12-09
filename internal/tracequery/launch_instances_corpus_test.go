@@ -109,7 +109,13 @@ func launchPublicCensusFacts(views []LaunchInstancesResult) []string {
 			if rt == "" {
 				rt = "-"
 			}
-			out = append(out, fmt.Sprintf("reported_type %s %s", ref[inst.ID], rt), fmt.Sprintf("vendor_cold_app_start %s %s", ref[inst.ID], inst.VendorColdAppStart))
+			// The census grammar states the vendor record by the ledger's
+			// completion; the view publishes "open" for open_at_capture_end.
+			vendor := inst.VendorColdAppStart
+			if vendor == "open" {
+				vendor = launchCompletionOpenAtCaptureEnd
+			}
+			out = append(out, fmt.Sprintf("reported_type %s %s", ref[inst.ID], rt), fmt.Sprintf("vendor_cold_app_start %s %s", ref[inst.ID], vendor))
 			out = append(out, endpoint(inst, launchEndpointSystemLaunchComplete)...)
 		case string(launchProtocolDesktopScene):
 			out = append(out, fmt.Sprintf("instance desktop_scene host=%d payload=%d name=%q cookie=%q begin=%d end=%d completion=%s",
