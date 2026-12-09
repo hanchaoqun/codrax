@@ -394,3 +394,27 @@ func TestTraceQueryLaunchInstancesRecordsCarryTheProcessScope(t *testing.T) {
 		}
 	}
 }
+
+// A single typed process focus of the request supplies the pid the model
+// omitted; the inherited pid is process-scoped like an explicit one and
+// lists what the explicit pid lists.
+func TestTraceQueryLaunchInstancesInheritedPIDIsProcessScoped(t *testing.T) {
+	path, _ := launchToolFixture(t)
+	bus, _, _ := hmc17NamedPathContextIn(t, t.TempDir())
+	window := map[string]any{"source": "path", "path": path, "view": "launch_instances", "time_start": 10.0, "time_end": 10.05}
+	explicit := map[string]any{"pid": 600}
+	for k, v := range window {
+		explicit[k] = v
+	}
+	_, want := launchToolCall(t, bus, explicit)
+	bus.AnalysisIR = &types.AnalysisIR{RequestModel: types.RequestModel{RuntimeTargets: []types.RuntimeTarget{{Kind: types.RuntimeTargetKindProcess, PID: 600, Source: "user_explicit"}}}}
+	r, got := launchToolCall(t, bus, window)
+	if got.TargetPID != 600 || len(got.Instances) != len(want.Instances) || len(got.Instances) == 0 {
+		t.Fatalf("inherited pid %d lists %d instances; explicit lists %d", got.TargetPID, len(got.Instances), len(want.Instances))
+	}
+	for _, o := range r.Observations {
+		if o.SourceRef.QueryTargetScope != tracequery.TargetScopeProcess || o.SourceRef.QueryTargetPID != 600 {
+			t.Fatalf("record %s scope %q pid %d", o.ID, o.SourceRef.QueryTargetScope, o.SourceRef.QueryTargetPID)
+		}
+	}
+}
