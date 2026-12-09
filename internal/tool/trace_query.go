@@ -290,7 +290,7 @@ func (t *TraceQuery) Parameters() json.RawMessage {
 	schema = traceQueryApplyRootCauseClosedMatrixContract(schema)
 	schema = traceQueryPacketInventorySchema(schema)
 	schema = strings.Replace(schema, "frame_root_cause_bundle returns", traceQueryRootCauseClosedMatrixContract+" frame_root_cause_bundle returns", 1)
-	return traceQueryCatalogReferenceSchema(traceQueryPerfSamplingTreeSchema(traceQueryMeasurementPairSchema(traceQueryMeasurementsSchema(traceQueryTransactionHandoffsSchema(traceQueryPreferredFrameRateSchema(traceQueryProcessMeasurementsSchema(traceQueryRenderingCandidatesSchema(traceQueryResourceStackSchema(traceQueryCPUStateFrequencySchema(traceQueryProcessProfileSchema(json.RawMessage(traceQueryEventNameSchema(schema)))))))))))))
+	return traceQueryCatalogReferenceSchema(traceQueryPerfSamplingTreeSchema(traceQueryMeasurementPairSchema(traceQueryMeasurementsSchema(traceQueryTransactionHandoffsSchema(traceQueryPreferredFrameRateSchema(traceQueryProcessMeasurementsSchema(traceQueryLaunchInstancesSchema(traceQueryRenderingCandidatesSchema(traceQueryResourceStackSchema(traceQueryCPUStateFrequencySchema(traceQueryProcessProfileSchema(json.RawMessage(traceQueryEventNameSchema(schema))))))))))))))
 }
 
 func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out types.ToolResult, executeErr error) {
@@ -375,6 +375,10 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 	}
 	var processRepair *types.ToolResult
 	p, processRepair = traceQueryProcessMeasurementsInput(p)
+	if processRepair != nil {
+		return *processRepair, nil
+	}
+	p, processRepair = traceQueryLaunchInstancesInput(p)
 	if processRepair != nil {
 		return *processRepair, nil
 	}
@@ -614,6 +618,9 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 			return streamed, nil
 		}
 		if streamed, ok := t.streamProcessMeasurements(ctx, p, path, sourceLabel, callCaveat, window); ok {
+			return streamed, nil
+		}
+		if streamed, ok := t.streamLaunchInstances(ctx, p, path, sourceLabel, callCaveat, window); ok {
 			return streamed, nil
 		}
 		if streamed, ok := t.streamCPUStateFrequency(ctx, p, path, sourceLabel, callCaveat, window); ok {
@@ -5445,6 +5452,9 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 	if result.RenderingCandidates != nil {
 		b.WriteString(TraceRenderingCandidatesText(*result.RenderingCandidates, 12))
 	}
+	if result.LaunchInstances != nil {
+		b.WriteString(TraceLaunchInstancesText(*result.LaunchInstances))
+	}
 	if result.Timeline != nil {
 		b.WriteString("## Thread timeline\n")
 		if head := result.Timeline.HeadState; head != nil {
@@ -9441,6 +9451,7 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 	out = append(out, traceQueryResourceStackObservations(result.ResourceStack, ref, scope, at)...)
 	out = append(out, traceQueryPerfSamplingTreeObservations(result.PerfSamplingTree, ref, scope, at, result)...)
 	out = append(out, traceQueryRenderingCandidatesObservations(result.RenderingCandidates, ref, scope, at)...)
+	out = append(out, types.MarkTraceWindowTableFace(traceQueryLaunchInstancesObservations(result.LaunchInstances, ref, scope, at), result.WindowTableFaces().Launch)...)
 	if stats := result.WindowStats; stats != nil && stats.WakeupTargetCPUIntegrity != nil {
 		integrity := stats.WakeupTargetCPUIntegrity
 		if integrity.Status == tracequery.WakeupTargetCPUIntegritySuspectedDegradedAllZero &&
@@ -17327,6 +17338,13 @@ func traceQueryApplyRequestModelTarget(ctx *types.BusContext, p traceQueryParams
 	}
 	if tracequery.CanonicalViewName(p.View) == tracequery.ViewProcessMeasurements || tracequery.CanonicalViewName(p.View) == tracequery.ViewPreferredFrameRate {
 		return traceQueryProcessMeasurementTarget(ctx, p)
+	}
+	if tracequery.CanonicalViewName(p.View) == tracequery.ViewLaunchInstances {
+		p, caveat := traceQueryProcessOwnedViewTarget(ctx, p, tracequery.ViewLaunchInstances)
+		if p.PID.Int() > 0 {
+			p.TargetScope = tracequery.TargetScopeProcess
+		}
+		return p, caveat
 	}
 	if tracequery.CanonicalViewName(p.View) == tracequery.ViewCPUStateFrequency {
 		return p, "trace_query_target_inheritance_skipped=cpu_state_frequency; control lanes are CPU-owned, not emitter-thread-owned"

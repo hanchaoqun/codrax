@@ -40,6 +40,7 @@ func TraceQueryViewTeachings() []TraceQueryViewTeaching {
 		{View: tracequery.ViewTransactionHandoffs, Params: "`time_start`/`time_end` and optional `pid`/`thread`/`target_scope`", When: tracequery.TransactionHandoffsTeaching},
 		{View: tracequery.ViewPreferredFrameRate, Params: "`time_start`/`time_end` and optional process `pid`", When: tracequery.PreferredFrameRateTeaching},
 		{View: tracequery.ViewProcessMeasurements, Params: "`time_start`/`time_end` and optional process `pid`", When: tracequery.ProcessMeasurementsTeaching},
+		{View: tracequery.ViewLaunchInstances, Params: "`time_start`/`time_end` and optional process `pid`", When: tracequery.LaunchInstancesTeaching},
 		{View: tracequery.ViewRenderingCandidates, Params: "`time_start`/`time_end` and optional `pid`/`thread`", When: tracequery.RenderingCandidatesTeaching},
 		{View: "resource_stack", Params: "`time_start`/`time_end` and optional `pid`/`thread`", When: tracequery.ResourceStackTeaching},
 		{View: "cpu_state_frequency", Params: "`time_start`/`time_end` without `pid`/`thread`", When: tracequery.CPUStateFrequencyTeaching},

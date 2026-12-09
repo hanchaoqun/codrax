@@ -54,6 +54,12 @@ func traceQueryProcessMeasurementsInput(p traceQueryParams) (traceQueryParams, *
 // Only an unambiguous typed process focus can narrow this owner-based view.
 // Thread cursors and display names never become process identity.
 func traceQueryProcessMeasurementTarget(ctx *types.BusContext, p traceQueryParams) (traceQueryParams, string) {
+	return traceQueryProcessOwnedViewTarget(ctx, p, "process_measurements")
+}
+
+// traceQueryProcessOwnedViewTarget inherits only an unambiguous typed process
+// focus for a process-owned view (label names the view family in the caveat).
+func traceQueryProcessOwnedViewTarget(ctx *types.BusContext, p traceQueryParams, label string) (traceQueryParams, string) {
 	if p.PID.Int() > 0 {
 		return p, ""
 	}
@@ -80,9 +86,9 @@ func traceQueryProcessMeasurementTarget(ctx *types.BusContext, p traceQueryParam
 		for pid := range targets {
 			p.PID = FlexInt(pid)
 		}
-		return p, fmt.Sprintf("trace_query_target_inherited=process_measurements process_pid=%d", p.PID.Int())
+		return p, fmt.Sprintf("trace_query_target_inherited=%s process_pid=%d", label, p.PID.Int())
 	}
-	return p, "trace_query_target_inheritance_skipped=process_measurements; no unambiguous typed process focus"
+	return p, "trace_query_target_inheritance_skipped=" + label + "; no unambiguous typed process focus"
 }
 
 func (t *TraceQuery) streamProcessMeasurements(ctx *types.BusContext, p traceQueryParams, path, sourceLabel, callCaveat string, window traceQueryNormalizedWindow) (types.ToolResult, bool) {
