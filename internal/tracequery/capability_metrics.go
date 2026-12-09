@@ -67,6 +67,16 @@ func capabilityMetricDescriptors() []MetricCapability {
 			o("measurements.rows", "clipped_start_ns clipped_end_ns", "ns", "explicit interval intersection; missing duration stays unknown"),
 			o("measurements.rows.record", "value type filter_id filter", "source-defined/unknown", "raw SQLite storage/value; filter reference is not a hardware identity or unit protocol"),
 		}, r("measure_interval", nil, "", "Full frozen identity-mapped single source; exact generic measure carriers."), MeasurementsTeaching),
+		m(ViewLaunchInstances, "Launch instances, their recorded phases, derived phases, unattributed gaps, endpoints and relations; no ranking or cause.", []CapabilityOutput{
+			o("launch_instances.counts", "capture_instances target_instances target_instances_outside_window window_instances listed_instances omitted_instances", "count", "instances of the whole capture, of the selected process (with exact relations) and of the window, then display omissions; never a ranking"),
+			o("launch_instances.counts", "window_relations listed_relations omitted_relations window_unattributed_records listed_unattributed_records omitted_unattributed_records", "count", "relations and unattributed records touching the listing, then display omissions"),
+			o("launch_instances.instances", "kind window_relation listed_by", "classification", "instance kind, its window relation and why it is listed; identity never depends on the window"),
+			o("launch_instances.instances.phases", "duration_ms in_window_ms", "ms", "full recorded length and the part inside the window; absent means unknown, not 0"),
+			o("launch_instances.instances.derived_phases", "duration_ms in_window_ms status", "ms/classification", "interval between two exact protocol rows; not a cause or a bottleneck"),
+			o("launch_instances.instances.gaps", "duration_ms attribution", "ms/classification", "time between recorded phases, always unattributed"),
+			o("launch_instances.instances.endpoints", "kind status order", "classification", "witnessed, candidate or not_witnessed per endpoint kind; a candidate is never promoted"),
+			o("launch_instances.relations", "relation exact", "classification", "exact relations versus time_overlap_only, which is neither ownership nor cause"),
+		}, r("trace_mark", nil, "", "Exact launch protocol records (versioned launch protocol table) in one identified physical capture, built once over the whole capture; several artifacts are not joined."), LaunchInstancesTeaching),
 		m("process_measurements", "Exact process-owned source values and explicit interval observations.", []CapabilityOutput{
 			o("process_measurements", "total_rows omitted_rows unpositioned_rows", "count", "matched records, display omissions and separately unpositioned records; not complete capture coverage"),
 			o("process_measurements.rows", "clipped_start_ns clipped_end_ns", "ns", "intersection with the selected window; missing duration has no known end"),

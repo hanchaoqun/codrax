@@ -486,6 +486,14 @@ func Run(idx *Index, q Query) Result {
 		}
 		res.ProcessMeasurements = measurements
 		res.Caveats = append(res.Caveats, measurements.Caveats...)
+	case ViewLaunchInstances:
+		launches, face := buildLaunchInstances(idx, q)
+		if faceCanceled(ViewLaunchInstances) {
+			break
+		}
+		res.LaunchInstances = launches
+		res.windowFaces.Launch = face
+		res.Caveats = append(res.Caveats, launches.Caveats...)
 	case ViewRenderingCandidates:
 		candidates := buildRenderingCandidates(idx, q)
 		if faceCanceled(ViewRenderingCandidates) {
@@ -1487,7 +1495,7 @@ func resolveTraceFlavor(idx *Index, q Query) (TraceFlavor, float64, []string, []
 
 func normalizeQuery(idx *Index, q Query) Query {
 	q.View = CanonicalViewName(q.View)
-	if (q.View == ViewProcessMeasurements || q.View == ViewPreferredFrameRate) && strings.TrimSpace(q.TargetScope) == "" {
+	if (q.View == ViewProcessMeasurements || q.View == ViewPreferredFrameRate || q.View == ViewLaunchInstances) && strings.TrimSpace(q.TargetScope) == "" {
 		q.TargetScope = TargetScopeProcess
 	}
 	q.TargetScope = normalizedTargetScope(q.TargetScope)

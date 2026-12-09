@@ -1325,6 +1325,7 @@ type Result struct {
 	TransactionHandoffs   *TransactionHandoffsResult  `json:"transaction_handoffs,omitempty"`
 	ResourceStack         *ResourceStackResult        `json:"resource_stack,omitempty"`
 	RenderingCandidates   *RenderingCandidatesResult  `json:"rendering_candidates,omitempty"`
+	LaunchInstances       *LaunchInstancesResult      `json:"launch_instances,omitempty"`
 	WindowStats           *WindowStats                `json:"window_stats,omitempty"`
 	SchedulerLatency      *SchedulerLatencyResult     `json:"scheduler_latency_stats,omitempty"`
 	IPCGraph              *IPCGraphResult             `json:"ipc_graph,omitempty"`

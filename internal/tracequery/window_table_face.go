@@ -35,6 +35,11 @@ type WindowTableFaces struct {
 	// running-work measurement reads the lane-keyed span families; "" when
 	// the Run published no stats).
 	Target string
+	// Launch keys the launch_instances view (launch_instances_exec.go): the
+	// physical source generation, the launch protocol table version, the
+	// parse flavor hint, the pid and the effective window — the only inputs
+	// its projection reads.
+	Launch string
 }
 
 // WindowTableFaces returns the typed face keys of this result.

@@ -215,6 +215,7 @@ var viewCapacityTable = map[string]ViewCapacity{
 	ViewProcessMeasurements: {View: ViewProcessMeasurements, Execution: ExecutionIndexedTrace, DefaultLimit: sharedDefaultResultLimit, MaxLimit: ProcessMeasurementsLimit, Dimension: CompactionDimensionIntervals},
 	ViewMeasurements:        {View: ViewMeasurements, Execution: ExecutionIndexedTrace, DefaultLimit: sharedDefaultResultLimit, MaxLimit: MeasurementsLimit, Dimension: CompactionDimensionIntervals},
 	ViewPreferredFrameRate:  {View: ViewPreferredFrameRate, Execution: ExecutionIndexedTrace, DefaultLimit: sharedDefaultResultLimit, MaxLimit: PreferredFrameRateSeriesLimit, Dimension: CompactionDimensionIntervals},
+	ViewLaunchInstances:     {View: ViewLaunchInstances, Execution: ExecutionIndexedTrace, DefaultLimit: LaunchInstancesInstanceCap, MaxLimit: LaunchInstancesInstanceCap, Dimension: CompactionDimensionCandidates},
 	ViewRenderingCandidates: {View: ViewRenderingCandidates, Execution: ExecutionIndexedTrace, DefaultLimit: sharedDefaultResultLimit, MaxLimit: RenderingCandidatesLimit, Dimension: CompactionDimensionCandidates, HeavyView: true, FallbackView: FallbackViewEventSearch, FallbackEventTypes: []string{string(EventTraceMark)}},
 	ViewResourceStack:       {View: ViewResourceStack, Execution: ExecutionIndexedTrace, DefaultLimit: sharedDefaultResultLimit, MaxLimit: 40, Dimension: CompactionDimensionEvents},
 	ViewCPUStateFrequency: {
