@@ -200,3 +200,82 @@ func TestLaunchInstancesHandoffCountsQueriesOutsideTheRequestedWindow(t *testing
 		t.Fatalf("only-outside query: %s", prompt)
 	}
 }
+
+// Two calls whose parameters differ but whose effective window, pid and
+// source are one face (an omitted window is the capture's row bounds) are
+// distinct publications; the T2 repeat decision lists the first once and
+// gives the repeat no slot. A ledger listing one call's records twice
+// shows that call once.
+func TestLaunchInstancesHandoffListsRepeatedPublicationsOnce(t *testing.T) {
+	path := launchHandoffFixture(t)
+	ctx := launchHandoffCtx(t)
+	call := func(params map[string]any) types.ToolResult {
+		args, _ := json.Marshal(params)
+		r, err := (&tool.TraceQuery{}).Execute(types.ToolBusContext(ctx, types.AgentExplorer), args)
+		if err != nil || !r.Success {
+			t.Fatalf("launch query failed: %v %s", err, r.Summary)
+		}
+		return r
+	}
+	open := call(map[string]any{"source": "path", "path": path, "view": "launch_instances", "pid": 600})
+	var openWindow tracequery.LaunchInstancesResult
+	for _, o := range open.Observations {
+		if tool.IsTraceLaunchWindowRecord(o) {
+			p, ok := tool.DecodeTraceLaunchInstances(o, open.Observations)
+			if !ok {
+				t.Fatal("the open-window call does not decode")
+			}
+			openWindow = p
+		}
+	}
+	bounded := call(map[string]any{"source": "path", "path": path, "view": "launch_instances", "pid": 600,
+		"time_start": openWindow.Window.StartTs, "time_end": openWindow.Window.EndTs})
+	if open.Observations[0].ID == bounded.Observations[0].ID {
+		t.Fatal("fixture: the two calls are one publication")
+	}
+	ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: []types.ToolResult{open, bounded}})
+	twins := types.TraceWindowTableRecordTwinsForAgentContext(ctx)
+	repeated := 0
+	for _, o := range bounded.Observations {
+		if twins[o.ID] != "" {
+			repeated++
+		}
+	}
+	if repeated != len(bounded.Observations) {
+		t.Fatalf("fixture: %d of the repeat's %d records are decided repeats (%v)", repeated, len(bounded.Observations), twins)
+	}
+	prompt := (&answerDocumentEvaluator{}).BuildInitialInstruction(ctx, nil)
+	if n := strings.Count(prompt, "## 启动实例（launch_instances）"); n != 1 ||
+		!strings.Contains(prompt, "启动实例查询：可展示=1，已展示=1，另省略查询=0，记录不完整而未展示的查询=0，所问来源或时间窗之外而未展示的查询=0") {
+		t.Fatalf("a repeated publication took a slot (%d shown):\n%s", n, prompt)
+	}
+	doubled := append(append([]types.ObservationRecord(nil), open.Observations...), open.Observations...)
+	if got := renderAnswerDocLaunchInstances(nil, types.ObservationLedger{Records: doubled}); strings.Count(got, "## 启动实例（launch_instances）") != 1 ||
+		!strings.Contains(got, "可展示=1，已展示=1") {
+		t.Fatalf("one call listed twice in the ledger:\n%s", got)
+	}
+}
+
+// The budgeted finalizer request (the deferred short path, taken when the
+// bounded-target projection keeps no generic row) carries the launch section
+// like the unbudgeted one.
+func TestLaunchInstancesHandoffSurvivesTheBudgetedRequest(t *testing.T) {
+	path := launchHandoffFixture(t)
+	ctx := launchHandoffCtx(t)
+	rm := &ctx.AnalysisIR.RequestModel
+	rm.RuntimeQuestionProfile = &types.RuntimeQuestionProfile{Scope: types.RuntimeQuestionScopeBoundedFactSet,
+		FactFamilies: []types.RuntimeQuestionFactFamily{types.RuntimeQuestionFactCountOrDuration}}
+	rm.RuntimeTargets = []types.RuntimeTarget{{Kind: types.RuntimeTargetKindThread, PID: 7001, Source: "user_explicit"}}
+	ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: []types.ToolResult{launchHandoffCall(t, ctx, path, 10.02)}})
+	if kept, _, _ := answerDocFinalizerObservationRecordsWithRepeats(ctx, answerDocObservationLedger(ctx).Records); len(kept) != 0 {
+		t.Fatalf("fixture: the projection kept %d rows; this pin no longer covers the short path", len(kept))
+	}
+	run := dispatchFinalizerIdentity(t, ctx, traceTeachingSkill(t, "answer-document-skill"), dynamicContextRoomyWindow, false)
+	if run.eval == nil || run.eval.promptBudget == nil {
+		t.Fatal("fixture: the request was not budgeted")
+	}
+	if strings.Count(run.dynamic, "### 启动实例（来自精确启动协议记录）") != 1 || !strings.Contains(run.dynamic, "container_activity:600/g1#1") ||
+		!strings.Contains(run.dynamic, "启动实例查询：可展示=1，已展示=1") {
+		t.Fatalf("launch section lost in the budgeted request:\n%s", run.dynamic)
+	}
+}

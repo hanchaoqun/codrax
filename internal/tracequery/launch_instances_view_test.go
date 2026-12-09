@@ -716,6 +716,17 @@ func TestLaunchInstancesTeachingSingleSource(t *testing.T) {
 		!strings.Contains(LaunchInstancesTeaching, AsyncSpanPairingRule) {
 		t.Fatal("teaching surfaces are not built from one source")
 	}
+	// The answer stage reads every part a listed instance is stated in
+	// (completion, endpoints and relations, window relations, limits); the
+	// tool schema adds the scope and the async pairing rule.
+	for name, part := range map[string]string{"completion": LaunchInstancesCompletionTeaching, "endpoints": launchTeachingEndpoints, "window": launchTeachingWindow, "limits": launchTeachingLimits} {
+		if !strings.Contains(LaunchInstancesHandoffTeaching, part) || !strings.Contains(LaunchInstancesTeaching, part) {
+			t.Fatalf("teaching part %s missing from a surface", name)
+		}
+	}
+	if !strings.Contains(LaunchInstancesTeaching, launchTeachingScope) || !strings.Contains(LaunchInstancesTeaching, launchTeachingAsync) {
+		t.Fatal("the schema teaching lacks the scope or the async pairing part")
+	}
 	for _, internal := range []string{launchTokenTableVersion, processScopeBasisNamespacePID, processScopeBasisHostTGID, "open_at_capture_end", "launchLedger", "processScopeIdentity"} {
 		if strings.Contains(LaunchInstancesTeaching, internal) || strings.Contains(LaunchInstancesHandoffTeaching, internal) {
 			t.Fatalf("internal name %q in model-facing teaching", internal)
