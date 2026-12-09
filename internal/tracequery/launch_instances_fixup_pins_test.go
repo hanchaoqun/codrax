@@ -383,6 +383,36 @@ func launchFlightEnd(fl *launchLedgerFlight, key launchLedgerKey, err error, lea
 	close(fl.done)
 }
 
+// The building call's own cancellation, through the real leader step: a
+// waiter on its flight whose context is live builds the ledger itself and
+// answers with it; the leader answers with its cancellation.
+func TestLaunchInstancesLedgerLeaderCancellationIsItsOwn(t *testing.T) {
+	f, _ := launchX1cFixture()
+	path := f.write(t)
+	id := launchFxIdentity(t, path)
+	key := launchLedgerKey{anchor: traceAnchorKeyForIdentity(path, id), version: launchTokenTableVersion, flavor: TraceFlavorAuto}
+	before, _ := launchLedgerMemo.counters()
+	fl, got := launchFlightWaiter(t, key, func() (*launchLedger, error) {
+		return launchLedgerFor(context.Background(), path, id, TraceFlavorAuto)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if l, err := launchLedgerMemo.lead(ctx, key, fl, path, id, TraceFlavorAuto); err == nil || l != nil {
+		t.Fatalf("cancelled leader built a ledger: %v %v", l, err)
+	}
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Fatalf("waiter answered the leader's cancellation: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("waiter did not return")
+	}
+	if after, _ := launchLedgerMemo.counters(); after-before != 1 {
+		t.Fatalf("waiter builds = %d, want 1 (its own)", after-before)
+	}
+}
+
 // A waiter whose own context is live does not take the leader's
 // cancellation as its answer: it builds the ledger itself. A leader's
 // failure that is not its own cancellation is every waiter's answer.

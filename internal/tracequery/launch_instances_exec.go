@@ -102,6 +102,12 @@ func launchLedgerFor(ctx context.Context, path string, expected traceFileIdentit
 	c.inflight[key] = fl
 	c.scans++
 	c.mu.Unlock()
+	return c.lead(ctx, key, fl, path, expected, flavor)
+}
+
+// lead builds the ledger of a flight this call registered, ends the flight
+// with this call's result and context, and keeps a built ledger.
+func (c *launchLedgerCache) lead(ctx context.Context, key launchLedgerKey, fl *launchLedgerFlight, path string, expected traceFileIdentity, flavor TraceFlavor) (*launchLedger, error) {
 	l, err := buildLaunchLedgerHeld(ctx, path, expected, flavor)
 	fl.finish(ctx, l, err)
 	c.mu.Lock()
