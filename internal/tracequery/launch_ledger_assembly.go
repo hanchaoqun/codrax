@@ -115,6 +115,8 @@ func (b *launchLedgerBuilder) finish() *launchLedger {
 		TokenTableVersion: launchTokenTableVersion,
 		CaptureFirst:      b.first,
 		CaptureLast:       b.last,
+		tsMin:             b.minTs,
+		tsMax:             b.maxTs,
 		LifecycleCaptured: b.sawWakeupNew,
 		SwitchCaptured:    b.sawSwitch,
 		Complete:          true,
@@ -129,6 +131,9 @@ func (b *launchLedgerBuilder) finish() *launchLedger {
 	if b.hostlessTokenRows > 0 {
 		l.Complete = false
 		l.Caveats = append(l.Caveats, fmt.Sprintf("launch_token_rows_without_host_tgid=%d; exact launch tokens on rows whose header carries no host process were not admitted", b.hostlessTokenRows))
+	}
+	for _, id := range b.sourceCommentOrder {
+		l.SourceComments = append(l.SourceComments, *b.sourceComments[id])
 	}
 	sort.SliceStable(b.records, func(i, j int) bool { return b.records[i].firstPoint().Line < b.records[j].firstPoint().Line })
 	gens := map[launchGenerationKey]*launchGenerationRecords{}
@@ -811,16 +816,23 @@ func launchSceneIDField(text string) string {
 }
 
 // attributeRenderServiceReports: a first-frame report names an exact pid; it
-// belongs to that pid's live generation at the report row. With exactly one
-// native ability instance there it is witnessed, with more it is a candidate
-// for each, with none it stays unattributed.
+// belongs to that pid's live generation at the report row. With none there
+// it stays unattributed. Every report is listed on its instance with its
+// order against that instance's anchor row; only one report per instance is
+// ever witnessed (N5, R-391-5 Q7):
+//   - exactly one native ability instance: the first report after its anchor
+//     row is witnessed; a report before the anchor and every later report
+//     are candidates;
+//   - several instances: every report is a candidate on each (row order
+//     never decides between launches of one generation).
 func (a *launchAssembly) attributeRenderServiceReports(reports []*launchRecord) {
+	witnessed := map[*launchInstance]bool{}
 	for _, r := range reports {
 		target := r.TargetGeneration
+		line := r.firstPoint().Line
 		alive := false
 		if target != nil {
 			if f := a.b.facts[launchTidGen{tid: target.HostTGID, ordinal: target.Ordinal}]; f != nil {
-				line := r.firstPoint().Line
 				alive = f.firstSeen.Line > 0 && f.firstSeen.Line <= line && (f.death == nil || f.death.Line >= line)
 			}
 		}
@@ -832,11 +844,25 @@ func (a *launchAssembly) attributeRenderServiceReports(reports []*launchRecord) 
 		case 0:
 			a.l.Unattributed = append(a.l.Unattributed, *r)
 		case 1:
-			natives[0].Endpoints = append(natives[0].Endpoints, launchWitnessedAt(launchEndpointSystemFirstFrame, "exact_reported_pid_live_generation_single_instance", r, r.Begin))
+			n := natives[0]
+			ep := launchWitnessedAt(launchEndpointSystemFirstFrame, "exact_reported_pid_live_generation_single_instance", r, r.Begin)
+			switch {
+			case line < n.Anchor.firstPoint().Line:
+				ep.Status, ep.Basis, ep.Order = launchStatusCandidate, "exact_reported_pid_live_generation_report_precedes_launch_anchor", launchOrderBeforeAnchor
+			case witnessed[n]:
+				ep.Status, ep.Basis, ep.Order = launchStatusCandidate, "exact_reported_pid_live_generation_later_report", launchOrderAfterFirstReport
+			default:
+				ep.Order = launchOrderFirstAfterAnchor
+				witnessed[n] = true
+			}
+			n.Endpoints = append(n.Endpoints, ep)
 		default:
 			for _, n := range natives {
 				ep := launchWitnessedAt(launchEndpointSystemFirstFrame, "exact_reported_pid_live_generation_multiple_instances", r, r.Begin)
-				ep.Status = launchStatusCandidate
+				ep.Status, ep.Order = launchStatusCandidate, launchOrderAfterAnchor
+				if line < n.Anchor.firstPoint().Line {
+					ep.Order = launchOrderBeforeAnchor
+				}
 				n.Endpoints = append(n.Endpoints, ep)
 			}
 		}

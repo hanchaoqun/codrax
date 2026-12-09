@@ -207,7 +207,18 @@ type launchEndpoint struct {
 	Basis   string        `json:"basis"`
 	At      *launchPoint  `json:"at,omitempty"`
 	Witness *launchRecord `json:"witness,omitempty"`
+	// Order is the witness row's order against the instance's anchor row
+	// (system first-frame reports only; N5).
+	Order string `json:"order,omitempty"`
 }
+
+// Report order against an instance's anchor row (N5).
+const (
+	launchOrderBeforeAnchor     = "before_launch_anchor"
+	launchOrderFirstAfterAnchor = "first_after_launch_anchor"
+	launchOrderAfterFirstReport = "after_first_report"
+	launchOrderAfterAnchor      = "after_launch_anchor"
+)
 
 type launchGap struct {
 	Begin       launchPoint    `json:"begin"`
@@ -292,6 +303,18 @@ type launchLedger struct {
 	// activity on a process without an instance ...).
 	Unattributed []launchRecord `json:"unattributed,omitempty"`
 	Caveats      []string       `json:"caveats,omitempty"`
+	// SourceComments are source-table intervals relayed as typed comments
+	// (typed_comment_only), never instances.
+	SourceComments []launchSourceComment `json:"-"`
+	// scan is the parse census of the one streaming pass (public result
+	// header only).
+	scan launchScanCensus
+	// tsMin/tsMax bound every captured row's timestamp.
+	tsMin, tsMax float64
+}
+
+type launchScanCensus struct {
+	lines, scanned, events, unparsed, panics, regressions int
 }
 
 // ---------------------------------------------------------------------------
@@ -332,13 +355,20 @@ type launchLedgerBuilder struct {
 	processFirstRow map[launchGenerationKey]launchPoint
 	first, last     launchPoint
 	started         bool
-	sawWakeupNew    bool
-	sawSwitch       bool
-	stackOverflow   bool
+	// minTs/maxTs bound every row's timestamp (rows need not be in time
+	// order); the view's default window is [minTs, maxTs].
+	minTs, maxTs  float64
+	sawWakeupNew  bool
+	sawSwitch     bool
+	stackOverflow bool
 	// hostlessTokenRows counts exact token rows whose header carries no host
 	// TGID; no host process generation can own them (disclosed, not guessed).
 	hostlessTokenRows int
 	caveats           []string
+	// app_startup source intervals by source row id, in first-row order
+	// (slice 7; typed_comment_only).
+	sourceComments     map[int64]*launchSourceComment
+	sourceCommentOrder []int64
 }
 
 const (
@@ -404,8 +434,10 @@ func (b *launchLedgerBuilder) observe(ev Event) {
 	pt := launchPoint{Line: ev.Line, Ts: ev.Ts}
 	if !b.started {
 		b.first, b.started = pt, true
+		b.minTs, b.maxTs = pt.Ts, pt.Ts
 	}
 	b.last = pt
+	b.minTs, b.maxTs = min(b.minTs, pt.Ts), max(b.maxTs, pt.Ts)
 	if ev.Type == EventSchedSwitch {
 		b.sawSwitch = true
 	}
@@ -475,6 +507,11 @@ func (b *launchLedgerBuilder) observe(ev Event) {
 		f.names.header(ev.Comm, ev.Line, ev.Ts)
 	}
 	if ev.Type != EventTraceMark {
+		return
+	}
+	if ev.Name == launchProcessIntervalEventName && ev.PluginFields != nil && ev.PluginFields.MarkerNameOrigin != nil {
+		// A source-table interval row has no emitter: never a protocol record.
+		b.observeSourceInterval(ev, ev.PluginFields.MarkerNameOrigin)
 		return
 	}
 	b.ns.observe(&ev)

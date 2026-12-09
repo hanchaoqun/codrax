@@ -1559,3 +1559,64 @@ func TestHMC043X1fBindingUniquenessGuards(t *testing.T) {
 		})
 	}
 }
+
+// N5 (R-391-5 Q7): per native ability instance at most one first-frame report
+// is witnessed — the first after its anchor row in a single-instance
+// generation; a report before the anchor and every later report stay listed
+// as candidates with their order. With two instances every report is a
+// candidate on each, ordered against each anchor.
+func TestHMC043X1gFirstFrameReportOrderN5(t *testing.T) {
+	f := newLaunchFx()
+	f.wakeupNew(1, 1, 500)
+	f.wakeupNew(1, 1, 520)
+	f.row(500, 500, "sched_waking: comm=t pid=500 prio=120 target_cpu=000")
+	early := f.b(1800, 1425, 1425, fmt.Sprintf(launchFxRS, 500))
+	f.e(1800, 1425, 1425)
+	anchor, _ := f.span(500, 500, 500, fmt.Sprintf(launchFxHLA, "com.n"))
+	first := f.b(1800, 1425, 1425, fmt.Sprintf(launchFxRS, 500))
+	f.e(1800, 1425, 1425)
+	later := f.b(1800, 1425, 1425, fmt.Sprintf(launchFxRS, 500))
+	f.e(1800, 1425, 1425)
+	a1, _ := f.span(520, 520, 520, fmt.Sprintf(launchFxHLA, "com.two"))
+	between := f.b(1800, 1425, 1425, fmt.Sprintf(launchFxRS, 520))
+	f.e(1800, 1425, 1425)
+	a2, _ := f.span(520, 520, 520, fmt.Sprintf(launchFxHLA, "com.two"))
+	after := f.b(1800, 1425, 1425, fmt.Sprintf(launchFxRS, 520))
+	f.e(1800, 1425, 1425)
+	l := f.ledger(t)
+	if anchor >= first || a1 >= between || between >= a2 {
+		t.Fatal("fixture order")
+	}
+	type got struct {
+		status, order string
+		line          int
+	}
+	reports := func(id string) []got {
+		var out []got
+		for _, ep := range launchFxInstance(t, l, id).Endpoints {
+			if ep.Kind == launchEndpointSystemFirstFrame {
+				line := 0
+				if ep.At != nil {
+					line = ep.At.Line
+				}
+				out = append(out, got{ep.Status, ep.Order, line})
+			}
+		}
+		return out
+	}
+	want := []got{{launchStatusCandidate, launchOrderBeforeAnchor, early}, {launchStatusWitnessed, launchOrderFirstAfterAnchor, first}, {launchStatusCandidate, launchOrderAfterFirstReport, later}}
+	if g := reports("native_ability:500/g1#1"); !reflect.DeepEqual(g, want) {
+		t.Fatalf("single instance reports %+v, want %+v", g, want)
+	}
+	want1 := []got{{launchStatusCandidate, launchOrderAfterAnchor, between}, {launchStatusCandidate, launchOrderAfterAnchor, after}}
+	want2 := []got{{launchStatusCandidate, launchOrderBeforeAnchor, between}, {launchStatusCandidate, launchOrderAfterAnchor, after}}
+	if g := reports("native_ability:520/g1#1"); !reflect.DeepEqual(g, want1) {
+		t.Fatalf("first of two instances %+v, want %+v", g, want1)
+	}
+	if g := reports("native_ability:520/g1#2"); !reflect.DeepEqual(g, want2) {
+		t.Fatalf("second of two instances %+v, want %+v", g, want2)
+	}
+	if len(l.Unattributed) != 0 {
+		t.Fatalf("no report may be dropped or unattributed: %+v", l.Unattributed)
+	}
+}
