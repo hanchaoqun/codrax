@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -725,19 +726,27 @@ func TestLaunchInstancesTeachingSingleSource(t *testing.T) {
 // A pid lists the instances tied to it by exact relations transitively (the
 // desktop scene reaches the process through the system launch); records of a
 // listed instance outside the window have a known zero in-window length.
-func TestLaunchInstancesPublicExactRelationClosureAndOutsideRecords(t *testing.T) {
-	f := newLaunchFx()
+// launchClosureFx: a desktop scene tied by its package token to a system
+// launch, which the container process self-reports; the scene reaches the
+// process in two exact hops.
+func launchClosureFx() (f *launchFx, startProc, act, draw int) {
+	f = newLaunchFx()
 	sys := func(payload string) int { return f.mark(7001, launchFxSystem, payload) }
 	f.s(3601, 3600, 3600, "H:[Window]startSceneFromIcon bundleName:com.f", "11")
 	sys(fmt.Sprintf("S|%d|launching: com.f|1", launchFxSysPID))
-	startProc := sys(fmt.Sprintf("B|%d|Start proc: com.f", launchFxSysPID))
+	startProc = sys(fmt.Sprintf("B|%d|Start proc: com.f", launchFxSysPID))
 	sys(fmt.Sprintf("E|%d", launchFxSysPID))
 	f.wakeupNew(1, 1, 600)
 	f.containerProcess(600, 3131)
-	act := f.activity(600, 3131, "com.f.Main")
-	draw, _ := f.span(600, 600, 3131, "DrawFrames setSurfaceName com.f/com.f.Main")
+	act = f.activity(600, 3131, "com.f.Main")
+	draw, _ = f.span(600, 600, 3131, "DrawFrames setSurfaceName com.f/com.f.Main")
 	sys(fmt.Sprintf("F|%d|launching: com.f|1", launchFxSysPID))
 	f.fin(3601, 3600, 3600, "H:[Window]startSceneFromIcon bundleName:com.f", "11")
+	return f, startProc, act, draw
+}
+
+func TestLaunchInstancesPublicExactRelationClosureAndOutsideRecords(t *testing.T) {
+	f, startProc, act, draw := launchClosureFx()
 	path := f.write(t)
 	whole, _ := launchPublic(t, path, launchQ(600))
 	kinds := map[string]string{}
@@ -785,5 +794,137 @@ func TestLaunchInstancesRefusesSeveralArtifacts(t *testing.T) {
 	idx.TraceArtifacts = idx.TraceArtifacts[2:]
 	if p, _ := buildLaunchInstances(idx, launchQ(0, 1, 2)); !strings.HasPrefix(p.Reason, "launch_instances_source_unavailable=true;") {
 		t.Fatalf("no source: %+v", p)
+	}
+}
+
+// The closure over exact relations does not depend on the order relations
+// were recorded in: every order lists the same instances.
+func TestLaunchInstancesClosureIsTransitiveInEveryRelationOrder(t *testing.T) {
+	f, _, _, _ := launchClosureFx()
+	l := f.ledger(t)
+	w := launchWindow{Start: 0, End: 100}
+	scope := launchInstancesScope{host: 600, identity: processScopeIdentity{Basis: processScopeBasisHostTGID}}
+	want := launchPublicIDs(projectLaunchInstances(l, "p", w, 600, scope))
+	if len(want) < 3 {
+		t.Fatalf("closure fixture lists %v", want)
+	}
+	exact := 0
+	for _, r := range l.Relations {
+		if r.Exact {
+			exact++
+		}
+	}
+	if exact < 2 {
+		t.Fatalf("fixture needs two exact hops: %+v", l.Relations)
+	}
+	reversed := *l
+	reversed.Relations = append([]launchRelation(nil), l.Relations...)
+	for i, j := 0, len(reversed.Relations)-1; i < j; i, j = i+1, j-1 {
+		reversed.Relations[i], reversed.Relations[j] = reversed.Relations[j], reversed.Relations[i]
+	}
+	if got := launchPublicIDs(projectLaunchInstances(&reversed, "p", w, 600, scope)); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("relation order changed the listing: %v vs %v", got, want)
+	}
+}
+
+// A relation that is time overlap only never lists an instance under a pid.
+func TestLaunchInstancesPublicTimeOverlapNeverLists(t *testing.T) {
+	f := newLaunchFx()
+	f.s(7001, launchFxSystem, launchFxSysPID, "launching: com.c", "1")
+	f.span(500, 500, 500, fmt.Sprintf(launchFxHLA, "com.inside"))
+	f.fin(7001, launchFxSystem, launchFxSysPID, "launching: com.c", "1")
+	path := f.write(t)
+	all, _ := launchPublic(t, path, launchQ(0))
+	overlap := false
+	for _, r := range all.Relations {
+		if r.Relation == launchRelationTimeOverlap && !r.Exact {
+			overlap = true
+		}
+	}
+	if !overlap {
+		t.Fatalf("fixture has no time-overlap relation: %+v", all.Relations)
+	}
+	p, _ := launchPublic(t, path, launchQ(500))
+	if ids := launchPublicIDs(p); len(ids) != 1 || ids[0] != "native_ability:500/g1#1" {
+		t.Fatalf("pid 500 lists %v", ids)
+	}
+}
+
+// An unattributed first-frame report emitted by the render service but
+// naming the target process is listed under that process's pid.
+func TestLaunchInstancesPublicUnattributedReportNamingTheProcess(t *testing.T) {
+	f := newLaunchFx()
+	f.wakeupNew(1, 1, 600)
+	f.containerProcess(600, 3131)
+	f.activity(600, 3131, "com.c.Main")
+	rs := f.b(1800, 1425, 1425, fmt.Sprintf(launchFxRS, 600))
+	f.e(1800, 1425, 1425)
+	path := f.write(t)
+	p, _ := launchPublic(t, path, launchQ(600))
+	found := false
+	for _, r := range p.Unattributed {
+		if r.Begin != nil && r.Begin.Line == rs && r.ReportedPID == 600 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("report naming pid 600 not listed under it: %+v", p.Unattributed)
+	}
+	if q, _ := launchPublic(t, path, launchQ(1425)); len(q.Unattributed) != 1 {
+		t.Fatalf("report not listed under its emitter: %+v", q.Unattributed)
+	}
+}
+
+// Without a time bound the window is the bounds of every row's timestamp,
+// whatever the row order.
+func TestLaunchInstancesDefaultWindowIsTheRowTimestampBounds(t *testing.T) {
+	f := newLaunchFx()
+	f.wakeupNew(1, 1, 600)
+	f.containerProcess(600, 3131)
+	f.activity(600, 3131, "com.c.Main")
+	last := f.ts
+	f.lines = append(f.lines, fmt.Sprintf(" t-%d (%5d) [000] .... %.6f: %s", 900, 900, 5.5, "sched_wakeup_new: comm=x pid=901 prio=120 target_cpu=001"))
+	path := f.write(t)
+	p, _ := launchPublic(t, path, launchQ(0))
+	if p.Window.StartTs != 5.5 || math.Abs(p.Window.EndTs-last) > 1e-9 {
+		t.Fatalf("default window %+v, want [5.5, %.6f]", p.Window, last)
+	}
+}
+
+// Every list of an instance is capped at the record cap with its omitted
+// count.
+func TestLaunchInstancesInstanceListsStateOmissions(t *testing.T) {
+	n := LaunchInstancesRecordCap + 3
+	var inst launchInstance
+	for i := 0; i < n; i++ {
+		b, e := launchPoint{Line: 2*i + 1, Ts: float64(i)}, launchPoint{Line: 2*i + 2, Ts: float64(i) + 0.5}
+		r := launchRecord{Begin: &b, End: &e, Completion: launchCompletionClosed}
+		inst.Phases = append(inst.Phases, r)
+		inst.Observations = append(inst.Observations, r)
+		inst.Gaps = append(inst.Gaps, launchGap{Begin: e, End: launchPoint{Line: 2*i + 3, Ts: float64(i) + 1}, Attribution: "unattributed"})
+		inst.Endpoints = append(inst.Endpoints, launchNotWitnessed(launchEndpointSystemFirstFrame, "fixture"))
+	}
+	v := launchInstanceView(inst, "target_process", launchWindowInside, launchWindow{Start: 0, End: 100}, &launchLedger{})
+	if len(v.Phases) != LaunchInstancesRecordCap || v.OmittedPhases != 3 || len(v.Observations) != LaunchInstancesRecordCap || v.OmittedObservations != 3 ||
+		len(v.Gaps) != LaunchInstancesRecordCap || v.OmittedGaps != 3 || len(v.Endpoints) != LaunchInstancesRecordCap || v.OmittedEndpoints != 3 {
+		t.Fatalf("caps: phases %d/%d observations %d/%d gaps %d/%d endpoints %d/%d", len(v.Phases), v.OmittedPhases, len(v.Observations), v.OmittedObservations,
+			len(v.Gaps), v.OmittedGaps, len(v.Endpoints), v.OmittedEndpoints)
+	}
+}
+
+// Queries that list different instances never share a face: the pid and
+// the window are face inputs.
+func TestLaunchInstancesFaceKeysThePidAndTheWindow(t *testing.T) {
+	f, _, act, draw := launchClosureFx()
+	path := f.write(t)
+	faces := map[string]string{}
+	for name, q := range map[string]Query{"all": launchQ(0, 10, 11), "600": launchQ(600, 10, 11), "3600": launchQ(3600, 10, 11), "600-narrow": launchQ(600, 10+float64(act)*0.001, 10+float64(draw)*0.001)} {
+		_, face := launchPublic(t, path, q)
+		for other, otherFace := range faces {
+			if otherFace == face {
+				t.Fatalf("queries %s and %s share face %s", name, other, face)
+			}
+		}
+		faces[name] = face
 	}
 }
