@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hanchaoqun/codrax/internal/tool"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -20,6 +21,11 @@ func answerDocObservationPresentationCandidates(ctx *types.AgentContext, ledger 
 		id := strings.TrimSpace(record.ID)
 		if shadowed[id] || peers && (strings.HasPrefix(id, "log:error:") || id == "log:cross_error_relation") ||
 			types.NativeRuntimeFactPresentationKind(record) == "log_query_coverage" {
+			continue
+		}
+		// Launch instance records are presented whole by their own section
+		// (answer_document_launch_instances.go); they take no generic slot.
+		if tool.IsTraceLaunchInstanceRecord(record) {
 			continue
 		}
 		out = append(out, record)

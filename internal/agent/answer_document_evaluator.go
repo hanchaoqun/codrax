@@ -6282,6 +6282,7 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 	b.WriteString(renderAnswerDocScopedPerfMemberFacts(ctx, ledger, promptLedger, publication))
 	b.WriteString(renderAnswerDocRenderingCandidates(ctx, ledger))
 	b.WriteString(renderAnswerDocTransactionHandoffs(ctx, ledger))
+	b.WriteString(renderAnswerDocLaunchInstances(promptLedger))
 	if measurements := renderAnswerDocCausalIOMeasurements(ctx, ioWaitLedger); measurements != "" {
 		b.WriteString(measurements)
 	}
