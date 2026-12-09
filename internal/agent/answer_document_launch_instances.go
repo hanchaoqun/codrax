@@ -14,18 +14,25 @@ import (
 const answerDocLaunchInstancesQueryLimit = 4
 
 // renderAnswerDocLaunchInstances is the answer-stage handoff of the
-// launch_instances view (HMC-04.3 slice 6). It reads only records that passed
-// the finalizer throat (repeated window-table publications already left out),
-// appends its own section and rewrites no other one. The wording comes from
-// the view's single teaching source. Empty when the view was not called.
-func renderAnswerDocLaunchInstances(ledger types.ObservationLedger) string {
+// launch_instances view (HMC-04.3 slice 6). Like the other dedicated
+// sections (transaction handoffs, resource stacks) it reads the ledger
+// itself rather than the generic listing's rows: the finalizer throat's
+// bounded-target projection keeps generic rows whose subject names the
+// user's target, and a launch record names a launch, never a thread, so it
+// would drop every launch query. What it shares with the throat is the T2
+// decision: a repeated window-table publication takes no slot. A query
+// outside the requested source or explicit window is not shown and is
+// counted. It appends its own section and rewrites no other one; the
+// wording comes from the view's single teaching source. Empty when the
+// view was not called.
+func renderAnswerDocLaunchInstances(ctx *types.AgentContext, ledger types.ObservationLedger) string {
 	type call struct{ path, scope, payload string }
 	keyOf := func(r types.ObservationRecord) call {
 		return call{r.SourceRef.Path, r.SourceRef.QueryScopeID, r.SourceRef.PayloadRef}
 	}
 	members := map[call][]types.ObservationRecord{}
 	var windows []types.ObservationRecord
-	for _, r := range ledger.Records {
+	for _, r := range types.ObservationRecordsWithoutTraceWindowTableTwins(ledger.Records, types.TraceWindowTableRecordTwinsForAgentContext(ctx)) {
 		if !tool.IsTraceLaunchInstanceRecord(r) {
 			continue
 		}
@@ -40,7 +47,7 @@ func renderAnswerDocLaunchInstances(ledger types.ObservationLedger) string {
 	}
 	var b strings.Builder
 	seen := map[call]bool{}
-	accepted, shown, refused := 0, 0, 0
+	accepted, shown, refused, outside := 0, 0, 0, 0
 	for _, w := range windows {
 		key := keyOf(w)
 		if seen[key] {
@@ -50,6 +57,11 @@ func renderAnswerDocLaunchInstances(ledger types.ObservationLedger) string {
 		p, ok := tool.DecodeTraceLaunchInstances(w, members[key])
 		if !ok {
 			refused++
+			continue
+		}
+		if profile, qualified := answerDocRuntimeDisplayScope(ctx, ledger, w); !qualified ||
+			profile.HasExplicitTimeWindows() && !profile.ContainsExplicitTimeWindow(p.Window.StartTs, p.Window.EndTs) {
+			outside++
 			continue
 		}
 		accepted++
@@ -68,8 +80,8 @@ func renderAnswerDocLaunchInstances(ledger types.ObservationLedger) string {
 		b.WriteString("\n")
 		shown++
 	}
-	if accepted > 0 || refused > 0 {
-		fmt.Fprintf(&b, "启动实例查询：可展示=%d，已展示=%d，另省略查询=%d，记录不完整而未展示的查询=%d；省略的查询不是不存在的事实，不同来源和窗口不合并。\n\n", accepted, shown, accepted-shown, refused)
+	if accepted > 0 || refused > 0 || outside > 0 {
+		fmt.Fprintf(&b, "启动实例查询：可展示=%d，已展示=%d，另省略查询=%d，记录不完整而未展示的查询=%d，所问来源或时间窗之外而未展示的查询=%d；省略的查询不是不存在的事实，不同来源和窗口不合并。\n\n", accepted, shown, accepted-shown, refused, outside)
 	}
 	return b.String()
 }

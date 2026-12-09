@@ -6186,12 +6186,12 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 		if deferred != nil {
 			prefix := resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text + answerDocComparisonScopeBoundary(ctx, outsideSelectedWindowRecords) + viewLead
 			deferred.inventory = len(prefix)
-			prefix += renderAnswerDocSeparateIOQueryContext(ctx, separateIOContext)
+			prefix += renderAnswerDocSeparateIOQueryContext(ctx, separateIOContext) + renderAnswerDocLaunchInstances(ctx, ledger)
 			deferred.measurements = len(prefix)
 			deferred.business = len(prefix)
 			return deferred.finish(prefix+renderAnswerDocCausalIOMeasurements(ctx, ioWaitLedger)+renderAnswerDocTraceBlockingWallClockAuthority(ctx, ioWaitLedger), ctx, ledger, promptLedger, publication)
 		}
-		return resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text + answerDocComparisonScopeBoundary(ctx, outsideSelectedWindowRecords) + viewLead + inventoryPrompt + renderAnswerDocSeparateIOQueryContext(ctx, separateIOContext) + renderAnswerDocRuntimeMeasurementChoices(ctx, publication) +
+		return resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text + answerDocComparisonScopeBoundary(ctx, outsideSelectedWindowRecords) + viewLead + inventoryPrompt + renderAnswerDocSeparateIOQueryContext(ctx, separateIOContext) + renderAnswerDocLaunchInstances(ctx, ledger) + renderAnswerDocRuntimeMeasurementChoices(ctx, publication) +
 			renderAnswerDocScopedBusinessTreeFacts(ctx, ledger, promptLedger, publication) +
 			renderAnswerDocCausalIOMeasurements(ctx, ioWaitLedger) + renderAnswerDocTraceBlockingWallClockAuthority(ctx, ioWaitLedger)
 	}
@@ -6200,7 +6200,7 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 		// complete per-occurrence messages and ordered frames in natural
 		// language. Keep machine relation keys in the lossless audit ledger,
 		// not in the answer-writing prompt where they can leak into prose.
-		return viewLead + resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text
+		return viewLead + resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text + renderAnswerDocLaunchInstances(ctx, ledger)
 	}
 	var b strings.Builder
 	b.WriteString("## Observation Ledger\n\n")
@@ -6282,7 +6282,7 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 	b.WriteString(renderAnswerDocScopedPerfMemberFacts(ctx, ledger, promptLedger, publication))
 	b.WriteString(renderAnswerDocRenderingCandidates(ctx, ledger))
 	b.WriteString(renderAnswerDocTransactionHandoffs(ctx, ledger))
-	b.WriteString(renderAnswerDocLaunchInstances(promptLedger))
+	b.WriteString(renderAnswerDocLaunchInstances(ctx, ledger))
 	if measurements := renderAnswerDocCausalIOMeasurements(ctx, ioWaitLedger); measurements != "" {
 		b.WriteString(measurements)
 	}
