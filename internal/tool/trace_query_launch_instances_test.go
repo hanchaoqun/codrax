@@ -303,3 +303,94 @@ func TestTraceQueryLaunchInstancesSchemaCarriesTheTeachingSource(t *testing.T) {
 		t.Fatal("the launch teaching must stay inside the schema; the dispatch description is unchanged")
 	}
 }
+
+// Decoding refuses every inconsistent call whole and keeps the records of
+// other calls out of a call: an extra instance record, a window whose
+// published source differs from its record's, a repeated instance record
+// with another body; records of a second call on the same capture are not
+// part of the first.
+func TestDecodeTraceLaunchInstancesRefusesInconsistentCallsWhole(t *testing.T) {
+	path, _ := launchToolFixture(t)
+	bus, _, _ := hmc17NamedPathContextIn(t, t.TempDir())
+	first, _ := launchToolCall(t, bus, map[string]any{"source": "path", "path": path, "view": "launch_instances", "pid": 600, "time_start": 10.0, "time_end": 10.05})
+	second, _ := launchToolCall(t, bus, map[string]any{"source": "path", "path": path, "view": "launch_instances", "time_start": 10.0, "time_end": 10.06})
+	split := func(r types.ToolResult) (types.ObservationRecord, []types.ObservationRecord) {
+		var window types.ObservationRecord
+		var members []types.ObservationRecord
+		for _, o := range r.Observations {
+			if IsTraceLaunchWindowRecord(o) {
+				window = o
+			} else {
+				members = append(members, o)
+			}
+		}
+		return window, members
+	}
+	window, members := split(first)
+	if len(members) == 0 {
+		t.Fatal("fixture call lists no instance")
+	}
+	withNote := func(r types.ObservationRecord, edit func(*tracequery.LaunchInstanceView)) types.ObservationRecord {
+		raw, ok := traceLaunchUniqueNote(r, types.TraceNoteKeyLaunchInstance)
+		var inst tracequery.LaunchInstanceView
+		if !ok || json.Unmarshal(raw, &inst) != nil {
+			t.Fatalf("instance note: %v", r.RichNotes)
+		}
+		edit(&inst)
+		body, _ := json.Marshal(inst)
+		out := r
+		out.RichNotes = nil
+		for _, n := range r.RichNotes {
+			if strings.HasPrefix(n, types.TraceNoteKeyLaunchInstance+"=") {
+				n = types.TraceNoteKeyLaunchInstance + "=" + string(body)
+			}
+			out.RichNotes = append(out.RichNotes, n)
+		}
+		out.Object = inst.ID
+		return out
+	}
+	extra := withNote(members[0], func(v *tracequery.LaunchInstanceView) { v.ID = "container_process:1/g1#1" })
+	extra.ID += "-extra"
+	if _, ok := DecodeTraceLaunchInstances(window, append(append([]types.ObservationRecord(nil), members...), extra)); ok {
+		t.Fatal("a call with an extra instance record decoded")
+	}
+	differing := withNote(members[0], func(v *tracequery.LaunchInstanceView) { v.Name += "x" })
+	if _, ok := DecodeTraceLaunchInstances(window, append(append([]types.ObservationRecord(nil), members...), differing)); ok {
+		t.Fatal("a repeated instance record with another body decoded")
+	}
+	moved := func(r types.ObservationRecord) types.ObservationRecord { r.SourceRef.Path += ".other"; return r }
+	var movedMembers []types.ObservationRecord
+	for _, m := range members {
+		movedMembers = append(movedMembers, moved(m))
+	}
+	if _, ok := DecodeTraceLaunchInstances(moved(window), movedMembers); ok {
+		t.Fatal("a window whose published source differs from its record's decoded")
+	}
+	window2, members2 := split(second)
+	all := append(append(append([]types.ObservationRecord(nil), first.Observations...), second.Observations...))
+	p1, ok1 := DecodeTraceLaunchInstances(window, all)
+	p2, ok2 := DecodeTraceLaunchInstances(window2, all)
+	if !ok1 || !ok2 || len(p1.Instances) != len(members) || len(p2.Instances) != len(members2) || len(members2) == len(members) {
+		t.Fatalf("two calls on one capture: %v %v (%d/%d, %d/%d)", ok1, ok2, len(p1.Instances), len(members), len(p2.Instances), len(members2))
+	}
+}
+
+// A pid makes the published query process-scoped on its records; without a
+// pid the records carry no target pid and the untargeted default scope every
+// trace_query record carries.
+func TestTraceQueryLaunchInstancesRecordsCarryTheProcessScope(t *testing.T) {
+	path, _ := launchToolFixture(t)
+	bus, _, _ := hmc17NamedPathContextIn(t, t.TempDir())
+	for pid, want := range map[int]string{600: tracequery.TargetScopeProcess, 0: tracequery.TargetScopeThread} {
+		params := map[string]any{"source": "path", "path": path, "view": "launch_instances", "time_start": 10.0, "time_end": 10.05}
+		if pid > 0 {
+			params["pid"] = pid
+		}
+		r, _ := launchToolCall(t, bus, params)
+		for _, o := range r.Observations {
+			if o.SourceRef.QueryTargetScope != want || o.SourceRef.QueryTargetPID != pid {
+				t.Fatalf("pid %d: record %s scope %q pid %d", pid, o.ID, o.SourceRef.QueryTargetScope, o.SourceRef.QueryTargetPID)
+			}
+		}
+	}
+}
