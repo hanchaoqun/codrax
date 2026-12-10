@@ -336,9 +336,29 @@ func TraceLaunchInstancesToolText(p tracequery.LaunchInstancesResult) string {
 	return traceLaunchInstancesText(p, tracequery.LaunchInstancesResultTeaching)
 }
 
+// traceLaunchInstancesHeading opens the view's text; in a tool result the
+// legend block (the result teaching and a blank line) follows it.
+const traceLaunchInstancesHeading = "## 启动实例（launch_instances）\n"
+
+// traceLaunchInstancesLegendSpan is the byte range of the legend block in a
+// trace_query summary: found by the exact heading-plus-legend text at a line
+// start, nothing else. The legend moved to the result from the tool schema
+// (U-391-2 ④), so StoreBlob charges it to neither budget: a result is inline
+// exactly when its text without the legend is, and a preview's head keeps
+// every listing line it would keep without the legend.
+func traceLaunchInstancesLegendSpan(summary string) (blobSpan, bool) {
+	block := tracequery.LaunchInstancesResultTeaching + "\n\n"
+	at := strings.Index(summary, traceLaunchInstancesHeading+block)
+	if at < 0 || at > 0 && summary[at-1] != '\n' {
+		return blobSpan{}, false
+	}
+	start := at + len(traceLaunchInstancesHeading)
+	return blobSpan{start: start, end: start + len(block)}, true
+}
+
 func traceLaunchInstancesText(p tracequery.LaunchInstancesResult, legend string) string {
 	var b strings.Builder
-	b.WriteString("## 启动实例（launch_instances）\n")
+	b.WriteString(traceLaunchInstancesHeading)
 	if legend != "" {
 		b.WriteString(legend + "\n\n")
 	}

@@ -8855,7 +8855,9 @@ const (
 // them last). StoreBlob does not charge these bytes to its budgets, so the
 // fields never move another line of the summary out of the head (the rows
 // themselves sit in the head by construction, B37-RANKPREVIEW). A line that is
-// no row of a preview block is never a span, whatever it carries.
+// no row of a preview block is never a span, whatever it carries. The
+// launch_instances field legend under its view heading is one more span
+// (traceLaunchInstancesLegendSpan, U-391-2 ④).
 func traceQuerySummaryUnchargedSpans(summary string) []blobSpan {
 	lineEnd := func(at int) int {
 		if nl := strings.IndexByte(summary[at:], '\n'); nl >= 0 {
@@ -8885,6 +8887,10 @@ func traceQuerySummaryUnchargedSpans(summary string) []blobSpan {
 			next = end + 1
 		}
 		pos = next
+	}
+	if legend, ok := traceLaunchInstancesLegendSpan(summary); ok {
+		spans = append(spans, legend)
+		sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
 	}
 	return spans
 }

@@ -2,6 +2,7 @@ package tool
 
 import (
 	"bufio"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,11 +18,16 @@ import (
 // number of listed instances; the listing after it is the renderer's text
 // without the legend, which the answer-stage section reads per query.
 
-// launchResultLegendProblems checks one tool result: the view heading is
-// followed by the result teaching exactly once, then the listing; the legend
-// is stated once in the whole result; every typed word is in the
-// vocabulary and no internal identifier appears.
-func launchResultLegendProblems(t *testing.T, name string, r types.ToolResult, p tracequery.LaunchInstancesResult) {
+// launchResultLegendProblems checks one tool result as the explorer receives
+// it (inline, or a preview when the result is over the inline cap): the view
+// heading is followed by the result teaching exactly once, then the listing;
+// the legend is stated once; the full result carries the view's tool text,
+// which is the legend plus the section's per-query text; a preview is the
+// preview of the result without the legend plus the legend; every typed
+// word is in the vocabulary and no internal identifier appears. It reports
+// whether the explorer received a preview and whether the result would have
+// been one had the legend been charged.
+func launchResultLegendProblems(t *testing.T, name string, r types.ToolResult, p tracequery.LaunchInstancesResult) (preview, flipped bool) {
 	t.Helper()
 	head := "## 启动实例（launch_instances）\n" + tracequery.LaunchInstancesResultTeaching + "\n\n查询窗口="
 	if strings.Count(r.Summary, head) != 1 || strings.Count(r.Summary, "## 启动实例（launch_instances）") != 1 {
@@ -31,15 +37,31 @@ func launchResultLegendProblems(t *testing.T, name string, r types.ToolResult, p
 		strings.Count(r.Summary, tracequery.AsyncSpanPairingRule) != 1 {
 		t.Fatalf("%s: the legend is not stated exactly once in the result", name)
 	}
-	if !strings.Contains(r.Summary, TraceLaunchInstancesToolText(p)) {
+	full := r.Summary
+	if preview = strings.Contains(r.Summary, "…[truncated"); preview {
+		b, err := os.ReadFile(r.RawRef)
+		if err != nil {
+			t.Fatalf("%s: the preview's full content: %v", name, err)
+		}
+		full = string(b)
+		block := tracequery.LaunchInstancesResultTeaching + "\n\n"
+		gotWith, _ := StoreBlob(nil, "trace_query", full)
+		gotWithout, _ := StoreBlob(nil, "trace_query", strings.Replace(full, block, "", 1))
+		if strings.Replace(gotWith, block, "", 1) != gotWithout {
+			t.Fatalf("%s: the preview with the legend is not the preview without it plus the legend", name)
+		}
+	}
+	flipped = len(full) > MaxInlineBytes && len(full)-len(tracequery.LaunchInstancesResultTeaching)-2 <= MaxInlineBytes
+	if !strings.Contains(full, TraceLaunchInstancesToolText(p)) {
 		t.Fatalf("%s: the result does not carry the view's tool text", name)
 	}
 	if want := strings.Replace(TraceLaunchInstancesToolText(p), tracequery.LaunchInstancesResultTeaching+"\n\n", "", 1); want != TraceLaunchInstancesText(p) {
 		t.Fatalf("%s: the tool text is not the legend plus the section's per-query text", name)
 	}
-	if problems := TraceLaunchInstancesTextProblems(r.Summary); len(problems) > 0 {
+	if problems := TraceLaunchInstancesTextProblems(full); len(problems) > 0 {
 		t.Fatalf("%s: the tool result carries words outside the vocabulary or internal names %v", name, problems)
 	}
+	return preview, flipped
 }
 
 func TestTraceQueryLaunchInstancesResultStatesTheLegendOnce(t *testing.T) {
@@ -144,24 +166,89 @@ func TestHMC043X3LaunchInstancesToolTextCorpus(t *testing.T) {
 	if len(captures) != 75 {
 		t.Fatalf("census captures=%d want 75", len(captures))
 	}
-	queries := 0
+	queries, previews, flipped := 0, 0, 0
+	count := func(preview, flip bool) {
+		queries++
+		if preview {
+			previews++
+		}
+		if flip {
+			flipped++
+		}
+	}
 	for _, rel := range captures {
 		bus, _, _ := hmc17NamedPathContextIn(t, t.TempDir())
 		path := filepath.Join(root, rel)
 		r, roster := launchToolCall(t, bus, map[string]any{"source": "path", "path": path, "view": "launch_instances"})
-		launchResultLegendProblems(t, rel, r, roster)
+		count(launchResultLegendProblems(t, rel, r, roster))
 		if problems := TraceLaunchInstancesTextProblems(TraceLaunchInstancesText(roster)); len(problems) > 0 {
 			t.Fatalf("%s: section text %v", rel, problems)
 		}
-		queries++
 		for _, h := range roster.Hosts {
 			r, p := launchToolCall(t, bus, map[string]any{"source": "path", "path": path, "view": "launch_instances", "pid": h.HostPID})
-			launchResultLegendProblems(t, rel, r, p)
+			count(launchResultLegendProblems(t, fmt.Sprintf("%s pid=%d", rel, h.HostPID), r, p))
 			if problems := TraceLaunchInstancesTextProblems(TraceLaunchInstancesText(p)); len(problems) > 0 {
 				t.Fatalf("%s pid=%d: section text %v", rel, h.HostPID, problems)
 			}
-			queries++
 		}
 	}
-	t.Logf("captures=%d public queries=%d legend=%d B per result", len(captures), queries, len(tracequery.LaunchInstancesResultTeaching))
+	t.Logf("captures=%d public queries=%d legend=%d B per result; previews=%d (inline cap %d B), of them inline without the legend=%d",
+		len(captures), queries, len(tracequery.LaunchInstancesResultTeaching)+2, previews, MaxInlineBytes, flipped)
+}
+
+// The legend moved from the tool schema to the result, so the blob store
+// charges it to neither budget: a result is inline exactly when its text
+// without the legend is, and a preview shows the legend plus every listing
+// line the preview without the legend shows. The span is the exact
+// heading-plus-legend text at a line start and nothing else.
+func TestTraceQueryLaunchInstancesLegendIsUnchargedByTheBlobStore(t *testing.T) {
+	path, _ := launchToolFixture(t)
+	bus, _, _ := hmc17NamedPathContextIn(t, t.TempDir())
+	r, _ := launchToolCall(t, bus, map[string]any{"source": "path", "path": path, "view": "launch_instances"})
+	if strings.Contains(r.Summary, "…[truncated") {
+		t.Fatal("fixture result is not inline")
+	}
+	block := tracequery.LaunchInstancesResultTeaching + "\n\n"
+	with := r.Summary
+	without := strings.Replace(with, block, "", 1)
+	if strings.Count(with, block) != 1 || len(with)-len(without) != len(block) {
+		t.Fatalf("the result does not carry the legend block once")
+	}
+	spans := traceQuerySummaryUnchargedSpans(with)
+	if len(spans) != 1 || with[spans[0].start:spans[0].end] != block || !strings.HasSuffix(with[:spans[0].start], "\n## 启动实例（launch_instances）\n") {
+		t.Fatalf("the uncharged span is not the legend block under the heading: %+v", spans)
+	}
+	if len(traceQuerySummaryUnchargedSpans(without)) != 0 || len(traceQuerySummaryUnchargedSpans(strings.Replace(with, "\n## 启动实例", "\nx## 启动实例", 1))) != 0 {
+		t.Fatal("a text without the legend under a heading at a line start has an uncharged span")
+	}
+	origMax, origHead, origTail := MaxInlineBytes, previewHeadBytes, previewTailBytes
+	t.Cleanup(func() { MaxInlineBytes, previewHeadBytes, previewTailBytes = origMax, origHead, origTail })
+	// Inline exactly when the text without the legend is.
+	MaxInlineBytes = len(without)
+	if got, ref := StoreBlob(nil, "trace_query", with); got != with || ref != "" {
+		t.Fatalf("a result whose text without the legend fits inline was cut (%d of %d B)", len(got), len(with))
+	}
+	MaxInlineBytes = len(without) - 1
+	if got, _ := StoreBlob(nil, "trace_query", with); got == with {
+		t.Fatal("a result whose text without the legend does not fit stayed inline")
+	}
+	// A preview: the head cut falls inside the listing; the preview with the
+	// legend is the preview without it plus the legend.
+	at := strings.Index(with, block)
+	MaxInlineBytes, previewHeadBytes, previewTailBytes = len(without)/2, at+(len(without)-at)/3, 256
+	gotWith, _ := StoreBlob(nil, "trace_query", with)
+	gotWithout, _ := StoreBlob(nil, "trace_query", without)
+	if !strings.Contains(gotWith, block) || strings.Replace(gotWith, block, "", 1) != gotWithout || !strings.Contains(gotWithout, "…[truncated ") {
+		t.Fatalf("the preview with the legend is not the preview without it plus the legend:\n%s\n----\n%s", gotWith, gotWithout)
+	}
+	// With a rank preview span before it, the spans stay ordered.
+	rank := hmc377R16PreviewHeader(1) + hmc377R16PreviewRow(1, hmc377R16ShortFields)
+	both := rank + with
+	if s := traceQuerySummaryUnchargedSpans(both); len(s) != 2 || s[0].start >= s[1].start || both[s[1].start:s[1].end] != block {
+		t.Fatalf("spans out of order: %+v", s)
+	}
+	both = with + rank
+	if s := traceQuerySummaryUnchargedSpans(both); len(s) != 2 || s[0].start >= s[1].start || both[s[0].start:s[0].end] != block {
+		t.Fatalf("spans out of order: %+v", s)
+	}
 }
