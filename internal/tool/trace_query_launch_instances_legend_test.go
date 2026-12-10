@@ -25,8 +25,9 @@ import (
 // which is the legend plus the section's per-query text; a preview is the
 // preview of the result without the legend plus the legend; every typed
 // word is in the vocabulary and no internal identifier appears. It reports
-// whether the explorer received a preview and whether the result would have
-// been one had the legend been charged.
+// whether the explorer received a preview and whether the result is over the
+// inline cap with the legend but not without it (kept inline because the
+// legend is uncharged).
 func launchResultLegendProblems(t *testing.T, name string, r types.ToolResult, p tracequery.LaunchInstancesResult) (preview, flipped bool) {
 	t.Helper()
 	head := "## 启动实例（launch_instances）\n" + tracequery.LaunchInstancesResultTeaching + "\n\n查询窗口="
@@ -206,7 +207,7 @@ func TestHMC043X3LaunchInstancesToolTextCorpus(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("captures=%d public queries=%d legend=%d B per result; previews=%d (inline cap %d B), of them inline without the legend=%d",
+	t.Logf("captures=%d public queries=%d legend=%d B per result; previews=%d (text without the legend over the %d B inline cap); kept inline by the uncharged legend=%d",
 		len(captures), queries, len(tracequery.LaunchInstancesResultTeaching)+2, previews, MaxInlineBytes, flipped)
 }
 
