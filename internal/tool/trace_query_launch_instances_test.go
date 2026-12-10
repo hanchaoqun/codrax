@@ -282,15 +282,23 @@ func TestTraceQueryLaunchInstancesRefusesUnreadSelectors(t *testing.T) {
 	}
 }
 
+// The explorer's schema carries the view's selection row only (U-391-2 ④):
+// the view description carries it once, no part of the field legend or the
+// async pairing rule is in the schema, and the view's pid is stated once in
+// the whole trace_query schema, in that row — the shared pid field carries
+// no second copy (verifier m21: the duplicate is removed, and this pin is red
+// if it comes back or if the row loses it).
 func TestTraceQueryLaunchInstancesSchemaCarriesTheTeachingSource(t *testing.T) {
+	raw := (&TraceQuery{}).Parameters()
 	var schema map[string]any
-	if err := json.Unmarshal((&TraceQuery{}).Parameters(), &schema); err != nil {
+	if err := json.Unmarshal(raw, &schema); err != nil {
 		t.Fatal(err)
 	}
 	properties := schema["properties"].(map[string]any)
 	view := properties["view"].(map[string]any)
-	if !strings.Contains(view["description"].(string), tracequery.LaunchInstancesTeaching) {
-		t.Fatal("view description lacks the launch teaching source")
+	description := view["description"].(string)
+	if !strings.Contains(description, " "+tracequery.LaunchInstancesTeaching) || strings.Count(string(raw), tracequery.LaunchInstancesTeaching) != 1 {
+		t.Fatal("the view description does not carry the launch selection row once")
 	}
 	found := false
 	for _, v := range view["enum"].([]any) {
@@ -301,6 +309,24 @@ func TestTraceQueryLaunchInstancesSchemaCarriesTheTeachingSource(t *testing.T) {
 	}
 	if strings.Contains((&TraceQuery{}).Description(), tracequery.ViewLaunchInstances) {
 		t.Fatal("the launch teaching must stay inside the schema; the dispatch description is unchanged")
+	}
+	text := string(raw)
+	for _, f := range tracequery.LaunchPublicWordFields() {
+		if strings.Contains(text, f.Part) {
+			t.Fatalf("the schema carries the legend part of field %s", f.Field)
+		}
+	}
+	if strings.Contains(text, tracequery.AsyncSpanPairingRule) || strings.Contains(text, "Record completion:") {
+		t.Fatal("the schema carries the async pairing rule or the field legend")
+	}
+	if n := strings.Count(text, "the launched app's process id"); n != 1 {
+		t.Fatalf("the launch pid is stated %d times in the trace_query schema; want once, in the selection row", n)
+	}
+	if pid := properties["pid"].(map[string]any)["description"].(string); strings.Contains(pid, tracequery.ViewLaunchInstances) {
+		t.Fatalf("the shared pid field carries a launch_instances sentence: %q", pid)
+	}
+	if problems := TraceLaunchInstancesTextProblems(description); len(problems) > 0 {
+		t.Fatalf("the view description carries internal names: %v", problems)
 	}
 }
 

@@ -12,10 +12,11 @@ import (
 )
 
 // HMC-04.3 slice 5/6: the launch_instances view on the trace_query tool. The
-// engine publishes one typed result; this file adds the schema teaching (from
-// the view's single teaching source), the input contract, the streamed lane,
-// the observation records (one window record plus one record per listed
-// instance, each keyed by the engine's launch face) and their decoder.
+// engine publishes one typed result; this file adds the schema's selection row
+// and the result's field legend (both from the view's single teaching source),
+// the input contract, the streamed lane, the observation records (one window
+// record plus one record per listed instance, each keyed by the engine's
+// launch face), their decoder and the view's text.
 
 const TraceLaunchInstancePredicate = "launch_instance_observation"
 
@@ -34,12 +35,10 @@ func traceQueryLaunchInstancesSchema(schema json.RawMessage) json.RawMessage {
 	if view == nil {
 		return schema
 	}
+	// The selection row states the view's pid once (the launched app's
+	// process id, optional); the shared pid field carries no second copy.
 	description, _ := view["description"].(string)
 	view["description"] = description + " " + tracequery.LaunchInstancesTeaching
-	if field, ok := properties["pid"].(map[string]any); ok {
-		description, _ := field["description"].(string)
-		field["description"] = description + " For launch_instances, pid is the launched app's process id (process scope); omit it to list every launch in the window."
-	}
 	var out bytes.Buffer
 	encoder := json.NewEncoder(&out)
 	encoder.SetEscapeHTML(false)
@@ -321,12 +320,29 @@ func launchRefPoint(record string, p *tracequery.LaunchPointView) string {
 	return fmt.Sprintf("%q %s", record, launchPoint(p))
 }
 
-// TraceLaunchInstancesText renders one published view (tool summary and the
-// answer-stage handoff use the same text). Instance and list limits are the
-// engine's; this renderer cuts nothing else.
+// TraceLaunchInstancesText renders one published view without the field
+// legend: the answer-stage handoff states the legend once per section and
+// then each shown query's text. Instance and list limits are the engine's;
+// this renderer cuts nothing else.
 func TraceLaunchInstancesText(p tracequery.LaunchInstancesResult) string {
+	return traceLaunchInstancesText(p, "")
+}
+
+// TraceLaunchInstancesToolText is the view's text in the trace_query tool
+// result: the field legend (with the async pairing rule) once, right under
+// the view heading, then the same listing as TraceLaunchInstancesText. One
+// result states one view, so the legend is written once per result.
+func TraceLaunchInstancesToolText(p tracequery.LaunchInstancesResult) string {
+	return traceLaunchInstancesText(p, tracequery.LaunchInstancesResultTeaching)
+}
+
+func traceLaunchInstancesText(p tracequery.LaunchInstancesResult, legend string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "## 启动实例（launch_instances）\n查询窗口=[%.6f,%.6f]秒；来源=%q；状态=%s", p.Window.StartTs, p.Window.EndTs, p.SourcePath, p.Status)
+	b.WriteString("## 启动实例（launch_instances）\n")
+	if legend != "" {
+		b.WriteString(legend + "\n\n")
+	}
+	fmt.Fprintf(&b, "查询窗口=[%.6f,%.6f]秒；来源=%q；状态=%s", p.Window.StartTs, p.Window.EndTs, p.SourcePath, p.Status)
 	if p.Status != "available" {
 		fmt.Fprintf(&b, "；原因=%s\n", p.Reason)
 		return b.String()

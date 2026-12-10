@@ -5453,7 +5453,7 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 		b.WriteString(TraceRenderingCandidatesText(*result.RenderingCandidates, 12))
 	}
 	if result.LaunchInstances != nil {
-		b.WriteString(TraceLaunchInstancesText(*result.LaunchInstances))
+		b.WriteString(TraceLaunchInstancesToolText(*result.LaunchInstances))
 	}
 	if result.Timeline != nil {
 		b.WriteString("## Thread timeline\n")

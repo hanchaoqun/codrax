@@ -53,7 +53,8 @@ func launchTextGolden(t *testing.T, name, got string) {
 }
 
 // launchTextNegatives: no empty typed field, no doubled separator, no
-// process-scope basis label and no internal identifier.
+// process-scope basis label, no typed word outside its vocabulary field and
+// no internal identifier (TraceLaunchInstancesTextProblems).
 func launchTextNegatives(t *testing.T, name, text string) {
 	t.Helper()
 	for _, bad := range []string{`=""`, "窗口关系= ", "窗口关系=。", "窗口关系=；", "（）", "；；", "=；", "=。", "归属=", "归属依据"} {
@@ -61,8 +62,8 @@ func launchTextNegatives(t *testing.T, name, text string) {
 			t.Fatalf("%s: launch text carries %q:\n%s", name, bad, text)
 		}
 	}
-	if problems := tracequery.LaunchInstancesInternalNameProblems(text); len(problems) > 0 {
-		t.Fatalf("%s: launch text carries internal names %v:\n%s", name, problems, text)
+	if problems := TraceLaunchInstancesTextProblems(text); len(problems) > 0 {
+		t.Fatalf("%s: launch text carries words outside the vocabulary or internal names %v:\n%s", name, problems, text)
 	}
 }
 

@@ -114,11 +114,16 @@ func launchPublicWordProblems(p LaunchInstancesResult) []string {
 
 // Every value of every typed field is named in the teaching part of its
 // field, values listed as defined have exactly one "<value> = " definition
-// there, and that part reaches both teaching surfaces.
+// there, and that part reaches the field legend, which heads the tool result
+// and the answer-stage section; the selection row the explorer's surfaces
+// carry holds no part of it (U-391-2 ④).
 func TestLaunchInstancesTeachingDefinesEveryPublicWord(t *testing.T) {
 	for _, f := range LaunchPublicWordFields() {
-		if !strings.Contains(LaunchInstancesTeaching, f.Part) || !strings.Contains(LaunchInstancesHandoffTeaching, f.Part) {
-			t.Fatalf("field %s: its teaching part is missing from a surface", f.Field)
+		if !strings.Contains(LaunchInstancesLegend, f.Part) || !strings.Contains(LaunchInstancesResultTeaching, f.Part) {
+			t.Fatalf("field %s: its teaching part is missing from the legend", f.Field)
+		}
+		if strings.Contains(LaunchInstancesTeaching, f.Part) {
+			t.Fatalf("field %s: its teaching part is in the selection row", f.Field)
 		}
 		for _, v := range f.Values {
 			word := regexp.MustCompile(`(^|[^a-z0-9_])` + regexp.QuoteMeta(v) + `([^a-z0-9_]|$)`)
@@ -131,19 +136,28 @@ func TestLaunchInstancesTeachingDefinesEveryPublicWord(t *testing.T) {
 			if n := len(def.FindAllStringIndex(f.Part, -1)); n != 1 {
 				t.Fatalf("field %s: value %s defined %d times in its teaching part", f.Field, v, n)
 			}
+			if n := len(def.FindAllStringIndex(LaunchInstancesTeaching, -1)); n != 0 {
+				t.Fatalf("field %s: value %s defined in the selection row", f.Field, v)
+			}
 		}
 	}
 	// The derived end_precedes_begin keeps its one definition (R-391-5 Q1).
-	if strings.Count(LaunchInstancesTeaching, "end_precedes_begin means") != 1 {
+	if strings.Count(LaunchInstancesLegend, "end_precedes_begin means") != 1 {
 		t.Fatal("derived end_precedes_begin must have one definition")
 	}
-	// The default window is stated, with the instruction to pass a window
-	// the question names (critic N1).
-	if !strings.Contains(launchTeachingScope, "without time_start/time_end the window is the whole capture, so when the question names a time window, pass that window") {
-		t.Fatal("the teaching does not state the default window and that a named window is passed")
+	// The text prints complete=true|false on every available view; the
+	// legend defines complete=false once, in its limits part.
+	if strings.Count(LaunchInstancesLegend, "complete=false means some launch protocol rows of the capture could not be admitted or exactly paired") != 1 ||
+		strings.Count(launchTeachingLimits, "complete=false means ") != 1 {
+		t.Fatal("complete=false must have one definition in the legend's limits part")
+	}
+	// The default window is stated in the selection row, with the
+	// instruction to pass the question's window (critic N1, U-391-2 ④).
+	if !strings.Contains(LaunchInstancesTeaching, "Pass the question's window; without time_start/time_end the window is the whole capture.") {
+		t.Fatal("the selection row does not state the default window and that the question's window is passed")
 	}
 	// The teaching itself names no internal identifier.
-	for _, s := range []string{LaunchInstancesTeaching, LaunchInstancesHandoffTeaching} {
+	for _, s := range []string{LaunchInstancesTeaching, LaunchInstancesLegend, LaunchInstancesResultTeaching} {
 		if p := LaunchInstancesInternalNameProblems(s); len(p) > 0 {
 			t.Fatalf("internal names in the teaching: %v", p)
 		}

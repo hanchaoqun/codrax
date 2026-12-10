@@ -701,39 +701,76 @@ func TestLaunchInstancesReadsOnlyItsFaceInputs(t *testing.T) {
 }
 
 // One teaching source: each public completion value has exactly one
-// definition, the handoff wording is built from the same parts, and no
-// internal identity basis or table row name reaches model-facing text.
+// definition, the legend and the tool-result head are built from the same
+// parts, the selection row carries none of them, and no internal identity
+// basis or table row name reaches model-facing text.
 func TestLaunchInstancesTeachingSingleSource(t *testing.T) {
 	for _, value := range []string{"closed", "open", "begin_before_capture", "end_only_in_capture", "open_at_lifecycle_boundary", "pairing_reset_by_malformed_row", "ambiguous_duplicate_begin", "instant", "end_precedes_begin"} {
 		if n := strings.Count(LaunchInstancesCompletionTeaching, "; "+value+" = ") + strings.Count(LaunchInstancesCompletionTeaching, ": "+value+" = "); n != 1 && value != "end_precedes_begin" {
 			t.Fatalf("completion %s defined %d times", value, n)
 		}
-		if !strings.Contains(LaunchInstancesTeaching, value) || !strings.Contains(LaunchInstancesHandoffTeaching, value) {
+		if !strings.Contains(LaunchInstancesLegend, value) || !strings.Contains(LaunchInstancesResultTeaching, value) {
 			t.Fatalf("completion %s missing from a teaching surface", value)
 		}
 	}
-	if strings.Count(LaunchInstancesTeaching, "end_precedes_begin means") != 1 || strings.Count(launchTeachingDerived, "end_precedes_begin means") != 1 {
+	if strings.Count(LaunchInstancesResultTeaching, "end_precedes_begin means") != 1 || strings.Count(launchTeachingDerived, "end_precedes_begin means") != 1 {
 		t.Fatal("derived end_precedes_begin must have one definition")
 	}
-	if !strings.Contains(LaunchInstancesTeaching, LaunchInstancesCompletionTeaching) || !strings.Contains(LaunchInstancesHandoffTeaching, LaunchInstancesCompletionTeaching) ||
-		!strings.Contains(LaunchInstancesTeaching, AsyncSpanPairingRule) {
+	// The answer stage reads every part a listed instance is stated in
+	// (completion, instance, derived phases, endpoints and relations, window
+	// relations, limits); the tool result adds the async pairing rule.
+	if !strings.HasPrefix(LaunchInstancesLegend, LaunchInstancesCompletionTeaching) ||
+		LaunchInstancesResultTeaching != LaunchInstancesLegend+" "+launchTeachingAsync || !strings.Contains(launchTeachingAsync, AsyncSpanPairingRule) {
 		t.Fatal("teaching surfaces are not built from one source")
 	}
-	// The answer stage reads every part a listed instance is stated in
-	// (completion, endpoints and relations, window relations, limits); the
-	// tool schema adds the scope and the async pairing rule.
 	for name, part := range map[string]string{"completion": LaunchInstancesCompletionTeaching, "instance": launchTeachingInstance, "derived": launchTeachingDerived,
 		"endpoints": launchTeachingEndpoints, "window": launchTeachingWindow, "limits": launchTeachingLimits} {
-		if !strings.Contains(LaunchInstancesHandoffTeaching, part) || !strings.Contains(LaunchInstancesTeaching, part) {
-			t.Fatalf("teaching part %s missing from a surface", name)
+		if strings.Count(LaunchInstancesLegend, part) != 1 || strings.Count(LaunchInstancesResultTeaching, part) != 1 {
+			t.Fatalf("teaching part %s is not in the legend once", name)
+		}
+		if strings.Contains(LaunchInstancesTeaching, part) {
+			t.Fatalf("teaching part %s is in the selection row", name)
 		}
 	}
-	if !strings.Contains(LaunchInstancesTeaching, launchTeachingScope) || !strings.Contains(LaunchInstancesTeaching, launchTeachingAsync) {
-		t.Fatal("the schema teaching lacks the scope or the async pairing part")
+	// The selection row states what the view lists, its parameters, the
+	// default window and the optional pid; no definition, no pairing rule.
+	for _, s := range []string{"lists app launch instances recognised from exact launch protocol rows over the whole capture, with their records, phases, endpoints and exact relations",
+		"Parameters: time_start/time_end and an optional process pid (the launched app's process id",
+		"Pass the question's window; without time_start/time_end the window is the whole capture."} {
+		if !strings.Contains(LaunchInstancesTeaching, s) {
+			t.Fatalf("the selection row lacks %q", s)
+		}
+	}
+	if strings.Contains(LaunchInstancesTeaching, AsyncSpanPairingRule) || strings.Contains(LaunchInstancesTeaching, " = ") {
+		t.Fatal("the selection row carries the pairing rule or a definition")
+	}
+	// The capability rows (trace_capabilities / trace_catalog) carry the
+	// same selection row, like every other view's capability rows.
+	views, metrics := 0, 0
+	for _, v := range capabilityViewDescriptors() {
+		if v.View == ViewLaunchInstances {
+			views++
+			if len(v.Limitations) != 1 || v.Limitations[0] != LaunchInstancesTeaching {
+				t.Fatalf("launch capability view row limitations %q", v.Limitations)
+			}
+		}
+	}
+	for _, m := range capabilityMetricDescriptors() {
+		if m.ID == ViewLaunchInstances {
+			metrics++
+			if len(m.Limitations) != 1 || m.Limitations[0] != LaunchInstancesTeaching {
+				t.Fatalf("launch capability metric row limitations %q", m.Limitations)
+			}
+		}
+	}
+	if views != 1 || metrics != 1 {
+		t.Fatalf("launch capability rows: views=%d metrics=%d", views, metrics)
 	}
 	for _, internal := range []string{launchTokenTableVersion, processScopeBasisNamespacePID, processScopeBasisHostTGID, "open_at_capture_end", "launchLedger", "processScopeIdentity"} {
-		if strings.Contains(LaunchInstancesTeaching, internal) || strings.Contains(LaunchInstancesHandoffTeaching, internal) {
-			t.Fatalf("internal name %q in model-facing teaching", internal)
+		for _, s := range []string{LaunchInstancesTeaching, LaunchInstancesLegend, LaunchInstancesResultTeaching} {
+			if strings.Contains(s, internal) {
+				t.Fatalf("internal name %q in model-facing teaching", internal)
+			}
 		}
 	}
 }

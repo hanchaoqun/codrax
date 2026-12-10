@@ -69,13 +69,13 @@ func TestLaunchInstancesHandoffAppearsOnlyWhenCalled(t *testing.T) {
 	}
 	ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: []types.ToolResult{plain}})
 	without := (&answerDocumentEvaluator{}).BuildInitialInstruction(ctx, nil)
-	if strings.Contains(without, "### 启动实例") || strings.Contains(without, tracequery.LaunchInstancesHandoffTeaching) {
+	if strings.Contains(without, "### 启动实例") || strings.Contains(without, tracequery.LaunchInstancesLegend) {
 		t.Fatal("launch section present without a launch query")
 	}
 	launch := launchHandoffCall(t, ctx, path, 10.02)
 	ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: []types.ToolResult{plain, launch}})
 	with := (&answerDocumentEvaluator{}).BuildInitialInstruction(ctx, nil)
-	if strings.Count(with, "### 启动实例（来自精确启动协议记录）") != 1 || !strings.Contains(with, tracequery.LaunchInstancesHandoffTeaching) ||
+	if strings.Count(with, "### 启动实例（来自精确启动协议记录）") != 1 || !strings.Contains(with, tracequery.LaunchInstancesLegend) ||
 		!strings.Contains(with, "启动实例查询：可展示=1，已展示=1，另省略查询=0（其中超出本节长度上限=0），记录不完整而未展示的查询=0，所问来源或时间窗之外而未展示的查询=0") {
 		t.Fatalf("launch section missing or miscounted:\n%s", with)
 	}

@@ -25,11 +25,17 @@ const (
 	LaunchInstancesHostCap     = 24
 )
 
-// The single teaching source of the view (R-391-5 ②): the tool schema, the
-// skill view row, the capability rows and the answer-stage handoff are all
-// built from these parts. Typed public words only.
+// The single teaching source of the view (R-391-5 ②, U-391-2 ④). The
+// explorer's surfaces that every request carries (the tool schema's view
+// description, the skill view row, the capability rows) read the short
+// selection row LaunchInstancesTeaching. The field legend, one definition of
+// every typed word the view publishes, travels with the view's result: once
+// at the head of every launch_instances tool result and once at the head of
+// the answer-stage launch section. Typed public words only.
 const (
-	launchTeachingScope = "launch_instances lists app launch instances recognised from exact launch protocol records over the whole capture; the window only selects which instances are listed and adds in-window durations beside the full ones; without time_start/time_end the window is the whole capture, so when the question names a time window, pass that window. pid selects one host process (the launched app's process id) and also lists instances tied to it by an exact relation; without pid every instance in the window is listed with a per-process count. Thread, line and name filters are not accepted."
+	// LaunchInstancesTeaching is the view's selection row: what it lists, its
+	// parameters and its default window.
+	LaunchInstancesTeaching = "launch_instances lists app launch instances recognised from exact launch protocol rows over the whole capture, with their records, phases, endpoints and exact relations; the window only selects which instances are listed and adds in-window lengths beside the full ones. Parameters: time_start/time_end and an optional process pid (the launched app's process id; it also lists instances tied to that process by an exact relation, and without pid every instance in the window is listed with a per-process count); thread, line and name filters are not accepted. Pass the question's window; without time_start/time_end the window is the whole capture."
 	// LaunchInstancesCompletionTeaching defines every public completion
 	// value (R-391-5 Q1).
 	LaunchInstancesCompletionTeaching = "Record completion: closed = begin and end both recorded; open = begin recorded and the capture ended before any end; begin_before_capture = only the end is recorded and no earlier row of the owning process exists, so the begin predates the capture; end_only_in_capture = only the end is recorded and why the begin is missing is not known; open_at_lifecycle_boundary = begin recorded and the thread that wrote it (for an async record, its owning process) exited or its id was reused before any end; pairing_reset_by_malformed_row = begin recorded and a malformed row of the same emitter reset exact pairing before any end; ambiguous_duplicate_begin = overlapping duplicate begins of one exact key, so no pair is chosen; instant = a single instant record."
@@ -43,11 +49,15 @@ const (
 	launchTeachingLimits    = "Gaps between recorded phases are unattributed. The launch type is relayed verbatim from the system record, never inferred. No phase, gap or duration is a cause and the longest phase is not a bottleneck; other launches interleaved in time are separate instances and never counted into this one. Lists are capped (instances 12 per query, 16 records per list, relations 24), each with its omitted count; a missing row is not an absent fact. complete=false means some launch protocol rows of the capture could not be admitted or exactly paired (a caveat says which), so instances or records may be missing."
 	launchTeachingAsync     = "Async records pair by " + AsyncSpanPairingRule + "."
 
-	// LaunchInstancesTeaching is the view's complete teaching text.
-	LaunchInstancesTeaching = launchTeachingScope + " " + LaunchInstancesCompletionTeaching + " " + launchTeachingInstance + " " + launchTeachingDerived + " " + launchTeachingEndpoints + " " + launchTeachingWindow + " " + launchTeachingLimits + " " + launchTeachingAsync
-	// LaunchInstancesHandoffTeaching is the answer-stage subset: every part a
-	// listed instance is stated in.
-	LaunchInstancesHandoffTeaching = LaunchInstancesCompletionTeaching + " " + launchTeachingInstance + " " + launchTeachingDerived + " " + launchTeachingEndpoints + " " + launchTeachingWindow + " " + launchTeachingLimits
+	// LaunchInstancesLegend is the field legend: every part a listed instance
+	// is stated in, each typed word defined once (LaunchPublicWordFields).
+	// The answer-stage launch section states it once per section.
+	LaunchInstancesLegend = LaunchInstancesCompletionTeaching + " " + launchTeachingInstance + " " + launchTeachingDerived + " " + launchTeachingEndpoints + " " + launchTeachingWindow + " " + launchTeachingLimits
+	// LaunchInstancesResultTeaching heads every launch_instances tool result
+	// once: the field legend and the async pairing rule (N2), which the
+	// explorer read in the view description before the legend moved to the
+	// result.
+	LaunchInstancesResultTeaching = LaunchInstancesLegend + " " + launchTeachingAsync
 
 	// AsyncSpanPairingRule is the one statement of async S/F pairing
 	// (N2): the marker pid, name and cookie within one source, and within one

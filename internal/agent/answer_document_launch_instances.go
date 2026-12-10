@@ -27,8 +27,9 @@ const answerDocLaunchInstancesByteLimit = (64 << 10) - 1024
 // decision: a repeated window-table publication takes no slot. A query
 // outside the requested source or explicit window is not shown and is
 // counted. It appends its own section and rewrites no other one; the
-// wording comes from the view's single teaching source. Empty when the
-// view was not called.
+// wording comes from the view's single teaching source: the field legend
+// once, under the section heading, then each shown query's text (the
+// renderer without the legend). Empty when the view was not called.
 func renderAnswerDocLaunchInstances(ctx *types.AgentContext, ledger types.ObservationLedger) string {
 	type call struct{ path, scope, payload string }
 	keyOf := func(r types.ObservationRecord) call {
@@ -75,7 +76,7 @@ func renderAnswerDocLaunchInstances(ctx *types.AgentContext, ledger types.Observ
 		text := fmt.Sprintf("查询记录=%q；来源=%q；查询标识=%q；完整数据=%q\n", w.ID, w.SourceRef.Path, w.SourceRef.QueryScopeID, w.SourceRef.PayloadRef) + tool.TraceLaunchInstancesText(p)
 		head := ""
 		if shown == 0 {
-			head = "### 启动实例（来自精确启动协议记录）\n\n" + tracequery.LaunchInstancesHandoffTeaching + "\n\n"
+			head = "### 启动实例（来自精确启动协议记录）\n\n" + tracequery.LaunchInstancesLegend + "\n\n"
 		}
 		// The heading and teaching count toward the section's bytes.
 		if b.Len()+len(head)+len(text) > answerDocLaunchInstancesByteLimit {

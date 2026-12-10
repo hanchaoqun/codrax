@@ -110,12 +110,12 @@ func TestLaunchInstancesHandoffHeadingCountsTowardTheCap(t *testing.T) {
 	}
 	under, _ := render(lo)
 	body := strings.Index(under, "启动实例查询：")
-	if !strings.HasPrefix(under, "### 启动实例（来自精确启动协议记录）\n\n"+tracequery.LaunchInstancesHandoffTeaching) || body-1 > answerDocLaunchInstancesByteLimit {
+	if !strings.HasPrefix(under, "### 启动实例（来自精确启动协议记录）\n\n"+tracequery.LaunchInstancesLegend) || body-1 > answerDocLaunchInstancesByteLimit {
 		t.Fatalf("name length %d: shown section %d B (cap %d) or heading/teaching missing", lo, body, answerDocLaunchInstancesByteLimit)
 	}
 	step, _ := render(lo - 1)
-	if d := body - strings.Index(step, "启动实例查询："); d <= 0 || d >= len(tracequery.LaunchInstancesHandoffTeaching) {
-		t.Fatalf("fixture: one name-length step adds %d B; the pin needs 0 < step < teaching (%d B)", d, len(tracequery.LaunchInstancesHandoffTeaching))
+	if d := body - strings.Index(step, "启动实例查询："); d <= 0 || d >= len(tracequery.LaunchInstancesLegend) {
+		t.Fatalf("fixture: one name-length step adds %d B; the pin needs 0 < step < teaching (%d B)", d, len(tracequery.LaunchInstancesLegend))
 	}
 }
 
@@ -153,5 +153,45 @@ func TestLaunchInstancesHandoffRefusesAnotherSource(t *testing.T) {
 	if strings.Contains(got, "## 启动实例（launch_instances）") ||
 		!strings.Contains(got, "启动实例查询：可展示=0，已展示=0，另省略查询=0（其中超出本节长度上限=0），记录不完整而未展示的查询=0，所问来源或时间窗之外而未展示的查询=1；") {
 		t.Fatalf("a query on another source was shown or not counted:\n%s", got)
+	}
+}
+
+// The section's byte cap is 64 KiB − 1 KiB, written out here (verifier m25:
+// the other pins derive their sizes from the constant, so a changed value
+// passed them).
+func TestLaunchInstancesHandoffByteCapIsSixtyFourKiBLessOneKiB(t *testing.T) {
+	if answerDocLaunchInstancesByteLimit != 64512 {
+		t.Fatalf("launch section byte cap = %d B, want 64512 B (64 KiB - 1 KiB)", answerDocLaunchInstancesByteLimit)
+	}
+}
+
+// With several shown queries the heading and the field legend are stated
+// once, at the head of the section, and each shown query follows with its
+// identity line and its text without the legend (verifier m28: a heading and
+// legend repeated per shown query passed every other pin). The section text
+// carries only vocabulary words and no internal identifier, and it does not
+// gain the tool result's async pairing rule.
+func TestLaunchInstancesHandoffStatesHeadingAndLegendOncePerSection(t *testing.T) {
+	path := launchHandoffFixture(t)
+	ctx := launchHandoffCtx(t)
+	var results []types.ToolResult
+	for i := 0; i < 3; i++ {
+		results = append(results, launchHandoffCall(t, ctx, path, 10.012+float64(i)*0.001))
+	}
+	ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: results})
+	got := renderAnswerDocLaunchInstances(ctx, answerDocObservationLedger(ctx))
+	if shown := strings.Count(got, "## 启动实例（launch_instances）"); shown != 3 {
+		t.Fatalf("fixture: %d queries shown; the pin needs several", shown)
+	}
+	head := "### 启动实例（来自精确启动协议记录）\n\n" + tracequery.LaunchInstancesLegend + "\n\n查询记录="
+	if !strings.HasPrefix(got, head) || strings.Count(got, "### 启动实例（来自精确启动协议记录）") != 1 ||
+		strings.Count(got, tracequery.LaunchInstancesLegend) != 1 || strings.Count(got, "Record completion:") != 1 {
+		t.Fatalf("heading or legend not stated once at the section head:\n%s", got)
+	}
+	if strings.Count(got, "查询记录=") != 3 || strings.Contains(got, tracequery.AsyncSpanPairingRule) {
+		t.Fatalf("shown queries lack their identity line or the section gained the pairing rule:\n%s", got)
+	}
+	if problems := tool.TraceLaunchInstancesTextProblems(got); len(problems) > 0 {
+		t.Fatalf("the section carries words outside the vocabulary or internal names %v", problems)
 	}
 }
