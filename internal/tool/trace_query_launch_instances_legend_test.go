@@ -130,10 +130,24 @@ func TestTraceLaunchInstancesTextSlotsReadEveryField(t *testing.T) {
 	if problems := TraceLaunchInstancesTextProblems(text); len(problems) > 0 {
 		t.Fatalf("full text: %v", problems)
 	}
-	// One word outside its field, one internal name: both found.
-	bad := strings.Replace(text, "；类型=container_activity；", "；类型=container_app；", 1) + "launch_tokens/v1"
-	if problems := TraceLaunchInstancesTextProblems(bad); len(problems) < 2 {
-		t.Fatalf("the checker missed a foreign kind or an internal name: %v", problems)
+	// A word outside its field and an internal name are each found on their
+	// own: the foreign word as its field and value, the name by the
+	// internal-name check.
+	foreign := strings.Replace(text, "；类型=container_system_launch；", "；类型=cold_start_guess；", 1)
+	inside := strings.Replace(text, "；completion=closed；", "；completion=open_at_capture_end；", 1)
+	if foreign == text || inside == text {
+		t.Fatal("fixture: the full text states no container_system_launch kind or no closed record")
+	}
+	if problems := TraceLaunchInstancesTextProblems(foreign); len(problems) != 1 || problems[0] != "kind=cold_start_guess" {
+		t.Fatalf("the checker missed a foreign kind: %v", problems)
+	}
+	if problems := TraceLaunchInstancesTextProblems(inside); len(problems) == 0 || problems[0] != "completion=open_at_capture_end" {
+		t.Fatalf("the checker missed an internal completion value: %v", problems)
+	}
+	internal := text + "launch_tokens/v1"
+	problems := TraceLaunchInstancesTextProblems(internal)
+	if len(problems) == 0 || len(problems) != len(tracequery.LaunchInstancesInternalNameProblems(internal)) {
+		t.Fatalf("the checker missed an internal name or reported a word problem: %v", problems)
 	}
 }
 
