@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/analysis/tracefinding"
@@ -56,6 +57,15 @@ func prepareTraceFindingContract(ctx *types.AgentContext) error {
 	if err != nil {
 		return fmt.Errorf("compile trace finding contract: %w", err)
 	}
+	if seatAuthority.Applicable && requestModel.NativeFrameSelection != nil {
+		if board, ok := supplementalFrameWork(requestModel.NativeFrameSelection.Workbench, contract); ok {
+			set.Projections = append(set.Projections, board)
+			contract, err = tracefinding.CompileCandidateContract(ledger, set, seatAuthority)
+			if err != nil {
+				return fmt.Errorf("compile Workbench frame work: %w", err)
+			}
+		}
+	}
 	for _, candidate := range contract.Candidates {
 		logging.Debug("[trace_finding] candidate %s subject=%q evidence=%v qualifier=%s",
 			candidate.Decision.CandidateID, candidate.Decision.SubjectName, candidate.Decision.EvidenceRefs, candidate.Decision.CausalQualifier)
@@ -66,6 +76,36 @@ func prepareTraceFindingContract(ctx *types.AgentContext) error {
 	contract.RootCauseReportEnabled = len(tracefinding.SelectableRootCauseCandidates(contract)) > 0
 	ctx.Mutable.SetTraceFindingContract(contract)
 	return nil
+}
+
+// A proven delay in a wider query can precede the callback. Only evidence
+// bound to the requested thread, window and verified callback makes the
+// original roster sufficient. Keep every existing row and qualifier intact.
+func supplementalFrameWork(frame *types.WorkbenchFrameResult, contract *types.TraceFindingContract) (types.TraceCausalProjection, bool) {
+	board, ok := frame.MeasuredWorkProjection()
+	if !ok {
+		return board, false
+	}
+	anchor := frame.Target.Frame
+	start, end := anchor.Seconds()
+	for _, candidate := range tracefinding.SelectableRootCauseCandidates(contract) {
+		d := candidate.Decision
+		f := d.EvidenceFacts
+		sameWindow := f != nil && f.WindowScope != nil && types.TraceCausalProjectionPrincipalValueSameWindow(
+			board.WindowStartTs, board.WindowEndTs, f.WindowScope.QueryWindowStartTs, f.WindowScope.QueryWindowEndTs)
+		if sameWindow && f.WindowScope.Role == types.TraceQueryWindowScopeRequestedPrincipal &&
+			f.SubjectScope != nil && f.SubjectScope.Binding == types.TraceRankRequestedThreadID && f.SubjectScope.Target.TID == anchor.TID &&
+			d.CausalQualifier == types.TraceCausalQualifierProven &&
+			types.TraceCausalProjectionPrincipalValueWindowContains(start, end, f.SeatStartTs, f.SeatEndTs) {
+			return types.TraceCausalProjection{}, false
+		}
+		board.RankedSeats = slices.DeleteFunc(board.RankedSeats, func(seat types.TraceCausalProjectionNode) bool {
+			return slices.Contains(d.EvidenceRefs, seat.EvidenceID) ||
+				(sameWindow && f.SubjectScope != nil && f.SubjectScope.Member.TID == anchor.TID &&
+					d.Token.Token == seat.TypeToken && d.PhaseName == seat.SpanName && f.LineStart == seat.LineStart && f.LineEnd == seat.LineEnd)
+		})
+	}
+	return board, len(board.RankedSeats) > 0
 }
 
 func traceFindingHasTraceCarrier(ctx *types.AgentContext) bool {

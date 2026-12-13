@@ -74,7 +74,9 @@ type AnswerDocumentV2 struct {
 	FrameComparisonLead     *TraceComparisonFact          `json:"-"`
 	VerifiedTraceComparison *TraceFrameComparisonEvidence `json:"-"`
 	VerifiedFrameJoint      *TraceFrameJointAnalysis      `json:"-"`
-	FrameMeasurements       *AnswerFrameMeasurements     `json:"-"`
+	VerifiedFrameBlocking   *TraceBlockingDiagnosis       `json:"-"`
+	HideFrameIntakeReview   bool                          `json:"-"`
+	FrameMeasurements       *AnswerFrameMeasurements      `json:"-"`
 
 	// Citations is the shared zero-based pool. Each block / item
 	// references citations by integer index (or -1 for "no cite").

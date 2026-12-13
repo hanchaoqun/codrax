@@ -15,12 +15,30 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+func traceAnswerOpening(rm *types.RequestModel) string {
+	if rm == nil {
+		return ""
+	}
+	selection := rm.NativeFrameSelection
+	profile := rm.RuntimeArtifactScopeProfile
+	const opening = "Open the Answer body with an untitled summary block containing exactly one short sentence (about 60 Chinese characters). Use the equivalent wording in the answer language. Put background, scope, supporting measurements, and causal caveats after this sentence.\n"
+	switch {
+	case profile != nil && profile.Comparison.Valid(),
+		selection != nil && selection.Workbench != nil && selection.Workbench.Baseline != nil && selection.Workbench.Selection.Baseline != nil && selection.Workbench.Selection.Baseline.Verified:
+		return opening + "In Chinese begin that sentence with `这两份 Trace 的主要差异是`. Explain the leading like-for-like change using the specific operation or dependency, rather than a scheduler state alone. For a material wait delta, align the same phase on both sides, match transactions and replies, lock intervals or waking peers, compare their wait and counterpart work, and state any residual or missing causal link in the details. When a verified paired-frame total delta is available and the mechanism or specific wait is supported, use summary block id `" + types.TraceComparisonFindingBlockID + "` for the concrete finding, without numbers in its first sentence. The renderer supplies the verified total delta; give both operands and the local differences in later blocks. Otherwise use an ordinary summary with the strongest supported result, and say directly which comparison is unresolved.\n\n"
+	case types.FrameCausalityQualifierApplicable(rm), selection.HasVerifiedWorkbenchFrame():
+		return opening + "In Chinese begin that sentence with `这帧的主要问题是`. Name the most specific measured operation, stage, or wait responsible for the leading cost, along with its thread and one matching measurement. Make the performance problem explicit in that sentence: state what took too long or held up the frame and quantify its cost or share of the measured frame. Compare the main and render costs across the entire frame before choosing the lead. A late wakeup alone does not give the last phase priority. If rendering leads, replace generic 绘制工作 with the measured operation and its own duration, such as rectangle fills, texture upload or shader cache handling. Never use the waiter’s sleep duration as the operation duration. A sequence such as doing layout then waiting for rendering describes ordinary execution and does not explain what made the frame slow. If the wait object or completion relationship is unproven, describe the observed long wait and keep any wakeup distinct from a verified dependency.\n\n"
+	default:
+		return ""
+	}
+}
+
 func workbenchFrameInstructions(frame *types.WorkbenchFrameResult) string {
 	if focus := tool.WorkbenchFramePairFocus(frame); focus != "" {
 		return "\n\n## Paired frame investigation\n" + focus +
 			"Start from the supplied difference in named stage wall time and both operands. When the phase bounds are supplied, batch window_stats for those exact phase bounds and physical TIDs only if its CPU/wait decomposition is material and missing. Use both exact callback bounds instead when a comparable substage still has to be identified. Keep repeated queries at the same bounds unless the causal question requires a different interval. Carry the resulting stage CPU and wait operands into the answer. Before another call identify which possible result would change the leading explanation; if none, submit completion now. Do not repeat supplied state totals, limit joins, verified dependencies or query a ranking merely to confirm its order. Anchor any newly opened query to the stated side, window and thread (CPU policy and storage event channels are not PID-filtered). " +
 			"Follow the largest supported same-stage excess: for CPU work identify its named symbol or local supply mechanism; for a material wait follow its wake or completion endpoint. Query another branch only if it can change the explanation or answer an explicit request. Report minor measured costs without a separate ownership investigation unless relevant. A verified endpoint absence in its searched scope closes that question. " +
-			"Finish with emit_investigation_complete once the target cause, comparable phase and specific remaining causal link are accounted for. Keep reason to a short lifecycle sentence. Put interpretation_role and interpretation_units inside native_fact_handoff. Use published measurement references for known operands, differences and modeled savings; omit copies of those rows from aggregate_facts. Submit newly derived stage comparisons once, with both operands, their common definition and the supporting references. Keep any unresolved causal link with the interpretation it qualifies.\n" +
+			"Finish with emit_investigation_complete once the target cause, comparable phase and specific remaining causal link are accounted for. Follow the completion schema for reason. Put interpretation_role and interpretation_units inside native_fact_handoff. Use published measurement references for known operands, differences and modeled savings; omit copies of those rows from aggregate_facts. Submit newly derived stage comparisons once, with both operands, their common definition and the supporting references. Keep any unresolved causal link with the interpretation it qualifies.\n" +
 			workbenchFrameEvidence(frame)
 	}
 	return "\n\n## Frame investigation\n" + workbenchFrameInvestigationPlan(frame) + "\n" + tool.WorkbenchFrameSupplyEvidence(frame) + workbenchFrameEvidence(frame) +
@@ -31,6 +49,7 @@ func workbenchFrameInstructions(frame *types.WorkbenchFrameResult) string {
 		"For I/O, use the supplied classified intervals to explain the total and its timing. Inspect file_io_by_inode and block request pairs for unresolved ownership. If endpoint coverage is unclear, run event_search with event_types=[block_rq_issue, block_rq_complete, storage, filesystem] across all threads of that window without pid/thread. " +
 		"Report the searched scope when no endpoints were recorded. A path in an unrelated marker does not identify the waited-on file. " +
 		"For CPU supply, read target_window_states.running_by_cpu with core_topology and available affinity or placement records. Use frequencies and recorded policy/thermal limits for the same running intervals. " +
+		"For a material Sleep or D dependency, apply the supply check to the upstream worker's Running intervals on the observed path. Use a matching saved native supply measurement or carry the last CPU frequency sample forward when the original Trace covers the interval without a gap. " +
 		"Consult a clipped thread_timeline when placement within the closed frame changes the finding. Reuse supplied cap and ramp estimates with their original subject and definition. If a recorded policy limit effective at the clip start is supplied, bind it to the same source, CPU or policy domain and covered running intervals, applying subsequent policy changes. An estimate in nanoseconds cannot supply a missing limit in kHz; without a recorded limit, leave the effective cap unknown. " +
 		"Stop each gap once the observation answers it, or its required endpoint is unavailable in the scoped capture. " +
 		"Hand off each finding in emit_investigation_complete: name side, thread, time scope, cause or missing link, and the supporting query/Trace references. " +
@@ -133,15 +152,50 @@ func renderSavedFrameEvidence(ctx *types.AgentContext) string {
 func renderJointFrameEvidence(ledger types.ObservationLedger) string {
 	var b strings.Builder
 	seen := make(map[string]bool)
+	type blockingScope struct {
+		path string
+		pid  int
+		lo   float64
+		hi   float64
+	}
+	seenBlocking := make(map[blockingScope]bool)
+	for _, row := range ledger.Records {
+		if diagnosis := row.TraceBlockingDiagnosis; diagnosis != nil {
+			scope := blockingScope{row.SourceRef.Path, diagnosis.Target.PID, diagnosis.Window.StartTs, diagnosis.Window.EndTs}
+			if seenBlocking[scope] {
+				continue
+			}
+			seenBlocking[scope] = true
+			if b.Len() == 0 {
+				b.WriteString("\nUse the exact blocking accounts below when describing a wait. Each wait lasts between its listed endpoints. The peer totals belong to that same interval. A confirmed lock holder, a verified Binder receiver and a wakeup-only peer have different evidence. Explain the peer's locally measured work or bottleneck in the diagnosis details. Do not dismiss peer CPU supply based on the waiting thread's Runnable total. Report only current, supported findings. Do not write about the incoming record or its verification, even if input mentions it.\n")
+			}
+			b.WriteString(render.RenderTraceBlockingDiagnosis(diagnosis, "", ""))
+		}
+	}
+	jointGuidance := false
 	for _, row := range ledger.Records {
 		frame := row.TraceFrameJoint
 		if row.Producer != "trace_query" || frame == nil || seen[row.ID] {
 			continue
 		}
-		if b.Len() == 0 {
-			b.WriteString("\n\n## Native frame handoff evidence\n" + skill.TraceFrameJointEvidenceTeaching + "\n")
+		if !jointGuidance {
+			b.WriteString("\n\n## Native frame handoff evidence\n" + skill.TraceFrameJointEvidenceTeaching +
+				" Treat the same-ID main callback and renderer task as one frame when choosing the leading problem. Keep both participants' named work and independent time ranges. For a comparison, bind each frame's main and render participants first, then compare the named work or local wait and the combined work deltas between sides. A main-thread wait overlapping verified delegation must not be charged again alongside the renderer's work. Keep the selected frame wall-clock duration separate from combined work.\n")
+			jointGuidance = true
 		}
 		seen[row.ID] = true
+		if len(frame.MainWork)+len(frame.RenderWork) > 0 {
+			b.WriteString("The report renders the operation tables below. Write one short summary sentence only. Put additional findings in separate blocks: explain the leading cost, significant dependencies and competing explanations concisely. Do not repeat tables, rank estimates or CPU lists. Self wall time includes off-CPU time. A shader_cache_hit group overrides the generic shader_compile family name everywhere. Driver compilation is separately measured, never infer it from the wrapper remainder.\n")
+			if lead := render.FrameWorkOpening(frame); lead != "" {
+				b.WriteString("For a single-frame answer use this verified opener as the entire summary. Follow it with short kind=section blocks using these exact id values. The sections are your published diagnosis. Other lists and supporting blocks go in the evidence appendix.\n" + lead +
+					"Each section text must be ONE short paragraph (at most 150 Chinese characters), title in plain language. No items. Put supporting details in separate appendix blocks. For Chinese readers use Chinese operation names and simple sentences. Do not use metaphors, list scheduler states or repeat the intake.\n" +
+					"frame-main: The renderer provides the leading duration, running and self CPU. Interpret why the work is slow. Explain how much the largest named nested work accounts for and what remains unidentified. A child MUST have within equal to the leading operation. Omit all other stages. Do not mix CPU and elapsed times. Use plain Chinese for Chinese readers (布局、视图加载、测量), avoid English jargon and generic disclaimers.\n" +
+					"frame-render: lead with the two largest concrete drawing operations in the ordered list below, their names and costs. Explain what makes them expensive. For uploads report count, longest dimensions and duration, and state whether the UI object is identifiable. Never generalize other texture sizes from one sample. The report adds measured phase totals and a table. Parent phases such as draw, flush commands or layers are NOT concrete operations. Do not discuss shaders here.\n" +
+					"Verified cache and driver counts, residual and interpretation are rendered separately. Do not write a cache section or attribute any driver call to a cache wrapper.\n" +
+					"frame-wait: explain critical wait duration, waking peer, same-window running and marked coverage AND the precise missing link or verified mechanism together in the first paragraph. Use plain language, e.g. Trace 未记录等待入口与任务完成之间的联系. Other waits belong in the appendix. Avoid double counting.\n" +
+					"Use concise natural prose in the requested language. No repeated timelines. Use time_s only for timestamps. L numbers are source lines only. Give additional evidence in separate blocks.\n")
+			}
+		}
 		fmt.Fprintf(&b, "Observation `%s`\n%s", row.ID, render.RenderFrameJointAnalysis(frame, ""))
 	}
 	return b.String()

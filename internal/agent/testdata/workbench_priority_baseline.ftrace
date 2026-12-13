@@ -1,0 +1,8 @@
+       app-77 (77) [000] .... 2.000000: sched_switch: prev_comm=idle/0 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=77 next_prio=120
+       app-77 (77) [000] .... 2.002000: tracing_mark_write: B|77|Choreographer#doFrame 201
+       app-77 (77) [000] .... 2.004000: tracing_mark_write: E|77
+       app-77 (77) [000] .... 2.006000: tracing_mark_write: B|77|Choreographer#doFrame 202
+       app-77 (77) [000] .... 2.009000: sched_switch: prev_comm=app prev_pid=77 prev_prio=120 prev_state=R ==> next_comm=worker next_pid=99 next_prio=120
+    worker-99 (99) [000] .... 2.012000: sched_switch: prev_comm=worker prev_pid=99 prev_prio=120 prev_state=S ==> next_comm=app next_pid=77 next_prio=120
+       app-77 (77) [000] .... 2.024000: tracing_mark_write: E|77
+       app-77 (77) [000] .... 2.027000: sched_switch: prev_comm=app prev_pid=77 prev_prio=120 prev_state=S ==> next_comm=worker next_pid=99 next_prio=120

@@ -7,6 +7,46 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+func TestRenderV2_TraceAnswerStartsWithOneConclusion(t *testing.T) {
+	const details = "帧内各阶段的量测见下文。"
+	single := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{
+		{ID: "summary", Kind: types.BlockSummary, Text: "这帧的主要问题是主线程计算量过高：布局阶段独占 113.437 ms CPU 时间。\n\n" + details},
+	}}
+	if got := RenderAnswerDocument(single, "zh"); !strings.HasPrefix(got, "这帧的主要问题是主线程计算量过高：布局阶段独占 113.437 ms CPU 时间。\n\n"+details) {
+		t.Fatalf("expected the named work to remain in the opening sentence: %s", got)
+	}
+	fact := func(metric string, baseline, target int64) *types.TraceComparisonFact {
+		delta := target - baseline
+		return &types.TraceComparisonFact{Metric: metric, Status: "available", Delta: &delta,
+			Baseline: &types.TraceComparisonMeasurement{ID: metric + "_baseline", Value: &baseline},
+			Current:  &types.TraceComparisonMeasurement{ID: metric + "_target", Value: &target}}
+	}
+	pair := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{
+		{ID: "summary", Kind: types.BlockSummary, Text: "这两份 Trace 的主要差异是：目标帧比基线长 117.692 ms。\n\n" + details},
+	}, VerifiedTraceComparison: &types.TraceFrameComparisonEvidence{
+		Window: fact("frame.window", 117692000, 122469000),
+		States: []*types.TraceComparisonFact{
+			fact("thread.running_wall_time", 47145000, 48424000),
+			fact("thread.sleep_wall_time", 69543000, 73048000),
+		},
+	}}
+	got := RenderAnswerDocumentSurfaces(pair, "zh")
+	want := "这两份 Trace 的主要差异是目标帧比基线帧长 4.777 ms，最大增量在主线程的可中断睡眠。"
+	if !strings.HasPrefix(got.Answer, want+"\n\n"+details) || strings.Contains(got.Answer, "比基线长 117.692 ms") {
+		t.Fatalf("expected the verified comparison conclusion above its details: %s", got.Answer)
+	}
+	if strings.Contains(got.Primary, want) {
+		t.Fatal("the verified lead must remain system-owned")
+	}
+	pair.Blocks[0].ID = types.TraceComparisonFindingBlockID
+	pair.Blocks[0].Text = "这两份 Trace 的主要差异是目标侧布局多等了同步 Binder 回复和 InternTable 锁。\n\n" + details
+	got = RenderAnswerDocumentSurfaces(pair, "zh")
+	want = "这两份 Trace 的主要差异是目标侧布局多等了同步 Binder 回复和 InternTable 锁，目标帧比基线帧长 4.777 ms。"
+	if !strings.HasPrefix(got.Answer, want+"\n\n"+details) {
+		t.Fatalf("the concrete finding must precede the verified total delta: %s", got.Answer)
+	}
+}
+
 func TestRenderV2_FrameComparisonEvidenceFollowsAuthoredConclusion(t *testing.T) {
 	baseline, current, delta := int64(4_781_000), int64(27_157_000), int64(22_376_000)
 	fact := &types.TraceComparisonFact{

@@ -3,10 +3,12 @@ package types
 // Only selected-frame measurements needed for display cross into the render
 // snapshot. The original receipt retains the individual calls and intervals.
 type AnswerFrameMeasurements struct {
-	Scopes        []AnswerFrameMeasurementScope
-	Rows          []AnswerFrameMeasurementRow
-	Difference    bool
-	ReferenceOnly bool
+	Scopes            []AnswerFrameMeasurementScope
+	Rows              []AnswerFrameMeasurementRow
+	Difference        bool
+	ReferenceOnly     bool
+	PairedPriority    *WorkbenchFramePriorityDifference
+	PairedDifferences []WorkbenchFrameDifference
 }
 
 type AnswerFrameMeasurementScope struct {

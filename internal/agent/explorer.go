@@ -865,8 +865,12 @@ func (e *explorerEvaluator) BuildInitialInstruction(ctx *types.AgentContext, sk 
 	writeExplorationPrefix := renderExplorerWriteExplorationRequest(ctx)
 	dimensionEvidenceOwnershipGuide := renderExplorerRequestedDimensionEvidenceOwnershipGuide(ctx)
 	framePairGuide := renderExplorerTraceFramePairGuide(ctx)
+	blockingGuide := ""
+	if explorerHasTraceQueryRuntimeTraceCarrier(ctx) && explorerRuntimeQuestionAllowsCausalRoster(ctx) {
+		blockingGuide = skill.TraceBlockingDiagnosisTeaching
+	}
 	composeInitialInstruction := func(body string) string {
-		return joinExplorerInstructionSections(writeExplorationPrefix, dimensionEvidenceOwnershipGuide, explorerCompletionNarrativeOwnership, framePairGuide, e.renderNamedInputNavigation(ctx), body)
+		return joinExplorerInstructionSections(writeExplorationPrefix, dimensionEvidenceOwnershipGuide, explorerCompletionNarrativeOwnership, blockingGuide, framePairGuide, e.renderNamedInputNavigation(ctx), body)
 	}
 	if explorerDurableProgressContinuationActive(ctx) {
 		e.phase = 1
@@ -3861,7 +3865,7 @@ func renderExplorerTraceFramePairGuide(ctx *types.AgentContext) string {
 	} else if !pair.BaselineSpecified {
 		b.WriteString("- Use trace_query comparison with target_frame_vsync and two frame_catalog sides to lock a native reference. Reuse its exact frame windows and native statistics throughout this pass.\n")
 	}
-	b.WriteString("- Start the comparison with the measured target-minus-baseline scheduler state changes over the complete frame windows. Follow the largest contributors in the direction of the frame duration change. Use internal phases to locate those changes, then investigate only missing causal evidence. " + traceSchedulerStateDrilldown + "\n")
+	b.WriteString("- Explain which concrete work or dependency changed between the selected frames. Account for scheduler state deltas within that work and show what offset them. When the prepared comparison already locates those changes, use it directly. Only investigate an uncovered material contributor.\n")
 	if prepared {
 		fmt.Fprintf(&b, "- Start with the bound comparison evidence below. Reuse its phases, states, and source references. When those answer the requested axes, close now. If a necessary fact is uncovered, query that fact only. The host hands the receipts to Finalizer directly.\n%s\n", measurement.Summary)
 	} else if pair.Current.HasWindow() && pair.Baseline.HasWindow() {

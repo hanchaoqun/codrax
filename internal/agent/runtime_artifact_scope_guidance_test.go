@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hanchaoqun/codrax/internal/skill"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -31,6 +32,80 @@ func runtimeArtifactScopeGuidanceContext() *types.AgentContext {
 				Confidence:     1,
 			},
 		}},
+	}
+}
+
+func TestBlockingDiagnosisDepthFollowsCausalScopeAcrossStages(t *testing.T) {
+	ctx := runtimeArtifactScopeGuidanceContext()
+	ctx.AttachedHitrace = "trace.ftrace"
+	ctx.AnalysisIR.RequestModel.RuntimeQuestionProfile = &types.RuntimeQuestionProfile{}
+	for _, test := range []struct {
+		scope types.RuntimeQuestionScope
+		want  int
+	}{
+		{types.RuntimeQuestionScopeCausalDiagnosis, 1},
+		{types.RuntimeQuestionScopeBoundedFactSet, 0},
+		{types.RuntimeQuestionScopeRelationAnalysis, 0},
+	} {
+		t.Run(string(test.scope), func(t *testing.T) {
+			ctx.AnalysisIR.RequestModel.RuntimeQuestionProfile.Scope = test.scope
+			prompts := map[string]string{
+				"explorer":  (&explorerEvaluator{}).BuildInitialInstruction(ctx, nil),
+				"finalizer": renderAnswerDocRuntimeTraceAnswerGuidance(ctx),
+			}
+			for stage, prompt := range prompts {
+				if count := strings.Count(prompt, skill.TraceBlockingDiagnosisTeaching); count != test.want {
+					t.Errorf("%s blocking guidance count = %d, want %d", stage, count, test.want)
+				}
+			}
+		})
+	}
+}
+
+func TestTraceAnswerStartsWithOneUntitledConclusion(t *testing.T) {
+	ctx := runtimeArtifactScopeGuidanceContext()
+	ctx.AttachedHitrace = "trace.ftrace"
+	rm := &ctx.AnalysisIR.RequestModel
+	const frame = "这帧的主要问题是"
+	const comparison = "这两份 Trace 的主要差异是"
+	for _, test := range []struct {
+		name       string
+		frame      bool
+		comparison *types.RuntimeArtifactComparisonScope
+		want       string
+	}{
+		{name: "general trace lookup"},
+		{name: "single frame", frame: true, want: frame},
+		{name: "paired frame", frame: true, want: comparison, comparison: &types.RuntimeArtifactComparisonScope{
+			Baseline: types.RuntimeArtifactComparisonSide{Path: "baseline.ftrace", RuntimeArtifactTimeWindow: types.RuntimeArtifactTimeWindow{SourceQuote: "baseline"}},
+			Current:  types.RuntimeArtifactComparisonSide{Path: "target.ftrace", RuntimeArtifactTimeWindow: types.RuntimeArtifactTimeWindow{SourceQuote: "target"}},
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rm.RuntimeQuestionProfile = &types.RuntimeQuestionProfile{FrameCausalityRequested: test.frame}
+			rm.RuntimeArtifactScopeProfile.Comparison = test.comparison
+			got := (&answerDocumentEvaluator{}).BuildInitialInstruction(ctx, nil)
+			for _, phrase := range []string{frame, comparison} {
+				if strings.Contains(got, phrase) != (phrase == test.want) {
+					t.Fatalf("opening guidance %q: %s", phrase, got)
+				}
+			}
+			if test.want != "" && !strings.Contains(got, "untitled summary block containing exactly one short sentence") {
+				t.Fatalf("missing one-sentence opening contract: %s", got)
+			}
+			if test.want == frame {
+				for _, phrase := range []string{
+					"Name the most specific measured operation, stage, or wait",
+					"state what took too long or held up the frame and quantify its cost",
+					"replace generic 绘制工作 with the measured operation and its own duration",
+					"keep any wakeup distinct from a verified dependency",
+				} {
+					if !strings.Contains(got, phrase) {
+						t.Fatalf("missing single-frame opening guidance %q: %s", phrase, got)
+					}
+				}
+			}
+		})
 	}
 }
 

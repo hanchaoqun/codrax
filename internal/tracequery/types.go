@@ -1302,31 +1302,32 @@ type Result struct {
 	// from the matched/emitted row domain. TimeStart/TimeEnd remain the
 	// backward-compatible query/result window; callers that need artifact
 	// duration or exhaustive match counts must consume this typed account.
-	EventSearchCoverage   *EventSearchCoverage        `json:"event_search_coverage,omitempty"`
-	TargetScope           string                      `json:"target_scope,omitempty"`
-	ThreadSelection       *ThreadSelectorResolution   `json:"thread_selection,omitempty"`
-	LifecycleSuppressions []TraceLifecycleSuppression `json:"lifecycle_suppressions,omitempty"`
-	Events                []EventView                 `json:"events,omitempty"`
-	Timeline              *TimelineResult             `json:"timeline,omitempty"`
-	nativeTargetTimeline  *TimelineResult             // retained measured partition; display only, not a second wire/causal face
-	ProcessProfile        *ProcessProfile             `json:"process_profile,omitempty"`
-	CPUStateFrequency     *CPUStateFrequencyResult    `json:"cpu_state_frequency,omitempty"`
-	ProcessMeasurements   *ProcessMeasurementsResult  `json:"process_measurements,omitempty"`
-	Measurements          *MeasurementsResult         `json:"measurements,omitempty"`
-	PreferredFrameRate    *PreferredFrameRateResult   `json:"preferred_frame_rate,omitempty"`
-	TransactionHandoffs   *TransactionHandoffsResult  `json:"transaction_handoffs,omitempty"`
-	ResourceStack         *ResourceStackResult        `json:"resource_stack,omitempty"`
-	RenderingCandidates   *RenderingCandidatesResult  `json:"rendering_candidates,omitempty"`
-	WindowStats           *WindowStats                `json:"window_stats,omitempty"`
-	SchedulerLatency      *SchedulerLatencyResult     `json:"scheduler_latency_stats,omitempty"`
-	IPCGraph              *IPCGraphResult             `json:"ipc_graph,omitempty"`
-	WakeupChain           *ChainResult                `json:"wakeup_chain,omitempty"`
-	SpanWindows           []TraceSpanSummary          `json:"span_windows,omitempty"`
-	FramePipeline         *FramePipelineResult        `json:"frame_pipeline,omitempty"`
-	FrameTimeline         *FrameTimelineResult        `json:"frame_timeline,omitempty"`
-	CriticalBlocking      *CriticalBlockingResult     `json:"critical_blocking_calls,omitempty"`
-	RootCauseRank         *RootCauseRankResult        `json:"root_cause_rank,omitempty"`
-	FrameRootCauseBundle  *FrameRootCauseBundle       `json:"frame_root_cause_bundle,omitempty"`
+	EventSearchCoverage    *EventSearchCoverage          `json:"event_search_coverage,omitempty"`
+	TargetScope            string                        `json:"target_scope,omitempty"`
+	ThreadSelection        *ThreadSelectorResolution     `json:"thread_selection,omitempty"`
+	LifecycleSuppressions  []TraceLifecycleSuppression   `json:"lifecycle_suppressions,omitempty"`
+	Events                 []EventView                   `json:"events,omitempty"`
+	Timeline               *TimelineResult               `json:"timeline,omitempty"`
+	nativeTargetTimeline   *TimelineResult               // retained measured partition; display only, not a second wire/causal face
+	ProcessProfile         *ProcessProfile               `json:"process_profile,omitempty"`
+	CPUStateFrequency      *CPUStateFrequencyResult      `json:"cpu_state_frequency,omitempty"`
+	ProcessMeasurements    *ProcessMeasurementsResult    `json:"process_measurements,omitempty"`
+	Measurements           *MeasurementsResult           `json:"measurements,omitempty"`
+	PreferredFrameRate     *PreferredFrameRateResult     `json:"preferred_frame_rate,omitempty"`
+	TransactionHandoffs    *TransactionHandoffsResult    `json:"transaction_handoffs,omitempty"`
+	ResourceStack          *ResourceStackResult          `json:"resource_stack,omitempty"`
+	RenderingCandidates    *RenderingCandidatesResult    `json:"rendering_candidates,omitempty"`
+	WindowStats            *WindowStats                  `json:"window_stats,omitempty"`
+	SchedulerLatency       *SchedulerLatencyResult       `json:"scheduler_latency_stats,omitempty"`
+	IPCGraph               *IPCGraphResult               `json:"ipc_graph,omitempty"`
+	WakeupChain            *ChainResult                  `json:"wakeup_chain,omitempty"`
+	SpanWindows            []TraceSpanSummary            `json:"span_windows,omitempty"`
+	FramePipeline          *FramePipelineResult          `json:"frame_pipeline,omitempty"`
+	FrameTimeline          *FrameTimelineResult          `json:"frame_timeline,omitempty"`
+	CriticalBlocking       *CriticalBlockingResult       `json:"critical_blocking_calls,omitempty"`
+	RootCauseRank          *RootCauseRankResult          `json:"root_cause_rank,omitempty"`
+	FrameRootCauseBundle   *FrameRootCauseBundle         `json:"frame_root_cause_bundle,omitempty"`
+	FrameBlockingDiagnosis *types.TraceBlockingDiagnosis `json:"frame_blocking_diagnosis,omitempty"`
 	// TargetWindowStates (§29.27② 常态发布, SMR-1 修复轮 引擎件① 2026-07-13;
 	// 冷读 F-0 放大器: the 40422 non-bundle run had NO four-state account, so
 	// the prose「全程 s_sleep」inversion had no typed counter-face): the

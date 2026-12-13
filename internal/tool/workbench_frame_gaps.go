@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/hanchaoqun/codrax/internal/tracequery"
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -168,6 +169,9 @@ func completeWorkbenchFrameGaps(ctx context.Context, req *types.WorkbenchFrameRe
 	if b := req.Baseline; b != nil && b.OriginalJankWindow != nil && b.Window != nil && *b.Window == b.OriginalJankWindow.Window {
 		b.OriginalJankWindow = nil
 	}
+	priorityTarget := workbenchPairTarget(req)
+	measurePairPriority := receipt.Grade == "matched" && workbenchWindowReady(priorityTarget) &&
+		workbenchWindowReady(req.Baseline) && priorityTarget.Window.Rule == req.Baseline.Window.Rule
 	var sides []*types.WorkbenchFrameSide
 	var functionGroups []string
 	for _, entry := range []struct {
@@ -184,7 +188,7 @@ func completeWorkbenchFrameGaps(ctx context.Context, req *types.WorkbenchFrameRe
 	}
 	slices.Sort(functionGroups)
 	functionGroups = slices.Compact(functionGroups)
-	for _, side := range sides {
+	measure := func(side *types.WorkbenchFrameSide) error {
 		var missing, functions []string
 		for _, name := range req.RequiredMetrics {
 			metric := side.Metrics[name]
@@ -222,19 +226,24 @@ func completeWorkbenchFrameGaps(ctx context.Context, req *types.WorkbenchFrameRe
 		}
 		original := side.OriginalJankWindow
 		needOriginalRunning := original != nil && original.MainRunningNS == nil
-		if len(missing) == 0 && len(functions) == 0 && !needIO && !needOriginalRunning {
-			continue
+		prioritySemantics := ""
+		if measurePairPriority && (side == priorityTarget || side == req.Baseline) {
+			prioritySemantics = workbenchPairedPrioritySemantics(side.Platform)
+		}
+		if len(missing) == 0 && len(functions) == 0 && !needIO && !needOriginalRunning && prioritySemantics == "" {
+			return nil
 		}
 		lo, hi := float64(side.Window.StartNS)/1e9, float64(side.Window.EndNS)/1e9
 		var idx *tracequery.Index
 		var scheduler []tracequery.Event
 		var err error
+		schedulerScope := types.WorkbenchFrameRange{StartNS: max(side.Search.StartNS, side.Coverage.StartNS), EndNS: min(side.Search.EndNS, side.Coverage.EndNS)}
 		if len(functions) == 0 {
-			scope := types.WorkbenchFrameRange{StartNS: max(side.Search.StartNS, side.Coverage.StartNS), EndNS: side.Search.EndNS}
-			if side.Coverage.EndNS < scope.EndNS {
-				scope.EndNS = side.Coverage.EndNS
+			if prioritySemantics != "" {
+				scheduler, err = tracequery.ReadWorkbenchSchedulerPriorityEvents(ctx, side.Path, side.Frame.TID, schedulerScope)
+			} else {
+				scheduler, err = tracequery.ReadWorkbenchSchedulerEvents(ctx, side.Path, side.Frame.TID, schedulerScope, false)
 			}
-			scheduler, err = tracequery.ReadWorkbenchSchedulerEvents(ctx, side.Path, side.Frame.TID, scope, false)
 		} else {
 			p := traceQueryParams{View: "window_stats", PID: FlexInt(side.Frame.TID), TimeStart: traceSecondFromAutoWindow(lo), TimeEnd: traceSecondFromAutoWindow(hi)}
 			opts := traceQueryWindowedIndexOptions(p, lo, hi)
@@ -268,7 +277,30 @@ func completeWorkbenchFrameGaps(ctx context.Context, req *types.WorkbenchFrameRe
 			if len(functions) > 0 {
 				collectSleep = &sleeps
 			}
-			states = workbenchSchedulerAccount(scheduler, side.Frame.TID, side.Window.WorkbenchFrameRange, collectSleep, ioDetail)
+			var runnable []types.WorkbenchFrameRange
+			var collectRunnable *[]types.WorkbenchFrameRange
+			if prioritySemantics != "" && idx == nil {
+				collectRunnable = &runnable
+			}
+			states = workbenchSchedulerAccount(scheduler, side.Frame.TID, side.Window.WorkbenchFrameRange, collectSleep, ioDetail, collectRunnable)
+			if prioritySemantics != "" {
+				priorityEvents, priorityStates := scheduler, states
+				if idx != nil {
+					var priorityErr error
+					priorityEvents, priorityErr = tracequery.ReadWorkbenchSchedulerPriorityEvents(ctx, side.Path, side.Frame.TID, schedulerScope)
+					if priorityErr == nil {
+						priorityStates = workbenchSchedulerAccount(priorityEvents, side.Frame.TID, side.Window.WorkbenchFrameRange, nil, nil, &runnable)
+					} else {
+						priorityStates = nil
+					}
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if priorityStates["runnable"] > 0 {
+					side.SetMeasuredPairedPriority(measureWorkbenchFramePriority(side, prioritySemantics, priorityStates["runnable"], runnable, priorityEvents))
+				}
+			}
 			if needOriginalRunning {
 				events := scheduler
 				bounds := original.Window.WorkbenchFrameRange
@@ -297,7 +329,7 @@ func completeWorkbenchFrameGaps(ctx context.Context, req *types.WorkbenchFrameRe
 		}
 		if len(functions) > 0 {
 			if err == nil {
-				if measureErr := measureWorkbenchFunctions(ctx, idx, side, functions, sleeps); measureErr != nil {
+				if measureErr := measureWorkbenchFunctions(ctx, idx, side, functions, sleeps, req.JankFramePeriodMS); measureErr != nil {
 					return measureErr
 				}
 			} else {
@@ -322,8 +354,29 @@ func completeWorkbenchFrameGaps(ctx context.Context, req *types.WorkbenchFrameRe
 			}
 			side.Metrics[name] = metric
 		}
+		return nil
 	}
-	return nil
+	// The original and common target windows share a capture and function
+	// scope. Only the independently verified baseline can run alongside them.
+	var wg sync.WaitGroup
+	var targetErr, baselineErr error
+	parallel := len(sides) > 1 && slices.Contains(sides, req.Baseline)
+	if parallel {
+		wg.Go(func() { baselineErr = measure(req.Baseline) })
+	}
+	for _, side := range sides {
+		if parallel && side == req.Baseline {
+			continue
+		}
+		if targetErr = measure(side); targetErr != nil {
+			break
+		}
+	}
+	wg.Wait()
+	if targetErr != nil {
+		return targetErr
+	}
+	return baselineErr
 }
 
 func setWorkbenchMeasuredWindow(side *types.WorkbenchFrameSide, window *types.WorkbenchFrameWindow) {
@@ -339,6 +392,16 @@ func setWorkbenchMeasuredWindow(side *types.WorkbenchFrameSide, window *types.Wo
 				scoped[key] = raw
 			}
 		}
+		// Keep the independent diagnosis under the window that produced it.
+		if conclusions := side.Facts["conclusions"]; scoped["local_causes_by_window"] == nil && side.Window != nil && conclusions != nil {
+			if scoped == nil {
+				scoped = make(map[string]json.RawMessage)
+			}
+			scoped["local_causes_by_window"], _ = json.Marshal(struct {
+				Window      types.WorkbenchFrameRange `json:"window"`
+				Conclusions json.RawMessage           `json:"conclusions"`
+			}{side.Window.WorkbenchFrameRange, conclusions})
+		}
 		side.Metrics, side.UnacceptedMetrics, side.Facts, side.Candidates = nil, nil, scoped, nil
 		side.ClosedRunningNS = nil
 	}
@@ -353,10 +416,10 @@ var workbenchStateNames = map[string]string{
 // a closed S episode woken by udk-irq-N as IO. The general Codrax scheduler
 // timeline has a different wake policy and is kept independent.
 func workbenchSchedulerStates(events []tracequery.Event, tid int, bounds types.WorkbenchFrameRange, sleeps *[]tracequery.TimeWindow) map[string]int64 {
-	return workbenchSchedulerAccount(events, tid, bounds, sleeps, nil)
+	return workbenchSchedulerAccount(events, tid, bounds, sleeps, nil, nil)
 }
 
-func workbenchSchedulerAccount(events []tracequery.Event, tid int, bounds types.WorkbenchFrameRange, sleeps *[]tracequery.TimeWindow, ioDetail *types.WorkbenchIOWaitBreakdown) map[string]int64 {
+func workbenchSchedulerAccount(events []tracequery.Event, tid int, bounds types.WorkbenchFrameRange, sleeps *[]tracequery.TimeWindow, ioDetail *types.WorkbenchIOWaitBreakdown, runnable *[]types.WorkbenchFrameRange) map[string]int64 {
 	type episode struct {
 		start, end                    int64
 		line                          int
@@ -378,6 +441,9 @@ func workbenchSchedulerAccount(events []tracequery.Event, tid int, bounds types.
 		start := max(ep.start, bounds.StartNS)
 		if start < end {
 			totals[ep.state] += end - start
+			if runnable != nil && ep.state == "runnable" {
+				*runnable = append(*runnable, types.WorkbenchFrameRange{StartNS: start, EndNS: end})
+			}
 			if ioDetail != nil && ep.state == "io" {
 				segment := types.WorkbenchIOInterval{
 					WorkbenchFrameRange: types.WorkbenchFrameRange{StartNS: start, EndNS: end},

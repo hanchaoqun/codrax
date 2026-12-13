@@ -12,6 +12,10 @@ const TracePhaseStateCaliber = "closed_sync_span_state_partition"
 
 const traceFrameWindowReference = "frame_window_reference"
 
+// TraceComparisonFindingBlockID identifies the authored qualitative finding
+// that can accompany the renderer's verified frame delta.
+const TraceComparisonFindingBlockID = "trace_comparison_finding"
+
 type TraceComparisonRelation struct {
 	Side         string          `json:"side"`
 	Kind         string          `json:"kind"`

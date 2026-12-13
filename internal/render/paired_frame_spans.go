@@ -101,6 +101,7 @@ func RenderFrameWaitEvidence(sides []types.TraceFrameWaitEvidenceSide, language 
 			role = label("基线", "baseline")
 		}
 		source := filepath.Base(side.Source)
+		out.WriteString(RenderTraceBlockingDiagnosis(side.Wait.Diagnosis, language, strings.TrimSpace(role+" "+source)))
 		var scope string
 		if window := side.Window; window != nil {
 			name := label("已选帧窗", "selected frame window")
@@ -164,7 +165,13 @@ func RenderPairedFrameSpans(spans []types.TraceFrameSpanDelta, waits []types.Tra
 				if len(side) == 0 {
 					fmt.Fprintf(&out, label("- %s侧未观测到对应锁等待。\n", "- %s has no matching lock wait observation.\n"), name)
 				}
+				var zeroMarkers []string
 				for _, wait := range side {
+					if len(side) > 1 && wait.WaiterTID == side[0].WaiterTID && wait.WaitMs != nil && *wait.WaitMs == 0 &&
+						wait.Holder == nil && len(wait.Blocked) == 0 && len(wait.MarkerOwnerChain) == 0 {
+						zeroMarkers = append(zeroMarkers, fmt.Sprintf("`%s:%d–%d`", file, wait.Span.LineStart, wait.Span.LineEnd))
+						continue
+					}
 					duration := label("调度覆盖不足，实际阻塞时长未定量", "blocked time unavailable due to scheduler coverage")
 					if wait.WaitMs != nil {
 						duration = fmt.Sprintf(label("实际阻塞 **%.3f ms**", "observed blocked time **%.3f ms**"), *wait.WaitMs)
@@ -196,6 +203,11 @@ func RenderPairedFrameSpans(spans []types.TraceFrameSpanDelta, waits []types.Tra
 					fmt.Fprintf(&out, label(" 在等待窗口内 running %.3f ms、runnable %.3f ms、sleep %.3f ms、D 态 %.3f ms（含调度标记 I/O %.3f ms）。调度覆盖 %.3f / %.3f ms。\n",
 						" During the wait, running %.3f ms, runnable %.3f ms, sleep %.3f ms, D-state %.3f ms (including scheduler-marked I/O %.3f ms). Scheduler coverage %.3f / %.3f ms.\n"),
 						holder.RunningMs, holder.RunnableMs, holder.SleepMs, holder.DStateMs, holder.IOWaitMs, holder.CoveredMs, holder.RequestedMs)
+				}
+				if len(zeroMarkers) > 0 {
+					fmt.Fprintf(&out, label("- %s主线程 TID %d，%d 条锁标记实测阻塞均为 0 ms，宿主持锁线程未确认。marker 行 %s。\n",
+						"- %s frame thread TID %d, %d lock markers with 0 ms observed blocked time. Host lock holder unresolved. Marker lines %s.\n"),
+						name, side[0].WaiterTID, len(zeroMarkers), strings.Join(zeroMarkers, ", "))
 				}
 			}
 			if delta := group.HolderStateDelta; delta != nil {

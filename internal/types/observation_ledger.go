@@ -231,6 +231,7 @@ type ObservationRecord struct {
 	// published caveat, stored result, tool output or reader note.
 	TraceIntegrityCaveatForms   []TraceIntegrityCaveatForm   `json:"-"`
 	TraceFrameJoint             *TraceFrameJointAnalysis     `json:"trace_frame_joint_analysis,omitempty"`
+	TraceBlockingDiagnosis      *TraceBlockingDiagnosis      `json:"trace_blocking_diagnosis,omitempty"`
 	TraceComparisonMeasurements []TraceComparisonMeasurement `json:"trace_comparison_measurements,omitempty"`
 
 	runtimeRawMeasurementPublication *runtimeRawMeasurementWitness

@@ -47,6 +47,18 @@ render-17 (7) [001] .... 1.013: sched_switch: prev_comm=render prev_pid=17 prev_
 	if MeasureFrameJointAnalysis(idx, q, result, &wrong) != nil {
 		t.Fatal("a different VSync acquired this frame's measurements")
 	}
+	q.View = "window_stats"
+	q.TimeEnd = 1.008
+	identity := uint64(9)
+	windowResult := Run(idx, q)
+	frame = MeasureFrameJointAnalysis(idx, q, windowResult, &identity)
+	if frame == nil || len(frame.Handoffs) != 1 || frame.Frame.EndNS != 1_010_000_000 || frame.RenderTask.EndTs != 1.012 ||
+		frame.Handoffs[0].Overlap.EndTs != q.TimeEnd || frame.RenderStatesNS["running"] != 9_000_000 || frame.DelegatedSleepNS != 3_000_000 {
+		t.Fatalf("the selected window should clip only the main account and handoff: %+v", frame)
+	}
+	if MeasureFrameJointAnalysis(idx, q, windowResult, nil) != nil {
+		t.Fatal("without an explicit ID, a callback outside the selected window must not elect a frame")
+	}
 }
 
 func TestFrameJointSleepIntersectsAndUnionsOnlySleep(t *testing.T) {

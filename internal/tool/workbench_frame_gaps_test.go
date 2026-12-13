@@ -12,6 +12,48 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+func TestWorkbenchFrameWindowChangeRetainsIndependentRootCauses(t *testing.T) {
+	original := types.WorkbenchFrameWindow{
+		WorkbenchFrameRange: types.WorkbenchFrameRange{StartNS: 1_000_000_000, EndNS: 1_100_000_000},
+		Rule:                types.WorkbenchJankMarkerWindowRule, Coverage: "complete",
+	}
+	side := types.WorkbenchFrameSide{
+		Frame: &types.TraceFrameAnchor{ID: 9, TID: 7}, Window: &original,
+		Facts: map[string]json.RawMessage{"conclusions": json.RawMessage(`[
+			{"root_cause_id":"priority_inversion","root_cause":"优先级反转","status":"supported","rank":1,"impact_duration_ns":20000000,"evidence_ref":"saved#conclusions/0"},
+			{"root_cause_id":"network_wait","root_cause":"网络等待","status":"supported","rank":2,"impact_duration_ns":8000000,"evidence_ref":"saved#conclusions/1"},
+			{"root_cause_id":"unknown","root_cause":"未确认候选","status":"candidate","rank":3,"impact_duration_ns":7000000,"evidence_ref":"saved#conclusions/2"}
+		]`)},
+	}
+	newWindow := types.WorkbenchFrameWindow{
+		WorkbenchFrameRange: types.WorkbenchFrameRange{StartNS: 1_080_000_000, EndNS: 1_100_000_000},
+		Rule:                "previous_do_frame_end_to_do_frame_end", Coverage: "complete",
+	}
+	setWorkbenchMeasuredWindow(&side, &newWindow)
+	if side.Facts["conclusions"] != nil || side.Facts["local_causes_by_window"] == nil {
+		t.Fatalf("expected original roots to retain their original window, facts=%v", side.Facts)
+	}
+	frame := &types.WorkbenchFrameResult{Target: side, Selection: types.WorkbenchFrameReceipt{
+		Target: types.WorkbenchFrameIdentity{Verified: true},
+	}}
+	evidence := WorkbenchFrameAnswerEvidence(frame, nil)
+	primary, secondary := strings.Index(evidence, "priority_inversion"), strings.Index(evidence, "network_wait")
+	if primary < 0 || secondary < primary || !strings.Contains(evidence, "[1.000000000, 1.100000000)") ||
+		!strings.Contains(evidence, "saved#conclusions/0") || strings.Contains(evidence, "未确认候选") {
+		t.Fatalf("original roots were not projected in their saved order and scope:\n%s", evidence)
+	}
+	frame.Target.Facts = nil
+	frame.Baseline = &side
+	frame.Selection.Baseline = &types.WorkbenchFrameIdentity{Verified: true}
+	if evidence := WorkbenchFrameAnswerEvidence(frame, nil); !strings.Contains(evidence, "diagnosis for baseline frame 9") {
+		t.Fatalf("expected an independent baseline diagnosis:\n%s", evidence)
+	}
+	frame.Selection.Baseline.Verified = false
+	if evidence := WorkbenchFrameAnswerEvidence(frame, nil); strings.Contains(evidence, "priority_inversion") {
+		t.Fatalf("an unverified baseline exposed its saved roots:\n%s", evidence)
+	}
+}
+
 func TestWorkbenchFrameWindowRenderOwner(t *testing.T) {
 	for _, owner := range []int{7, 2202} {
 		t.Run(fmt.Sprint(owner), func(t *testing.T) {
@@ -163,7 +205,8 @@ func TestWorkbenchJankWindowPreservesOriginalBaselineRunning(t *testing.T) {
 	}
 	for _, reason := range []string{"legacy_jank_window_requires_remeasurement", "jank_marker_or_unique_same_frame_render_end_unavailable"} {
 		s := types.WorkbenchFrameRequest{Target: types.WorkbenchFrameSide{Frame: anchor, WindowMissing: reason}}
-		bindWorkbenchSelectedSources(&s, &r, [2]workbenchFrameWindows{{observed: true, original: common, common: common}, {}})
+		single := types.WorkbenchFrameReceipt{Target: id, Needed: map[string][]string{}}
+		bindWorkbenchSelectedSources(&s, &single, [2]workbenchFrameWindows{{observed: true, original: common, common: common}, {}})
 		if s.Target.Window != nil || s.Target.WindowMissing != reason {
 			t.Fatalf("lost explicit absence: %+v", s.Target)
 		}

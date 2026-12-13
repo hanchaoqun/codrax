@@ -2365,7 +2365,7 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 			Timestamp: time.Now(),
 		}, nil
 	}
-	dominantSleepGap, dominantSleepRejection := dominantSleepCompletion(ctx, resultKind)
+	dominantSleepGap, dominantSleepRejection := dominantSleepCompletion(ctx)
 	if dominantSleepRejection != "" {
 		return types.ToolResult{ToolName: t.Name(), Summary: "emit_investigation_complete rejected: " + dominantSleepRejection, Timestamp: time.Now()}, nil
 	}
@@ -3448,6 +3448,9 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 	reason = normalizeLogSourceDriftCompletionReason(ctx, reason)
 	if dominantSleepGap != "" {
 		reason += " | " + dominantSleepGap
+		if resultKind == "resolved" {
+			resultKind = "unresolved"
+		}
 	}
 	// This writes a pending decision with the completion generation, not
 	// executable focus. Only successful exploration dispatch can promote it.

@@ -14748,6 +14748,9 @@ func renderAnswerDocRuntimeTraceAnswerGuidance(ctx *types.AgentContext) string {
 		b.WriteString("- Harmony trace priority reminder: larger numeric priority means higher priority; 1-40=CFS, 41-159=RT, and >159=system_or_kernel/raw. When the user asks for platform priority semantics, explicitly state the direction (`数值越大优先级越高`) and all three ranges (`1-40=CFS`, `41-159=RT`, `>159=system_or_kernel/raw`). Concrete examples: prio=20 is CFS; prio=41, prio=140, and prio=159 are RT; prio=160 and prio=301 are raw system/kernel scheduler tokens. Recompute every concrete `prio=N` classification before writing it; do not copy CFS/RT labels from earlier prose when the numeric range contradicts the Harmony rule. Raw system/kernel values remain visible but must not be called RT/high-priority evidence or compared numerically for priority inversion. If an earlier runtime summary conflicts, keep the raw timing/event fact but prefer this platform rule, any `trace_query priority_semantics` line, or system-derived `priority_semantics` perf observation for the priority class.\n")
 	}
 	if view.RuntimeTrace {
+		if answerDocRuntimeTracePresentationScope(ctx) == types.RuntimeQuestionScopeCausalDiagnosis {
+			b.WriteString("- " + skill.TraceBlockingDiagnosisTeaching + "\n")
+		}
 		var scopeProfile *types.RuntimeArtifactScopeProfile
 		if ctx.AnalysisIR != nil {
 			scopeProfile = ctx.AnalysisIR.RequestModel.RuntimeArtifactScopeProfile

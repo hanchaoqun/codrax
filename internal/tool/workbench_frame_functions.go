@@ -14,7 +14,7 @@ import (
 
 // A new symbolic account can accompany a previously accepted total. Keep that
 // total and its receipt when adding the native call detail.
-func measureWorkbenchFunctions(ctx context.Context, idx *tracequery.Index, side *types.WorkbenchFrameSide, names []string, sleeps []tracequery.TimeWindow) error {
+func measureWorkbenchFunctions(ctx context.Context, idx *tracequery.Index, side *types.WorkbenchFrameSide, names []string, sleeps []tracequery.TimeWindow, periodMS float64) error {
 	keys := make([]string, 0, len(names))
 	for _, name := range names {
 		keys = append(keys, strings.TrimPrefix(name, "function."))
@@ -47,6 +47,9 @@ func measureWorkbenchFunctions(ctx context.Context, idx *tracequery.Index, side 
 		previous := side.Metrics["function."+key]
 		if previous.ValueNS == nil || previous.Coverage != "complete" {
 			side.Metrics["function."+key] = metric
+			if m.Reason == "" && periodMS > 0 && float64(m.ExclusiveRunningNS)/1e6 > periodMS {
+				recordClosedFrameWork(side, key, m)
+			}
 		}
 	}
 	if updated {
@@ -60,6 +63,34 @@ func measureWorkbenchFunctions(ctx context.Context, idx *tracequery.Index, side 
 		side.Facts["codrax_functions"] = data
 	}
 	return nil
+}
+
+// Only CPU work on the verified callback thread can by itself exceed its
+// budget. A broad-window total may include other callbacks, delegated
+// rendering or several symbols folded under a shared key.
+func recordClosedFrameWork(side *types.WorkbenchFrameSide, key string, m *tracequery.WorkbenchFunctionMeasure) {
+	switch strings.ToLower(side.Platform) {
+	case "aosp", "android", "guest", "harmony", "openharmony":
+	default:
+		return
+	}
+	if side.ClosedRunningNS == nil || m.ExclusiveRunningNS > *side.ClosedRunningNS ||
+		m.Breakdown.DistinctSymbols != 1 || m.Breakdown.TopSymbols[0].Name != key {
+		return
+	}
+	first, last := m.Calls[0], m.Calls[len(m.Calls)-1]
+	for _, call := range m.Calls {
+		if call.TID != side.Frame.TID || call.StartNS < side.Frame.StartNS || call.EndNS > side.Frame.EndNS ||
+			call.Begin <= 0 || call.End < call.Begin {
+			return
+		}
+	}
+	side.MeasuredFrameWork = append(side.MeasuredFrameWork, types.TraceCausalProjectionNode{
+		TypeToken: "trace_span", SpanName: key, OnChainBasis: "self_deterministic_span",
+		ChainRelevance: "on_chain", Causality: "self_deterministic", StateKind: "running",
+		StartTs: float64(first.StartNS) / 1e9, EndTs: float64(last.EndNS) / 1e9,
+		LineStart: first.Begin, LineEnd: last.End, ImpactMS: float64(m.ExclusiveRunningNS) / 1e6,
+	})
 }
 
 // A referenced candidate names a group worth investigating; its numeric

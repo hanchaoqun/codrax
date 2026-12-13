@@ -323,6 +323,9 @@ func PrepareWorkbenchFrame(ctx context.Context, req types.WorkbenchFrameRequest)
 		return nil, err
 	}
 	result := analyzeWorkbenchFrame(req, r)
+	if err := collectWorkbenchPairedDifferences(ctx, &req, result); err != nil {
+		return nil, err
+	}
 	f := req.Target.Frame
 	if req.ReplayRule != nil || r.Target.Verified && f.EndNS-f.StartNS >= types.DefaultFrameThreadRunnableThresholdNS {
 		rule := types.WorkbenchReplayRule{Kind: types.FrameThreadRunnableAtLeast, ThresholdNS: types.DefaultFrameThreadRunnableThresholdNS}
@@ -435,11 +438,7 @@ func analyzeWorkbenchFrame(req types.WorkbenchFrameRequest, r types.WorkbenchFra
 	if req.Baseline == nil {
 		return out
 	}
-	targetSide := &req.Target
-	if workbenchWindowReady(req.PairedTarget) && workbenchWindowReady(req.Baseline) &&
-		req.PairedTarget.Window.Rule == req.Baseline.Window.Rule {
-		targetSide = req.PairedTarget
-	}
+	targetSide := workbenchPairTarget(&req)
 	out.Comparison = "incomparable"
 	switch {
 	case !r.Target.Verified || !r.Baseline.Verified:
@@ -456,6 +455,7 @@ func analyzeWorkbenchFrame(req types.WorkbenchFrameRequest, r types.WorkbenchFra
 		out.Comparison = "descriptive"
 		if r.Grade == "matched" {
 			out.Comparison = "attribution_allowed"
+			out.PairedPriority = workbenchPairedPriorityDifference(targetSide, req.Baseline)
 		}
 		out.Deltas = make(map[string]types.WorkbenchFrameDelta)
 		for name, target := range targetSide.Metrics {

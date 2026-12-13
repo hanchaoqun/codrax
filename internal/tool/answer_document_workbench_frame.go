@@ -27,6 +27,44 @@ func (c frameLocalCost) String() string {
 	return fmt.Sprintf("Frame %d, TID %d, measurement window [%.9f, %.9f) s: %s %.3f ms. Keep this measurement scoped to its own window; it is not a frame-to-frame regression by itself.", c.frameID, c.tid, float64(c.window.StartNS)/1e9, float64(c.window.EndNS)/1e9, c.label, float64(c.ns)/1e6)
 }
 
+type savedWorkbenchCauses struct {
+	Window      types.WorkbenchFrameRange `json:"window"`
+	EvidenceRef string                    `json:"evidence_ref"`
+	Conclusions []struct {
+		ID           string `json:"root_cause_id"`
+		Title        string `json:"root_cause"`
+		Status       string `json:"status"`
+		Rank         int    `json:"rank"`
+		EvidenceRef  string `json:"evidence_ref"`
+		RootCauseRef string `json:"root_cause_ref"`
+		State        string `json:"scheduler_state"`
+		Function     string `json:"function"`
+		Primary      string `json:"primary_function"`
+		TID          int64  `json:"thread_id"`
+		ImpactNS     int64  `json:"impact_duration_ns"`
+		Dependency   struct {
+			Name string `json:"blocker_name"`
+			TID  int64  `json:"blocker_tid"`
+			Wait int64  `json:"observed_wait_ns"`
+		} `json:"saved_sleep_dependency"`
+	} `json:"conclusions"`
+}
+
+func workbenchFrameSavedCauses(side *types.WorkbenchFrameSide) savedWorkbenchCauses {
+	var scoped savedWorkbenchCauses
+	if raw := side.Facts["local_causes_by_window"]; len(raw) > 0 {
+		if json.Unmarshal(raw, &scoped) == nil {
+			return scoped
+		}
+	} else if side.Window != nil {
+		scoped.Window = side.Window.WorkbenchFrameRange
+		if json.Unmarshal(side.Facts["conclusions"], &scoped.Conclusions) == nil {
+			return scoped
+		}
+	}
+	return savedWorkbenchCauses{}
+}
+
 func workbenchFrameLocalCosts(frame *types.WorkbenchFrameResult) []frameLocalCost {
 	var costs []frameLocalCost
 	for _, side := range []*types.WorkbenchFrameSide{&frame.Target, frame.Baseline} {
@@ -34,33 +72,7 @@ func workbenchFrameLocalCosts(frame *types.WorkbenchFrameResult) []frameLocalCos
 			(side == frame.Baseline && (frame.Selection.Baseline == nil || !frame.Selection.Baseline.Verified)) {
 			continue
 		}
-		var scoped struct {
-			Window      types.WorkbenchFrameRange `json:"window"`
-			Conclusions []struct {
-				ID         string `json:"root_cause_id"`
-				Status     string `json:"status"`
-				State      string `json:"scheduler_state"`
-				Function   string `json:"function"`
-				Primary    string `json:"primary_function"`
-				TID        int64  `json:"thread_id"`
-				ImpactNS   int64  `json:"impact_duration_ns"`
-				Dependency struct {
-					Name string `json:"blocker_name"`
-					TID  int64  `json:"blocker_tid"`
-					Wait int64  `json:"observed_wait_ns"`
-				} `json:"saved_sleep_dependency"`
-			} `json:"conclusions"`
-		}
-		if raw := side.Facts["local_causes_by_window"]; len(raw) > 0 {
-			if json.Unmarshal(raw, &scoped) != nil {
-				continue
-			}
-		} else if side.Window != nil {
-			scoped.Window = side.Window.WorkbenchFrameRange
-			if json.Unmarshal(side.Facts["conclusions"], &scoped.Conclusions) != nil {
-				continue
-			}
-		}
+		scoped := workbenchFrameSavedCauses(side)
 		for _, c := range scoped.Conclusions {
 			if c.Status != "supported" || c.ImpactNS <= 0 {
 				continue
@@ -242,6 +254,14 @@ func WorkbenchFramePairFocus(frame *types.WorkbenchFrameResult) string {
 	for _, row := range frameBusinessComparisons(frame) {
 		fmt.Fprintln(&b, "Matched symbol, exclusive CPU:", row.String())
 	}
+	if frame.PairedPriority != nil {
+		fmt.Fprintln(&b, workbenchPairedPriorityEvidence(frame.PairedPriority))
+	}
+	for _, cause := range frame.PairedDifferences {
+		fmt.Fprintf(&b, "Paired %s (%s), %s: target %.3f ms, baseline %.3f ms (%s), state increased %.3f ms, attributed impact %.3f ms (%s).\n",
+			cause.Mechanism, cause.State, cause.Target.Identity, float64(cause.Target.AmountNS)/1e6, float64(cause.Baseline.AmountNS)/1e6, cause.BaselineStatus,
+			float64(cause.StateDeltaNS)/1e6, float64(cause.ImpactNS)/1e6, cause.ImpactKind)
+	}
 	for _, cost := range workbenchFrameLocalCosts(frame) {
 		fmt.Fprintln(&b, cost.String())
 	}
@@ -325,6 +345,37 @@ func WorkbenchFrameAnswerEvidence(frame *types.WorkbenchFrameResult, records []t
 		return ""
 	}
 	var b strings.Builder
+	for _, entry := range []struct {
+		role string
+		side *types.WorkbenchFrameSide
+	}{{"target", &frame.Target}, {"baseline", frame.Baseline}} {
+		if entry.side == nil || entry.side.Frame == nil ||
+			(entry.side == frame.Baseline && (frame.Selection.Baseline == nil || !frame.Selection.Baseline.Verified)) {
+			continue
+		}
+		saved := workbenchFrameSavedCauses(entry.side)
+		for _, cause := range saved.Conclusions {
+			if cause.Status != "supported" || cause.ID == "" || cause.ID == "unknown" || cause.ImpactNS <= 0 || !saved.Window.Valid() {
+				continue
+			}
+			fmt.Fprintf(&b, "Saved Workbench diagnosis for %s frame %d, original window [%.9f, %.9f) s: %s (%s), reported impact %.3f ms",
+				entry.role, entry.side.Frame.ID, float64(saved.Window.StartNS)/1e9, float64(saved.Window.EndNS)/1e9,
+				cause.Title, cause.ID, float64(cause.ImpactNS)/1e6)
+			if cause.Rank > 0 {
+				fmt.Fprintf(&b, ", published rank %d", cause.Rank)
+			}
+			if cause.TID > 0 {
+				fmt.Fprintf(&b, ", cause TID %d", cause.TID)
+			}
+			if ref := firstNonEmpty(cause.EvidenceRef, cause.RootCauseRef, saved.EvidenceRef); ref != "" {
+				fmt.Fprintf(&b, ", evidence %s", ref)
+			}
+			b.WriteString(".\n")
+		}
+	}
+	if b.Len() > 0 {
+		b.WriteString("Preserve the saved supported root causes and their order when explaining each original frame. Keep independently investigated refinements and paired-window excess scoped to their own evidence.\n")
+	}
 	pair := WorkbenchFramePairFocus(frame)
 	if pair != "" {
 		b.WriteString("Use the following measured operands, named target-side local costs AND mechanisms in the FIRST prose paragraph. Give the strongest comparable substage, both callback wall times and signed difference in milliseconds (3 decimals). State the specific unresolved link. Put reference-only local costs in the comparison body.\n")

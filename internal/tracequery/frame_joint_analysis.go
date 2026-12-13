@@ -14,7 +14,7 @@ import (
 // window can be wider than the doFrame marker used to establish identity.
 func MeasureFrameJointAnalysis(idx *Index, q Query, result Result, vsync *uint64) *types.TraceFrameJointAnalysis {
 	if q.PID <= 0 || q.TimeEnd <= q.TimeStart || !queryBoundedTimeStart(q) || !queryBoundedTimeEnd(q) ||
-		result.FrameRootCauseBundle == nil || result.nativeTargetTimeline == nil || result.nativeTargetTimeline.Thread.PID != q.PID {
+		result.nativeTargetTimeline == nil || result.nativeTargetTimeline.Thread.PID != q.PID {
 		return nil
 	}
 	main := result.nativeTargetTimeline
@@ -30,7 +30,12 @@ func MeasureFrameJointAnalysis(idx *Index, q Query, result Result, vsync *uint64
 	var id uint64
 	for _, span := range spans {
 		if span.Kind != "sync" || span.Thread.PID != q.PID || span.Thread.TGID <= 0 ||
-			span.StartTs < q.TimeStart || span.EndTs > q.TimeEnd || span.EndTs <= span.StartTs {
+			span.StartTs >= q.TimeEnd || span.EndTs <= q.TimeStart || span.EndTs <= span.StartTs {
+			continue
+		}
+		// A selected VSync identifies its callback independently of the jank
+		// window, which can end at DrawFrame before that callback closes.
+		if vsync == nil && (span.StartTs < q.TimeStart || span.EndTs > q.TimeEnd) {
 			continue
 		}
 		value, ok := strings.CutPrefix(span.Name, "Choreographer#doFrame ")
@@ -71,6 +76,17 @@ func MeasureFrameJointAnalysis(idx *Index, q Query, result Result, vsync *uint64
 		MainStatesNS:      jointStateTotals(*main),
 		ImpactThresholdNS: (jointTimeNS(q.TimeEnd) - jointTimeNS(q.TimeStart) + 19) / 20,
 	}
+	stampShaderCacheOutcomeSubcategories(spans, spans)
+	analysis.MainWork = frameOperations(spans, frame, main.Intervals, false)
+	if q.CollectPairedFrameSpans || vsync != nil {
+		wakes := waitClosingWakeups(newChainQueryCache(idx, q.runCancel), main.Thread)
+		analysis.PhaseWaits = framePhaseWaits(spans, frame, task.Thread.PID, main.Intervals, wakes)
+		if len(analysis.PhaseWaits) > 0 {
+			// Service threads may belong to a different process.
+			peers, _ := FindSpanWindows(idx, Query{TimeStart: q.TimeStart, TimeEnd: q.TimeEnd, TimeStartSet: true, TimeEndSet: true, runCancel: q.runCancel}, len(idx.Events))
+			bindFrameWakerLocks(analysis.PhaseWaits, peers, frame.SourcePath)
+		}
+	}
 	for _, span := range spans {
 		if span.Kind == "sync" && span.SourcePath == frame.SourcePath && span.Thread.TGID == frame.Thread.TGID &&
 			span.SemanticClass == "jit_compile" && strings.HasPrefix(strings.ToLower(span.Name), "jit compiling ") {
@@ -84,7 +100,7 @@ func MeasureFrameJointAnalysis(idx *Index, q Query, result Result, vsync *uint64
 			span.StartLine <= frame.StartLine || span.EndLine >= frame.EndLine || !postAndWaitMarker.MatchString(span.Name) {
 			continue
 		}
-		start, end := max(span.StartTs, task.StartTs), min(span.EndTs, task.EndTs)
+		start, end := max(span.StartTs, task.StartTs, q.TimeStart), min(span.EndTs, task.EndTs, q.TimeEnd)
 		if start < end {
 			analysis.Handoffs = append(analysis.Handoffs, types.TraceFrameWaitHandoff{Wait: jointSpan(span), Overlap: types.ObservationSpan{StartTs: start, EndTs: end}})
 		}
@@ -96,6 +112,7 @@ func MeasureFrameJointAnalysis(idx *Index, q Query, result Result, vsync *uint64
 	renderSpans := spans
 	if task.EndTs > q.TimeEnd {
 		renderSpans, _ = FindSpanWindows(idx, renderQ, len(idx.Events))
+		stampShaderCacheOutcomeSubcategories(renderSpans, renderSpans)
 	}
 	for _, span := range renderSpans {
 		if span.Kind != "sync" || span.Thread.PID != task.Thread.PID || span.SourcePath != task.SourcePath ||
@@ -104,7 +121,7 @@ func MeasureFrameJointAnalysis(idx *Index, q Query, result Result, vsync *uint64
 		}
 		switch span.SemanticClass {
 		case "shader_compile", "gc_pause":
-			analysis.Mechanisms = append(analysis.Mechanisms, types.TraceFrameJointMechanism{Kind: span.SemanticClass, Scope: "render_task",
+			analysis.Mechanisms = append(analysis.Mechanisms, types.TraceFrameJointMechanism{Kind: frameOperationKind(span), Scope: "render_task",
 				TID: span.Thread.PID, Marker: span.Name, Evidence: jointSpan(span), InWindow: jointSpan(span)})
 		}
 	}
@@ -115,6 +132,7 @@ func MeasureFrameJointAnalysis(idx *Index, q Query, result Result, vsync *uint64
 		return analysis
 	}
 	analysis.RenderStatesNS = jointStateTotals(*renderTimeline)
+	analysis.RenderWork = frameOperations(renderSpans, task, renderTimeline.Intervals, true)
 	var running *float64
 	if analysis.RenderStatesNS[string(StateUnknown)] == 0 {
 		ms := float64(analysis.RenderStatesNS[string(StateRunning)]) / 1e6
@@ -130,8 +148,8 @@ func MeasureFrameJointAnalysis(idx *Index, q Query, result Result, vsync *uint64
 		analysis.EffectiveStatesNS[state] += ns
 	}
 	var mainRank []RootCauseRankItem
-	if rank := result.FrameRootCauseBundle.RootCauseRank; rank != nil {
-		mainRank = rank.Items
+	if bundle := result.FrameRootCauseBundle; bundle != nil && bundle.RootCauseRank != nil {
+		mainRank = bundle.RootCauseRank.Items
 	}
 	var renderRank []RootCauseRankItem
 	if rank := renderResult.FrameRootCauseBundle.RootCauseRank; rank != nil {
@@ -211,13 +229,20 @@ func frameJointCandidates(analysis *types.TraceFrameJointAnalysis, main, render 
 				ImpactNS: int64(math.Round(item.EffectiveImpactMs * 1e6)), Causality: item.Causality,
 				Evidence:     types.ObservationSpan{StartTs: item.StartTs, EndTs: item.EndTs, LineStart: item.LineStart, LineEnd: item.LineEnd},
 				WaitRelation: "unresolved", Admission: "admitted"}
+			if item.SpanSubcategory == "shader_cache_hit" {
+				candidate.Mechanism = item.SpanSubcategory
+			}
 			if candidate.ImpactNS < analysis.ImpactThresholdNS {
 				candidate.Admission = "below_frame_threshold"
 			}
 			if item.EndTs > item.StartTs {
 				candidate.WaitRelation = "outside_delegated_sleep"
 				for _, wait := range analysis.DelegatedSleep {
-					if item.StartTs < wait.EndTs && wait.StartTs < item.EndTs {
+					overlaps := item.StartTs < wait.EndTs && wait.StartTs < item.EndTs
+					if overlaps && types.TraceMeasuredMarkerMechanism(item.Type) {
+						overlaps = foldIntervalIntersectionMs(item.semanticMemberIntervals, []foldInterval{{start: wait.StartTs, end: wait.EndTs}}) > 0
+					}
+					if overlaps {
 						candidate.WaitRelation = "overlaps_delegated_sleep"
 						if side == 1 && (item.Thread.PID != analysis.Frame.TID || item.DominantState == string(StateSSleep)) {
 							candidate.Admission = "delegated_dependency_overlap"

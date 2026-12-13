@@ -228,10 +228,13 @@ func BuildRuntimeComparisonCatalog(bus *BusContext, currentResults ...ToolResult
 						if role == "baseline" {
 							i = 0
 						}
-						out.frameJoint[i] = joint
+						if previous := out.frameJoint[i]; previous == nil || len(joint.Candidates) >= len(previous.Candidates) {
+							out.frameJoint[i] = joint
+						}
 					} else if role == "current" && input.RequestModel.NativeFrameSelection != nil {
 						wideStart, wideEnd := input.RequestModel.NativeFrameSelection.AnalysisWindow.Seconds()
-						if lo == wideStart && hi == wideEnd {
+						if previous := out.currentAnalysisJoint; lo == wideStart && hi == wideEnd &&
+							(previous == nil || len(joint.Candidates) >= len(previous.Candidates)) {
 							out.currentAnalysisJoint = joint
 						}
 					}
@@ -254,6 +257,16 @@ func BuildRuntimeComparisonCatalog(bus *BusContext, currentResults ...ToolResult
 						waitSide, waitKind = &out.currentAnalysisWait, TraceWaitDeclaredAnalysisWindow
 					}
 				}
+				diagnosis := row.TraceBlockingDiagnosis
+				if waitSide != nil && diagnosis != nil && diagnosis.Target.PID == anchor.TID &&
+					diagnosis.Window.StartTs == lo && diagnosis.Window.EndTs == hi {
+					if waitSide.Wait == nil {
+						*waitSide = TraceFrameWaitEvidenceSide{Side: role, Source: original,
+							Window: &TraceFrameWaitWindow{Kind: waitKind, StartTs: lo, EndTs: hi},
+							Wait:   &TraceFrameWaitEvidence{TargetTID: anchor.TID}}
+					}
+					waitSide.Wait.Diagnosis = diagnosis
+				}
 				if evidence := result.TraceFrameWaitEvidence; waitSide != nil && evidence != nil && evidence.TargetTID == anchor.TID {
 					if waitSide.Wait == nil {
 						*waitSide = TraceFrameWaitEvidenceSide{Side: role, Source: original,
@@ -265,6 +278,9 @@ func BuildRuntimeComparisonCatalog(bus *BusContext, currentResults ...ToolResult
 					}
 					if evidence.Buffer != nil {
 						waitSide.Wait.Buffer = evidence.Buffer
+					}
+					if evidence.Diagnosis != nil {
+						waitSide.Wait.Diagnosis = evidence.Diagnosis
 					}
 				}
 				if !inFrame {
@@ -493,17 +509,33 @@ func AnswerRuntimeComparisonSnapshot(doc *AnswerDocumentV2, bus *BusContext) *An
 	}
 	if !paired && bus != nil && bus.AnalysisIR != nil && bus.Mutable != nil {
 		if pid, start, end, ok := KnownSingleFrameTraceTarget(&bus.AnalysisIR.RequestModel); ok {
-			for _, result := range bus.Mutable.DispatchToolResults() {
+			if _, saved := bus.AttachedLogCatalog.PreparedFrameFact(); saved {
+				if snapshot == nil {
+					snapshot = cloneAnswerDocumentV2(doc)
+				}
+				snapshot.HideFrameIntakeReview = true
+			}
+			input := ObservationLedgerInputFromBusContext(bus, 0)
+			for _, result := range input.ToolResults {
 				if !bus.Mutable.CurrentNativeTracePublication(result) {
 					continue
 				}
 				for _, row := range result.Observations {
+					diagnosis := row.TraceBlockingDiagnosis
+					if diagnosis != nil && diagnosis.Target.PID == pid && diagnosis.Window.StartTs == start && diagnosis.Window.EndTs == end {
+						if snapshot == nil {
+							snapshot = cloneAnswerDocumentV2(doc)
+						}
+						snapshot.VerifiedFrameBlocking = diagnosis
+					}
 					joint := row.TraceFrameJoint
 					if joint != nil && joint.Frame.TID == pid && joint.AnalysisWindow.StartTs == start && joint.AnalysisWindow.EndTs == end {
 						if snapshot == nil {
 							snapshot = cloneAnswerDocumentV2(doc)
 						}
-						snapshot.VerifiedFrameJoint = joint
+						if previous := snapshot.VerifiedFrameJoint; previous == nil || len(joint.Candidates) >= len(previous.Candidates) {
+							snapshot.VerifiedFrameJoint = joint
+						}
 					}
 				}
 			}

@@ -19,6 +19,7 @@ type TraceFrameWaitEvidence struct {
 	TargetTID  int                         `json:"target_tid"`
 	Dependency *TraceDependencyWaitAccount `json:"dependency,omitempty"`
 	Buffer     *TraceBufferWaitAccount     `json:"buffer,omitempty"`
+	Diagnosis  *TraceBlockingDiagnosis     `json:"diagnosis,omitempty"`
 }
 
 type TraceFrameWaitEvidenceSide struct {

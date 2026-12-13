@@ -754,9 +754,11 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 			p.View, path, time.Since(buildStart), len(idx.Events), idx.ScannedLineCount, idx.Windowed, idx.IndexTimeStart, idx.IndexTimeEnd, idx.IndexLineStart, idx.IndexLineEnd, heapAlloc, heapSys, gcCount)
 		q := traceQueryBuildQuery(ctx, p, sourceLabel, path, window.RequestedStart, window.RequestedEnd).WithRawPerfRecordBinding(rawRecordBinding)
 		q.CollectPairedFrameSpans = t.collectFrameLockWork
+		var jointFrame *uint64
 		if ctx != nil && ctx.AnalysisIR != nil && (q.View == "window_stats" || q.View == "frame_root_cause_bundle") {
 			pid, start, end, single := types.KnownSingleFrameTraceTarget(&ctx.AnalysisIR.RequestModel)
 			q.CollectPairedFrameSpans = q.CollectPairedFrameSpans || single && q.PID == pid && q.TimeStart == start && q.TimeEnd == end
+			jointFrame = traceQueryJointFrameID(ctx, p, q)
 		}
 		if ctx != nil && ctx.Mutable != nil && ctx.PipelineStage == types.StageExplore {
 			q = q.WithRunContext(traceQueryIndexContext(ctx))
@@ -770,8 +772,11 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 				return types.ToolResult{}, err
 			}
 		}
-		if result.FrameRootCauseBundle != nil && result.ViewCancellation == nil {
-			result.FrameJoint = tracequery.MeasureFrameJointAnalysis(idx, q, result, traceQueryJointFrameID(ctx, p, q))
+		if (result.FrameRootCauseBundle != nil || q.View == "window_stats" && (q.CollectPairedFrameSpans || jointFrame != nil)) && result.ViewCancellation == nil {
+			result.FrameJoint = tracequery.MeasureFrameJointAnalysis(idx, q, result, jointFrame)
+		}
+		if (q.View == "window_stats" || q.View == "frame_root_cause_bundle") && (q.CollectPairedFrameSpans || jointFrame != nil) {
+			result.FrameBlockingDiagnosis = tracequery.MeasureFrameBlockingDiagnosis(idx, q, result)
 		}
 		if lockedFrame && ctx != nil && ctx.AnalysisIR != nil && (q.View == "window_stats" || q.View == "frame_root_cause_bundle") {
 			rm := &ctx.AnalysisIR.RequestModel
@@ -9692,6 +9697,14 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 	if joint := result.FrameJoint; joint != nil {
 		out = append(out, traceQueryJointFrameObservation(joint, ref, scope, at, payloadRef))
 	}
+	if diagnosis := result.FrameBlockingDiagnosis; diagnosis != nil {
+		out = append(out, types.ObservationRecord{ID: "trace_query:" + scope + "#frame_blocking_diagnosis",
+			Origin: types.AnswerEvidenceOriginRuntimeArtifact, Producer: "trace_query",
+			Role: types.AnswerAggregateRoleSupportingCoverage, GroundingPolicy: types.ClaimGroundingHard,
+			SourceRef: ref, Span: diagnosis.Window, Subject: types.RuntimeWakeupThreadLabel(diagnosis.Target),
+			Predicate: "frame_blocking_diagnosis", Summary: "Measured waiter, peer and same-interval scheduler and work evidence",
+			SupportRefs: []string{payloadRef}, ObservedAt: at, Scope: scope, TraceBlockingDiagnosis: diagnosis})
+	}
 	out = append(out, workbenchFunctionBreakdownObservations(result, ref, scope, at)...)
 	out = append(out, traceQueryEventSearchInventoryObservation(result, ref, at, query)...)
 	out = append(out, traceQueryUnpositionedMeasurementsObservations(result, ref, scope, at)...)
@@ -15992,6 +16005,9 @@ func traceQueryResultWakeupChain(result tracequery.Result) *tracequery.ChainResu
 
 func traceQueryFrameWaitEvidence(result tracequery.Result) *types.TraceFrameWaitEvidence {
 	var wait types.TraceFrameWaitEvidence
+	if diagnosis := result.FrameBlockingDiagnosis; diagnosis != nil {
+		wait.Diagnosis, wait.TargetTID = diagnosis, diagnosis.Target.PID
+	}
 	if chain := traceQueryResultWakeupChain(result); chain != nil && chain.DependencyWait != nil {
 		wait.Dependency = chain.DependencyWait
 		wait.TargetTID = chain.Target.PID
@@ -16000,7 +16016,7 @@ func traceQueryFrameWaitEvidence(result tracequery.Result) *types.TraceFrameWait
 		wait.Buffer = stats.BufferWait
 		wait.TargetTID = stats.BufferWait.WaiterTID
 	}
-	if wait.Dependency == nil && wait.Buffer == nil {
+	if wait.Dependency == nil && wait.Buffer == nil && wait.Diagnosis == nil {
 		return nil
 	}
 	return &wait

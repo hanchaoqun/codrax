@@ -17,7 +17,7 @@ type dominantSleepHop struct {
 	path  string
 }
 
-func dominantSleepCompletion(ctx *types.BusContext, resultKind string) (gap string, rejection string) {
+func dominantSleepCompletion(ctx *types.BusContext) (gap string, rejection string) {
 	if ctx.AnalysisIR == nil || !ctx.AttachedTraceMaterial.SinglePhysicalSource() {
 		return "", ""
 	}
@@ -54,6 +54,20 @@ func dominantSleepCompletion(ctx *types.BusContext, resultKind string) (gap stri
 	}
 
 	var pending, gaps []string
+	type wakeKey struct {
+		path string
+		line int
+	}
+	native := make(map[wakeKey]types.TraceBlockingWait)
+	for _, record := range records {
+		if d := record.TraceBlockingDiagnosis; d != nil && d.Target.PID == pid && d.Window.StartTs == start && d.Window.EndTs == end {
+			for i := range d.Waits {
+				for hop := &d.Waits[i]; hop != nil; hop = hop.Upstream {
+					native[wakeKey{record.SourceRef.Path, hop.WakeupLine}] = *hop
+				}
+			}
+		}
+	}
 	// Walk upstream only while an observed sleep accounts for most of the
 	// downstream interval. Choose the latest wake if the same peer slept again.
 	for hop := primary; hop.wait != nil; {
@@ -74,7 +88,9 @@ func dominantSleepCompletion(ctx *types.BusContext, resultKind string) (gap stri
 		if upstream.wait != nil {
 			workStart = upstream.event.Timestamp
 		}
-		if dominantSleepCompletionWitness(records, hop) {
+		measured, hasNative := native[wakeKey{hop.path, hop.event.Line}]
+		if dominantSleepCompletionWitness(records, hop) || hasNative && (measured.Binder != nil ||
+			measured.Lock != nil && (measured.Lock.Source == "contention_payload" || measured.Lock.Source == "ns_span_derivation")) {
 			hop = upstream
 			continue
 		}
@@ -93,7 +109,7 @@ func dominantSleepCompletion(ctx *types.BusContext, resultKind string) (gap stri
 			{peer, workStart, wake, false, "what the waker did before the handoff"},
 			{peer, math.Max(workStart, wake-boundarySeconds), wake, true, "which event completed the wait"},
 		} {
-			if !dominantSleepProbeRead(records, hop.path, probe.pid, probe.start, probe.end, probe.boundary) {
+			if !hasNative && !dominantSleepProbeRead(records, hop.path, probe.pid, probe.start, probe.end, probe.boundary) {
 				pending = append(pending, fmt.Sprintf("trace_query(source=\"attached_trace\", view=\"event_search\", pid=%d, time_start=%.9f, time_end=%.9f, limit=40) for %s", probe.pid, probe.start, probe.end, probe.purpose))
 			}
 		}
@@ -102,14 +118,11 @@ func dominantSleepCompletion(ctx *types.BusContext, resultKind string) (gap stri
 		hop = upstream
 	}
 	if len(pending) != 0 {
-		return "", "dominant sleep needs focused follow-up before completion. Run " + strings.Join(pending, " | ") +
-			". Use returned scheduler/span/event rows to describe the peer's observed work. Preserve any truncated roster as a coverage limit."
+		return "", "dominant sleep needs focused follow-up before completion. Prefer one frame_root_cause_bundle for the exact requested frame, which measures the peer in the wait interval. For individual raw probes use these arguments without pattern, event_types, event_names or other filters: " +
+			strings.Join(pending, " | ") + ". Boundary queries require complete rows, so raise limit if truncated."
 	}
 	if len(gaps) != 0 {
 		gap = "Dominant sleep remains unresolved. " + strings.Join(gaps, " | ")
-		if resultKind != "unresolved" {
-			return "", gap + ". Call emit_investigation_complete with result_kind=\"unresolved\" and state the missing wait/completion link in reason."
-		}
 	}
 	return gap, ""
 }

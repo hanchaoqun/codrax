@@ -16,6 +16,17 @@ const WorkbenchSchedulerGap EventType = "workbench_scheduler_gap"
 // blocked-reason records without building a call tree or indexing every CPU.
 // ParseLine still determines the typed event, the actual subject and wake success.
 func ReadWorkbenchSchedulerEvents(ctx context.Context, path string, tid int, scope types.WorkbenchFrameRange, reconcileCPUs bool) ([]Event, error) {
+	return readWorkbenchSchedulerEvents(ctx, path, tid, scope, reconcileCPUs, false)
+}
+
+// ReadWorkbenchSchedulerPriorityEvents also retains the Linux PI change as a
+// raw priority point for the paired Workbench histogram. General priority
+// endpoint queries continue to treat mutations as boundaries.
+func ReadWorkbenchSchedulerPriorityEvents(ctx context.Context, path string, tid int, scope types.WorkbenchFrameRange) ([]Event, error) {
+	return readWorkbenchSchedulerEvents(ctx, path, tid, scope, false, true)
+}
+
+func readWorkbenchSchedulerEvents(ctx context.Context, path string, tid int, scope types.WorkbenchFrameRange, reconcileCPUs, priority bool) ([]Event, error) {
 	tidText := strconv.Itoa(tid)
 	intern := newStringInterner()
 	var events []Event
@@ -23,7 +34,8 @@ func ReadWorkbenchSchedulerEvents(ctx context.Context, path string, tid int, sco
 	threadRunning := false
 	_, err := StreamAdmittedTraceTextLines(ctx, path, func(line AdmittedTraceTextLine) bool {
 		if !strings.Contains(line.Text, "sched_") || !strings.Contains(line.Text, tidText) &&
-			!(reconcileCPUs && strings.Contains(line.Text, "sched_switch:")) {
+			!(reconcileCPUs && strings.Contains(line.Text, "sched_switch:")) &&
+			!(priority && strings.Contains(line.Text, "sched_pi_setprio:")) {
 			return true
 		}
 		ev, ok := ParseLine(line.Number, line.Text, intern)
@@ -55,6 +67,14 @@ func ReadWorkbenchSchedulerEvents(ctx context.Context, path string, tid int, sco
 			if ev.WakeePID != tid {
 				return true
 			}
+		case EventPriorityMutation:
+			if !priority || ev.Name != "sched_pi_setprio" || ev.WakeePID != tid && ev.WakeePID != 0 {
+				return true
+			}
+			_, fields, _ := strings.Cut(line.Text, "sched_pi_setprio:")
+			field := scanSchedulerFieldOccurrence(fields, "newprio", 0, false)
+			value, known := parseCanonicalSchedPriority(field.Raw)
+			ev.WakeePrio, ev.WakeePrioUnknown = value, ev.WakeePID == 0 || !known || schedulerOccurrenceFailure(field) != ""
 		default:
 			return true
 		}

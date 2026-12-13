@@ -53,6 +53,10 @@ type WorkbenchFrameSide struct {
 	ClosedPhaseWindows map[string]WorkbenchFrameRange  `json:"closed_phase_windows,omitempty"`
 	OriginalJankWindow *WorkbenchOriginalJankWindow    `json:"original_jank_window,omitempty"`
 	ioWaitBreakdown    *WorkbenchIOWaitBreakdown
+	pairedPriority     *WorkbenchFramePrioritySide
+	// Populated only by the current native marker and scheduler pass. A
+	// submitted metric or saved function breakdown cannot supply rank seats.
+	MeasuredFrameWork []TraceCausalProjectionNode `json:"-"`
 }
 
 // The baseline's own marker window remains independently measured when a
@@ -176,18 +180,20 @@ type WorkbenchFrameDelta struct {
 }
 
 type WorkbenchFrameResult struct {
-	Replay       *WorkbenchFrameReplay          `json:"replay,omitempty"`
-	Selection    WorkbenchFrameReceipt          `json:"selection"`
-	Target       WorkbenchFrameSide             `json:"target"`
-	PairedTarget *WorkbenchFrameSide            `json:"paired_target,omitempty"`
-	Baseline     *WorkbenchFrameSide            `json:"baseline,omitempty"`
-	Comparison   string                         `json:"comparison_status"`
-	Reason       string                         `json:"comparison_reason,omitempty"`
-	ThresholdNS  int64                          `json:"impact_threshold_ns,omitempty"`
-	Deltas       map[string]WorkbenchFrameDelta `json:"deltas,omitempty"`
-	Missing      map[string]string              `json:"missing,omitempty"`
-	Candidates   []WorkbenchFrameCandidate      `json:"candidates,omitempty"`
-	Primary      *WorkbenchFrameCandidate       `json:"primary,omitempty"`
+	Replay            *WorkbenchFrameReplay             `json:"replay,omitempty"`
+	Selection         WorkbenchFrameReceipt             `json:"selection"`
+	Target            WorkbenchFrameSide                `json:"target"`
+	PairedTarget      *WorkbenchFrameSide               `json:"paired_target,omitempty"`
+	Baseline          *WorkbenchFrameSide               `json:"baseline,omitempty"`
+	Comparison        string                            `json:"comparison_status"`
+	Reason            string                            `json:"comparison_reason,omitempty"`
+	ThresholdNS       int64                             `json:"impact_threshold_ns,omitempty"`
+	Deltas            map[string]WorkbenchFrameDelta    `json:"deltas,omitempty"`
+	PairedPriority    *WorkbenchFramePriorityDifference `json:"paired_priority,omitempty"`
+	PairedDifferences []WorkbenchFrameDifference        `json:"paired_differences,omitempty"`
+	Missing           map[string]string                 `json:"missing,omitempty"`
+	Candidates        []WorkbenchFrameCandidate         `json:"candidates,omitempty"`
+	Primary           *WorkbenchFrameCandidate          `json:"primary,omitempty"`
 }
 
 // HasVerifiedWorkbenchFrame reports a native selection made against the target capture.

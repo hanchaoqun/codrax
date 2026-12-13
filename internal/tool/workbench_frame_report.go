@@ -14,7 +14,7 @@ func WorkbenchFrameReportMeasurements(frame *types.WorkbenchFrameResult) *types.
 	if frame == nil || !frame.Selection.Target.Verified {
 		return nil
 	}
-	out := &types.AnswerFrameMeasurements{ReferenceOnly: frame.Selection.Grade == "reference_only"}
+	out := &types.AnswerFrameMeasurements{ReferenceOnly: frame.Selection.Grade == "reference_only", PairedPriority: frame.PairedPriority, PairedDifferences: frame.PairedDifferences}
 	positions := make(map[types.AnswerFrameMeasurementKey]int)
 	compareTarget, compareBase := -1, -1
 	matched := frame.Comparison == "descriptive" || frame.Comparison == "attribution_allowed"
@@ -76,7 +76,7 @@ func WorkbenchFrameReportMeasurements(frame *types.WorkbenchFrameResult) *types.
 			}
 		}
 	}
-	if len(out.Rows) == 0 && !slices.ContainsFunc(out.Scopes, func(s types.AnswerFrameMeasurementScope) bool {
+	if out.PairedPriority == nil && len(out.PairedDifferences) == 0 && len(out.Rows) == 0 && !slices.ContainsFunc(out.Scopes, func(s types.AnswerFrameMeasurementScope) bool {
 		return s.WindowRule == types.WorkbenchJankMarkerWindowRule || s.OriginalJankWindow != nil
 	}) {
 		return nil

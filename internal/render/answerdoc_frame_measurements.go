@@ -61,6 +61,66 @@ func renderAnswerFrameMeasurements(b *strings.Builder, m *types.AnswerFrameMeasu
 			fmt.Fprintf(b, "  - %s %.3f ms\n", label("doFrame 闭区间内主线程 CPU 运行", "Main-thread CPU running within the closed doFrame"), float64(*scope.ClosedRunningNS)/1e6)
 		}
 	}
+	if p := m.PairedPriority; p != nil {
+		fmt.Fprintf(b, "\n### %s\n\n", label("成对帧优先级不足", "Paired-frame priority insufficiency"))
+		encoding := label("数值越小优先级越高", "smaller values indicate higher priority")
+		if p.Target.Semantics == "higher_number_is_higher" {
+			encoding = label("数值越大优先级越高", "larger values indicate higher priority")
+		}
+		fmt.Fprintf(b, label(
+			"在同规则统计窗内，目标与基线在 Runnable 中覆盖最久的优先级分别为 %d（%.3f ms）和 %d（%.3f ms），双方编码一致（%s）。Runnable 总量为目标 %.3f ms、基线 %.3f ms，相差 +%.3f ms。该差值是两窗的实测差；优先级调整能节省的时长需独立验证。\n",
+			"Across windows measured by the same rule, the longest-observed Runnable priorities were %d (%.3f ms) on the target and %d (%.3f ms) on the baseline, using the same encoding (%s). Runnable totaled %.3f ms on the target and %.3f ms on the baseline, a difference of +%.3f ms. Savings from a priority change require separate evidence.\n"),
+			p.Target.SelectedPriority, float64(p.Target.SelectedNS)/1e6, p.Baseline.SelectedPriority, float64(p.Baseline.SelectedNS)/1e6,
+			encoding, float64(p.Target.RunnableNS)/1e6, float64(p.Baseline.RunnableNS)/1e6, float64(p.ImpactNS)/1e6)
+	}
+	if len(m.PairedDifferences) > 0 {
+		fmt.Fprintf(b, "\n### %s\n\n", label("成对帧差异归因", "Paired-frame difference findings"))
+		writeRow([]string{label("结论", "Finding"), label("对象", "Subject"), label("目标", "Target"),
+			label("参照", "Comparison"), label("状态增量", "State increase"), label("归因时长", "Attributed duration")})
+		b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
+		for _, cause := range m.PairedDifferences {
+			name := cause.Mechanism
+			switch cause.Mechanism {
+			case "cpu_supply":
+				name = label("算力供给不足", "CPU supply deficit")
+			case "function_load":
+				name = label("函数独占 Running 增加", "Increased function exclusive Running")
+			case "cpu_scheduling_delay":
+				name = label("调度竞争", "Scheduling competition")
+			case "sleep_dependency":
+				name = label("唤醒依赖等待", "Wakeup dependency wait")
+			case "synchronous_wait":
+				name = label("同步等待", "Synchronous wait")
+			case "lock_contention":
+				name = label("锁等待", "Lock wait")
+				if cause.State == "d" {
+					name = label("D-state 调用点等待", "D-state caller wait")
+				}
+			case "io_blocking":
+				name = label("按文件归因的 I/O 等待", "File-attributed I/O wait")
+			}
+			format := func(v types.WorkbenchFramePairedContribution) string {
+				line := ""
+				if len(v.Lines) > 0 {
+					line = fmt.Sprintf(" [L%d]", v.Lines[0])
+				}
+				return fmt.Sprintf("%.3f ms%s", float64(v.AmountNS)/1e6, line)
+			}
+			baseline := format(cause.Baseline)
+			switch cause.BaselineStatus {
+			case "no_matching_witness":
+				baseline = label("未见同类证据（差值按 0 计）", "No matching witness (zero for this delta)")
+			case "not_applicable":
+				baseline = label("不适用", "Not applicable")
+			}
+			impact := fmt.Sprintf("%.3f ms", float64(cause.ImpactNS)/1e6)
+			if cause.ImpactKind == "counterfactual_estimate" {
+				impact += label("（估算）", " (estimate)")
+			}
+			writeRow([]string{name, html.EscapeString(cause.Target.Identity), format(cause.Target), baseline,
+				fmt.Sprintf("+%.3f ms", float64(cause.StateDeltaNS)/1e6), impact})
+		}
+	}
 	if m.Difference {
 		header = append(header, label("目标 − 参照", "Target − comparison"))
 		if m.ReferenceOnly {
