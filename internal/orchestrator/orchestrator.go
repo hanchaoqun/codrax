@@ -1615,8 +1615,9 @@ func (o *Orchestrator) Run(request string, repoRoot string, branch string) (*typ
 		PresentationDiagramRequired: presentationDiagramRequired,
 		TurnRouteHint:               turnRouteHint,
 		// Fresh per Run, shared by all agents/tools inside this Run only.
-		TraceInputPreparer: o.newTraceInputPreparer(),
-		DeliveryRoot:       tracecatalog.NewManagedExportRoot(o.traceRuntimeAnchor),
+		TraceInputPreparer:     o.newTraceInputPreparer(),
+		PipelineMaxParallelism: o.orchestratorMaxParallelism(),
+		DeliveryRoot:           tracecatalog.NewManagedExportRoot(o.traceRuntimeAnchor),
 		RuntimeArtifactPreflight: runtimeArtifactPreflightProfileForRun(
 			request,
 			repoRoot,

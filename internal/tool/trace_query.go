@@ -39,6 +39,8 @@ type TraceQuery struct {
 	skipNativeMeasurementMemo bool
 	pairWindowStatsSelector   string
 	collectFrameLockWork      bool
+	// Locked comparison sides return their cursor updates to the parent.
+	pairRecordQuery *func()
 }
 
 const tracePairWindowStatsMemo = "trace_query_pair_window_stats"
@@ -360,7 +362,7 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 			ctx.Mutable.StampTraceIntervalNavigation(contextFromBus(ctx), sourceRead, &out, intervalNavigationParams, preparedMaterial)
 			ctx.Mutable.StampTraceStatistics(sourceRead, &out, windowReplayParams)
 			ctx.Mutable.StampTraceQuerySourceRead(sourceRead, &out)
-			ctx.Mutable.StampTraceBusinessSpanRefs(&out)
+			ctx.Mutable.StampTraceBusinessSpanRefsForQuery(&out, params)
 			traceQueryAppendBusinessRefs(ctx, &out)
 		}
 		traceQueryFinalizeMeasurementSources(&out)
@@ -428,6 +430,10 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 	p, businessRef, businessReject = traceQueryApplyBusinessRef(ctx, p)
 	if businessReject != nil {
 		return *businessReject, nil
+	}
+	if logging.IsDebug() && businessRef.Token() != "" {
+		locator, _ := json.Marshal(businessRef.ReplayLocator())
+		logging.Debug("[diag explorer] phase=business_span_locator data=%s", locator)
 	}
 	// Shared engine boundary (same discipline as ValidateTraceMarkActionFilter
 	// below): the tracediag script validates `patterns` through the identical
@@ -647,7 +653,9 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 		traceQueryRecordExplicitRuntimeTarget(ctx, explicitTargetParams)
 		traceQueryRecordCallWindow(ctx, explicitCallParams, normalizedTraceQueryWindow(explicitCallParams))
 	}
-	if businessRef.Token() == "" {
+	if t.pairRecordQuery != nil {
+		*t.pairRecordQuery = recordQuery
+	} else if businessRef.Token() == "" {
 		recordQuery()
 	} else {
 		// A navigation receipt can expire or resolve into a composite source
@@ -804,6 +812,7 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 		result = traceQueryPriorityResultForPublication(result)
 		var frameSpans []types.TraceFrameSpanSample
 		if q.CollectPairedFrameSpans {
+			spanStart := time.Now()
 			frameSpans = tracequery.CollectPairedFrameSpans(idx, q, result)
 			if result.WindowStats != nil && !t.collectFrameLockWork {
 				var total *float64
@@ -812,10 +821,13 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 				}
 				result.WindowStats.FrameRunning = types.SummarizeFrameSpanRunning(frameSpans, total)
 			}
+			logging.TraceTiming(timingCtx, "phase=frame_spans view=%q attachment=%q spans=%d elapsed=%s", q.View, sourceID, len(frameSpans), time.Since(spanStart))
 		}
 		var lockWork []types.TraceLockWorkWindow
 		if t.collectFrameLockWork && result.FrameRootCauseBundle != nil && result.ViewCancellation == nil {
+			lockStart := time.Now()
 			lockWork = tracequery.CollectFrameLockWork(idx, q, result.FrameRootCauseBundle)
+			logging.TraceTiming(timingCtx, "phase=frame_lock_work view=%q attachment=%q windows=%d elapsed=%s", q.View, sourceID, len(lockWork), time.Since(lockStart))
 		}
 		storeStart := time.Now()
 		payload, marshalFailure := traceQueryMarshalPayload(t.Name(), result)
@@ -836,8 +848,21 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 		logging.Debug("[trace_query] phase=store_result view=%s path=%s done elapsed=%s payload_ref=%s raw_ref=%s", q.View, path, time.Since(storeStart), payloadRef, rawRef)
 		now := time.Now()
 		observations := traceQueryTypedObservations(result, sourceLabel, payloadRef, rawRef, "", now, q)
+		var review string
 		if result.FrameRootCauseBundle != nil && result.ViewCancellation == nil {
-			preview = traceFrameBundleBusinessPreview(result, observations, payloadRef) + traceFrameBundleEvidencePreview(observations) + preview
+			core := traceFrameBundleBusinessPreview(result, observations, payloadRef) + traceFrameBundleEvidencePreview(observations)
+			preview = core + preview
+			var coverage strings.Builder
+			writeTraceFrameBundleCoverage(&coverage, result, p)
+			review = coverage.String() + core + render.RenderFrameJointAnalysis(result.FrameJoint, "")
+			if wait := traceQueryFrameWaitEvidence(result); wait != nil {
+				review += render.RenderFrameWaitEvidence([]types.TraceFrameWaitEvidenceSide{{Source: sourceLabel, Wait: wait}}, "")
+			}
+		}
+		if diagnosis := result.FrameBlockingDiagnosis; diagnosis != nil {
+			blocking := render.RenderTraceBlockingDiagnosis(diagnosis, "", "")
+			preview = blocking + preview
+			// RenderFrameWaitEvidence already includes this diagnosis in the review.
 		}
 		if coverage, ok := traceQueryFullArtifactScopeCoverageObservation(result, p, sourceLabel, payloadRef, rawRef, now, q); ok {
 			observations = append(observations, coverage)
@@ -852,6 +877,7 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 			TraceQuerySourceRead:         traceQuerySourceReadCandidate(result),
 			TraceQueryWindowReplay:       traceQueryIntervalNavigationCandidate(result),
 			TraceFrameBundleCoveredViews: traceFrameBundleCoveredViews(result, p),
+			TraceFrameBundleReview:       review,
 			TraceFrameSpanSamples:        frameSpans,
 			TraceFrameLockWork:           lockWork,
 			TraceFrameWaitEvidence:       traceQueryFrameWaitEvidence(result),
@@ -10517,13 +10543,14 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 			{types.TraceNoteKeySubjectIsLockHolder, traceQueryTypedBool(fact.SubjectIsLockHolder)},
 		})...)
 		out = append(out, types.ObservationRecord{
-			ID:              fmt.Sprintf("trace_query:%s#evidence_fact:%d", scope, i+1),
-			Origin:          types.AnswerEvidenceOriginRuntimeArtifact,
-			Producer:        "trace_query",
-			Role:            types.AnswerAggregateRoleSupportingCoverage,
-			GroundingPolicy: types.ClaimGroundingHard,
-			ProvenanceLane:  types.ObservationProvenanceArtifactSpan,
-			SourceRef:       ref,
+			TraceBundleWindowStat: i >= windowStatsStart,
+			ID:                    fmt.Sprintf("trace_query:%s#evidence_fact:%d", scope, i+1),
+			Origin:                types.AnswerEvidenceOriginRuntimeArtifact,
+			Producer:              "trace_query",
+			Role:                  types.AnswerAggregateRoleSupportingCoverage,
+			GroundingPolicy:       types.ClaimGroundingHard,
+			ProvenanceLane:        types.ObservationProvenanceArtifactSpan,
+			SourceRef:             ref,
 			Span: types.ObservationSpan{
 				LineStart: fact.LineStart,
 				LineEnd:   fact.LineEnd,
@@ -11025,6 +11052,7 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 	}
 
 	if result.WindowStats != nil {
+		start := len(out)
 		out = append(out, traceQueryTypedWindowStatsObservations(*result.WindowStats, ref, scope, at)...)
 		out = append(out, traceQueryTypedIOInFlightObservations(result.WindowStats.IOInFlight, ref, scope, at)...)
 		out = append(out, traceQueryTypedIOActivityObservations(result.WindowStats.IOActivity, ref, scope, at)...)
@@ -11033,6 +11061,11 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 		out = append(out, traceQuerySpanMemberMeasurementObservations(result, ref, scope, at)...)
 		out = append(out, traceQueryTypedBusinessSpanObservations(*result.WindowStats, ref, scope, at)...)
 		out = append(out, traceQueryTypedBusinessTreeObservations(result.WindowStats.BusinessTree, ref, scope, at)...)
+		if result.FrameRootCauseBundle != nil {
+			for i := start; i < len(out); i++ {
+				out[i].TraceBundleWindowStat = true
+			}
+		}
 	}
 	out = append(out, traceQueryTypedDiscoveredSpanObservations(result, ref, scope, at)...)
 

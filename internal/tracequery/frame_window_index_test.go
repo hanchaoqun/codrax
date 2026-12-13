@@ -10,6 +10,14 @@ import (
 )
 
 func TestFrameWindowIndexReusesBundleForTimeline(t *testing.T) {
+	testFrameWindowTimeline(t, "frame_root_cause_bundle")
+}
+
+func TestFrameWindowIndexReusesStatsForTimeline(t *testing.T) {
+	testFrameWindowTimeline(t, "window_stats")
+}
+
+func testFrameWindowTimeline(t *testing.T, view string) {
 	path := filepath.Join(t.TempDir(), "frame.ftrace")
 	trace := strings.Join([]string{
 		"         <idle>-0 (-----) [000] d..3  99.500000: sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=10 next_prio=100",
@@ -24,7 +32,7 @@ func TestFrameWindowIndexReusesBundleForTimeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := UseIndexLimitMemo(WithIndexLimitMemo(t.Context()))
-	producer := UseFrameWindowIndex(request, "frame_root_cause_bundle")
+	producer := UseFrameWindowIndex(request, view)
 	consumer := UseFrameWindowIndex(request, "thread_timeline")
 	narrow := BuildOptions{
 		AllowWindowedParse: true, ScopePID: 10,
@@ -49,7 +57,7 @@ func TestFrameWindowIndexReusesBundleForTimeline(t *testing.T) {
 	build(producer, wide)
 	followup, built := build(consumer, narrow)
 	if built || followup.IndexTimeEnd != paddedTimeEnd(narrow) {
-		t.Fatal("follow-up did not reuse the bundle events at normal timeline bounds")
+		t.Fatal("follow-up did not reuse the window events at normal timeline bounds")
 	}
 	standalone, _ := build(t.Context(), narrow)
 	q := Query{View: "thread_timeline", PID: 10, TimeStart: 100, TimeEnd: 100.6, TimeStartSet: true, TimeEndSet: true}
@@ -113,7 +121,7 @@ func TestFrameWindowIndexKeepsBothComparisonSides(t *testing.T) {
 	memo := request.Value(activeIndexLimitMemoKey{}).(*indexLimitMemo)
 	// Two callers can finish the same singleflight build before either sees
 	// the request memo. A second publication must leave room for both roles.
-	memo.storeFrameWindow(parseCacheKey{}, opts, stats[1], "window_stats")
+	memo.storeFrameWindow(parseCacheKey{}, opts, stats[1])
 	for i, path := range paths {
 		rank := build(request, "root_cause_rank", path)
 		wakeup := build(request, "wakeup_chain", path)

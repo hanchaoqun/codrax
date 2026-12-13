@@ -83,16 +83,17 @@ func BuildAgentContext(bus *types.BusContext, agentName types.AgentName, stage t
 		// calls in the loop see it. The orchestrator's Run-entry
 		// allocation is the single owning channel; ToolBusContext
 		// passes this pointer on to every per-tool-call projection.
-		TypedDenials:          bus.TypedDenials,
-		AnalysisIR:            bus.AnalysisIR,
-		AttachedLog:           bus.AttachedLog,
-		AttachedLogCatalog:    bus.AttachedLogCatalog,
-		UserPinnedFiles:       bus.UserPinnedFiles,
-		AttachedHitrace:       bus.AttachedHitrace,
-		AttachedTraceMaterial: bus.AttachedTraceMaterial,
-		AttachedTraceExcerpt:  bus.AttachedTraceExcerpt,
-		TraceInputPreparer:    bus.TraceInputPreparer,
-		AttachedHitraceSource: bus.AttachedHitraceSource,
+		TypedDenials:           bus.TypedDenials,
+		AnalysisIR:             bus.AnalysisIR,
+		AttachedLog:            bus.AttachedLog,
+		AttachedLogCatalog:     bus.AttachedLogCatalog,
+		UserPinnedFiles:        bus.UserPinnedFiles,
+		AttachedHitrace:        bus.AttachedHitrace,
+		AttachedTraceMaterial:  bus.AttachedTraceMaterial,
+		AttachedTraceExcerpt:   bus.AttachedTraceExcerpt,
+		TraceInputPreparer:     bus.TraceInputPreparer,
+		PipelineMaxParallelism: bus.PipelineMaxParallelism,
+		AttachedHitraceSource:  bus.AttachedHitraceSource,
 		// Mirror BusContext.Mode onto the agent view so the analyzer
 		// can route mode-conditional behaviour (read-mode quality
 		// gate vs write-mode classifier-only) without reaching back
@@ -853,7 +854,13 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 		}
 	}
 	runtimeArtifacts := types.RuntimeArtifactSelectionViewFromAgentContext(ac)
-	if ac.Stage == types.StageFinalize && runtimeArtifacts.TraceCount > 0 {
+	// A bound comparison can read two independent paths without registering
+	// either as an attachment. Give it the same single writing contract.
+	traceWriting := runtimeArtifacts.TraceCount > 0
+	if ac.Stage == types.StageFinalize && !traceWriting && ac.AnalysisIR != nil && !ac.Mode.IsWrite() {
+		_, traceWriting = ac.AnalysisIR.RequestModel.RequestedTraceFramePair()
+	}
+	if ac.Stage == types.StageFinalize && traceWriting {
 		pc.SystemSections = append(pc.SystemSections, types.PromptSection{
 			Title:   "Writing the Trace analysis",
 			Content: TraceAnalysisWritingGuidance,

@@ -9,7 +9,6 @@ type frameWindowIndex struct {
 	source     parseCacheKey
 	opts       BuildOptions
 	index      *Index
-	bundle     bool
 	chainQuery Query
 	chain      *ChainResult
 }
@@ -42,12 +41,13 @@ func (m *indexLimitMemo) loadFrameWindow(source parseCacheKey, opts BuildOptions
 			continue
 		}
 		if saved.opts.TimePaddingBefore == opts.TimePaddingBefore && saved.opts.TimePaddingAfter == opts.TimePaddingAfter {
-			saved.bundle = saved.bundle || view == "frame_root_cause_bundle"
 			m.frameWindows[i] = m.frameWindows[0]
 			m.frameWindows[0] = saved
 			return idx, true
 		}
-		if view == "thread_timeline" && saved.bundle && idx.TimestampOrder == TraceTimestampOrderMonotonic &&
+		// Every admitted producer retains the unpruned events. Only timeline
+		// consumers derive a narrower index with their own padding.
+		if view == "thread_timeline" && idx.TimestampOrder == TraceTimestampOrderMonotonic &&
 			idx.IndexTimeStart <= paddedTimeStart(opts) && idx.IndexTimeEnd >= paddedTimeEnd(opts) {
 			return idx, false
 		}
@@ -55,7 +55,7 @@ func (m *indexLimitMemo) loadFrameWindow(source parseCacheKey, opts BuildOptions
 	return nil, false
 }
 
-func (m *indexLimitMemo) storeFrameWindow(source parseCacheKey, opts BuildOptions, idx *Index, view string) {
+func (m *indexLimitMemo) storeFrameWindow(source parseCacheKey, opts BuildOptions, idx *Index) {
 	if idx.RelationScoped || idx.PaddingTruncated {
 		return
 	}
@@ -65,14 +65,13 @@ func (m *indexLimitMemo) storeFrameWindow(source parseCacheKey, opts BuildOption
 		// Concurrent callers of the same build receive one index from
 		// singleflight. Keep one slot for it and preserve any computed chain.
 		if saved.index == idx {
-			saved.bundle = saved.bundle || view == "frame_root_cause_bundle"
 			m.frameWindows[i] = m.frameWindows[0]
 			m.frameWindows[0] = saved
 			return
 		}
 	}
 	m.frameWindows[1] = m.frameWindows[0]
-	m.frameWindows[0] = frameWindowIndex{source: source, opts: opts, index: idx, bundle: view == "frame_root_cause_bundle"}
+	m.frameWindows[0] = frameWindowIndex{source: source, opts: opts, index: idx}
 }
 
 // The normalized selector includes the chain budgets and source semantics.

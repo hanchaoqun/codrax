@@ -3,6 +3,7 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -98,6 +99,46 @@ func buildTraceFrameComparison(ctx *types.BusContext, result types.ToolResult, i
 	return evidence
 }
 
+// Keep citations beside the short cost comparison. Do not join the two
+// captures by timestamp or promote a marker to an observed blocking edge.
+func writeFrameEvidenceIndex(b *strings.Builder, frame *traceFrameComparisonEvidence) {
+	b.WriteString("\nSelected-frame source lines (inclusive phases overlap).\n")
+	for _, f := range frame.Phases {
+		fmt.Fprintf(b, "%s baseline=%d-%d current=%d-%d\n", f.Metric,
+			f.Baseline.StartLine, f.Baseline.EndLine, f.Current.StartLine, f.Current.EndLine)
+	}
+	for i, joint := range []*types.TraceFrameJointAnalysis{frame.BaselineJoint, frame.CurrentJoint} {
+		role := [2]string{"baseline", "current"}[i]
+		// Group spans only within one capture, participant and evidence kind.
+		var labels []string
+		lines := make(map[string][]string)
+		add := func(label string, span types.ObservationSpan) {
+			if span.LineStart <= 0 || span.LineEnd < span.LineStart {
+				return
+			}
+			if lines[label] == nil {
+				labels = append(labels, label)
+			}
+			lines[label] = append(lines[label], fmt.Sprintf("%d-%d", span.LineStart, span.LineEnd))
+		}
+		if joint != nil {
+			for _, c := range joint.Candidates {
+				add(fmt.Sprintf("tid=%d %s %s", c.TID, c.Mechanism, c.Admission), c.Evidence)
+			}
+		}
+		for _, group := range frame.LockWaits {
+			waits := [2][]types.TraceFrameLockWait{group.Baseline, group.Current}[i]
+			for _, w := range waits {
+				add(fmt.Sprintf("waiter=%d %s marker", w.WaiterTID, w.Kind), w.Span)
+			}
+		}
+		for _, label := range labels {
+			fmt.Fprintf(b, "%s %s=%s\n", role, label, strings.Join(slices.Compact(lines[label]), ","))
+		}
+	}
+	writeFrameRelationCoverage(b, frame)
+}
+
 func writeTraceFrameComparison(b *strings.Builder, evidence *traceFrameComparisonEvidence) {
 	b.WriteString("\nBound comparisons for the closed frames (target minus baseline).\n")
 	if evidence.SelectionGrade != "" {
@@ -128,6 +169,10 @@ func writeTraceFrameComparison(b *strings.Builder, evidence *traceFrameCompariso
 			fmt.Fprintf(b, "Additional bound phases in the artifact: %d.\n", len(evidence.Phases)-6)
 		}
 	}
+	writeFrameRelationCoverage(b, evidence)
+}
+
+func writeFrameRelationCoverage(b *strings.Builder, evidence *traceFrameComparisonEvidence) {
 	for _, row := range evidence.Relations {
 		fmt.Fprintf(b, "- %s %s: %s → %s, native lines %d–%d, observation %s\n",
 			row.Side, row.Kind, row.Subject, row.Object, row.Span.LineStart, row.Span.LineEnd, row.Evidence)

@@ -675,7 +675,7 @@ func buildIndexWithObserver(ctx context.Context, path string, opts BuildOptions,
 			if shared, exact := frameMemo.loadFrameWindow(frameSource, opts, frameView); shared != nil {
 				window := shared
 				// Keep the timeline's normal padding. Otherwise the wider
-				// bundle may close a tail interval the timeline left open.
+				// index may close a tail interval the timeline left open.
 				if !exact {
 					window = deriveWindowedIndex(shared, opts)
 					window.platformSurfaces = shared.platformSurfaces.clone()
@@ -822,7 +822,7 @@ func buildIndexWithObserver(ctx context.Context, path string, opts BuildOptions,
 	}
 	idx, err = buildIndexSingleflight(ctx, key, selection, opts, cacheable, observer, timing)
 	if err == nil && frameMemo != nil && frameView != "thread_timeline" {
-		frameMemo.storeFrameWindow(frameSource, opts, idx, frameView)
+		frameMemo.storeFrameWindow(frameSource, opts, idx)
 	}
 	return idx, err
 }

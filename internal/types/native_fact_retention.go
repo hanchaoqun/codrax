@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"sync"
 	"time"
 )
@@ -479,6 +480,22 @@ func (m *MutableState) observationLedgerNativeToolResults(base []ToolResult) []T
 	if m == nil {
 		return base
 	}
+	// Preflight runs before tool dispatch. Keep its paired receipt available to
+	// both the native table contract and the comparison catalog, even when the
+	// dispatch history omits it. Consumers still revalidate each source.
+	if prepared, ok := m.ToolResultMemo(PreparedFrameMeasurementMemo, "window_stats"); ok {
+		pair := prepared.RuntimeMeasurementPair
+		present := false
+		for _, result := range base {
+			if result.RuntimeMeasurementPair.comparisonResults == pair.comparisonResults {
+				present = true
+				break
+			}
+		}
+		if !present && pair.report != "" {
+			base = append(base, prepared)
+		}
+	}
 	m.mu.RLock()
 	order := append([]string(nil), m.nativeFactRetentionOrder...)
 	handles := cloneNativeFactHandles(m.nativeFactRetentionHandles)
@@ -489,11 +506,21 @@ func (m *MutableState) observationLedgerNativeToolResults(base []ToolResult) []T
 	// Different producer incarnations remain independent; a broad query scope
 	// must not hide another window or turn a conflicting row into a valid one.
 	seen := make(map[*runtimeCurrentQueryCensus]bool)
-	exact := make(map[string]bool)
 	for _, result := range base {
 		if census := result.TraceQueryWindowReplay.currentRows; census != nil && result.Success && !result.ReusedFromRunMemo && result.TraceViewCancellation == nil {
 			seen[census] = true
 		}
+	}
+	// result() restores this same census pointer from the immutable witness.
+	// Skip already-present queries before decoding rows or hashing the base.
+	order = slices.DeleteFunc(order, func(key string) bool {
+		return seen[handles[key].witness.replay.currentRows]
+	})
+	if len(order) == 0 {
+		return base
+	}
+	exact := make(map[string]bool)
+	for _, result := range base {
 		if census, ok := nativeFactCurrentPublication(m, result); ok {
 			if frozen := freezeNativeFact(result, census); frozen != nil {
 				exact[frozen.key] = true
@@ -502,6 +529,9 @@ func (m *MutableState) observationLedgerNativeToolResults(base []ToolResult) []T
 	}
 	out := append([]ToolResult(nil), base...)
 	for _, key := range order {
+		if exact[key] {
+			continue
+		}
 		result, ok := handles[key].result()
 		if !ok {
 			continue
@@ -510,7 +540,7 @@ func (m *MutableState) observationLedgerNativeToolResults(base []ToolResult) []T
 		if !valid {
 			continue
 		}
-		if seen[census] || exact[key] {
+		if seen[census] {
 			continue // indivisible native query population, never partial injection
 		}
 		out = append(out, result)

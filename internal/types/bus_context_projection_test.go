@@ -284,6 +284,8 @@ func setNonZeroFieldOnAgentContext(t *testing.T, ac *AgentContext, fieldName str
 		ac.AttachedLog = "log preview"
 	case "TraceInputPreparer":
 		ac.TraceInputPreparer = &sentinelTraceInputPreparer{}
+	case "PipelineMaxParallelism":
+		ac.PipelineMaxParallelism = 1
 	case "DeliveryRoot":
 		ac.DeliveryRoot = tracecatalog.NewManagedExportRoot("/host/runtime")
 	case "PipelineExports":
@@ -360,6 +362,8 @@ func setNonZeroFieldOnBusContext(t *testing.T, bc *BusContext, fieldName string)
 		bc.AttachedLog = "log preview"
 	case "TraceInputPreparer":
 		bc.TraceInputPreparer = &sentinelTraceInputPreparer{}
+	case "PipelineMaxParallelism":
+		bc.PipelineMaxParallelism = 1
 	case "DeliveryRoot":
 		bc.DeliveryRoot = tracecatalog.NewManagedExportRoot("/host/runtime")
 	case "PipelineExports":

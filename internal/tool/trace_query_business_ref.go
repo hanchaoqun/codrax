@@ -214,12 +214,30 @@ func traceQueryAppendBusinessRefs(ctx *types.BusContext, result *types.ToolResul
 	frameRefs := ""
 	first := result.TraceBusinessSpanRefs[0].Data()
 	requested, scopeKnown := traceQuerySourceRequestedScope(ctx, first.Path)
+	// The bundle splits its references between two independently readable
+	// lists. State the common physical path once per list, not once per row.
+	commonSource := len(result.TraceFrameBundleCoveredViews) > 0 && len(result.TraceBusinessSpanRefs) > 1 && first.Path != ""
+	if commonSource {
+		for _, ref := range result.TraceBusinessSpanRefs[1:] {
+			if ref.Data().Path != first.Path {
+				commonSource = false
+				break
+			}
+		}
+	}
 	for i, ref := range result.TraceBusinessSpanRefs {
 		d := ref.Data()
+		if commonSource && (i == 0 || i == 8) {
+			fmt.Fprintf(&b, "All references in this list use source=%q.\n", first.Path)
+		}
 		if !scopeKnown || requested.HasExplicitTimeWindows() && !requested.ContainsExplicitTimeWindow(d.StartTs, d.EndTs) {
 			fmt.Fprintf(&b, "- full-instance query unavailable for %q on %q (TID %d) complete_window=%.9f..%.9f; use ordinary explicit parameters within the requested source/window.\n", d.Name, d.Thread, d.TID, d.StartTs, d.EndTs)
 		} else {
-			fmt.Fprintf(&b, "- business_span_ref=%q work=%q thread=%q tid=%d source=%q lines=%d-%d complete_window=%.9f..%.9f seconds\n", ref.Token(), d.Name, d.Thread, d.TID, d.Path, d.StartLine, d.EndLine, d.StartTs, d.EndTs)
+			fmt.Fprintf(&b, "- business_span_ref=%q work=%q thread=%q tid=%d", ref.Token(), d.Name, d.Thread, d.TID)
+			if !commonSource {
+				fmt.Fprintf(&b, " source=%q", d.Path)
+			}
+			fmt.Fprintf(&b, " lines=%d-%d complete_window=%.9f..%.9f seconds\n", d.StartLine, d.EndLine, d.StartTs, d.EndTs)
 		}
 		if i == 7 {
 			frameRefs = b.String()

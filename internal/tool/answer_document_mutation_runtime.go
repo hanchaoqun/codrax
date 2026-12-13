@@ -1457,7 +1457,7 @@ func materializeRuntimeTraceCausalProjectionBlock(doc *types.AnswerDocumentV2, c
 	if answerDocumentHasRuntimeTraceCausalProjectionBlock(doc) {
 		return false
 	}
-	input := types.ObservationLedgerInputFromBusContext(ctx, types.ObservationExtractLedgerEvidenceLimit)
+	input := types.ObservationLedgerInputFromBusContext(ctx, types.ObservationExtractLedgerEvidenceLimit).WithFrameProjectionEvidence()
 	ledger := types.CompileObservationLedger(input)
 	set := types.CompileTraceCausalProjectionSet(ledger)
 	if !runtimeTraceCausalProjectionMaterializationAllowed(ctx, set) {
@@ -7420,7 +7420,7 @@ func materializeRuntimeTraceSemanticSpanTableBlock(doc *types.AnswerDocumentV2, 
 	if answerDocumentHasRuntimeTraceSystemBlockID(doc, blockID) {
 		return false
 	}
-	input := types.ObservationLedgerInputFromBusContext(ctx, types.ObservationExtractLedgerEvidenceLimit)
+	input := types.ObservationLedgerInputFromBusContext(ctx, types.ObservationExtractLedgerEvidenceLimit).WithFrameProjectionEvidence()
 	ledger := types.CompileObservationLedger(input)
 	set := types.CompileTraceCausalProjectionSet(ledger)
 	lang := requestedAnswerDocumentLanguage(ctx)

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hanchaoqun/codrax/internal/attachment"
@@ -80,6 +82,12 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 	if pair.TargetFrameVsync != nil {
 		order = [2]int{1, 0}
 	}
+	// Only independent, locked frame windows may overlap. Catalog matching
+	// needs the current thread before the baseline selector can be built.
+	var jobs [2]func()
+	var publish [2]func()
+	var paths [2]string
+	var parallel bool
 	for _, i := range order {
 		request := sides[i]
 		inputs[i].Request = request
@@ -87,6 +95,7 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 			continue
 		}
 		var child traceQueryParams
+		var locked bool
 		decoder := json.NewDecoder(strings.NewReader(string(request)))
 		decoder.DisallowUnknownFields()
 		err := decoder.Decode(&child)
@@ -144,7 +153,8 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 				child.Path = types.RuntimeArtifactComparisonLocalPath(child.Path, ctx.RepoRoot)
 				fields["path"], _ = json.Marshal(child.Path)
 				if pair.TargetFrameVsync == nil {
-					locked, repair := traceQueryBindLockedFrame(ctx, &child, nil)
+					var repair *types.ToolResult
+					locked, repair = traceQueryBindLockedFrame(ctx, &child, nil)
 					if repair != nil {
 						inputs[i].Result = *repair
 						continue
@@ -180,24 +190,57 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 			selector, _ := json.Marshal(fields)
 			childTool.pairWindowStatsSelector = [...]string{"baseline", "current"}[i] + "\x00" + string(selector)
 		}
-		result, err := childTool.Execute(sideCtx, request)
-		if pair.TargetFrameVsync == nil && err == nil && result.Success && result.ReusedFromRunMemo && result.TraceViewCancellation == nil && contextFromBus(ctx).Err() == nil {
-			// Measurement operands need current read credentials, which the
-			// pure memo cannot mint. Frame selection consumes catalogs only and
-			// acquires its measurements separately at the selected windows.
-			fresh := *t
-			fresh.collectFrameLockWork = childTool.collectFrameLockWork
-			fresh.skipNativeMeasurementMemo = true
-			result, err = fresh.Execute(sideCtx, request)
+		if locked && childTool.collectFrameLockWork {
+			paths[i] = child.Path
 		}
-		if err != nil && result.Summary == "" {
-			result.Summary = err.Error()
+		jobs[i] = func() {
+			if parallel {
+				childTool.pairRecordQuery = &publish[i]
+			}
+			result, err := childTool.Execute(sideCtx, request)
+			if pair.TargetFrameVsync == nil && err == nil && result.Success && result.ReusedFromRunMemo && result.TraceViewCancellation == nil && contextFromBus(ctx).Err() == nil {
+				// Measurement operands need current read credentials, which the
+				// pure memo cannot mint. Frame selection consumes catalogs only and
+				// acquires its measurements separately at the selected windows.
+				fresh := childTool
+				fresh.pairWindowStatsSelector = ""
+				fresh.skipNativeMeasurementMemo = true
+				result, err = fresh.Execute(sideCtx, request)
+			}
+			if err != nil && result.Summary == "" {
+				result.Summary = err.Error()
+			}
+			inputs[i].Result = result
+			inputs[i].Material = traceMeasurementPairMaterial(ctx, result)
 		}
-		inputs[i].Result = result
-		inputs[i].Material = traceMeasurementPairMaterial(ctx, result)
+		if pair.TargetFrameVsync != nil {
+			jobs[i]()
+		}
 	}
 	if pair.TargetFrameVsync != nil {
 		return t.finishFrameCatalogMatch(ctx, inputs, *pair.TargetFrameVsync), nil
+	}
+	parallel = paths[0] != "" && paths[1] != "" &&
+		ctx.PipelineStage == types.StageExplore && !ctx.Mode.IsWrite() && ctx.ExploreDispatchKind != types.NodeValidate &&
+		ctx.PipelineMaxParallelism != 1 && runtime.GOMAXPROCS(0) > 1 &&
+		!types.RuntimeArtifactComparisonPathEqual(paths[0], paths[1], ctx.RepoRoot)
+	if parallel {
+		var wg sync.WaitGroup
+		wg.Go(jobs[0])
+		jobs[1]()
+		wg.Wait()
+		// Mutations to the shared analysis cursor retain baseline/current order.
+		for _, record := range publish {
+			if record != nil {
+				record()
+			}
+		}
+	} else {
+		for _, run := range jobs {
+			if run != nil {
+				run()
+			}
+		}
 	}
 	var owner *types.MutableState
 	if ctx != nil {
@@ -218,12 +261,23 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 	var summary strings.Builder
 	fmt.Fprintf(&summary, "Independent native measurements: baseline=%s; current=%s. %s\n", report.Sides[0].Status, report.Sides[1].Status, report.Boundary)
 	if frame != nil {
-		writeTraceFrameComparison(&summary, frame)
-		summary.WriteString(render.RenderPairedFrameSpans(frame.SpanDeltas, frame.LockWaits, ctx.Language))
-		summary.WriteString(render.RenderFrameExclusiveRunning(frame.RunningDeltas, frame.BaselineRunning, frame.CurrentRunning, ctx.Language))
-		summary.WriteString(render.RenderFrameWaitEvidence(frame.WaitEvidence, ctx.Language))
-		summary.WriteString(render.RenderPairedFrameJointAnalysis(frame.BaselineJoint, frame.CurrentJoint, nil, ctx.Language))
-		summary.WriteString(render.RenderTraceLockWorkComparisons(frame.LockWork, ctx.Language))
+		if work := render.RenderFrameCostDifference(&types.TraceFrameComparisonEvidence{
+			Window: frame.Window, SelectionGrade: frame.SelectionGrade,
+			BaselineJoint: frame.BaselineJoint, CurrentJoint: frame.CurrentJoint,
+		}); work != "" && ctx.Language != "en" {
+			summary.WriteString(work)
+			for _, state := range frame.States {
+				fmt.Fprintf(&summary, "- %s\n", state.Summary)
+			}
+			writeFrameEvidenceIndex(&summary, frame)
+		} else {
+			writeTraceFrameComparison(&summary, frame)
+			summary.WriteString(render.RenderPairedFrameSpans(frame.SpanDeltas, frame.LockWaits, ctx.Language))
+			summary.WriteString(render.RenderFrameExclusiveRunning(frame.RunningDeltas, frame.BaselineRunning, frame.CurrentRunning, ctx.Language))
+			summary.WriteString(render.RenderFrameWaitEvidence(frame.WaitEvidence, ctx.Language))
+			summary.WriteString(render.RenderPairedFrameJointAnalysis(frame.BaselineJoint, frame.CurrentJoint, nil, ctx.Language))
+			summary.WriteString(render.RenderTraceLockWorkComparisons(frame.LockWork, ctx.Language))
+		}
 	}
 	for i, side := range report.Sides {
 		if side.Status != "available" {

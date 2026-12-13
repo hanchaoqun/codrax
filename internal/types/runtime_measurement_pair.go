@@ -5,11 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/attachment"
 	"github.com/hanchaoqun/codrax/internal/filegeneration"
 )
+
+const PreparedFrameMeasurementMemo = "prepared_frame_measurement"
 
 // RuntimeMeasurementPairRef holds immutable producer data and run-local source
 // receipts. Go value copies are safe; JSON/history cannot recreate authority.
@@ -44,6 +47,59 @@ func (r RuntimeMeasurementPairRef) FrameBundleReplays() []ToolResult {
 		}
 	}
 	return out
+}
+
+// WithFrameProjectionEvidence gives the reader's projection the same sealed
+// frame evidence as the comparison. Do not add an investigation, a ranking
+// vote or a new measurement publication to the shared ledger.
+func (input ObservationLedgerInput) WithFrameProjectionEvidence() ObservationLedgerInput {
+	if input.RequestModel == nil || input.runtimeMeasurementPairConsumer == nil {
+		return input
+	}
+	pair, ok := input.RequestModel.RequestedTraceFramePair()
+	if !ok {
+		return input
+	}
+	prepared, ok := input.runtimeMeasurementPairConsumer.ToolResultMemo(PreparedFrameMeasurementMemo, "window_stats")
+	if !ok {
+		return input
+	}
+	sides := input.RequestModel.RuntimeArtifactScopeProfile.Comparison.Sides()
+	account := func(result ToolResult, side int) bool {
+		anchor := [2]TraceFrameAnchor{pair.Baseline, pair.Current}[side]
+		for _, row := range result.Observations {
+			for _, m := range row.TraceComparisonMeasurements {
+				if m.Metric != "frame.window_duration" || !matchesFrameStateAccount(anchor, m) {
+					continue
+				}
+				source, _ := runtimeMeasurementOriginalSourceReplay(input, result, row.SourceRef)
+				return RuntimeArtifactComparisonPathEqual(source, sides[side].Path, input.RepoRoot) &&
+					input.runtimeMeasurementPairConsumer.CurrentNativeTracePublication(result)
+			}
+		}
+		return false
+	}
+	for i, child := range prepared.RuntimeMeasurementPair.comparisonResults {
+		if child == nil || !slices.Contains(child.TraceFrameBundleCoveredViews, "window_stats") || !account(*child, i) {
+			continue
+		}
+		matches := func(result ToolResult) bool {
+			// A wake chain or blocking query can also carry a complete
+			// target-state partition, but lacks the window's work inventory.
+			var query struct {
+				View string `json:"view"`
+			}
+			covered := slices.Contains(result.TraceFrameBundleCoveredViews, "window_stats") ||
+				json.Unmarshal([]byte(result.TraceQueryWindowReplay.params), &query) == nil && query.View == "window_stats"
+			return covered && account(result, i)
+		}
+		if !slices.ContainsFunc(input.ToolResults, matches) && !slices.ContainsFunc(input.SystemTraceSupplementResults, matches) {
+			display := *child
+			display.frameWindowStatsOnly = true
+			input.ToolResults = append(slices.Clip(input.ToolResults), display)
+		}
+	}
+	return input
 }
 
 // NativeMeasurementPairSide is an internal producer input, not a model schema.

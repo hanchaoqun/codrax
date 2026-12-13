@@ -105,6 +105,30 @@ func TestPreparedFramePairPublishesRepeatedLockHolderWork(t *testing.T) {
 	if !ok || !strings.Contains(result.Summary, "持锁线程的重复工作对比") {
 		t.Fatalf("default paired investigation missed the native lock work: %s", result.Summary)
 	}
+	// The pair wrapper may be absent from the finalizer's compact tool history.
+	// Its retained native receipts must independently establish both sides.
+	input := types.ObservationLedgerInputFromBusContext(ctx, 0)
+	projected := input.WithFrameProjectionEvidence()
+	if len(projected.ToolResults) != len(input.ToolResults)+2 || len(projected.WithFrameProjectionEvidence().ToolResults) != len(projected.ToolResults) {
+		t.Errorf("frame display coverage before=%d after=%d bundles=%v", len(input.ToolResults), len(projected.ToolResults), result.RuntimeMeasurementPair.FrameBundleReplays())
+	}
+	rows := types.CompileObservationLedger(projected).Records
+	if len(rows) == 0 {
+		t.Fatal("missing window inventory")
+	}
+	for _, row := range rows {
+		if row.TraceRankSubjects != nil || row.Predicate == "wakeup_chain_edge" || row.Predicate == "critical_blocking" {
+			t.Fatalf("projection repeated a separate query family: %s", row.Predicate)
+		}
+	}
+	retained := types.BuildRuntimeComparisonCatalog(ctx).VerifiedFrameComparison()
+	if retained == nil || len(retained.LockWork) != 1 {
+		t.Fatal("prepared comparison lost before dispatch history was populated")
+	}
+	handoff, err := completionNativeFactHandoffSelection(ctx, nil, "同一临界区的持锁工作已按顺序对齐。")
+	if err != nil || handoff == nil || len(handoff.RuntimeMeasurements) != 2 {
+		t.Fatalf("preflight must bind two independent frame receipts before dispatch: %+v %v", handoff, err)
+	}
 	ctx.Mutable.AppendDispatchToolResult(result)
 
 	// The draft deliberately omits the measurements and any work selector.
@@ -148,7 +172,7 @@ func TestPreparedFramePairPublishesRepeatedLockHolderWork(t *testing.T) {
 	const lockLead = "**目标帧发生锁竞争，帧线程 TID 110 被持锁线程 TID 730 阻塞 40.900 ms。**"
 	beforeLock, lockSection, foundLock := strings.Cut(strings.TrimSpace(surfaces.Answer), lockLead)
 	lead, _, _ := strings.Cut(lockSection, "\n\n")
-	if !foundLock || !strings.HasPrefix(beforeLock, opening+"\n\n") ||
+	if !foundLock || !strings.HasPrefix(beforeLock, "这两份 Trace 的主要差异是目标帧比基线帧长 11.000 ms，目标线程 110 等待线程 730 释放锁的时间增加 11.000 ms，等待期间持锁方执行 process_batch_item 的 CPU 时间增加 11.000 ms。\n\n"+opening+"\n\n") ||
 		strings.Contains(beforeLock, "### 双侧锁等待与持锁侧证据") ||
 		!strings.Contains(lead, "持锁线程的供给差异体现在频率上") ||
 		!strings.Contains(lead, "各次运行时加权频率均为 1000 MHz、耗时均为 12.000 ms。基线也发生锁竞争") ||

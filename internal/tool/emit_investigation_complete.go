@@ -3458,6 +3458,10 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 	if !ctx.Mutable.AcceptInvestigationCompleteWithBusinessSpanRef(reason, businessRef) {
 		return completionBusinessSpanRefRejected(t.Name()), nil
 	}
+	if logging.IsDebug() && businessRef != nil {
+		locator, _ := json.Marshal(businessRef.ReplayLocator())
+		logging.Debug("[diag explorer] phase=business_span_locator data=%s", locator)
+	}
 	ctx.Mutable.SetInvestigationAggregateFacts(effectiveAggregateFacts)
 	ctx.Mutable.SetInvestigationMeasurementMemberSets(measurementMemberSets)
 	ctx.Mutable.AcceptInvestigationNativeFactHandoff(nativeFactHandoff)

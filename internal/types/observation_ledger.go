@@ -224,6 +224,10 @@ const TraceObservationUnitCompositeScore = "composite_score"
 // evidence remains the only lane that may become repo citations. The ledger
 // gives non-code facts an equally typed route to finalizer/reviewer consumers.
 type ObservationRecord struct {
+	// Native origin within a multi-view frame bundle. The display projection
+	// can reuse this inventory without replaying the bundle's chain and rank.
+	TraceBundleWindowStat bool `json:"-"`
+
 	// TraceIntegrityCaveatForms rides only the in-process native observation:
 	// the engine's typed forms of the integrity caveats this record itself
 	// publishes (TraceIntegrityCaveatFormsPublishedBy; empty on every record
@@ -2011,6 +2015,9 @@ func compileToolResultObservations(results []ToolResult, supplementFrom int, rep
 		// re-parse path until D1-F10g.113c removes it from answer-grade
 		// consumers.
 		typedCovered := compileProducerToolResultObservations(i, result, typedSeen, add)
+		if result.frameWindowStatsOnly {
+			continue // No fallback to the full bundle summary or other carriers.
+		}
 		carrierCovered := compileToolResultCarrierObservationsForRepo(i, result, repoRoot, rowSetWriter, carrierSeen, add)
 		if typedCovered || carrierCovered {
 			continue
@@ -2064,6 +2071,9 @@ func compileProducerToolResultObservations(index int, result ToolResult, seen ma
 	observedAt := result.Timestamp.Format("2006-01-02T15:04:05Z07:00")
 	covered := false
 	for j, record := range result.Observations {
+		if result.frameWindowStatsOnly && !record.TraceBundleWindowStat {
+			continue
+		}
 		if record.Origin == AnswerEvidenceOriginUnknown || !record.Origin.IsValid() {
 			continue
 		}

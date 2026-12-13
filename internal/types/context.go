@@ -8307,7 +8307,9 @@ type ToolResult struct {
 	// Historical JSON never grants permission to repeat an old query.
 	TraceQueryWindowReplay TraceQueryWindowReplayRef `json:"-"`
 	// Exact-window view families supplied by a current native frame bundle.
-	TraceFrameBundleCoveredViews []string                 `json:"-"`
+	TraceFrameBundleCoveredViews []string `json:"-"`
+	TraceFrameBundleReview       string   `json:"-"`
+	frameWindowStatsOnly         bool
 	TraceFrameSpanSamples        []TraceFrameSpanSample   `json:"-"`
 	TraceFrameLockWork           []TraceLockWorkWindow    `json:"-"`
 	TraceFrameWaitEvidence       *TraceFrameWaitEvidence  `json:"-"`
@@ -8795,6 +8797,8 @@ type BusContext struct {
 	// Run-scoped preparation for explicitly selected physical trace paths.
 	// This in-process service is not persisted or exposed in model JSON.
 	TraceInputPreparer TraceInputPreparer `json:"-"`
+	// Respect the run operator's serial setting inside a paired Trace read.
+	PipelineMaxParallelism int `json:"-"`
 
 	// AttachedHitraceSource preserves the user's attachment spelling or
 	// source hint for the perf trace channel. Values are advisory
@@ -9441,6 +9445,8 @@ type AgentContext struct {
 	AttachedTraceExcerpt *attachment.TraceExcerpt `json:"-"`
 	// Same Run-owned handle as BusContext; never serialized into prompts.
 	TraceInputPreparer TraceInputPreparer `json:"-"`
+	// Respect the run operator's serial setting inside a paired Trace read.
+	PipelineMaxParallelism int `json:"-"`
 
 	// AttachedHitraceSource mirrors BusContext.AttachedHitraceSource
 	// for tools that need producer/flavor hints without inspecting
