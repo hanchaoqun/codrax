@@ -5789,15 +5789,20 @@ func validateAggregateCountCardinality(facts []AnswerAggregateFact) error {
 	return nil
 }
 
+type aggregateCountValueError struct {
+	error
+	index int
+}
+
 // collectAggregateCountCardinalityViolations walks EVERY fact and returns all
 // cardinality violations in fact order (EMITBURN-1 件1, §29.173). The serial
 // gate above keeps first-error semantics by taking element zero.
-func collectAggregateCountCardinalityViolations(facts []AnswerAggregateFact) []error {
-	var out []error
-	for _, fact := range facts {
+func collectAggregateCountCardinalityViolations(facts []AnswerAggregateFact) []aggregateCountValueError {
+	var out []aggregateCountValueError
+	for i, fact := range facts {
 		want, ok, err := parseAggregateCountValue(fact)
 		if err != nil {
-			out = append(out, err)
+			out = append(out, aggregateCountValueError{err, i})
 			continue
 		}
 		if !ok {
@@ -5809,29 +5814,29 @@ func collectAggregateCountCardinalityViolations(facts []AnswerAggregateFact) []e
 				continue
 			}
 			if len(fact.Members) != want {
-				out = append(out, fmt.Errorf("%s %q has value %d but %d member(s); provide the exact counted member set, or as a last resort omit the partial members",
-					fact.Kind, fact.Label, want, len(fact.Members)))
+				out = append(out, aggregateCountValueError{fmt.Errorf("%s %q has value %d but %d member(s); provide the exact counted member set, or as a last resort omit the partial members",
+					fact.Kind, fact.Label, want, len(fact.Members)), i})
 			}
 		case AnswerAggregateExcluded:
 			if len(fact.Excluded) == 0 || want > maxAnswerAggregateMembers {
 				continue
 			}
 			if len(fact.Excluded) != want {
-				out = append(out, fmt.Errorf("%s %q has value %d but %d excluded item(s); provide the exact excluded set, or as a last resort omit the partial exclusions",
-					fact.Kind, fact.Label, want, len(fact.Excluded)))
+				out = append(out, aggregateCountValueError{fmt.Errorf("%s %q has value %d but %d excluded item(s); provide the exact excluded set, or as a last resort omit the partial exclusions",
+					fact.Kind, fact.Label, want, len(fact.Excluded)), i})
 			}
 		case AnswerAggregateMemberSet:
 			if len(fact.Members) == 0 {
 				if want == 0 {
 					continue
 				}
-				out = append(out, fmt.Errorf("%s %q requires exact members listed by name in members[] — a bare count is not accepted; use scalar_value for prose-only summaries%s",
-					fact.Kind, fact.Label, answerAggregateMemberSetExample))
+				out = append(out, aggregateCountValueError{fmt.Errorf("%s %q requires exact members listed by name in members[] — a bare count is not accepted; use scalar_value for prose-only summaries%s",
+					fact.Kind, fact.Label, answerAggregateMemberSetExample), i})
 				continue
 			}
 			if len(fact.Members) != want {
-				out = append(out, fmt.Errorf("%s %q has value %d but %d member(s); provide the exact member set — omitting the fact is a last resort and must be named in reason with why%s",
-					fact.Kind, fact.Label, want, len(fact.Members), answerAggregateMemberSetExample))
+				out = append(out, aggregateCountValueError{fmt.Errorf("%s %q has value %d but %d member(s); provide the exact member set — omitting the fact is a last resort and must be named in reason with why%s",
+					fact.Kind, fact.Label, want, len(fact.Members), answerAggregateMemberSetExample), i})
 			}
 		}
 	}
@@ -5919,10 +5924,18 @@ func collectAggregateFileLineMemberCompanionViolations(facts []AnswerAggregateFa
 // NormalizeAnswerAggregateFacts; this walker mints message content, never a
 // decision, so the first element always matches the serial gate's error.
 func CollectAnswerAggregateFactsViolations(in []AnswerAggregateFact) []string {
+	messages, _ := AggregateFactRepairIssues(in)
+	return messages
+}
+
+// AggregateFactRepairIssues keeps the original positions of invalid rows.
+// A collection-wide conflict needs the whole submission, not a row patch.
+func AggregateFactRepairIssues(in []AnswerAggregateFact) ([]string, []int) {
 	if len(in) == 0 {
-		return nil
+		return nil, nil
 	}
 	var out []string
+	var rows, original []int
 	if len(in) > MaxAnswerAggregateFacts {
 		out = append(out, (&AggregateFactsCapExceededError{Count: len(in)}).Error())
 	}
@@ -5932,6 +5945,7 @@ func CollectAnswerAggregateFactsViolations(in []AnswerAggregateFact) []string {
 		sink := &aggregateFactViolationSink{}
 		fact := normalizeAnswerAggregateFactCollect(raw, sink)
 		if len(sink.violations) > 0 {
+			rows = append(rows, i)
 			for _, violation := range sink.violations {
 				out = append(out, fmt.Sprintf("aggregate_facts[%d]: %v", i, violation))
 			}
@@ -5943,16 +5957,22 @@ func CollectAnswerAggregateFactsViolations(in []AnswerAggregateFact) []string {
 		}
 		seen[key] = true
 		valid = append(valid, fact)
+		original = append(original, i)
 	}
 	valid = DropPartialAggregateExcludedLists(valid)
 	valid = DropPartialAggregateCountMemberLists(valid)
 	for _, violation := range collectAggregateCountCardinalityViolations(valid) {
 		out = append(out, violation.Error())
+		rows = append(rows, original[violation.index])
 	}
-	for _, violation := range collectAggregateFileLineMemberCompanionViolations(valid) {
+	companions := collectAggregateFileLineMemberCompanionViolations(valid)
+	for _, violation := range companions {
 		out = append(out, violation.Error())
 	}
-	return out
+	if len(in) > MaxAnswerAggregateFacts || len(companions) > 0 {
+		rows = nil
+	}
+	return out, rows
 }
 
 func aggregateFileLineMemberFiles(members []string) []string {

@@ -240,7 +240,7 @@ func projectItemEvidenceIdentityField(blockProps map[string]any, view *types.Ans
 // projectTraceRootCauseReport adds a model-owned selection receipt
 // to trace root-cause finalizer calls. Only exact typed on-chain candidate IDs
 // are exposed; public report fields are bound after the answer is accepted.
-func projectTraceRootCauseReport(schema json.RawMessage, contract *types.TraceFindingContract, patch, requireDecision bool) json.RawMessage {
+func projectTraceRootCauseReport(schema json.RawMessage, contract *types.TraceFindingContract, patch, requireDecision, frame bool) json.RawMessage {
 	selectable := tracefinding.SelectableRootCauseCandidates(contract)
 	if contract == nil || !contract.RootCauseReportEnabled || len(selectable) == 0 {
 		return schema
@@ -259,6 +259,12 @@ func projectTraceRootCauseReport(schema json.RawMessage, contract *types.TraceFi
 	}
 	selection := traceRootCauseReportJSONSchema(selectable)
 	properties[name] = selection
+	if frame && !patch {
+		properties["frame_selection_table_block_id"] = map[string]any{
+			"type":        "string",
+			"description": "Optional ID of one empty table block in blocks[]. Submit its title, role and claim bindings only. The host fills columns and rows from this call's nonempty trace_root_causes in selection order (capture, query window, subject, qualified summary, impact caliber, description). Use only when the entire selection should appear in the report. For other columns or ordering submit your own table instead.",
+		}
+	}
 	if requireDecision {
 		selection["description"] = "Submit the structured decision with this answer. Use exact candidate IDs consistent with the prose, or an explicit empty root_causes array when the evidence supports no selection."
 		required, _ := root["required"].([]any)
@@ -362,7 +368,7 @@ func projectTraceCausalClaimCaliberField(blockProps map[string]any, blockItems m
 	appendPrincipalKindExclusiveFieldConditional(blockItems, string(types.BlockSummary), "trace_causal_claim_caliber")
 }
 
-const traceCausalProseEvidenceBoundary = "Name the observed waker separately from any independently proven blocker. For an unknown wait object, say 'A slept for X ms and B woke A; the wait object is unknown'. Overlapping work, a named lock span, and a wakeup do not identify the same owner unless a typed relation joins those exact identities and intervals. Apply this rule in the headline, mechanism and recommendations. Keep ranked candidates qualified when frame causality is unproven. Keep saved and recomputed state partitions separate even for the same window. Aggregate running time is accumulated occupancy."
+const traceCausalProseEvidenceBoundary = "Name the observed waker separately from any independently proven blocker. When a wait object is unknown, retain the measured wait, observed dependency path and each material peer's supported work or local bottleneck. State exactly which relation is missing. Overlapping work, a named lock span, and a wakeup do not identify the same owner unless a typed relation joins those exact identities and intervals. Apply this rule in the headline, mechanism and recommendations. Keep ranked candidates qualified when frame causality is unproven. Keep saved and recomputed state partitions separate even for the same window. Aggregate running time is accumulated occupancy."
 
 func traceCausalClaimCaliberSchemaDescription(contract *types.TraceCausalClaimContract) string {
 	if contract == nil || !contract.Active() {

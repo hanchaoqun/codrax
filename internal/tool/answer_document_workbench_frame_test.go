@@ -32,6 +32,33 @@ func TestFinalizerValidatesWholeJankFrameAndCallbackSeparately(t *testing.T) {
 
 }
 
+func TestWorkbenchSingleFrameEvidenceRetainsDraftForRepair(t *testing.T) {
+	running := int64(109730000)
+	frame := &types.WorkbenchFrameResult{Target: types.WorkbenchFrameSide{
+		Frame:   &types.TraceFrameAnchor{ID: 4179, StartNS: 2500620287000, EndNS: 2500623095000},
+		Window:  &types.WorkbenchFrameWindow{WorkbenchFrameRange: types.WorkbenchFrameRange{StartNS: 2500490100000, EndNS: 2500627906000}, Rule: types.WorkbenchJankMarkerWindowRule},
+		Metrics: map[string]types.WorkbenchFrameMetric{"main.running": {ValueNS: &running, Coverage: "complete"}},
+	}}
+	frame.Selection.Target.Verified = true
+	ctx := &types.BusContext{Ctx: t.Context(), Mutable: types.NewMutableState("frame"), AnalysisIR: &types.AnalysisIR{RequestModel: types.RequestModel{NativeFrameSelection: &types.NativeFrameSelection{Workbench: frame}}}}
+	doc := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{
+		{ID: "lead", Kind: types.BlockSummary, Text: "目标整帧内运行 2.228 ms。"},
+		{ID: "limits", Kind: types.BlockSection, Text: "没有证据证明丢帧端点。"},
+	}}
+	err, repair := bindAnswerRuntimeComparisons(doc, ctx)
+	if err == nil || repair == nil || repair.Code != "selected_frame_evidence" || !strings.Contains(repair.Hint, "109.730") {
+		t.Fatalf("wrong repair: %v %+v", err, repair)
+	}
+	saved := ctx.Mutable.LastRejectedAnswerDocumentV2()
+	if saved == nil || len(saved.Blocks) != 2 || saved.Blocks[1].Text != doc.Blocks[1].Text || ctx.Mutable.AnswerDocumentV2() != nil {
+		t.Fatal("must retain the complete unaccepted draft")
+	}
+	saved.Blocks[0].Text = "目标整帧内运行 109.730 ms。"
+	if err, _ := bindAnswerRuntimeComparisons(saved, ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWorkbenchFinalizerKeepsRecordedJankAndExactRunning(t *testing.T) {
 	running := int64(2301000)
 	frame := types.WorkbenchFrameResult{Target: types.WorkbenchFrameSide{

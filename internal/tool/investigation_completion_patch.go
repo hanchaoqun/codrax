@@ -83,3 +83,51 @@ func retainCompletionRepair(ctx *types.BusContext, params json.RawMessage, repai
 func completionPatchPath(field string) string {
 	return "/" + strings.NewReplacer(".", "/", "[", "/", "]", "").Replace(field)
 }
+
+// Only an unchanged native array has the same addresses as the validator.
+// Compaction and legacy string-encoded arrays keep the full correction path.
+func retainFrameAggregateRepair(ctx *types.BusContext, params json.RawMessage, rows []int, facts []types.AnswerAggregateFact, repair *types.ToolRepair) *types.ToolRepair {
+	if len(rows) == 0 || ctx == nil || ctx.PipelineStage != types.StageExplore || ctx.AnalysisIR == nil || ctx.Mode.IsWrite() {
+		return repair
+	}
+	rm := &ctx.AnalysisIR.RequestModel
+	if _, paired := rm.RequestedTraceFramePair(); !paired && !types.FrameCausalityQualifierApplicable(rm) && !rm.NativeFrameSelection.HasVerifiedWorkbenchFrame() {
+		return repair
+	}
+	var draft struct {
+		Facts []json.RawMessage `json:"aggregate_facts"`
+	}
+	if json.Unmarshal(params, &draft) != nil || len(draft.Facts) > types.MaxAnswerAggregateFacts || facts != nil && len(draft.Facts) != len(facts) {
+		return repair
+	}
+	rejected := make(map[string]json.RawMessage, len(rows))
+	var paths []string
+	verifyMembers := false
+	for _, i := range rows {
+		if i >= len(draft.Facts) {
+			return repair
+		}
+		path := "/aggregate_facts/" + strconv.Itoa(i)
+		// A comparison tuple cannot be a grouped count. Keep its operands,
+		// dimensions and source bindings immutable during the type correction.
+		if facts != nil && facts[i].Kind == types.AnswerAggregateGroupedCount && strings.Contains(facts[i].Value, "/") {
+			path += "/kind"
+		} else if facts != nil && facts[i].Kind == types.AnswerAggregateMemberSet {
+			verifyMembers = true
+		}
+		paths = append(paths, path)
+		rejected[path] = draft.Facts[i]
+	}
+	values, _ := json.Marshal(rejected)
+	if repair == nil {
+		repair = &types.ToolRepair{Code: "frame_aggregate_repair"}
+	}
+	if repair.Metadata == nil {
+		repair.Metadata = make(map[string]string)
+	}
+	repair.Metadata["rejected_rows"] = string(values)
+	if verifyMembers {
+		repair.Metadata["verify_members"] = "true"
+	}
+	return retainCompletionRepair(ctx, params, repair, paths)
+}

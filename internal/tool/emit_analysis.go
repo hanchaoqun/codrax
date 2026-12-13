@@ -2009,12 +2009,32 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 		runtimeTargetProfileErr,
 		runtimeQuestionProfileErr,
 	})
+	// The validator owns the field addresses. A target declaration and its
+	// roster, or a scope and its answer dimensions, must be editable together.
+	var frameRepair *types.ToolRepair
+	if !ctx.Mode.IsWrite() && (inputBoundFramePair || verifiedFrameBound || nativeFrameSelection != nil ||
+		questionParam != nil && questionParam.FrameCausalityRequested != nil && *questionParam.FrameCausalityRequested) &&
+		runtimeArtifactWorkErr == "" && runtimeThreadLookupErr == "" {
+		var fields []string
+		if runtimeArtifactScopeErr != "" {
+			fields = append(fields, "runtime_artifact_scope_profile")
+		}
+		if runtimeArtifactScopeErr != "" || runtimeTargetErr != "" || runtimeTargetProfileErr != "" {
+			fields = append(fields, "runtime_target_profile", "runtime_targets")
+		}
+		if runtimeQuestionProfileErr != "" || questionConsistencyErr != "" {
+			fields = append(fields, "runtime_question_profile", "requested_answer_dimensions")
+		}
+		if len(fields) != 0 {
+			frameRepair = &types.ToolRepair{Code: EmitAnalysisFrameDecisions, Fields: fields}
+		}
+	}
 	if len(runtimeProfileErrors) > 0 {
 		if inputBoundFramePair && questionConsistencyErr != "" {
 			runtimeProfileErrors = append(runtimeProfileErrors, questionConsistencyErr)
 		}
 		summary := "emit_analysis rejected: runtime profile validation failed: " + strings.Join(runtimeProfileErrors, "; ")
-		if len(runtimeProfileErrors) > 1 {
+		if len(runtimeProfileErrors) > 1 && frameRepair == nil {
 			summary += "\nRepair every independently listed error in the same COMPLETE model-owned object. Each canonical field target applies only to its own diagnostic; it does not exempt other listed errors. Preserve unrelated model-owned decisions and required dimensions."
 		}
 		return types.ToolResult{
@@ -2024,6 +2044,7 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 				summary,
 				requestedAnswerDimensionsWarnings,
 			),
+			Repair:    frameRepair,
 			Timestamp: time.Now(),
 		}, nil
 	}
@@ -2052,6 +2073,7 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 			ToolName:  t.Name(),
 			Success:   false,
 			Summary:   emitAnalysisWithDimensionDiagnostics("emit_analysis rejected: "+questionConsistencyErr, requestedAnswerDimensionsWarnings),
+			Repair:    frameRepair,
 			Timestamp: time.Now(),
 		}, nil
 	}
@@ -2729,6 +2751,7 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 }
 
 const EmitAnalysisMissingDecisions = "emit_analysis_missing_decisions"
+const EmitAnalysisFrameDecisions = "emit_analysis_frame_decisions"
 
 // diagramParticipantNormalizationConflictReceipt explains the otherwise
 // surprising shape where the model submitted participant rows but exact

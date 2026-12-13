@@ -2,6 +2,7 @@ package tool
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -45,6 +46,20 @@ func TestEmitAnalysisKeepsVerifiedPreparedFrameWindow(t *testing.T) {
 			params := boundedScopeAuthorityPublicParams(t, map[string]any{
 				"requested_scope": "full_artifact", "source_quote": "目标 Trace", "confidence": .9,
 			}, tc.raw)
+			bound := FrameAnalysisBoundFields(ctx)
+			if (len(bound) == 3) != tc.bounded {
+				t.Fatalf("unexpected host-bound fields %v", bound)
+			}
+			if tc.bounded {
+				var data map[string]json.RawMessage
+				if err := json.Unmarshal(params, &data); err != nil {
+					t.Fatal(err)
+				}
+				for _, field := range bound {
+					delete(data, field)
+				}
+				params, _ = json.Marshal(data)
+			}
 			result, err := (&EmitAnalysis{}).Execute(ctx, params)
 			if err != nil || !result.Success {
 				t.Fatalf("emit_analysis: %v %+v", err, result)

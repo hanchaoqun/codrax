@@ -26,6 +26,7 @@ var answerDocumentFullEmitQuarantineProfile = answerDocumentFieldQuarantineProfi
 		"caveats",
 		"snippets",
 		"trace_root_causes",
+		"frame_selection_table_block_id",
 		"runtime_work_binding",
 	),
 	BlockArrayFields: []string{"blocks"},

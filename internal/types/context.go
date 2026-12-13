@@ -4541,6 +4541,7 @@ func cloneAnswerDocumentV2(in *AnswerDocumentV2) *AnswerDocumentV2 {
 		out.Blocks = make([]AnswerBlock, len(in.Blocks))
 		for i, b := range in.Blocks {
 			cloned := AnswerBlock{
+				FrameSelectionTable:       b.FrameSelectionTable,
 				ID:                        b.ID,
 				Kind:                      b.Kind,
 				Title:                     b.Title,

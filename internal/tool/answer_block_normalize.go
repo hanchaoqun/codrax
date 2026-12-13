@@ -227,8 +227,8 @@ func NormalizeEmitAnswerBlock(raw emitAnswerBlockV2, fieldPath string, contracts
 	if raw.TraceCausalClaimCaliber != "" {
 		caliber, ok := types.NormalizeTraceCausalClaimCaliber(raw.TraceCausalClaimCaliber)
 		if !ok {
-			return types.AnswerBlock{}, fmt.Errorf("%s: trace_causal_claim_caliber=%q is not valid",
-				fieldPath, raw.TraceCausalClaimCaliber)
+			return types.AnswerBlock{}, invalidTraceCaliber{fmt.Errorf("%s: trace_causal_claim_caliber=%q is not valid",
+				fieldPath, raw.TraceCausalClaimCaliber)}
 		}
 		if kind != types.BlockSummary {
 			return types.AnswerBlock{}, fmt.Errorf("%s: trace_causal_claim_caliber is only valid on kind=summary blocks",

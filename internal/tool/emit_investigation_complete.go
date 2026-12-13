@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -116,6 +117,7 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 			"__NATIVE_ROW_INDICES_CAP__", strconv.Itoa(types.MaxInvestigationNativeRowIndices),
 		).Replace(`{
 		"type": "object",
+		"description": "Submit reason, confidence and result_kind together, or submit repair_patch alone for a retained draft. The tool validates the complete submission after applying any repair.",
 		"properties": {
 			"repair_patch": {"type":"object","minProperties":1,"description":"Use alone after a field-level rejection. Keys are the exact JSON pointers listed by the rejection; values replace only those fields. Unchanged findings stay in the retained submission."},
 			"missing_frame_measurement_sides": {"type":"array","maxItems":2,"items":{"type":"string","enum":["baseline","current"]},"description":"For the locked frame pair only, name each side that the native measurement producer confirmed unavailable and explain the verified gaps in absence_justification."},
@@ -283,8 +285,7 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 				"type": "boolean",
 				"description": "OPTIONAL. Set true only to explicitly retract a previously declared principal_span_waiver after new investigation shows intermediate evidence DOES exist and can be emitted. Do not set this together with principal_span_waiver."
 			}
-			},
-			"anyOf": [{"required": ["reason", "confidence", "result_kind"]}, {"required": ["repair_patch"]}]
+			}
 		}`))
 	})
 	return cloneJSONRawMessage(emitInvestigationCompleteParametersCached)
@@ -2130,8 +2131,11 @@ func decodeEmitInvestigationCompleteParamsStrict(ctx *types.BusContext, name str
 	}
 	var p emitInvestigationCompleteParams
 	if err := p.loadFromRaw(raw); err != nil {
-		suffix := completionAggregateFactsDecodeRejectSuffix(ctx, err, schema)
+		suffix, rows := completionAggregateFactsDecodeRejectSuffix(ctx, err, schema)
 		res, retErr := failStrictDecodeWithErrorMessage(name, time.Now(), err, nil, normalized, "emit_investigation_complete: ", suffix)
+		// Keep the strict decoder's classification and hints. The frame
+		// adapter only needs the offending rows from the retained draft.
+		res.Repair = retainFrameAggregateRepair(ctx, params, rows, nil, res.Repair)
 		return emitInvestigationCompleteParams{}, &res, retErr
 	}
 	return p, nil, nil
@@ -2189,10 +2193,10 @@ func traceQueryLabelsOnly(raw json.RawMessage) bool {
 // violation listing over EVERY entry (per-entry re-decode plus the full
 // normalize walk of the leniently decodable payload), so one reject teaches
 // every fix instead of one per retry round.
-func completionAggregateFactsDecodeRejectSuffix(ctx *types.BusContext, err error, schema json.RawMessage) string {
+func completionAggregateFactsDecodeRejectSuffix(ctx *types.BusContext, err error, schema json.RawMessage) (string, []int) {
 	var entryErr *aggregateFactsEntryDecodeError
 	if !errors.As(err, &entryErr) {
-		return ""
+		return "", nil
 	}
 	var b strings.Builder
 	if extractUnknownFieldName(err) != "" {
@@ -2200,16 +2204,20 @@ func completionAggregateFactsDecodeRejectSuffix(ctx *types.BusContext, err error
 			fmt.Fprintf(&b, "; aggregate_facts entries accept only these fields: %s", strings.Join(fields, ", "))
 		}
 	}
-	violations := collectAggregateFactsEntryDecodeViolations(entryErr.payload)
+	violations, rows := collectAggregateFactsEntryDecodeViolations(entryErr.payload)
 	if facts, ok := decodeAggregateFactsEntriesLenient(entryErr.payload); ok {
-		violations = append(violations, completionAggregateFactsCollectViolations(ctx, facts)...)
+		messages, invalid := completionAggregateFactsCollectViolations(ctx, facts)
+		violations = append(violations, messages...)
+		rows = append(rows, invalid...)
+		slices.Sort(rows)
+		rows = slices.Compact(rows)
 	}
 	if len(violations) > 0 {
 		fmt.Fprintf(&b, "; the payload has %d violation(s) — fix ALL of them in this one re-emit: %s",
 			len(violations), completionAggregateFactsViolationList(violations))
 	}
 	b.WriteString(completionAggregateFactsFixNotDeleteSentence)
-	return b.String()
+	return b.String(), rows
 }
 
 // collectAggregateFactsEntryDecodeViolations strict-decodes every entry of the
@@ -2217,21 +2225,23 @@ func completionAggregateFactsDecodeRejectSuffix(ctx *types.BusContext, err error
 // (still first-error PER entry — Go's decoder nature) with its index, so the
 // accumulated reject can name every broken entry, not just the first one the
 // whole-array decode stopped at.
-func collectAggregateFactsEntryDecodeViolations(payload []byte) []string {
+func collectAggregateFactsEntryDecodeViolations(payload []byte) ([]string, []int) {
 	var entries []json.RawMessage
 	if err := json.Unmarshal(payload, &entries); err != nil {
-		return nil
+		return nil, nil
 	}
 	var out []string
+	var rows []int
 	for i, entry := range entries {
 		var fact types.AnswerAggregateFact
 		dec := json.NewDecoder(strings.NewReader(string(entry)))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&fact); err != nil {
 			out = append(out, fmt.Sprintf("aggregate_facts[%d]: %v", i, RemapStrictDecodeErrorWithRaw(err, nil, entry)))
+			rows = append(rows, i)
 		}
 	}
-	return out
+	return out, rows
 }
 
 // decodeAggregateFactsEntriesLenient decodes the entry array ignoring unknown
@@ -2277,13 +2287,13 @@ const completionAggregateFactsFixNotDeleteSentence = " Fix the failing entries i
 // the accept path runs (negative-observation auto-fill, compat normalization)
 // and then walks every entry and arm for the accumulated reject listing.
 // Message content only — never a verdict.
-func completionAggregateFactsCollectViolations(ctx *types.BusContext, raw []types.AnswerAggregateFact) []string {
+func completionAggregateFactsCollectViolations(ctx *types.BusContext, raw []types.AnswerAggregateFact) ([]string, []int) {
 	if len(raw) == 0 {
-		return nil
+		return nil, nil
 	}
 	raw, _ = normalizeCompletionNegativeObservationFacts(ctx, raw)
 	raw, _ = normalizeCompletionAggregateFactCompat(ctx, raw)
-	return types.CollectAnswerAggregateFactsViolations(raw)
+	return types.AggregateFactRepairIssues(raw)
 }
 
 // completionAggregateFactsViolationList formats the accumulated violations as
@@ -2431,7 +2441,8 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		// whole payload (per-entry index + arm + fix) instead of surfacing one
 		// arm per retry round. Message content only — the reject verdict above
 		// is untouched, and its headline stays the serial gate's first error.
-		if all := completionAggregateFactsCollectViolations(ctx, p.AggregateFacts); len(all) > 1 {
+		all, rows := completionAggregateFactsCollectViolations(ctx, p.AggregateFacts)
+		if len(all) > 1 {
 			summary += fmt.Sprintf(" The payload has %d violations — fix ALL of them in this one re-emit: %s.",
 				len(all), completionAggregateFactsViolationList(all))
 		}
@@ -2443,12 +2454,8 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		if len(softAggregateNotes) > 0 {
 			summary += " | system repairs already applied (keep them in the re-emit): " + strings.Join(softAggregateNotes, "; ")
 		}
-		return types.ToolResult{
-			ToolName:  t.Name(),
-			Summary:   summary,
-			Success:   false,
-			Timestamp: time.Now(),
-		}, nil
+		repair := retainFrameAggregateRepair(ctx, params, rows, p.AggregateFacts, nil)
+		return types.ToolResult{ToolName: t.Name(), Summary: summary, Repair: repair, Timestamp: time.Now()}, nil
 	}
 	recordToolRuntimeTiming(&runtimeTimings, "aggregate_fact_input_normalization", aggregateStart, len(aggregateFacts))
 	justification := strings.TrimSpace(p.AbsenceJustification)

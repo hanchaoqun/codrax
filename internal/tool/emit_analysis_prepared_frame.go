@@ -11,6 +11,23 @@ import (
 
 var preparedFrameRequestRE = regexp.MustCompile(`(?m)^目标 Trace: ([^\r\n]+?)；(线程=([0-9]+))；帧窗口=(([0-9]+(?:\.[0-9]{1,9})?)\.\.([0-9]+(?:\.[0-9]{1,9})?)秒)。(?:\r?$)`)
 
+// FrameAnalysisBoundFields mirrors the fields supplied unconditionally by
+// Execute. A pair binds the scope only. Its requested targets may be wider.
+func FrameAnalysisBoundFields(ctx *types.BusContext) []string {
+	raw := types.StripConversationPrefix(ctx.Mutable.Objective())
+	if bindPreparedFrameRequest(ctx, raw, &emitAnalysisParams{}) {
+		return []string{"runtime_artifact_scope_profile", "runtime_target_profile", "runtime_targets"}
+	}
+	selection := ctx.Mutable.PreparedNativeFrameSelection()
+	if selection != nil && selection.Scope != nil {
+		return []string{"runtime_artifact_scope_profile"}
+	}
+	if scope, _ := bindInputTraceFramePair(raw, ctx.RepoRoot); scope != nil {
+		return []string{"runtime_artifact_scope_profile"}
+	}
+	return nil
+}
+
 // Bind the existing single-frame request envelope to its attached sources.
 // Only coordinates authored in that envelope and corroborated by the complete
 // fact record may override the analyzer's classification. A fact alone supplies

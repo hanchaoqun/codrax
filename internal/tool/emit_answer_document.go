@@ -114,9 +114,10 @@ func (t *EmitAnswerDocument) ParametersFor(ctx *types.AgentContext) json.RawMess
 	view := types.BuildAnswerSemanticViewForAgentContext(ctx)
 	parameters := BuildAnswerDocumentParametersFor(view, runtimeDiagramRelationsForContext(agentBusContextForAnswerPatchScope(ctx)))
 	if ctx.Mutable != nil {
-		_, _, _, knownFrame := types.KnownSingleFrameTraceTarget(ctx.Mutable.RequestModel())
+		rm := ctx.Mutable.RequestModel()
+		_, _, _, knownFrame := types.KnownSingleFrameTraceTarget(rm)
 		parameters = projectTraceRootCauseReport(parameters, ctx.Mutable.TraceFindingContract(), false, knownFrame &&
-			ctx.Mutable.TraceRootCauseReport() == nil && ctx.Mutable.PendingTraceRootCauseReport() == nil)
+			ctx.Mutable.TraceRootCauseReport() == nil && ctx.Mutable.PendingTraceRootCauseReport() == nil, frameSelectionTableAvailable(rm))
 	}
 	return projectAnswerRuntimeComparison(parameters, agentBusContextForAnswerPatchScope(ctx), "blocks")
 }

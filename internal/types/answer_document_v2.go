@@ -264,6 +264,9 @@ type AnswerMissingRequestedRole struct {
 // reviewers reason about WHAT semantic role the block plays without
 // inferring from prose.
 type AnswerBlock struct {
+	// FrameSelectionTable keeps an opted-in ranking linked across selector patches.
+	FrameSelectionTable bool `json:"-"`
+
 	// ID is a non-empty stable identifier the LLM assigns. Used
 	// internally for cross-block reference and validator messages.
 	// Empty ID is rejected by the V2 schema validator.

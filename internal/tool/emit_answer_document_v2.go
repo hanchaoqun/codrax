@@ -16,6 +16,10 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+const InvalidTraceCaliber = "answer_invalid_trace_caliber"
+
+type invalidTraceCaliber struct{ error }
+
 // Block-only carrier dispatch for emit_answer_document.
 //
 // Schema validation discipline (R2 / R12 from
@@ -44,6 +48,7 @@ type emitAnswerDocumentV2Params struct {
 	Caveats               []string                           `json:"caveats,omitempty"`
 	Snippets              []emitCodeSnippetV2                `json:"snippets,omitempty"`
 	TraceRootCauses       json.RawMessage                    `json:"trace_root_causes,omitempty"`
+	FrameSelectionTableID string                             `json:"frame_selection_table_block_id,omitempty"`
 	RuntimeWorkBinding    *emitRuntimeWorkBinding            `json:"runtime_work_binding,omitempty"`
 }
 
@@ -320,6 +325,14 @@ func executeAnswerDocumentV2(toolName string, ctx *types.BusContext, raw json.Ra
 	// disclosed on whichever result this call returns, never only logged, and
 	// the deferred commit tail stages/marks it on every exit.
 	rootCauseSelection = resolveTraceRootCauseSelectionForEmit(ctx, carriers, p.TraceRootCauses, false)
+	if id := p.FrameSelectionTableID; id != "" {
+		i := slices.IndexFunc(p.Blocks, func(b emitAnswerBlockV2) bool { return b.ID == id })
+		if !frameSelectionTableAvailable(ctx.Mutable.RequestModel()) || !rootCauseSelection.boundFromSubmit || len(rootCauseSelection.report.RootCauses) == 0 ||
+			i < 0 || p.Blocks[i].Kind != string(types.BlockTable) || len(p.Blocks[i].Columns) != 0 || len(p.Blocks[i].Items) != 0 {
+			return failEmit(toolName, now, "frame_selection_table_block_id requires an empty table and a nonempty bound frame selection in this call. Omit the link for a custom table.")
+		}
+		p.Blocks[i].Columns, p.Blocks[i].Items = frameSelectionRows(rootCauseSelection.report, requestedAnswerDocumentLanguage(ctx))
+	}
 	if binding := p.RuntimeWorkBinding; binding != nil && len(p.Blocks) > 0 {
 		owner := slices.IndexFunc(p.Blocks, func(block emitAnswerBlockV2) bool { return block.ID == binding.BlockID })
 		if binding.BlockID == "" || owner < 0 {
@@ -416,18 +429,23 @@ func executeAnswerDocumentV2(toolName string, ctx *types.BusContext, raw json.Ra
 	// (the patch twin does the same for replace/add); a single error keeps
 	// its historical text byte-identical.
 	var blockViolations []string
+	var caliberFields []string
 	completeRejectedProjection := true
 	view := types.BuildAnswerSemanticViewForBusContext(ctx)
 	measurementContract := runtimeMeasurementContractForView(view)
 	for _, entry := range splitFusedDiagramBlockEntries(toolName, blockEntries) {
 		blk, err := NormalizeEmitAnswerBlock(entry.raw, fmt.Sprintf("blocks[%d]", entry.modelIndex), measurementContract)
 		if err != nil {
+			if _, ok := err.(invalidTraceCaliber); ok {
+				caliberFields = append(caliberFields, fmt.Sprintf("blocks[%d].trace_causal_claim_caliber", entry.modelIndex))
+			}
 			blockViolations = append(blockViolations, err.Error())
 			if _, shapeOnly := err.(answerStructuredTableShapeError); !shapeOnly {
 				completeRejectedProjection = false
 				continue
 			}
 		}
+		blk.FrameSelectionTable = p.FrameSelectionTableID != "" && blk.ID == p.FrameSelectionTableID
 		doc.Blocks = append(doc.Blocks, blk)
 		if entry.companionLineage != nil {
 			doc.BlockCompanionLineages = append(doc.BlockCompanionLineages, *entry.companionLineage)
@@ -438,7 +456,11 @@ func executeAnswerDocumentV2(toolName string, ctx *types.BusContext, raw json.Ra
 			rememberRejectedAnswerDocumentDraft(ctx, doc)
 		}
 		persistRecoveredAnswerDraft(ctx, raw, mergeAnswerDocumentRecoveryAttachments(recovery, doc), doc)
-		return failEmit(toolName, now, "%s", emitBlockViolationsMessage(blockViolations))
+		rejected, err := failEmit(toolName, now, "%s", emitBlockViolationsMessage(blockViolations))
+		if len(blockViolations) == 1 && len(caliberFields) == 1 && !answerDocumentRecoveryLostUnattachedBlocks(recovery) {
+			rejected.Repair = &types.ToolRepair{Code: InvalidTraceCaliber, Fields: caliberFields}
+		}
+		return rejected, err
 	}
 	doc.BlockCompanionLineages = types.NormalizeAnswerBlockCompanionLineages(doc.BlockCompanionLineages)
 	if changed, fields := normalizeAnswerDocumentBlockIDSurface(doc); changed {

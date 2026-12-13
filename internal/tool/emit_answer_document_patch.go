@@ -328,7 +328,7 @@ func (t *EmitAnswerDocumentPatch) parametersForContext(
 	}
 	_, _, _, knownFrame := types.KnownSingleFrameTraceTarget(mut.RequestModel())
 	raw = projectTraceRootCauseReport(raw, mut.TraceFindingContract(), true, knownFrame &&
-		mut.TraceRootCauseReport() == nil && mut.PendingTraceRootCauseReport() == nil)
+		mut.TraceRootCauseReport() == nil && mut.PendingTraceRootCauseReport() == nil, false)
 	raw = projectAnswerRuntimeComparison(raw, scopeBus, "replace_blocks", "add_blocks")
 	prev := mut.PendingAnswerDocumentPatchBase()
 	if prev == nil {
@@ -3091,6 +3091,9 @@ func (t *EmitAnswerDocumentPatch) Execute(ctx *types.BusContext, params json.Raw
 	}
 	if len(blockViolations) > 0 {
 		return failEmit(t.Name(), now, "%s", emitBlockViolationsMessage(blockViolations))
+	}
+	if rootCauseSelection.boundFromSubmit {
+		refreshFrameSelectionTable(prev, patch, rootCauseSelection.report, requestedAnswerDocumentLanguage(ctx))
 	}
 	if changed, fields := normalizeRedundantPatchBlockFieldEditsV1(params, patch); changed {
 		logging.Warning("[emit_answer_document_patch] absorbed exact block-field assignment(s) already carried by full replacement: %s",
