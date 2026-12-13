@@ -13,6 +13,7 @@ type investigationInterpretationPreview struct {
 	totalBytes, publishedBytes int
 	sanitized                  bool
 	contextOmittedUnits        int
+	shown                      []int
 }
 
 // Budget complete declared units, never a claim separated from its limits.
@@ -154,6 +155,7 @@ func previewInvestigationInterpretationWithReferenceContexts(h *types.Investigat
 		}
 		fmt.Fprintf(&b, "Interpretation is partial: %d of %d %s shown whole (source indices %v); %d bytes omitted. Omitted material may contain essential limitations: do not treat this preview as a complete interpretation. Full original native_fact_handoff remains available for audit.\n", len(shown), len(parts), kind, shown, out.totalBytes-out.publishedBytes)
 	}
+	out.shown = shown
 	out.text = b.String()
 	return out
 }

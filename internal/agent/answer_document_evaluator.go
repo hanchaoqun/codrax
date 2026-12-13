@@ -49,6 +49,7 @@ import (
 // answerDocumentEvaluator is the Evaluator implementation for the
 // finalize stage.
 type answerDocumentEvaluator struct {
+	frameUnits          map[int]string
 	promptBudget        *finalizerPromptBudget
 	pendingPromptBudget func() *finalizerPromptBudget
 	requestBytePolicy   types.FinalizerRequestBytePolicy
@@ -675,13 +676,15 @@ func (e *answerDocumentEvaluator) resetInitialInstruction(ctx *types.AgentContex
 
 func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContext, sk *skill.Config, resolve func() *finalizerPromptBudget) (instruction string) {
 	e.resetInitialInstruction(ctx)
-	comparisonChoices := tool.RenderRuntimeComparisonChoices(ctx)
+	comparisonChoices, pairedWork := tool.RenderRuntimeComparisonChoices(ctx)
 	var b strings.Builder
 	trace := newAnswerDocDynamicTrace(ctx)
 	trace.clock = e.dynamicContextClock
 	trace.recordUnits = e.observeRequests
 	e.dynamicContext, e.dynamicUnits = "", nil
 	var nativePresentation answerDocNativePresentationReceipt
+	e.frameUnits = nil
+	defer func() { e.frameUnits = nativePresentation.frameUnits }()
 	if resolve != nil {
 		e.promptBudget = resolve()
 		trace.promptBudget = e.promptBudget
@@ -690,7 +693,11 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	if ctx != nil && ctx.Stage == types.StageFinalize {
 		ledger := answerDocObservationLedger(ctx)
 		ctx.FinalizerPromptLedger = &ledger
-		defer func() { ctx.FinalizerPromptLedger = nil }()
+		defer func() {
+			ctx.FinalizerPromptLedger = nil
+			ctx.FinalizerPromptView = nil
+			ctx.FinalizerPromptProjections = nil
+		}()
 	}
 	// The plan of a first request states the long identities its rows name
 	// once (R-378-7 §3 (cap), (unit)): the table is built from the ledger's
@@ -698,6 +705,9 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	if e.promptBudget != nil && ctx != nil && ctx.Stage == types.StageFinalize && !e.requestIdentityOff {
 		ctx.AnswerRequestIdentity = types.NewAnswerRequestIdentity(answerDocObservationLedger(ctx).Records, answerRequestTraceFileNamesake(ctx), answerRequestMaterialisedAttachmentPaths(ctx)...)
 		trace.identity = ctx.AnswerRequestIdentity
+		if !ctx.Mode.IsWrite() && frameAnalysisRequest(requestModelFromContext(ctx)) {
+			trace.identity.EnableFramePresentation()
+		}
 	}
 	defer func() {
 		instruction = trace.finishBudgeted(instruction)
@@ -718,6 +728,10 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	b.WriteString("> Note — structural emit-time constraints are listed under PRE-EMIT CONSTRAINTS in the answer-document tool's description. This prompt focuses on rationale + workflow + per-dispatch data. When in doubt about emit shape, the tool description is authoritative.\n\n")
 	if langContract := renderAnswerDocResponseLanguageContract(ctx, e.language); langContract != "" {
 		b.WriteString(langContract)
+	}
+	b.WriteString(traceAnswerOpening(requestModelFromContext(ctx)))
+	if frameAnalysisRequest(requestModelFromContext(ctx)) {
+		b.WriteString("Frame report: use the verified frame and comparison tables supplied by the renderer for covered rows. Do not transcribe them as another table, list or prose inventory. Lead with the bottleneck, its cost and any comparable delta. Keep the summary to the leading finding. Review supplied investigation units as a draft. Check scope, numbers, causal limits and coverage against native evidence. Focus fresh analysis on conflicts and unanswered questions. In the body explain each independent mechanism, decisive quantity and uncertainty once. Do not repeat a ranking in the lead, body and tables, list zero-duration markers, or turn a measured duration into a savings claim. Give secondary details when they change the diagnosis or are explicitly requested. Keep required claim bindings, source references, negative findings and requested data missing from the supplied tables.\n\n")
 	}
 	// The trace-file unit stands here, after the head note and the response
 	// language, before every unit whose rows it serves.
@@ -751,13 +765,17 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	var view *types.AnswerSemanticView
 	if !trace.runSection(dynamicUnitSemanticView, func() {
 		view = types.BuildAnswerSemanticViewForAgentContext(ctx)
+		if ctx != nil && ctx.FinalizerPromptLedger != nil && !ctx.Mode.IsWrite() && frameAnalysisRequest(requestModelFromContext(ctx)) {
+			ctx.FinalizerPromptView = view
+		}
 	}) {
 		return b.String()
 	}
 	if view != nil && view.Family == types.QFRootCauseTrace {
-		b.WriteString("- For a frame investigation, explain the target's own cost in the opening: name the dominant work or wait, thread, measured amount, and window. When a baseline exists, separately explain the comparable stage and state deltas. A costly stage common to both sides still explains the target's own cost. Honor the pair's selection grade.\n")
-		b.WriteString("- For saved preanalysis, report the target cost in its original event or analysis window before describing a shorter closed callback. Preserve measured, estimated and candidate status. For each measured local wait, give its duration and each reported contributor, mechanism and supplied duration together, even below the whole-frame admission threshold. Integrate each finding into the corresponding target work, wait, or baseline comparison in a single diagnosis. Readers need the thread, time window, measurement and causal limit. Omit internal handoff labels, separate preanalysis sections, admission bookkeeping and agreement between components. Label missing mechanisms individually. The threshold qualifies only whole-frame attribution; keep measured local causes as findings. Contributions within a wait can overlap. For CPU supply, use the supported mechanism in the finding: a binding frequency cap and its recorded origin, slow frequency ramp, or placement on a lower-capacity core while eligible higher-capacity cores were idle or occupied. Name witnessed occupants when available. Occupancy alone does not prove preemption. Report distinct estimates and measured overlaps at their own scope; the frequency/thermal optimization category alone is not a diagnosis.\n")
-		b.WriteString("- The first paragraph must explain the cause of the target delay and where any observed baseline difference accumulated. Name established local causes even when their contribution to the full delay is unresolved. Place remediation after this explanation. Apply the same causal boundary in the opening and body: occupancy in a lookback window alone establishes neither delayed callback entry nor a missed deadline. Present the supported cost first; attach uncertainty only to the missing link (such as wait object, holder, completion endpoint, or impact on the deadline). For conflicting accounts, give both definitions and the unresolved mapping. A zero in a narrower state bucket cannot rule out the broader mechanism. Keep wakeup, runnable delay and proven blocking distinct.\n\n")
+		b.WriteString("- For a single frame, explain the target's own cost in the opening with its main measured work or wait. For a comparison, lead with the main comparable difference, explain the target's own costs and separately explain the comparable stage and state deltas. A costly stage common to both sides still explains the target's own cost. Honor the pair's selection grade.\n")
+		b.WriteString("- For a material Sleep or D dependency, explain the upstream worker's local bottleneck alongside the target wait. When same-scope measurements show lower-capacity core residency and a compute deficit, report the measured residency and the modeled CPU-work loss. Keep the worker's modeled savings separate from the target's wall-clock delay. Describe core availability or scheduling restrictions only when recorded.\n")
+		b.WriteString("- For saved preanalysis, report the target cost in its original event or analysis window before describing a shorter closed callback. Preserve measured, estimated and candidate status for findings that the current evidence supports. For each measured local wait, give its duration and each supported contributor, mechanism and scoped duration together, even below the whole-frame admission threshold. Integrate each finding into the corresponding target work, wait, or baseline comparison in a single diagnosis. Readers need the thread, time window, measurement and causal limit. Treat verification of saved findings as internal work: omit discarded hypotheses, their estimates and the verification history from all report surfaces, including summaries, caveats, tables and appendices. Present any independently supported measurements or unresolved links directly in the relevant diagnosis. Omit internal handoff labels, separate preanalysis sections, admission bookkeeping and agreement between components. Label missing mechanisms individually. The threshold qualifies only whole-frame attribution; keep measured local causes as findings. Contributions within a wait can overlap. For CPU supply, use the supported mechanism in the finding: a binding frequency cap and its recorded origin, slow frequency ramp, or placement on a lower-capacity core while eligible higher-capacity cores were idle or occupied. Name witnessed occupants when available. Occupancy alone does not prove preemption. Report distinct supported estimates and measured overlaps at their own scope; the frequency/thermal optimization category alone is not a diagnosis.\n")
+		b.WriteString("- In the diagnosis details, explain the most consequential measured interval: name the work or wait, its duration, where it falls relative to the callback, and the best-supported participant or endpoint. For a dominant wait, distinguish time waiting for a wakeup from time between wakeup and dispatch when both are measured. Use observed thread creation, sleep, and wakeup events to identify the strongest supported upstream candidate when they form a coherent sequence. State its role, measured work or wait, and the specific missing synchronization evidence in the diagnosis. Follow the candidate to the finest supported operation or function and disclose any substantial work whose symbols are unavailable. Place the full state totals in the supporting details. State where any observed baseline difference accumulated. Name established local causes even when their contribution to the full delay is unresolved. Place remediation after this explanation. Apply the same causal boundary in the opening and body: occupancy in a lookback window alone establishes neither delayed callback entry nor a missed deadline. For conflicting accounts, give both definitions and the unresolved mapping. A zero in a narrower state bucket cannot rule out the broader mechanism. Keep wakeup, runnable delay and proven blocking distinct.\n\n")
 	}
 	var headerEvidence []types.EvidenceItem
 	headerEvidenceLoaded := false
@@ -913,8 +931,34 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	// decision inputs to the finalizer before the larger ledger view so the
 	// model can synthesize the conclusion itself. This section is prompt-only;
 	// persistence must never replace or rewrite model reasoning from it.
+	var frameRows frameDecisionRows
+	var review *frameEvidenceReview
+	if !pairedWork && ctx != nil && ctx.FinalizerPromptView != nil {
+		frameRows = make(frameDecisionRows)
+		// Decide once before either the decision inputs or the ledger render.
+		if p := e.promptBudget; p != nil && p.frameReadLimit > 0 && ctx.AnswerRequestIdentity.FramePresentationEnabled() {
+			if _, _, _, bound := preparedSingleFrameTarget(ctx); bound {
+				review = newFrameEvidenceReview(ctx, view, p.frameReadLimit)
+				p.frameReview = review
+			}
+		}
+	}
 	if !trace.appendEquivalentSection(&b, dynamicUnitRuntimeTraceDecisionHandoff, func(allowCompact bool) finalizerTextProjection {
-		return renderAnswerDocTraceDecisionHandoffProjection(ctx, allowCompact)
+		// The paired work handoff already locates both threads' changes.
+		// Keep the finding contract, full ledger and final causal boundaries,
+		// without expanding every single-frame projection a second time.
+		if pairedWork {
+			return renderTraceFindingContractProjection(ctx, allowCompact)
+		}
+		decision := renderAnswerDocTraceDecisionHandoffProjection(ctx, allowCompact, frameRows, review)
+		if review != nil && review.shortIDs != nil {
+			key := "In this frame, frame# denotes " + review.publication + "#. Keep the entire suffix. Use the exact observation_id and view offered by the current tool schema. This key is local to this request. Audit each shown investigation unit against typed evidence and new candidate decisions. For sound reader-ready sections reuse text={investigation_unit:index} with all boundaries. Rewrite conflicting, incomplete or overly technical units. Author the summary, causal strength and candidate choices yourself. For Trace prose use claim_uses=frame or frame_with_limit per schema.\n"
+			decision.expanded = key + review.shortIDs.Replace(decision.expanded)
+			if decision.compact != "" {
+				decision.compact = key + review.shortIDs.Replace(decision.compact)
+			}
+		}
+		return decision
 	}) {
 		return b.String()
 	}
@@ -924,7 +968,11 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		return b.String()
 	}
 	if !trace.appendSection(&b, dynamicUnitObservationLedger, func() string {
-		return renderAnswerDocNativeFactRetentionBoundary(ctx) + renderAnswerDocObservationLedgerWithPublication(ctx, &nativePresentation)
+		ledger := renderAnswerDocObservationLedgerWithPublication(ctx, &nativePresentation)
+		if review != nil && review.shortIDs != nil {
+			ledger = review.shortIDs.Replace(ledger)
+		}
+		return renderAnswerDocNativeFactRetentionBoundary(ctx) + ledger
 	}) {
 		return b.String()
 	}
@@ -1254,7 +1302,7 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 		return b.String()
 	}
 	if !trace.appendSection(&b, dynamicUnitRuntimeTraceFinalDecisionBoundary, func() string {
-		return renderAnswerDocTraceFinalDecisionBoundary(ctx)
+		return renderAnswerDocTraceFinalDecisionBoundaryWithRows(ctx, frameRows)
 	}) {
 		return b.String()
 	}
@@ -6157,6 +6205,9 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 	var publishedInventoryMetadata map[string]bool
 	if publication.promptBudget != nil {
 		deferred = &answerDocNativeDeferredGroups{destination: publication, inventoryPublication: &answerDocNativePresentationReceipt{}, identity: identity}
+		if identity.FramePresentationEnabled() {
+			_, _, _, deferred.singleFrame = preparedSingleFrameTarget(ctx)
+		}
 		publication = cloneNativePresentationReceipt(publication)
 		// Plan the inventory before its consumers, without signing the actual
 		// dispatch. Its complete metadata can be reused only if this entire
@@ -6267,7 +6318,14 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 	if ctx.AnalysisIR != nil {
 		relationRequest = &ctx.AnalysisIR.RequestModel
 	}
-	b.WriteString(tool.RenderRuntimeDiagramRelationRecipes(ledger, relationRequest))
+	recipes := tool.RenderRuntimeDiagramRelationRecipes(ledger, relationRequest)
+	if publication.promptBudget != nil && publication.promptBudget.frameReview != nil && recipes != "" &&
+		relationRequest != nil && !types.RuntimeWorkRelationRequested(*relationRequest) && relationRequest.DiagramHint == nil &&
+		publication.promptBudget.frameReview.deferDetail("relations", recipes) {
+		b.WriteString("Optional diagram anchors: read_frame_evidence before using graph selectors. Keep observed directions and causal limits distinct.\n")
+	} else {
+		b.WriteString(recipes)
+	}
 	b.WriteString(renderAnswerDocProcessProfiles(ctx, promptLedger))
 	b.WriteString(renderAnswerDocCPUStateFrequency(ctx, promptLedger))
 	b.WriteString(resourceStacks.text)
@@ -8079,6 +8137,19 @@ func answerDocSourceInventoryObservation(ctx *types.AgentContext) types.SourceIn
 		}
 	}
 	return observation
+}
+
+// Consumers of the complete prompt ledger share a single compilation. Filtered
+// ledgers (including the selected-window rank authority) compile separately.
+func answerDocTraceProjections(ctx *types.AgentContext, ledger types.ObservationLedger) types.TraceCausalProjectionSet {
+	if ctx != nil && ctx.FinalizerPromptProjections != nil {
+		return *ctx.FinalizerPromptProjections
+	}
+	set := types.CompileTraceCausalProjectionSet(ledger)
+	if ctx != nil && ctx.FinalizerPromptView != nil {
+		ctx.FinalizerPromptProjections = &set
+	}
+	return set
 }
 
 func answerDocObservationLedger(ctx *types.AgentContext) types.ObservationLedger {
@@ -15096,6 +15167,8 @@ func answerDocRuntimeTracePresentationScope(ctx *types.AgentContext) types.Runti
 }
 
 type runtimeTraceGuidanceView struct {
+	frameRows   frameDecisionRows
+	frameReview *frameEvidenceReview
 	// identity is the answer request's identity table when the view feeds
 	// that request's trace decision inputs, nil otherwise.
 	identity        *types.AnswerRequestIdentity
@@ -15218,7 +15291,7 @@ func answerDocRuntimeTraceGuidanceView(ctx *types.AgentContext) runtimeTraceGuid
 	}
 	if hasFrameResult {
 		if frameQuestion {
-			set = types.CompileTraceCausalProjectionSet(ledger)
+			set = answerDocTraceProjections(ctx, ledger)
 		}
 		view.FrameScopes = types.BuildTraceFrameEvidenceScopes(input, set)
 	}
@@ -20771,7 +20844,7 @@ func (e *answerDocumentEvaluator) emitAnswerDocumentRejectSignal(ctx *types.Agen
 
 	hasPatchBase := answerDocumentPatchBaseAvailable(ctx, e.mu)
 	relationLeaseInstalled := false
-	if hasPatchBase && rejectCode == "paired_frame_evidence" {
+	if hasPatchBase && (rejectCode == "paired_frame_evidence" || rejectCode == "selected_frame_evidence") {
 		e.preferPatchNext = true
 	}
 	if hasPatchBase {

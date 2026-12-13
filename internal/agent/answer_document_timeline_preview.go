@@ -7,7 +7,8 @@ import "github.com/hanchaoqun/codrax/internal/types"
 // policy independently of default output layout; no cell text infers it.
 // Indices remain in producer order, including tables grouped by CPU/subject.
 type measurementHandoffPreview struct {
-	Columns                []string   `json:"columns"`
+	Columns                []string   `json:"columns,omitempty"`
+	ColumnsRef             string     `json:"columns_ref,omitempty"`
 	Rows                   [][]string `json:"rows"`
 	SourceRowIndices       []int      `json:"source_row_indices,omitempty"`
 	RowIndexBase           *int       `json:"row_index_base,omitempty"`

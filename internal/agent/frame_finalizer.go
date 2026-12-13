@@ -126,17 +126,11 @@ func renderSavedFrameEvidence(ctx *types.AgentContext) string {
 		return tool.WorkbenchFrameAnswerEvidence(frame, ledger.Records) + frameFinalizerMeasurements(frame, facts, ledger.Records) + renderJointFrameEvidence(ledger)
 	}
 	jointEvidence := renderJointFrameEvidence(ledger)
-	saved, prepared := ctx.AttachedLogCatalog.PreparedFrameFact()
-	if !prepared || !ctx.AttachedTraceMaterial.SinglePhysicalSource() {
+	pid, start, end, known := preparedSingleFrameTarget(ctx)
+	if !known {
 		return jointEvidence
 	}
-	pid, start, end, known := types.KnownSingleFrameTraceTarget(requestModelFromContext(ctx))
-	startNS, startOK := types.TraceComparisonTimeNS(start)
-	endNS, endOK := types.TraceComparisonTimeNS(end)
-	if !known || !startOK || !endOK || pid != saved.TID || startNS != saved.StartNS || endNS != saved.EndNS {
-		return jointEvidence
-	}
-
+	saved, _ := ctx.AttachedLogCatalog.PreparedFrameFact()
 	evidence := renderFrameUnresolvedSleepLead(ctx, ledger, pid, start, end)
 	var frame struct {
 		Metrics struct {

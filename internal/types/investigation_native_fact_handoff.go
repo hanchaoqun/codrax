@@ -20,11 +20,13 @@ func (r InvestigationInterpretationRole) Valid() bool {
 // interpretation. It contains no copied measurements or evidence permission.
 // JSON retains intent for audit only; every consumer rebinds current sources.
 type InvestigationNativeFactHandoff struct {
-	RuntimeMeasurements   []AnswerRuntimeMeasurementReceipt `json:"runtime_measurements"`
-	AnswerDisplay         []AnswerRuntimeMeasurementReceipt `json:"answer_display,omitempty"`
-	Interpretation        string                            `json:"interpretation"`
-	InterpretationRole    InvestigationInterpretationRole   `json:"interpretation_role,omitempty"`
-	InterpretationUnits   []InvestigationInterpretationUnit `json:"interpretation_units,omitempty"`
+	RuntimeMeasurements []AnswerRuntimeMeasurementReceipt `json:"runtime_measurements"`
+	AnswerDisplay       []AnswerRuntimeMeasurementReceipt `json:"answer_display,omitempty"`
+	Interpretation      string                            `json:"interpretation"`
+	InterpretationRole  InvestigationInterpretationRole   `json:"interpretation_role,omitempty"`
+	InterpretationUnits []InvestigationInterpretationUnit `json:"interpretation_units,omitempty"`
+	// Presentation hints only. They never select measurements or prove a claim.
+	FrameReviewGroups     []string `json:"frame_review_groups,omitempty"`
 	answerDisplayBindings map[string]string
 	nativeRowBindings     map[string]string
 }
@@ -35,6 +37,7 @@ func (h *InvestigationNativeFactHandoff) Clone() *InvestigationNativeFactHandoff
 	}
 	out := &InvestigationNativeFactHandoff{RuntimeMeasurements: cloneMeasurementMemberSetSelections(h.RuntimeMeasurements), AnswerDisplay: cloneMeasurementMemberSetSelections(h.AnswerDisplay), Interpretation: h.Interpretation, InterpretationRole: h.InterpretationRole}
 	out.InterpretationUnits = cloneInvestigationInterpretationUnits(h.InterpretationUnits)
+	out.FrameReviewGroups = append([]string(nil), h.FrameReviewGroups...)
 	if h.answerDisplayBindings != nil {
 		out.answerDisplayBindings = make(map[string]string, len(h.answerDisplayBindings))
 		for key, value := range h.answerDisplayBindings {

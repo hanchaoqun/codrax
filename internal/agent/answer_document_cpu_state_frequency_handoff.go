@@ -47,7 +47,11 @@ func renderAnswerDocCPUStateFrequency(ctx *types.AgentContext, ledger types.Obse
 			b.WriteString("### 已观测CPU状态与频率联合区间\n\n")
 		}
 		fmt.Fprintf(&b, "observation_id=%q；source=%q；query_scope=%q；payload=%q\n", r.ID, r.SourceRef.Path, r.SourceRef.QueryScopeID, r.SourceRef.PayloadRef)
-		b.WriteString(tool.TraceCPUStateFrequencyText(p, 8))
+		if !ctx.Mode.IsWrite() && frameAnalysisRequest(requestModelFromContext(ctx)) {
+			b.WriteString(tool.TraceCPUStateFrequencyFramePrompt(p, 8))
+		} else {
+			b.WriteString(tool.TraceCPUStateFrequencyText(p, 8))
+		}
 		shown++
 	}
 	if shown > 0 {

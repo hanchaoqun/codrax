@@ -94,7 +94,7 @@ func RegisterDefaults(r *Registry) {
 		},
 	})
 
-	r.Register(&Config{
+	explorer := &Config{
 		Name: "explore-skill",
 		Goal: "Investigate the user's question by collecting grounded evidence from the active lanes (source, runtime trace/log, VCS, command output, or external observations) and handing a well-supported evidence record to answer synthesis.",
 		Workflow: []string{
@@ -367,7 +367,7 @@ Preferred behavior per turn:
 - Optional assistant text between tool calls should be 1-3 short working notes about what the last read established.
 - Do NOT use narrative labels such as "Answer:", "Evidence:", "Summary:", or "Caveat:" in those notes.
 - After reading a file, call emit_evidence(items=[...]) with the grounded facts you learned from that file.
-- When you truly have enough evidence, call emit_investigation_complete(reason, confidence, result_kind). That tool call — not your prose — is the completion signal.
+- When you truly have enough evidence, call emit_investigation_complete using its current schema. That tool call — not your prose — is the completion signal.
 
 Working-note examples (illustrative shape only — use generic abstract names, not literal identifiers from the code under investigation):
 - "fnA" first checks a cached state, then falls back to a fresh computation when the cache is stale.
@@ -384,7 +384,10 @@ Keep any prose brief and operational; save the final user-facing answer for late
 			"repo_map / source_inventory rows are verified navigation facts: existing scopes, files, candidate symbols/routes/config keys, languages, counts, and candidate-universe membership. They are not semantic source-code citations. Bracketed origin/confidence tags on relation rows grade edge strength only: a low-confidence edge is still a legitimate navigation lead to verify, not an error. Use them to choose and bound what to verify next, then use read_file or targeted grep for selected behavior / implementation claims before citing source text. list_files is also valid navigation evidence for real directory membership.",
 			"do not invent short codename labels (short alphanumeric tokens like `S1` / `F2` / `Stage-N`) in evidence summaries unless the exact token literally appears in the cited line range. These labels are source-level identifiers — verify by reading the anchored lines, do NOT extrapolate from an existing label by pattern (seeing `Fallback S1` in the code does NOT imply `S2`, `S3` exist)",
 		},
-	})
+	}
+	digest := builtinTeachingDigest(explorer)
+	explorer.explorerTeaching = &digest
+	r.Register(explorer)
 
 	// The structured-finalizer skill. Holds the complete declarative
 	// contract for the emit_answer_document tool channel: shape

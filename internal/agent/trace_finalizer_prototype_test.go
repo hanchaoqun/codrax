@@ -156,6 +156,37 @@ func saveTracePrototypeJSON(t *testing.T, path string, v any) {
 	}
 }
 
+func matchesArchivedBusinessSpan(archived, fresh types.TraceBusinessSpanReplayLocator) bool {
+	// Older hand-authored fixtures provide only explicit thread and window.
+	if archived.SourceVersion == "" && archived.QueryDigest == "" && archived.StartLine == 0 && archived.EndLine == 0 {
+		return archived.TID == fresh.TID && archived.Start == fresh.Start && archived.End == fresh.End
+	}
+	fresh.Old = archived.Old
+	return archived == fresh
+}
+
+func TestFrameBudgetBusinessReplay(t *testing.T) {
+	archived := types.TraceBusinessSpanReplayLocator{Old: "first", TID: 31, Start: 1, End: 2, StartLine: 10, EndLine: 19, SourceVersion: "source", QueryDigest: "query"}
+	fresh := archived
+	fresh.Old = "second"
+	if !matchesArchivedBusinessSpan(archived, fresh) {
+		t.Fatal("new token must bind to the same published instance")
+	}
+	for _, change := range []func(*types.TraceBusinessSpanReplayLocator){
+		func(l *types.TraceBusinessSpanReplayLocator) { l.StartLine++ },
+		func(l *types.TraceBusinessSpanReplayLocator) { l.QueryDigest = "other" },
+		func(l *types.TraceBusinessSpanReplayLocator) { l.SourceVersion = "new generation" },
+		func(l *types.TraceBusinessSpanReplayLocator) { l.TID++ },
+		func(l *types.TraceBusinessSpanReplayLocator) { l.End++ },
+	} {
+		other := fresh
+		change(&other)
+		if matchesArchivedBusinessSpan(archived, other) {
+			t.Fatal(other)
+		}
+	}
+}
+
 // Reconstruct typed evidence using the recorded Analyzer/Explorer tool calls.
 // Both arms use the same saved accepted closure, Trace bytes and supplements.
 func freezeTraceFinalizerPrototype(t *testing.T, logPath, inputPath, work string) (*types.AgentContext, string, int) {
@@ -176,11 +207,7 @@ func freezeTraceFinalizerPrototype(t *testing.T, logPath, inputPath, work string
 			Old, Suffix string
 			Query       int
 		}
-		BusinessRefs []struct {
-			Old        string
-			TID        int
-			Start, End float64
-		}
+		BusinessRefs []types.TraceBusinessSpanReplayLocator
 	}
 	if err := json.Unmarshal(input, &request); err != nil {
 		t.Fatal(err)
@@ -189,7 +216,19 @@ func freezeTraceFinalizerPrototype(t *testing.T, logPath, inputPath, work string
 	var args []json.RawMessage
 	var notes []string
 	lines := strings.Split(string(data), "\n")
+	selected := make(map[string]types.TraceBusinessSpanReplayLocator)
 	for i, line := range lines {
+		if _, raw, ok := strings.Cut(line, "[diag explorer] phase=business_span_locator data="); ok {
+			var locator types.TraceBusinessSpanReplayLocator
+			if json.Unmarshal([]byte(raw), &locator) != nil || locator.Old == "" || locator.SourceVersion == "" || locator.QueryDigest == "" {
+				t.Fatal("missing native business locator coordinates")
+			}
+			if prior, ok := selected[locator.Old]; ok && prior != locator {
+				t.Fatal("conflicting archived business locators")
+			}
+			selected[locator.Old] = locator
+			continue
+		}
 		if strings.Contains(line, "[diag explorer]") && strings.Contains(line, "ASSISTANT content:") {
 			for j := i + 1; j < len(lines) && strings.TrimSpace(lines[j]) != "---"; j++ {
 				if strings.TrimSpace(lines[j]) != "" {
@@ -215,6 +254,14 @@ func freezeTraceFinalizerPrototype(t *testing.T, logPath, inputPath, work string
 		}
 	}
 	queryCount := request.QueryCount
+	for _, locator := range request.BusinessRefs {
+		if locator.Old == "" {
+			t.Fatal("empty archived business token")
+		}
+		if _, captured := selected[locator.Old]; !captured {
+			selected[locator.Old] = locator
+		}
+	}
 	if queryCount == 0 {
 		queryCount = 9
 	}
@@ -252,7 +299,7 @@ func freezeTraceFinalizerPrototype(t *testing.T, logPath, inputPath, work string
 		if request.QueryCount == 0 && i == 8 && freshDraw != "" {
 			raw = bytes.ReplaceAll(raw, []byte("business-span:58e4f691ed141e8a7af0ae7b7c5f1e213d540729c86415a2"), []byte(freshDraw))
 		}
-		for _, locator := range request.BusinessRefs {
+		for _, locator := range selected {
 			if !bytes.Contains(raw, []byte(locator.Old)) {
 				continue
 			}
@@ -269,10 +316,14 @@ func freezeTraceFinalizerPrototype(t *testing.T, logPath, inputPath, work string
 		mu.AppendDispatchToolResult(q)
 		for _, r := range q.TraceBusinessSpanRefs {
 			d := r.Data()
-			for _, locator := range request.BusinessRefs {
-				if d.TID == locator.TID && d.StartTs == locator.Start && d.EndTs == locator.End && business[locator.Old] == "" {
-					business[locator.Old] = r.Token()
+			for _, locator := range selected {
+				if !matchesArchivedBusinessSpan(locator, r.ReplayLocator()) {
+					continue
 				}
+				if prior := business[locator.Old]; prior != "" && prior != r.Token() {
+					t.Fatalf("query %d: ambiguous republished business span", i+1)
+				}
+				business[locator.Old] = r.Token()
 			}
 			if d.TID == 59899 && d.StartTs == 10976.474322 && d.EndTs == 10976.548627 {
 				freshDraw = r.Token()
@@ -316,6 +367,15 @@ func freezeTraceFinalizerPrototype(t *testing.T, logPath, inputPath, work string
 	}
 	for old, current := range publications {
 		explorer = bytes.ReplaceAll(explorer, []byte(old), []byte(current))
+	}
+	for old := range selected {
+		if !bytes.Contains(explorer, []byte(old)) {
+			continue
+		}
+		if business[old] == "" {
+			t.Fatal("completion business span was not republished")
+		}
+		explorer = bytes.ReplaceAll(explorer, []byte(old), []byte(business[old]))
 	}
 	c, err := (&tool.EmitInvestigationComplete{}).Execute(bus, explorer)
 	if err != nil || !c.Success || !mu.IsInvestigationComplete() {

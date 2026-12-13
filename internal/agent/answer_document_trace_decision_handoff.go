@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,16 +23,35 @@ import (
 // This is deliberately prompt-only. It neither creates an AnswerBlock nor
 // inspects/replaces model prose, and no answer hard gate consumes it.
 func renderAnswerDocTraceDecisionHandoff(ctx *types.AgentContext) string {
-	return renderAnswerDocTraceDecisionHandoffProjection(ctx, false).expanded
+	return renderAnswerDocTraceDecisionHandoffProjection(ctx, false, nil, nil).expanded
 }
 
-func renderAnswerDocTraceDecisionHandoffProjection(ctx *types.AgentContext, allowCompact bool) finalizerTextProjection {
+// A row is addressable only inside its own projection, after the occupancy
+// axis has actually printed it. Namesake subjects or equal durations alone
+// do not authorize a reference in the attribution axis or final constraints.
+type frameDecisionRows map[int][]types.TraceCausalProjectionNode
+
+func (rows frameDecisionRows) reference(projection int, node types.TraceCausalProjectionNode) string {
+	if node.EvidenceID == "" {
+		return ""
+	}
+	for i, actual := range rows[projection] {
+		if actual.EvidenceID == node.EvidenceID && reflect.DeepEqual(actual, node) {
+			return fmt.Sprintf("A%d.%d", projection+1, i+1)
+		}
+	}
+	return ""
+}
+
+func renderAnswerDocTraceDecisionHandoffProjection(ctx *types.AgentContext, allowCompact bool, rows frameDecisionRows, review *frameEvidenceReview) finalizerTextProjection {
 	if ctx == nil {
 		return finalizerTextProjection{}
 	}
 	findingContract := renderTraceFindingContractProjection(ctx, allowCompact)
 	authority := answerDocRuntimeTraceGuidanceView(ctx)
 	authority.identity = ctx.AnswerRequestIdentity
+	authority.frameRows = rows
+	authority.frameReview = review
 	// A generic runtime/log observation ledger can compile an empty projection
 	// partition. Only an actual typed trace source may activate this trace-only
 	// synthesis handoff; raw request or artifact prose never participates.
@@ -39,7 +59,7 @@ func renderAnswerDocTraceDecisionHandoffProjection(ctx *types.AgentContext, allo
 		return findingContract
 	}
 	ledger := answerDocObservationLedger(ctx)
-	set := types.CompileTraceCausalProjectionSet(ledger)
+	set := answerDocTraceProjections(ctx, ledger)
 	var requestModel *types.RequestModel
 	if ctx.AnalysisIR != nil {
 		requestModel = &ctx.AnalysisIR.RequestModel
@@ -79,30 +99,39 @@ func renderAnswerDocTraceDecisionHandoffSetWithAggregateFacts(set types.TraceCau
 	}
 	var b strings.Builder
 	b.WriteString("## Trace Decision Inputs (Model Owns The Conclusion)\n\n")
-	b.WriteString("- The deterministic system owns only the typed measurements, rank seats, wakeup paths, and evidence boundary below. You own the diagnosis and final recommendation. Do not present this handoff as a system-authored conclusion and do not merely repeat the rows.\n")
-	b.WriteString("- " + tracefence.OptimizationMeaningEN + "\n")
-	b.WriteString("- " + types.AnswerControlMetadataVisibilityGuide + " This applies to every machine-facing Trace token below, including coverage/status, role, lane, caliber, authority, and candidate enums; keep the typed field in the tool payload when required, but use only its reader-language meaning in the visible answer.\n")
-	hasActual, hasEliminable := traceDecisionAxesPresent(set)
-	switch {
-	case hasActual && hasEliminable:
-		b.WriteString("- Write a concise synthesis before the detailed evidence. Compare the two distinct decision axes that are actually available (this distinction is not a claim of physical independence): (A) actual time occupancy / critical-path observations, including measured waiting and high-cost work that current formulas do not price, to identify new investigation or optimization directions; and (B) existing-rule modeled potential, to prioritize already-priced repairs. Explain why the leading direction matters and what to verify or change first.\n")
-		b.WriteString("- Exhaustive-decomposition ceiling: describe a target wait, selected window, or elected path duration as fully explained/composed by listed Axis B seats only when one exact typed additive carrier publishes that same subtotal. Otherwise keep the Axis A occupancy/path duration and each Axis B seat separate; describe remaining on-chain occupancy as unpriced or unresolved instead of treating the arithmetic remainder as zero. Do not compute a residual by adding or subtracting overlapping rows unless a typed partition authorizes that arithmetic.\n")
-	case hasActual:
-		b.WriteString("- Write a concise synthesis of the available actual time occupancy / critical-path observations and the next investigation or optimization direction. No positive existing-rule modeled-potential seat is available here; do not invent one.\n")
-	case hasEliminable:
-		b.WriteString("- Write a concise synthesis of the available existing-rule modeled-potential seats and the first repair to validate. No separately bound typed actual-occupancy candidate is available here; do not invent one.\n")
-	default:
-		b.WriteString("- Synthesize only the available target-state, wakeup-path, and evidence-boundary inputs. Do not invent an occupancy or eliminable ranking that is absent below.\n")
+	if authority.frameReview != nil {
+		// The final boundary in this same request owns the axis, ceiling,
+		// partition and relation rules. Do not teach them twice.
+		b.WriteString("- Audit the accepted investigation against the measurements below. Resolve conflicts from the evidence. Own the conclusion and first validation step. Apply the Final Trace Decision Boundary. Keep control fields out of reader prose. Compare actual occupancy and modeled potential only where present. A state partition closes no causal gap. Sum only an explicitly authorized partition. same_observation=A1.1 inherits that exact axis A row, scope and constraints. Keep original IDs for receipts.\n")
+	} else {
+		b.WriteString("- The deterministic system owns only the typed measurements, rank seats, wakeup paths, and evidence boundary below. You own the diagnosis and final recommendation. Do not present this handoff as a system-authored conclusion and do not merely repeat the rows.\n")
+		b.WriteString("- " + tracefence.OptimizationMeaningEN + "\n")
+		b.WriteString("- " + types.AnswerControlMetadataVisibilityGuide + " This applies to every machine-facing Trace token below, including coverage/status, role, lane, caliber, authority, and candidate enums; keep the typed field in the tool payload when required, but use only its reader-language meaning in the visible answer.\n")
+		hasActual, hasEliminable := traceDecisionAxesPresent(set)
+		if authority.frameRows != nil && hasActual {
+			b.WriteString("- same_observation=A1.1 refers to that axis A row with its source, measurement, scope and overlap constraints. Use the original evidence IDs in receipts.\n")
+		}
+		switch {
+		case hasActual && hasEliminable:
+			b.WriteString("- Write a concise synthesis before the detailed evidence. Compare the two distinct decision axes that are actually available (this distinction is not a claim of physical independence): (A) actual time occupancy / critical-path observations, including measured waiting and high-cost work that current formulas do not price, to identify new investigation or optimization directions; and (B) existing-rule modeled potential, to prioritize already-priced repairs. Explain why the leading direction matters and what to verify or change first.\n")
+			b.WriteString("- Exhaustive-decomposition ceiling: describe a target wait, selected window, or elected path duration as fully explained/composed by listed Axis B seats only when one exact typed additive carrier publishes that same subtotal. Otherwise keep the Axis A occupancy/path duration and each Axis B seat separate; describe remaining on-chain occupancy as unpriced or unresolved instead of treating the arithmetic remainder as zero. Do not compute a residual by adding or subtracting overlapping rows unless a typed partition authorizes that arithmetic.\n")
+		case hasActual:
+			b.WriteString("- Write a concise synthesis of the available actual time occupancy / critical-path observations and the next investigation or optimization direction. No positive existing-rule modeled-potential seat is available here; do not invent one.\n")
+		case hasEliminable:
+			b.WriteString("- Write a concise synthesis of the available existing-rule modeled-potential seats and the first repair to validate. No separately bound typed actual-occupancy candidate is available here; do not invent one.\n")
+		default:
+			b.WriteString("- Synthesize only the available target-state, wakeup-path, and evidence-boundary inputs. Do not invent an occupancy or eliminable ranking that is absent below.\n")
+		}
+		b.WriteString("- Do not add values across arbitrary rows, fix directions, wall-clock and cpu·ms, or overlapping seats. Addition is authorized only by an exact typed additive carrier, such as the target's closed engine-state partition or a same-source disjoint bipartition with its published subtotal. Mutually exclusive partition members may be added to reconstruct that exact partition total; do not misstate mutual exclusion as general non-additivity. A high occupancy is not automatically eliminable; a high eliminable estimate is not automatically proven causality.\n")
+		b.WriteString("- relation_authority=`typed_pair_only`: different state names, metric families, fix directions, rows, or threads do not by themselves prove independence, containment, overlap, mutual exclusion, or additivity. State one of those pairwise relations only from an exact typed relation/fold carrier or the target's closed engine-state partition. When a pair has no such carrier, say its physical relationship is unresolved and that cross-row addition is not authorized; do not upgrade missing relation evidence into the stronger physical claim that the rows are independent or intrinsically non-additive.\n")
+		b.WriteString("- compact_unknowns: evidence_absence_implication=`unknown_not_false`; target_direct_blocking_not_established_does_not_prove_no_external_blocking=`true`; cross_direction_physical_relation=`unresolved_unless_an_exact_pair_row_says_otherwise`; absent_overlap_record_proves_independence=`false`; cause_decomposition_status=`not_closed_by_state_partition_or_ranked_seat_roster`; exhaustive_cause_wording=`requires_one_exact_typed_additive_cause_partition`. Keep separately published values separate and useful, but do not turn an unestablished typed mechanism into a claim that the mechanism is physically absent, summarize an unknown relation as independent/no-overlap, or summarize the listed mechanisms as all causes.\n")
 	}
-	b.WriteString("- Do not add values across arbitrary rows, fix directions, wall-clock and cpu·ms, or overlapping seats. Addition is authorized only by an exact typed additive carrier, such as the target's closed engine-state partition or a same-source disjoint bipartition with its published subtotal. Mutually exclusive partition members may be added to reconstruct that exact partition total; do not misstate mutual exclusion as general non-additivity. A high occupancy is not automatically eliminable; a high eliminable estimate is not automatically proven causality.\n")
-	b.WriteString("- relation_authority=`typed_pair_only`: different state names, metric families, fix directions, rows, or threads do not by themselves prove independence, containment, overlap, mutual exclusion, or additivity. State one of those pairwise relations only from an exact typed relation/fold carrier or the target's closed engine-state partition. When a pair has no such carrier, say its physical relationship is unresolved and that cross-row addition is not authorized; do not upgrade missing relation evidence into the stronger physical claim that the rows are independent or intrinsically non-additive.\n")
-	b.WriteString("- compact_unknowns: evidence_absence_implication=`unknown_not_false`; target_direct_blocking_not_established_does_not_prove_no_external_blocking=`true`; cross_direction_physical_relation=`unresolved_unless_an_exact_pair_row_says_otherwise`; absent_overlap_record_proves_independence=`false`; cause_decomposition_status=`not_closed_by_state_partition_or_ranked_seat_roster`; exhaustive_cause_wording=`requires_one_exact_typed_additive_cause_partition`. Keep separately published values separate and useful, but do not turn an unestablished typed mechanism into a claim that the mechanism is physically absent, summarize an unknown relation as independent/no-overlap, or summarize the listed mechanisms as all causes.\n")
 	traceDecisionWriteRepairDirectionAuthorityWithIdentity(&b, set, authority.identity)
 	traceDecisionWriteRelationClaimHandoff(&b, set, acceptedClaims)
-	if authority.CausalUnproven && authority.CurrentCausalCeiling == types.TraceCausalClaimBoundedWindow {
+	if authority.frameReview == nil && authority.CausalUnproven && authority.CurrentCausalCeiling == types.TraceCausalClaimBoundedWindow {
 		b.WriteString("- Causal evidence boundary: the selected evidence supports at most a bounded-window candidate or first validation direction; do not promote it to a proven cause.\n")
 	}
-	if authority.FrameEvidenceStatus != "" {
+	if authority.frameReview == nil && authority.FrameEvidenceStatus != "" {
 		b.WriteString(renderTraceFrameEvidenceStatusSemantics(authority.FrameEvidenceStatus))
 	}
 	if traceDecisionHasPreWakeupDependency(set) {
@@ -155,8 +184,15 @@ func renderAnswerDocTraceDecisionHandoffSetWithAggregateFacts(set types.TraceCau
 		actual := traceDecisionActualOccupancyCandidates(projection, 8)
 		if len(actual) > 0 || len(projection.BusinessSpanMentions) > 0 {
 			b.WriteString("- axis_A_actual_occupancy_candidates (not a conclusion; keep each measured duration with its own scope, not the enclosing selected window or a single occurrence):\n")
-			for _, node := range actual {
-				fmt.Fprintf(&b, "  - subject=`%s`; kind=`%s`; ", strings.TrimSpace(node.Subject), traceDecisionNodeKind(node))
+			if authority.frameRows != nil {
+				authority.frameRows[index] = actual
+			}
+			for i, node := range actual {
+				b.WriteString("  - ")
+				if authority.frameRows != nil && node.EvidenceID != "" {
+					fmt.Fprintf(&b, "A%d.%d: ", index+1, i+1)
+				}
+				fmt.Fprintf(&b, "subject=`%s`; kind=`%s`; ", strings.TrimSpace(node.Subject), traceDecisionNodeKind(node))
 				measured, measuredOK := traceFinalMeasuredStateOccupancy(node)
 				if measuredOK {
 					traceDecisionWriteMeasuredDuration(&b, node, measured, records)
@@ -189,14 +225,19 @@ func renderAnswerDocTraceDecisionHandoffSetWithAggregateFacts(set types.TraceCau
 					span.StartLine, maxInt(span.StartLine, span.EndLine), span.Basis)
 			}
 		}
-		traceDecisionWriteSemanticInventoryLanes(&b, projection)
+		traceDecisionWriteSemanticInventoryLanesForReview(&b, projection, authority.frameReview)
 
 		seats := traceDecisionEliminableSeats(projection, 8)
 		if len(seats) > 0 {
 			b.WriteString("- axis_B_existing_rule_eliminable (ordered typed seats; cross_row_additivity=`not_authorized_without_exact_pair_carrier`):\n")
 			for _, node := range seats {
-				fmt.Fprintf(&b, "  - rank=#%d; subject=`%s`; kind=`%s`; effective_attribution=%.3fms",
-					node.Rank, strings.TrimSpace(node.Subject), traceDecisionEliminableSeatKind(node), node.EffectiveImpactMS)
+				ref := authority.frameRows.reference(index, node)
+				if ref != "" {
+					fmt.Fprintf(&b, "  - rank=#%d; same_observation=%s; kind=`%s`; effective_attribution=%.3fms", node.Rank, ref, traceDecisionEliminableSeatKind(node), node.EffectiveImpactMS)
+				} else {
+					fmt.Fprintf(&b, "  - rank=#%d; subject=`%s`; kind=`%s`; effective_attribution=%.3fms",
+						node.Rank, strings.TrimSpace(node.Subject), traceDecisionEliminableSeatKind(node), node.EffectiveImpactMS)
+				}
 				if family := types.FormatTraceFamilyMeasurement(node.FamilyMemberCount, node.FamilyMemberMaxMS, node.FamilyFoldCaliber, "en"); family != "" {
 					fmt.Fprintf(&b, "; %s", family)
 				}
@@ -204,17 +245,21 @@ func renderAnswerDocTraceDecisionHandoffSetWithAggregateFacts(set types.TraceCau
 					fmt.Fprintf(&b, "; relation_member_ref=`%s`", relationRef)
 				}
 				traceDecisionWriteModelFacingDirection(&b, node)
-				if measured, ok := traceFinalMeasuredStateOccupancy(node); ok && measured != node.EffectiveImpactMS {
+				if measured, ok := traceFinalMeasuredStateOccupancy(node); ref == "" && ok && measured != node.EffectiveImpactMS {
 					b.WriteString("; ")
 					traceDecisionWriteMeasuredDuration(&b, node, measured, records)
 				} else if !ok && node.ImpactMS > 0 && node.ImpactMS != node.EffectiveImpactMS && node.Unit != types.TraceObservationUnitCompositeScore {
 					fmt.Fprintf(&b, "; projected_row_impact=%.3fms", node.ImpactMS)
 				}
-				fmt.Fprintf(&b, "; source_lane=`%s`", traceDecisionNodeSourceLane(node))
-				traceDecisionWriteNodeIdentity(&b, node)
-				traceDecisionWritePhase(&b, node)
+				if ref == "" {
+					fmt.Fprintf(&b, "; source_lane=`%s`", traceDecisionNodeSourceLane(node))
+					traceDecisionWriteNodeIdentity(&b, node)
+					traceDecisionWritePhase(&b, node)
+				}
 				traceDecisionWritePriorityCandidateClaimEnvelope(&b, node)
-				traceDecisionWriteNodeRelations(&b, partners, node)
+				if ref == "" {
+					traceDecisionWriteNodeRelations(&b, partners, node)
+				}
 				b.WriteString("\n")
 			}
 		}
@@ -266,8 +311,7 @@ func traceDecisionWriteRepairDirectionAuthorityWithIdentity(b *strings.Builder, 
 			label = fmt.Sprintf("trace-%d", projectionIndex+1)
 		}
 		fmt.Fprintf(b, "- repair_direction_authority: artifact=`%s`; value_role=`exact_typed_direction_subtotal_when_published_else_single_leader`; joint_total_authority=`not_provided`; unlisted_pair_physical_relation=`unresolved`; direction_independence_authority=`not_provided`; direction_overlap_authority=`exact_physical_overlap_rows_only`; instruction=`do_not_sum_across_directions_or_unlisted_members`. Leaders are local to one complete query board; missing board identity permits only an individual seat, not a direction leader.\n", traceDecisionPromptScalar(label))
-		traceDecisionWriteRepairDirectionRelationRoster(b, projection, label, 8)
-		traceDecisionWriteRepairDirectionPresentationPlanWithIdentity(b, projection, label, 8, 12, request)
+		b.WriteString(traceDirectionInventory(projection, projectionIndex, label, request))
 		emitted := len(groups)
 		if emitted > 8 {
 			emitted = 8
@@ -469,6 +513,17 @@ func traceDecisionHasReciprocalDirectionOverlap(from, to types.TraceCausalProjec
 		}
 	}
 	return false
+}
+
+// Both callers compile the same ordered projection set from the dispatch ledger.
+func traceDirectionInventory(projection types.TraceCausalProjection, index int, label string, request *types.AnswerRequestIdentity) string {
+	return request.FrameInventory(fmt.Sprintf("directions:%d:%s", index, label),
+		fmt.Sprintf("  - Reuse repair_direction_authority relations and presentation plan for artifact `%s` (projection %d).\n", label, index+1), func() string {
+			var b strings.Builder
+			traceDecisionWriteRepairDirectionRelationRoster(&b, projection, label, 8)
+			traceDecisionWriteRepairDirectionPresentationPlanWithIdentity(&b, projection, label, 8, 12, request)
+			return b.String()
+		})
 }
 
 // traceDecisionWriteRepairDirectionRelationRoster is shared by the detailed
@@ -1370,6 +1425,10 @@ const (
 )
 
 func traceDecisionWriteSemanticInventoryLanes(b *strings.Builder, projection types.TraceCausalProjection) {
+	traceDecisionWriteSemanticInventoryLanesForReview(b, projection, nil)
+}
+
+func traceDecisionWriteSemanticInventoryLanesForReview(b *strings.Builder, projection types.TraceCausalProjection, review *frameEvidenceReview) {
 	work, waits := traceDecisionSplitRecordedSemanticWaits(traceDecisionSemanticOptimizationSpans(projection, 0))
 	for _, lane := range []struct {
 		header, teaching string
@@ -1383,7 +1442,7 @@ func traceDecisionWriteSemanticInventoryLanes(b *strings.Builder, projection typ
 		}
 		b.WriteString(lane.header + "\n")
 		for _, node := range lane.rows {
-			traceDecisionWriteSemanticInventoryRow(b, node)
+			traceDecisionWriteSemanticRowForReview(b, node, review)
 		}
 		b.WriteString("  " + lane.teaching + "\n")
 	}
@@ -1406,6 +1465,10 @@ func traceDecisionSplitRecordedSemanticWaits(nodes []types.TraceCausalProjection
 // traceDecisionWriteSemanticInventoryRow is the one row grammar of both
 // semantic inventory lanes.
 func traceDecisionWriteSemanticInventoryRow(b *strings.Builder, node types.TraceCausalProjectionNode) {
+	traceDecisionWriteSemanticRowForReview(b, node, nil)
+}
+
+func traceDecisionWriteSemanticRowForReview(b *strings.Builder, node types.TraceCausalProjectionNode, review *frameEvidenceReview) {
 	fmt.Fprintf(b, "  - subject=`%s`; semantic_class=`%s`; span=`%s`; total=%.3fms",
 		strings.TrimSpace(node.Subject), strings.TrimSpace(node.SemanticClass), strings.TrimSpace(node.SpanName), node.ImpactMS)
 	if count, maxMS := traceDecisionNodeMultiplicity(node); count > 1 {
@@ -1416,6 +1479,21 @@ func traceDecisionWriteSemanticInventoryRow(b *strings.Builder, node types.Trace
 	}
 	fmt.Fprintf(b, "; source_lane=`%s`", traceDecisionNodeSourceLane(node))
 	traceDecisionWriteNodeIdentity(b, node)
+	// Keep every family and its leading member. The remaining original
+	// preview, including any producer truncation, is keyed to this row.
+	if review != nil && len(node.FamilyMemberRoster) > 1 && review.optional[node.EvidenceID] {
+		var members strings.Builder
+		traceDecisionWriteSemanticMembers(&members, node, 8)
+		first, tail, found := strings.Cut(members.String(), "\n")
+		if found && tail != "" {
+			ref := fmt.Sprintf("family-%d", review.familyCount+1)
+			if review.deferDetail("families", ref+" continued:\n"+tail) {
+				review.familyCount++
+				fmt.Fprintf(b, "; read_frame_evidence=%s (member continuation, not a complete enumeration)\n%s\n", ref, first)
+				return
+			}
+		}
+	}
 	b.WriteString("\n")
 	traceDecisionWriteSemanticMembers(b, node, 8)
 }

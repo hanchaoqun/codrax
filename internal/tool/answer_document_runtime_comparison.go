@@ -304,12 +304,22 @@ func describeRuntimeComparisonChoice(m types.TraceComparisonMeasurement) string 
 // RenderRuntimeComparisonChoices preserves a bounded set of current, side-bound
 // measurements in the required part of the Finalize prompt. It uses the same
 // selector roster as the schema, and leaves business-role alignment to the model.
-func RenderRuntimeComparisonChoices(ctx *types.AgentContext) string {
+func RenderRuntimeComparisonChoices(ctx *types.AgentContext) (text string, hasPairedWork bool) {
 	catalog := types.BuildRuntimeComparisonCatalog(agentBusContextForAnswerPatchScope(ctx))
-	return renderRuntimeComparisonChoices(catalog)
+	if catalog == nil {
+		return "", false
+	}
+	evidence := catalog.VerifiedFrameComparison()
+	work := render.RenderFrameCostDifference(evidence)
+	return renderRuntimeComparisonPrompt(catalog, evidence, work), work != ""
 }
 
 func renderRuntimeComparisonChoices(catalog *types.RuntimeComparisonCatalog) string {
+	evidence := catalog.VerifiedFrameComparison()
+	return renderRuntimeComparisonPrompt(catalog, evidence, render.RenderFrameCostDifference(evidence))
+}
+
+func renderRuntimeComparisonPrompt(catalog *types.RuntimeComparisonCatalog, evidence *types.TraceFrameComparisonEvidence, paired string) string {
 	if catalog == nil {
 		return ""
 	}
@@ -337,7 +347,6 @@ func renderRuntimeComparisonChoices(catalog *types.RuntimeComparisonCatalog) str
 	}
 	b, c := matchingChoices(baseline, current), matchingChoices(current, baseline)
 	var verified strings.Builder
-	evidence := catalog.VerifiedFrameComparison()
 	if pair, _, active := catalog.FramePairState(); active && pair.Baseline.HasWindow() && pair.Current.HasWindow() {
 		fmt.Fprintf(&verified, "## Selected Trace frames\n\nBaseline: %s. Current: %s.\n", pair.Baseline, pair.Current)
 		if pair.SelectionStatus != "" {
@@ -346,7 +355,11 @@ func renderRuntimeComparisonChoices(catalog *types.RuntimeComparisonCatalog) str
 		verified.WriteString("These identities supersede preanalysis frame suggestions. Refer to the target and baseline by role in the analysis. The report publishes the frame IDs, threads, windows and verified differences directly from these receipts. Use only exact selected-window measurements for whole-frame totals.\n")
 		if evidence != nil {
 			fmt.Fprintf(&verified, "- %s\n", evidence.Window.Summary)
-			verified.WriteString("Lead the explanation of the difference with the whole-frame scheduler state changes below. Use the largest contributors in the direction of the frame duration difference. Show opposing changes as offsets.\n")
+			if paired != "" {
+				verified.WriteString("The report renders these measured differences and an evidence appendix. For this comparison emit one concise section with id pair_cause explaining WHY the leading operation differs. Explain the matched inner calls, lock sites, peer work or CPU cost; never infer dependency from wakeup alone. Use another section id pair_offset for the biggest concrete rendering change and offset. Each section must have one short paragraph in text. Lead with what changed per call or per wait segment and where the extra time went, then state any unresolved causal link. Avoid repeating generic state totals. Keep the summary, sections and appendix free of internal verification or preanalysis history. Keep inventories in other blocks. Do not repeat the table or frame totals. Never label a shader cache hit as compilation. Use the measured hit duration only; wrapper remainder is unknown. Respect distinct marker counts. Multiple sleep segments can share one marker. Explain same-count changes via longest waits or per-operation cost, without claiming more calls. Never mix parent deltas with child averages. State unresolved mechanisms once, with their precise scope. The summary must be just one sentence. The appendix already contains both measured inventories.\n" + paired)
+			} else {
+				verified.WriteString("Explain the leading work or dependency behind the following state changes. Show opposing changes as offsets.\n")
+			}
 			for _, state := range evidence.States {
 				fmt.Fprintf(&verified, "- %s\n", state.Summary)
 			}
@@ -354,7 +367,7 @@ func renderRuntimeComparisonChoices(catalog *types.RuntimeComparisonCatalog) str
 		verified.WriteString("\n")
 	}
 	verified.WriteString(renderRequiredPairedLockWaits(evidence))
-	if evidence != nil {
+	if evidence != nil && (paired == "" || evidence.CurrentWideJoint != nil) {
 		verified.WriteString(render.RenderFrameExclusiveRunning(evidence.RunningDeltas, evidence.BaselineRunning, evidence.CurrentRunning, ""))
 		verified.WriteString(render.RenderFrameWaitEvidence(evidence.WaitEvidence, ""))
 		verified.WriteString(render.RenderPairedFrameJointAnalysis(evidence.BaselineJoint, evidence.CurrentJoint, evidence.CurrentWideJoint, ""))

@@ -36,20 +36,30 @@ func nativeFactHandoffChoices(contract *types.RuntimeMeasurementContract) []type
 
 // NativeFactHandoffSchemaChoices uses one evidence snapshot for the model's
 // measurement and display selectors. Managed delivery rechecks authorization.
-func NativeFactHandoffSchemaChoices(ctx *types.BusContext) (choices, display []types.AnswerRuntimeMeasurementReceipt, required bool) {
+func NativeFactHandoffSchemaChoices(ctx *types.BusContext) (choices, display []types.AnswerRuntimeMeasurementReceipt, required, boundPair bool) {
 	if ctx == nil || ctx.Mutable == nil {
-		return nil, nil, false
+		return
 	}
 	view := types.BuildAnswerSemanticViewForBusContext(ctx)
 	if view == nil {
-		return nil, nil, false
+		return
 	}
 	choices = nativeFactHandoffChoices(view.RuntimeMeasurementContract)
 	if len(choices) > 0 && contextFromBus(ctx).Err() == nil {
 		display = nativeFactAnswerDisplayChoices(ctx, view.RuntimeMeasurementContract, choices)
 		required = managedDeliveryHasNativeHandoffRequest(ctx)
+		if !required && !ctx.Mode.IsWrite() && ctx.PipelineStage == types.StageExplore && ctx.ExploreDispatchKind != types.NodeValidate && ctx.AnalysisIR != nil {
+			if _, pair := ctx.AnalysisIR.RequestModel.RequestedTraceFramePair(); pair {
+				// Advertise automatic selection only if the completion binder
+				// can select both current windows. Rebind on actual submission.
+				catalog := types.BuildRuntimeComparisonCatalog(ctx)
+				ids := catalog.FrameWindowObservationIDs()
+				boundPair = ids[0] != "" && ids[1] != "" && bindFrameCompletionHandoff(
+					&types.InvestigationNativeFactHandoff{}, catalog, ids, view.RuntimeMeasurementContract, nativeAnswerDisplayRequest(ctx))
+			}
+		}
 	}
-	return choices, display, required
+	return
 }
 
 // ManagedDeliveryRequiresNativeFactHandoff reads private host state and fresh

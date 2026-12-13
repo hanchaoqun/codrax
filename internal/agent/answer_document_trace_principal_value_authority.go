@@ -26,7 +26,7 @@ func renderAnswerDocTracePrincipalValueAuthority(ctx *types.AgentContext) string
 	}
 	ledger := answerDocObservationLedger(ctx)
 	wakeupTargetCPUIntegrity := types.BuildTraceWakeupTargetCPUIntegrity(ledger)
-	projectionSet := types.CompileTraceCausalProjectionSet(ledger)
+	projectionSet := answerDocTraceProjections(ctx, ledger)
 	stateAllowed := types.RuntimeTraceTargetStateMaterializationAllowed(authorityRM, projectionSet)
 	waitAllowed := types.RuntimeTraceTargetWaitMaterializationAllowed(authorityRM, projectionSet)
 	wakeupAllowed := types.RuntimeTraceWakeupEdgeMaterializationAllowed(authorityRM, projectionSet)

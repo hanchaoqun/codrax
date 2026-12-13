@@ -22,7 +22,7 @@ func hmc296CausalGuidanceFixture(t *testing.T) (*types.BusContext, func(string, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, trace, ok := strings.Cut(string(raw), "HTRACE='")
+	_, trace, ok := strings.Cut(strings.ReplaceAll(string(raw), "\r\n", "\n"), "HTRACE='")
 	if !ok {
 		t.Fatal("missing trace fixture")
 	}

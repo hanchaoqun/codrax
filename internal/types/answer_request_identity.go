@@ -44,16 +44,17 @@ type AnswerRequestIdentity struct {
 	// queries maps a publication to its stored record; idless maps the
 	// record's complete reference to its publication for rows that print no
 	// observation id (nil when two publications carry the same reference).
-	queries    map[string]*answerRequestQuery
-	queryOrder []*answerRequestQuery
-	idless     map[answerRequestStoredRecord]*answerRequestQuery
-	keptFull   int
-	queryTotal int
-	notUniform int
-	recorders  []*AnswerRequestIdentityUses
-	committed  AnswerRequestIdentityUses
-	frozen     bool
-	stated     AnswerRequestIdentityUses
+	queries          map[string]*answerRequestQuery
+	queryOrder       []*answerRequestQuery
+	idless           map[answerRequestStoredRecord]*answerRequestQuery
+	keptFull         int
+	queryTotal       int
+	notUniform       int
+	recorders        []*AnswerRequestIdentityUses
+	committed        AnswerRequestIdentityUses
+	frozen           bool
+	stated           AnswerRequestIdentityUses
+	frameInventories map[string]string
 }
 
 type answerRequestCapture struct {
@@ -63,6 +64,7 @@ type answerRequestCapture struct {
 
 type answerRequestQuery struct {
 	publication string
+	label       string
 	key         answerRequestQueryKey
 }
 
@@ -93,14 +95,15 @@ func answerRequestStoredRecordOf(ref ObservationSourceRef) answerRequestStoredRe
 // compact spelling, and how many bytes those spellings are shorter than the
 // expanded ones.
 type AnswerRequestIdentityUses struct {
-	Labels         map[string]int
-	Queries        map[string]int
-	CaptureFields  int
-	SelectorFields int
-	LocatorFields  int
-	ScopeFields    int
-	IdlessRows     int
-	SavedBytes     int
+	Labels          map[string]int
+	Queries         map[string]int
+	DisplayPrefixes map[string]bool
+	CaptureFields   int
+	SelectorFields  int
+	LocatorFields   int
+	ScopeFields     int
+	IdlessRows      int
+	SavedBytes      int
 	// AccountReferences counts the reference lines written in place of an
 	// account body already written for the same instance, and
 	// AccountSavedBytes what they are shorter than the full lines.
@@ -122,6 +125,12 @@ func (u *AnswerRequestIdentityUses) add(v AnswerRequestIdentityUses) {
 		u.Queries[publication] += n
 	}
 	u.CaptureFields += v.CaptureFields
+	for pub := range v.DisplayPrefixes {
+		if u.DisplayPrefixes == nil {
+			u.DisplayPrefixes = map[string]bool{}
+		}
+		u.DisplayPrefixes[pub] = true
+	}
 	u.SelectorFields += v.SelectorFields
 	u.LocatorFields += v.LocatorFields
 	u.ScopeFields += v.ScopeFields
@@ -139,7 +148,7 @@ func (u AnswerRequestIdentityUses) Empty() bool {
 // SameStatements reports whether two renders name the same trace files and
 // the same query records (counts aside): two forms of one unit must.
 func (u AnswerRequestIdentityUses) SameStatements(v AnswerRequestIdentityUses) bool {
-	if len(u.Labels) != len(v.Labels) || len(u.Queries) != len(v.Queries) {
+	if len(u.Labels) != len(v.Labels) || len(u.Queries) != len(v.Queries) || len(u.DisplayPrefixes) != len(v.DisplayPrefixes) {
 		return false
 	}
 	for label := range u.Labels {
@@ -148,7 +157,7 @@ func (u AnswerRequestIdentityUses) SameStatements(v AnswerRequestIdentityUses) b
 		}
 	}
 	for publication := range u.Queries {
-		if v.Queries[publication] == 0 {
+		if v.Queries[publication] == 0 || u.DisplayPrefixes[publication] != v.DisplayPrefixes[publication] {
 			return false
 		}
 	}
@@ -311,6 +320,59 @@ func answerRequestPublicationOf(id string) string {
 		return ""
 	}
 	return publication
+}
+
+// EnableFramePresentation is set once before rendering the first read-only
+// frame request. The aliases never enter a receipt, ledger or tool enum.
+func (s *AnswerRequestIdentity) EnableFramePresentation() {
+	if s == nil {
+		return
+	}
+	s.frameInventories = make(map[string]string)
+	for i, q := range s.queryOrder {
+		q.label = fmt.Sprintf("Q%d", i+1)
+	}
+}
+
+func (s *AnswerRequestIdentity) FramePresentationEnabled() bool {
+	return s != nil && s.frameInventories != nil
+}
+
+// FrameInventory shares only unconditional units of this request. The caller
+// supplies a typed ledger key and both views must render identically.
+func (s *AnswerRequestIdentity) FrameInventory(key, reference string, render func() string) string {
+	if s == nil || s.frameInventories == nil {
+		return render()
+	}
+	var body string
+	uses := s.Record(func() { body = render() })
+	s.mu.Lock()
+	if !s.frozen && len(s.recorders) > 0 && len(body) > len(reference) {
+		if s.frameInventories[key] == body {
+			s.mu.Unlock()
+			return reference
+		}
+		s.frameInventories[key] = body
+	}
+	s.mu.Unlock()
+	s.Commit(uses)
+	return body
+}
+
+// FrameObservationLabel shortens a display coordinate only when this row
+// already requires the full publication in the request's query records.
+func (s *AnswerRequestIdentity) FrameObservationLabel(id string, source *AnswerRequestIdentityUses) string {
+	if s == nil || s.frameInventories == nil {
+		return id
+	}
+	pub := answerRequestPublicationOf(id)
+	q := s.queries[pub]
+	if q == nil || source.Queries[pub] == 0 || len(pub) <= len(q.label)+24 {
+		return id
+	}
+	source.SavedBytes += len(pub) - len(q.label)
+	source.DisplayPrefixes = map[string]bool{pub: true}
+	return q.label + id[len(pub):]
 }
 
 // Record runs one render and returns what it used. The uses are not
@@ -676,6 +738,9 @@ func (s *AnswerRequestIdentity) Statement(uses AnswerRequestIdentityUses) string
 			continue
 		}
 		fmt.Fprintf(&b, "- query_record=`%s`", query.publication)
+		if uses.DisplayPrefixes[query.publication] {
+			fmt.Fprintf(&b, "; display_prefix=`%s#`", query.label)
+		}
 		if query.key.toolCallID != "" {
 			fmt.Fprintf(&b, "; tool_call_id=`%s`", query.key.toolCallID)
 		}

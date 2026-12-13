@@ -113,45 +113,59 @@ func renderAnswerDocBinderInventoryWithIdentity(ledger types.ObservationLedger, 
 	if len(records) == 0 {
 		return ""
 	}
-	var b strings.Builder
-	b.WriteString("### Independently verified target Binder waits\n\n")
-	fmt.Fprintf(&b, "- %s\n", traceBinderInventoryScopeNote(strings.HasPrefix(strings.ToLower(lang), "zh")))
-	const groupLimit, rowLimit = 8, 8
-	for i, r := range records {
-		if i == groupLimit {
-			fmt.Fprintf(&b, "- Inventory recap shows %d/%d scope measurements; additional measurements remain in tool evidence, not evaluated in this compact recap.\n", i, len(records))
-			break
-		}
-		window := fmt.Sprintf("%.6f..%.6f", r.Span.StartTs, r.Span.EndTs)
-		fmt.Fprintf(&b, "- [%s] artifact=`%s`; target=`%s`; window=`%s`; verified_wait_union=%sms. %s\n", r.ID, identity.Capture(traceBinderInventoryArtifact(r)), r.Subject, window, r.Value, r.Summary)
-		n := 0
-		seen := map[string]bool{}
-		for _, row := range ledger.Records {
-			if row.Predicate != "target_binder_wait_interval" || row.Object != "verified_reply_wakeup" ||
-				!traceBinderInventoryRecordEligible(row, rm) || row.Subject != r.Subject ||
-				traceBinderInventoryArtifact(row) != traceBinderInventoryArtifact(r) {
-				continue
+	render := func() string {
+		var b strings.Builder
+		b.WriteString("### Independently verified target Binder waits\n\n")
+		fmt.Fprintf(&b, "- %s\n", traceBinderInventoryScopeNote(strings.HasPrefix(strings.ToLower(lang), "zh")))
+		const groupLimit, rowLimit = 8, 8
+		for i, r := range records {
+			if i == groupLimit {
+				fmt.Fprintf(&b, "- Inventory recap shows %d/%d scope measurements; additional measurements remain in tool evidence, not evaluated in this compact recap.\n", i, len(records))
+				break
 			}
-			matchedWindow := false
-			for _, note := range row.RichNotes {
-				if note == types.TraceNoteKeySelectedWindow+"="+window {
-					matchedWindow = true
+			window := fmt.Sprintf("%.6f..%.6f", r.Span.StartTs, r.Span.EndTs)
+			fmt.Fprintf(&b, "- [%s] artifact=`%s`; target=`%s`; window=`%s`; verified_wait_union=%sms. %s\n", r.ID, identity.Capture(traceBinderInventoryArtifact(r)), r.Subject, window, r.Value, r.Summary)
+			n := 0
+			seen := map[string]bool{}
+			for _, row := range ledger.Records {
+				if row.Predicate != "target_binder_wait_interval" || row.Object != "verified_reply_wakeup" ||
+					!traceBinderInventoryRecordEligible(row, rm) || row.Subject != r.Subject ||
+					traceBinderInventoryArtifact(row) != traceBinderInventoryArtifact(r) {
+					continue
 				}
+				matchedWindow := false
+				for _, note := range row.RichNotes {
+					if note == types.TraceNoteKeySelectedWindow+"="+window {
+						matchedWindow = true
+					}
+				}
+				key, _ := json.Marshal([]any{row.Span, row.Value, row.Summary})
+				if !matchedWindow || seen[string(key)] {
+					continue
+				}
+				seen[string(key)] = true
+				if n < rowLimit {
+					fmt.Fprintf(&b, "  - [%s] %s\n", row.ID, row.Summary)
+				}
+				n++
 			}
-			key, _ := json.Marshal([]any{row.Span, row.Value, row.Summary})
-			if !matchedWindow || seen[string(key)] {
-				continue
+			if n > rowLimit {
+				fmt.Fprintf(&b, "  - Interval recap shows %d/%d available evidence rows; the inventory union is computed before all display caps.\n", rowLimit, n)
 			}
-			seen[string(key)] = true
-			if n < rowLimit {
-				fmt.Fprintf(&b, "  - [%s] %s\n", row.ID, row.Summary)
-			}
-			n++
 		}
-		if n > rowLimit {
-			fmt.Fprintf(&b, "  - Interval recap shows %d/%d available evidence rows; the inventory union is computed before all display caps.\n", rowLimit, n)
-		}
+		b.WriteByte('\n')
+		return b.String()
 	}
-	b.WriteByte('\n')
-	return b.String()
+	if identity == nil {
+		return render()
+	}
+	ids := make([]string, len(records))
+	for i, r := range records {
+		if r.ID == "" {
+			return render()
+		}
+		ids[i] = r.ID
+	}
+	key, _ := json.Marshal(ids)
+	return identity.FrameInventory("binder:"+string(key), "- Reuse the independently verified target Binder waits in the principal value authority, including scope and overlap limits.\n", render)
 }

@@ -17,6 +17,7 @@ type completionNativeFactHandoff struct {
 	Interpretation      json.RawMessage                         `json:"interpretation"`
 	InterpretationRole  types.InvestigationInterpretationRole   `json:"interpretation_role,omitempty"`
 	InterpretationUnits []types.InvestigationInterpretationUnit `json:"interpretation_units,omitempty"`
+	FrameReviewGroups   []string                                `json:"frame_review_groups,omitempty"`
 }
 
 // NativeFactMeasurementRef identifies an exact existing observation/view pair.
@@ -79,6 +80,7 @@ func completionNativeFactHandoffSelection(ctx *types.BusContext, p *completionNa
 		return fail(nativeFactHandoffViolation{"native_fact_handoff.runtime_measurements", "no_current_contract"})
 	}
 	h := &types.InvestigationNativeFactHandoff{RuntimeMeasurements: p.RuntimeMeasurements, AnswerDisplay: p.AnswerDisplay, Interpretation: interpretation, InterpretationRole: p.InterpretationRole, InterpretationUnits: p.InterpretationUnits}
+	h.FrameReviewGroups = p.FrameReviewGroups
 	view := types.BuildAnswerSemanticViewForBusContext(ctx)
 	if view == nil {
 		return fail(nativeFactHandoffViolation{"native_fact_handoff.runtime_measurements", "no_current_contract"})

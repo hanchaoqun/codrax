@@ -9,12 +9,12 @@ import (
 )
 
 func ownAnswerDocumentDraftTeaching(c *Config) *Config {
-	digest := answerDocumentDraftTeachingDigest(c)
+	digest := builtinTeachingDigest(c)
 	c.answerDocumentDraftTeaching = &digest
 	return c
 }
 
-func answerDocumentDraftTeachingDigest(c *Config) [32]byte {
+func builtinTeachingDigest(c *Config) [32]byte {
 	static := *c
 	// Tool visibility is projected independently before prompt assembly.
 	static.ToolSuggestions = nil
@@ -26,7 +26,7 @@ func answerDocumentDraftTeachingDigest(c *Config) [32]byte {
 // skill for one already-routed, necessary patch. It is not a second JSON
 // schema, a rewrite license, or an override of customer skill instructions.
 func (c *Config) AnswerDocumentPatchTeaching() *Config {
-	if c == nil || c.answerDocumentDraftTeaching == nil || *c.answerDocumentDraftTeaching != answerDocumentDraftTeachingDigest(c) {
+	if c == nil || c.answerDocumentDraftTeaching == nil || *c.answerDocumentDraftTeaching != builtinTeachingDigest(c) {
 		return nil
 	}
 	out := *c
@@ -114,7 +114,7 @@ func answerDocumentFollowUpPublishedOperationTeaching(operations []string) strin
 // projected schema for an artifact-only Trace answer under input pressure.
 // It replaces built-in teaching only; custom skill prose remains authoritative.
 func (c *Config) AnswerDocumentTraceDraftTeaching() *Config {
-	if c == nil || c.answerDocumentDraftTeaching == nil || *c.answerDocumentDraftTeaching != answerDocumentDraftTeachingDigest(c) {
+	if c == nil || c.answerDocumentDraftTeaching == nil || *c.answerDocumentDraftTeaching != builtinTeachingDigest(c) {
 		return nil
 	}
 	out := *c

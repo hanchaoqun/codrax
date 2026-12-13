@@ -9048,6 +9048,10 @@ type AgentContext struct {
 	// FinalizerPromptLedger is the evidence snapshot used while building one
 	// initial Finalizer request. Renderers treat its contents as read-only.
 	FinalizerPromptLedger *ObservationLedger `json:"-"`
+	// These snapshots live only while rendering a read-only frame request.
+	// Never reuse them for tool execution, repair, or a narrowed ledger.
+	FinalizerPromptView        *AnswerSemanticView       `json:"-"`
+	FinalizerPromptProjections *TraceCausalProjectionSet `json:"-"`
 
 	// Successful tool documentation is a scoped prompt input, never evidence.
 	ToolDocumentationCarriers []ToolHandoffCarrier `json:"tool_documentation_carriers,omitempty"`

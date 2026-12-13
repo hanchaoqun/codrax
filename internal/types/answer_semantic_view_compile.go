@@ -378,6 +378,9 @@ func BuildAnswerSemanticViewForAgentContext(ac *AgentContext) *AnswerSemanticVie
 	if ac == nil || ac.AnalysisIR == nil {
 		return nil
 	}
+	if ac.FinalizerPromptView != nil {
+		return cloneAnswerSemanticView(ac.FinalizerPromptView)
+	}
 	if cached := ac.cachedAnswerSemanticView(); cached != nil {
 		applyCallChainEndpointBoundary(cached, ac.AnalysisIR, ac.Mutable, ac.EvidenceItems)
 		applyRuntimeEvidenceContracts(cached, ObservationLedgerInputFromAgentContext(ac, ObservationPromptRecordLimit), ac.Mutable != nil)

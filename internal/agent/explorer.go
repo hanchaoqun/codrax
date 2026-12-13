@@ -3959,12 +3959,18 @@ func (e *explorerEvaluator) buildExplicitRuntimeTracePathStartInstruction(ctx *t
 		b.WriteString("- A successful answer-grade `trace_query` result already publishes typed runtime-artifact observations; do not call `emit_evidence` just to repackage those rows. Complete with `emit_investigation_complete` once the declared fact families or requested relation/overview fields and their evidence ceiling are covered; do not widen closure to an unrequested root-cause roster.\n")
 	}
 	if sourceExcluded {
-		b.WriteString("- " + explorerExternalObservationHandoffGuidance() + "When the requested artifact evidence is covered, call `emit_investigation_complete(reason, confidence, result_kind)`; do not create current-source evidence for this excluded lane. A later request may reopen source inspection only through an updated typed request scope.\n\n")
+		completion := "`emit_investigation_complete(reason, confidence, result_kind)`"
+		if frameAnalysisRequest(requestModelFromContext(ctx)) {
+			completion = "`emit_investigation_complete` using its current schema"
+		}
+		b.WriteString("- " + explorerExternalObservationHandoffGuidance() + "When the requested artifact evidence is covered, call " + completion + "; do not create current-source evidence for this excluded lane. A later request may reopen source inspection only through an updated typed request scope.\n\n")
 	} else {
 		b.WriteString("- " + explorerReadHandoffGuidance() + "\n")
 		b.WriteString("- If you later need current-code proof because the question truly asks for it, read source files separately and keep that source evidence in a separate lane.\n\n")
 	}
-	if ctx != nil {
+	// Frame requests already carry the complete objective in User Request.
+	// Keep the investigation workflow without replaying it in every turn.
+	if ctx != nil && !frameAnalysisRequest(requestModelFromContext(ctx)) {
 		b.WriteString("**User question:** ")
 		b.WriteString(types.StripConversationPrefix(ctx.Objective))
 		b.WriteString("\n")
@@ -7558,6 +7564,14 @@ func completedWorkbenchEventSearchZero(result types.ToolResult) json.RawMessage 
 // include an actionable materialization tool, the original schemas are
 // returned so we never strand a dispatch with zero tools.
 func (e *explorerEvaluator) FilterToolSchemas(ctx *types.AgentContext, schemas []llm.ToolSchema) []llm.ToolSchema {
+	return e.filterToolSchemas(ctx, schemas, nil)
+}
+
+func (e *explorerEvaluator) filterToolSchemas(ctx *types.AgentContext, schemas []llm.ToolSchema, visible map[string]int) []llm.ToolSchema {
+	return e.filterToolSchemasWithTail(ctx, schemas, visible, nil)
+}
+
+func (e *explorerEvaluator) filterToolSchemasWithTail(ctx *types.AgentContext, schemas []llm.ToolSchema, visible map[string]int, tail *string) []llm.ToolSchema {
 	if e == nil || ctx == nil || ctx.Stage != types.StageExplore || len(schemas) == 0 {
 		return schemas
 	}
@@ -7593,6 +7607,12 @@ func (e *explorerEvaluator) FilterToolSchemas(ctx *types.AgentContext, schemas [
 			if !seen {
 				delete(args, "path")
 				query, _ := json.Marshal(args)
+				if number := visible[key]; number > 0 {
+					link, _ := json.Marshal(map[string]int{"same_as_trace_query_number": number})
+					if len(link) < len(query) {
+						query = link
+					}
+				}
 				pos = len(covered[path])
 				queryPositions[key] = pos
 				covered[path] = append(covered[path], query)
@@ -7620,7 +7640,11 @@ func (e *explorerEvaluator) FilterToolSchemas(ctx *types.AgentContext, schemas [
 		if guidance.Len() > 0 {
 			for i := range schemas {
 				if schemas[i].Name == "trace_query" {
-					schemas[i].Description = guidance.String() + schemas[i].Description
+					if tail != nil {
+						*tail = guidance.String()
+					} else {
+						schemas[i].Description = guidance.String() + schemas[i].Description
+					}
 				}
 			}
 		}

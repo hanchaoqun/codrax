@@ -56,6 +56,22 @@ func TestExplorerWorkbenchShowsDistinctCompletedQueryScopes(t *testing.T) {
 		!strings.Contains(got, `"pid":999`) || strings.Contains(got, "failed-query") {
 		t.Fatalf("unexpected completed scopes: %s", got)
 	}
+	_, params, _ := ctx.Mutable.ResolveTraceQueryWindowReplay(ctx.Mutable.DispatchToolResults()[0].TraceQueryWindowReplay)
+	_, visible := compactFrameQueryHistory([]llm.Message{
+		{Role: "assistant", ToolCalls: []llm.ToolCall{{Name: "trace_query", ID: "retained", Params: params}}},
+		{Role: "tool", ToolCallID: "retained", Content: "completed target window"},
+	})
+	short := e.filterToolSchemas(ctx, schemas, visible)[0].Description
+	var tail string
+	stable := e.filterToolSchemasWithTail(ctx, schemas, visible, &tail)[0].Description
+	if tail == "" || tail+stable != short || strings.Contains(stable, "Completed queries") {
+		t.Fatalf("lost query context or unstable tool description: %s / %s", tail, stable)
+	}
+	if strings.Count(short, `"same_as_trace_query_number":1`) != 1 || strings.Count(short, `"view":"window_stats"`) != 4 ||
+		!strings.Contains(short, "baseline.systrace") || !strings.Contains(short, "core_topology") ||
+		!strings.Contains(short, "2500.620287") || !strings.Contains(short, `"pid":999`) || len(short) >= len(got) {
+		t.Fatalf("changed source or effective filter: %s", short)
+	}
 	ctx.AnalysisIR.RequestModel.NativeFrameSelection = nil
 	if got := e.FilterToolSchemas(ctx, schemas)[0].Description; strings.Contains(got, "Completed queries for the selected frames") {
 		t.Fatal("Workbench coverage reached a personal investigation")
