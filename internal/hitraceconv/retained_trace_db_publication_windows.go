@@ -83,9 +83,10 @@ func validatePublishedConversionFilePlatform(
 func removePublishedConversionFilePlatform(
 	state *publishedConversionFilePlatformState,
 	leaf string,
-	file *os.File,
+	held **os.File,
 	kind sealedConversionPublicationKind,
 ) error {
+	file := *held
 	if file == nil {
 		return nil
 	}
@@ -96,7 +97,57 @@ func removePublishedConversionFilePlatform(
 	if err := validatePublishedConversionFilePlatform(state, leaf, file, info, kind); err != nil {
 		return err
 	}
-	return markPrivateConversionDirWindowsHandleForDeletion(windows.Handle(file.Fd()))
+	if err := switchConversionDeleteAccess(held, false, true); err != nil {
+		return err
+	}
+	if err := validatePublishedConversionFilePlatform(state, leaf, *held, info, kind); err != nil {
+		return err
+	}
+	return markPrivateConversionDirWindowsHandleForDeletion(windows.Handle((*held).Fd()))
+}
+
+// Windows requires ordinary readers and rename destinations to share DELETE
+// whenever a live handle requests it. Hold that right only for the rename
+// and rollback. An empty NT name reopens the held object itself, including
+// directories not supported by ReOpenFile. The bridge shares DELETE
+// with the old/new handle, but never grants write access to a published file.
+// The caller owns the last live handle even if an intermediate step fails.
+func switchConversionDeleteAccess(held **os.File, directory, deleting bool) error {
+	flags := uint32(windows.FILE_NON_DIRECTORY_FILE)
+	access := uint32(windows.FILE_READ_DATA | windows.FILE_READ_ATTRIBUTES | windows.SYNCHRONIZE)
+	share := uint32(windows.FILE_SHARE_READ)
+	if directory {
+		flags = windows.FILE_DIRECTORY_FILE
+		access |= windows.FILE_TRAVERSE | windows.READ_CONTROL | windows.WRITE_DAC
+		share |= windows.FILE_SHARE_WRITE
+	}
+	for _, bridge := range []bool{true, false} {
+		want, allow := access, share
+		if bridge {
+			allow |= windows.FILE_SHARE_DELETE
+		} else if deleting {
+			want |= windows.DELETE | windows.FILE_WRITE_ATTRIBUTES
+		}
+		old := *held
+		oa := windows.OBJECT_ATTRIBUTES{
+			RootDirectory: windows.Handle(old.Fd()),
+			ObjectName:    &windows.NTUnicodeString{},
+			Attributes:    privateConversionDirWindowsObjectAttrs,
+		}
+		oa.Length = uint32(unsafe.Sizeof(oa))
+		var h windows.Handle
+		var iosb windows.IO_STATUS_BLOCK
+		err := windows.NtCreateFile(&h, want, &oa, &iosb, nil, 0, allow, windows.FILE_OPEN,
+			flags|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT, 0, 0)
+		if err != nil {
+			return fmt.Errorf("reopen held Windows conversion object (directory=%t delete=%t bridge=%t): %w", directory, deleting, bridge, err)
+		}
+		*held = os.NewFile(uintptr(h), old.Name())
+		if err := old.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func closePublishedConversionFilePlatform(state *publishedConversionFilePlatformState) error {
@@ -140,6 +191,9 @@ func publishSealedConversionFilePlatform(
 			fmt.Errorf("atomically publish %s generation: %w", kind.diagnosticName(), renameErr),
 			closePublishedConversionFilePlatform(&platform),
 		)
+	}
+	if err := switchConversionDeleteAccess(&file, false, false); err != nil {
+		return nil, abortRetainedTraceDBPublication(file, &platform, leaf, kind, err)
 	}
 	publication, err := newRetainedTraceDBPublication(file, platform, kind, leaf, bindingPath, authorityPath, source.Size())
 	if err != nil {
