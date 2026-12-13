@@ -236,6 +236,7 @@ func compileCandidate(projection types.TraceCausalProjection, node types.TraceCa
 		status = types.TraceCausalProven
 	}
 	decision := types.TraceCauseDecision{
+		SpanSubcategory:    node.SpanSubcategory,
 		Status:             status,
 		CausalQualifier:    qualifier,
 		MechanismQualifier: mechanismQualifier,

@@ -1,0 +1,12 @@
+ idle-0 (0) [000] .... 4.997000: cpu_frequency: state=2000000 cpu_id=0
+ idle-0 (0) [000] .... 4.998000: cpu_frequency: state=1000000 cpu_id=0
+ idle-0 (0) [000] .... 4.999000: cpu_frequency_limits: min=500000 max=1000000 cpu_id=0
+ app-100 (100) [000] .... 5.001000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=100 next_prio=120
+ app-100 (100) [000] .... 5.002000: irq_handler_entry: irq=17 name=timer
+ app-100 (100) [001] .... 5.002100: irq_handler_entry: irq=23 name=foreign
+ app-100 (100) [001] .... 5.003000: irq_handler_exit: irq=23 ret=handled
+ app-100 (100) [000] .... 5.005000: irq_handler_exit: irq=17 ret=handled
+ app-100 (100) [000] .... 5.007000: cpu_frequency_limits: min=500000 max=2000000 cpu_id=0
+ app-100 (100) [000] .... 5.011000: cpu_frequency: state=2000000 cpu_id=0
+ app-100 (100) [000] .... 5.019000: sched_switch: prev_comm=app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120
+ idle-0 (0) [000] .... 5.021000: cpu_frequency: state=2000000 cpu_id=0

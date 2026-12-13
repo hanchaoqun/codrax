@@ -7069,6 +7069,9 @@ func traceQueryRootCauseSpanCompact(item tracequery.RootCauseRankItem) string {
 // typed identity of a semantic span-work rank row (DCS/SEM-LEAD): these type
 // tokens are minted only by the engine's semantic span lane.
 func traceQueryRootCauseItemIsSemanticSpanWork(typ string) bool {
+	if types.TraceMeasuredMarkerMechanism(typ) && !types.TraceMeasuredMarkerWallClockMechanism(typ) {
+		return true
+	}
 	switch typ {
 	case "jit_compile", "class_verification", "shader_compile", "runtime_compile", "texture_upload", "gc_pause":
 		return true

@@ -1088,6 +1088,9 @@ func runtimeTraceProjElimPublishedWindowProjection(row runtimeTraceProjTreeRow) 
 // the seat's own 行2 and is superseded on exactly these seats.
 func runtimeTraceProjElimClassWord(row runtimeTraceProjTreeRow, zh, diagnosis bool, marks *runtimeTraceProjMarkSet) string {
 	node := row.Node
+	if runtimeTraceProjCompactMeasuredWait(node.TypeToken) {
+		return types.TraceSemanticWorkLabel(node.TypeToken, zh)
+	}
 	if word, ok := runtimeTraceProjInversionSupplyGapCompoundWord(node, zh); ok {
 		if node.MergedCount > 1 {
 			word += runtimeTraceProjMergeCountChip(node.MergedCount, zh)
@@ -1199,6 +1202,9 @@ func runtimeTraceProjElimQualifier(row runtimeTraceProjTreeRow, channel string, 
 	// The suffix follows the row's stance, as on the tree face: the target's
 	// own marker that records a wait is a recorded wait on this face too.
 	if strings.TrimSpace(row.Node.OnChainBasis) == "self_deterministic_span" && !row.SelfQualifierForeignSubject {
+		if types.TraceMeasuredMarkerMechanism(row.Node.TypeToken) {
+			return runtimeTraceProjMeasuredMarkerWord(row.Node.TypeToken, zh)
+		}
 		return family(runtimeTraceProjSelfSemanticCredentialWord(runtimeTraceProjSemanticRowRecordsWait(row.Node), zh))
 	}
 	// SELF-ALL (§29.61.2, 2026-07-13): the wall-clock self basis wears its own
@@ -1212,6 +1218,9 @@ func runtimeTraceProjElimQualifier(row runtimeTraceProjTreeRow, channel string, 
 	// its full qualifier word untouched.
 	if (strings.TrimSpace(row.Node.OnChainBasis) == "self_wall_clock_interval" || row.SelfWallClockQualifier) &&
 		!row.SelfQualifierForeignSubject {
+		if runtimeTraceProjCompactMeasuredWait(row.Node.TypeToken) {
+			return runtimeTraceProjMeasuredMarkerWord(row.Node.TypeToken, zh)
+		}
 		if zh {
 			return family(tracefence.CredentialTierTargetSelfZH)
 		}
@@ -3018,4 +3027,14 @@ func runtimeTraceProjElimJoinSep(zh bool) string {
 		return "、"
 	}
 	return ", "
+}
+
+func runtimeTraceProjCompactMeasuredWait(token string) bool {
+	switch token {
+	case types.TraceOHRSSyncWait, types.TraceOHRSCacheWait, types.TraceOHRSHandoffWait, types.TraceOHRSOutputWait,
+		types.TraceGraphicsReadbackWait, types.TraceGraphicsReadbackFenceWait, types.TraceGPUCompletionWait,
+		types.TraceBufferQueueWait, types.TraceHarmonyBufferWait, types.TraceOHFFRTWait:
+		return true
+	}
+	return false
 }

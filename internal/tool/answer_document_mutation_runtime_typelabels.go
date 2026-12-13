@@ -35,6 +35,9 @@ import (
 // cannot silently miss a translation.
 func runtimeTraceRootCauseTypeZHLabel(token string) string {
 	token = strings.ToLower(strings.TrimSpace(token))
+	if types.TraceMeasuredMarkerMechanism(token) {
+		return types.TraceSemanticWorkLabel(token, true)
+	}
 	switch token {
 	case "priority_inversion_candidate":
 		// INV-SUPPLY §29.61.11: bytes in tracefence (UXG-1 M1; feed shares them).
@@ -169,6 +172,9 @@ func runtimeTraceRootCauseTypeZHLabel(token string) string {
 // snake_case token (证据引用键位, deliberately NOT this lane).
 func runtimeTraceRootCauseTypeENLabel(token string) string {
 	token = strings.ToLower(strings.TrimSpace(token))
+	if types.TraceMeasuredMarkerMechanism(token) {
+		return types.TraceSemanticWorkLabel(token, false)
+	}
 	switch token {
 	case "priority_inversion_candidate":
 		return "priority inversion (candidate)"
@@ -397,6 +403,9 @@ func runtimeTraceCausalProjectionDisplayCauseName(raw string, zh bool) string {
 // boundary io_latency ∉ state family is pinned, so PTV7 leaves it);
 // everything else stays on the raw-string cause lane.
 func runtimeTraceCausalProjectionDisplayCauseNameNode(node types.TraceCausalProjectionNode, zh bool) string {
+	if node.SpanSubcategory == "shader_cache_hit" {
+		return TraceMeasurementNodeTypeDisplayLabel("shader_compile", node, zh)
+	}
 	// §29.50.5 (v5 P1 批 件②, 2026-07-13): the honest-remainder qualifier —
 	// the typed engine marker is the ONE precise gate (it mints only on the
 	// D/IO remainder seat beside sibling cause seat(s)), so every cause-word
@@ -701,7 +710,7 @@ func runtimeTraceCausalProjectionDetailTypeLabel(node types.TraceCausalProjectio
 	}
 	raw := runtimeTraceCausalProjectionRawTypeToken(node)
 	// HMC377 D2: the blocking type word comes from the node's typed kind.
-	if runtimeTraceCausalProjectionCanonicalNode(raw) == "blocking_span" {
+	if runtimeTraceCausalProjectionCanonicalNode(raw) == "blocking_span" || raw == "shader_compile" {
 		return TraceMeasurementNodeTypeDisplayLabel(raw, node, zh)
 	}
 	if label := TraceRootCauseTypeDisplayLabel(raw, zh); label != "" {

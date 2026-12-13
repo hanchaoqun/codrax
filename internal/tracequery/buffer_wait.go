@@ -35,12 +35,9 @@ func collectBufferWaits(idx *Index, q Query, spans []TraceSpanSummary) *types.Tr
 		if span.Kind != "sync" {
 			continue
 		}
-		if span.Thread.PID == q.PID {
-			call, _, _ := strings.Cut(span.Name, " ")
-			switch call {
-			case "RequestBuffer", "dequeueBuffer", "ProducerSurfaceDelegator::DequeueBuffer", "ProducerDelegator::DequeueBuffer", "NativeWindowRequestBuffer":
-				requests = append(requests, span)
-			}
+		span.Name = publicHiTraceMarkerName(span)
+		if span.Thread.PID == q.PID && (bufferProducerMarker(span.Name) || harmonyStageNamed(span.Name, "RequestBuffer")) {
+			requests = append(requests, span)
 		}
 		if strings.HasPrefix(span.Name, "ReleaseBuffer name:") {
 			releases[span.Thread.PID] = append(releases[span.Thread.PID], span)
@@ -63,6 +60,9 @@ func collectBufferWaits(idx *Index, q Query, spans []TraceSpanSummary) *types.Tr
 			return nil
 		}
 		queue, known := bufferMarkerNumber(request.Name, "queueId:", 64)
+		// Only the device request protocol assigns an unambiguous queue
+		// namespace. Generic queue/EGL calls still explain measured wait.
+		known = known && strings.HasPrefix(request.Name, "RequestBuffer name:")
 		first := sort.Search(len(timeline.Intervals), func(i int) bool { return timeline.Intervals[i].EndTs > request.StartTs })
 		for _, interval := range timeline.Intervals[first:] {
 			if interval.StartTs >= request.EndTs {

@@ -278,8 +278,8 @@ func traceCausalProjectionUnifySemanticSpanSeats(out *TraceCausalProjection) {
 
 // traceCausalProjectionSameFactKey returns the strict identity of one observed
 // wall-clock fact: subject + projected ms at 3 decimals + the exact evidence
-// line range. Empty when the node lacks a line span or a positive projected
-// value — such rows are never merged.
+// line range. Independently measured marker work also carries its mechanism.
+// Empty when the node lacks a line span or a positive projected value.
 func traceCausalProjectionSameFactKey(node TraceCausalProjectionNode) string {
 	if key, handled := TraceCausalProjectionIOPublicationKey(node); handled {
 		if key == "" {
@@ -338,7 +338,15 @@ func traceCausalProjectionSameFactKey(node TraceCausalProjectionNode) string {
 	if subject == "" {
 		return ""
 	}
-	return fmt.Sprintf("%s\x00%.3f\x00%d\x00%d%s", subject, impact, node.LineStart, node.LineEnd, remainderHalf)
+	// A broad stage and a specific stage can measure exactly the same marker
+	// work (for example, component build and custom component build).
+	// Shared lines and duration do not make them the same conclusion.
+	mechanism := ""
+	token := traceCausalProjectionCanonicalNode(node.TypeToken)
+	if TraceMeasuredMarkerExclusiveRunningMechanism(token) {
+		mechanism = "\x00" + token
+	}
+	return fmt.Sprintf("%s\x00%.3f\x00%d\x00%d%s%s", subject, impact, node.LineStart, node.LineEnd, remainderHalf, mechanism)
 }
 
 // TraceCausalProjectionOwnWorkAccountFact is the one typed identity of one

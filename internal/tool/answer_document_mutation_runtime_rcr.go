@@ -293,6 +293,9 @@ func runtimeTraceProjImpactFormTokenFamily(token string) runtimeTraceProjImpactF
 	if runtimeTracePriorityInversionCandidateType(token) {
 		return runtimeTraceProjImpactFormInversion
 	}
+	if types.TraceMeasuredMarkerMechanism(token) {
+		return runtimeTraceProjImpactFormDeterministicOpt
+	}
 	switch token {
 	case "io_latency", "io_wait",
 		"io_pressure", "io_burst_episode", "block_io_by_inode",
@@ -1357,10 +1360,16 @@ func runtimeTraceProjCauseStructuredParts(row runtimeTraceProjTreeRow, zh bool) 
 	// The suffix follows the row's stance: the target's own marker is a
 	// deterministic optimization when the target executes it and a recorded
 	// wait when the marker records a wait (same seat, same caliber).
-	if strings.TrimSpace(node.OnChainBasis) == "self_deterministic_span" && !row.SelfQualifierForeignSubject {
-		waits := runtimeTraceProjSemanticRowRecordsWait(node)
-		identity = append(identity, runtimeTraceProjSelfSemanticCredentialWord(waits, zh))
-		row.marks.mark(runtimeTraceProjSelfSemanticBasisMark(waits))
+	basis := strings.TrimSpace(node.OnChainBasis)
+	if !row.SelfQualifierForeignSubject && (basis == types.TraceCausalOnChainBasisSelfDeterministicSpan ||
+		types.TraceMeasuredMarkerWallClockMechanism(node.TypeToken) && basis == types.TraceCausalOnChainBasisSelfWallClockInterval) {
+		if types.TraceMeasuredMarkerMechanism(node.TypeToken) {
+			identity = append(identity, runtimeTraceProjMeasuredMarkerWord(node.TypeToken, zh))
+		} else {
+			waits := runtimeTraceProjSemanticRowRecordsWait(node)
+			identity = append(identity, runtimeTraceProjSelfSemanticCredentialWord(waits, zh))
+			row.marks.mark(runtimeTraceProjSelfSemanticBasisMark(waits))
+		}
 	}
 	// SELF-ALL (§29.61.2/§29.61.2a, 2026-07-13): the wall-clock self basis
 	// wears its own qualifier the same way — ONE typed field, honest on-chain

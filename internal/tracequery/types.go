@@ -3682,6 +3682,7 @@ type TraceSpanSummary struct {
 	// seatedByVocabularyOnly marks a span the duration bound would have left out
 	// had the platform vocabulary not classified it. Never on the wire.
 	seatedByVocabularyOnly bool
+	openingHiTraceMetadata bool
 
 	SourcePath string    `json:"source_path,omitempty"`
 	Thread     ThreadRef `json:"thread"`

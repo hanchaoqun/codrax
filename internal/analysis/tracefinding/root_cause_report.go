@@ -268,6 +268,9 @@ func boundRootCauseItem(candidate types.TraceFindingCandidateV1) (*types.TraceRo
 			return nil, false
 		}
 	}
+	if types.TraceMeasuredMarkerWaitMechanism(decision.Token.Token) || decision.Token.Token == types.TraceMeasuredJITCompile {
+		item.PhaseName = firstNonEmpty(decision.PhaseName, types.TraceSemanticWorkLabel(decision.Token.Token, false))
+	}
 	return item, true
 }
 
@@ -295,9 +298,14 @@ func rootCauseCategory(decision types.TraceCauseDecision) (types.TraceRootCauseC
 		return types.TraceRootCauseSleepBlocking, true
 	case "binder_wait":
 		return types.TraceRootCauseSynchronousBinder, true
-	case "jit_compile":
+	case types.TraceDatabaseCommit:
+		return types.TraceRootCausePhaseHighLoad, true
+	case "jit_compile", types.TraceMeasuredJITCompile:
 		return types.TraceRootCauseJITCompilation, true
 	case "shader_compile":
+		if decision.SpanSubcategory == "shader_cache_hit" {
+			return types.TraceRootCausePhaseHighLoad, true
+		}
 		return types.TraceRootCauseShaderCompilation, true
 	case "gc_pause":
 		return types.TraceRootCauseGCLongPause, true
@@ -402,6 +410,181 @@ func RootCauseValueDescriptionForLanguage(decision types.TraceCauseDecision, lan
 }
 
 func rootCauseNonGatedValueDescription(decision types.TraceCauseDecision, zh bool) string {
+	switch decision.Token.Token {
+	case types.TraceARTAppImageUpdateCPU:
+		if zh {
+			return "被分析线程在完整 AppImage:Updating 点位内的实测 Running 并集"
+		}
+		return "measured union of the analyzed thread's Running intervals inside complete AppImage:Updating spans"
+	case types.TraceImageDecode:
+		if zh {
+			return "完整图片解码点位内的实测 Running 并集"
+		}
+		return "measured Running union within complete image decoding spans"
+	case types.TraceJSONParse:
+		if zh {
+			return "完整 JSON 解析点位内的实测排他 Running，扣除子调用"
+		}
+		return "measured exclusive Running within complete JSON parsing spans, excluding child calls"
+	case types.TraceStorageSync:
+		if zh {
+			return "文件持久化区间内同一线程的实测 Sleep、D 和 I/O 等待并集"
+		}
+		return "measured union of thread Sleep, D-state and I/O wait within confirmed storage synchronization intervals"
+	case types.TraceFFRTExecutorCPU:
+		if zh {
+			return "完整 FFRT 执行点位内的实测 Running 并集；任务就绪、完成及帧依赖需单独取证"
+		}
+		return "measured Running union within complete FFRT execution spans; task readiness, completion and frame dependency require separate evidence"
+	case types.TraceMeasuredJITCompile:
+		if zh {
+			return "完整 ART 或 Ark JIT 编译点位内的实测排他 Running，扣除子调用"
+		}
+		return "measured exclusive Running within complete ART or Ark JIT execution markers, excluding child calls"
+	case types.TraceMeasuredTextureUpload:
+		if zh {
+			return "纹理上传点位内的 CPU 侧实测排他 Running，GPU 执行需独立证据"
+		}
+		return "measured CPU-side exclusive Running within texture upload calls. GPU execution requires separate evidence"
+	case types.TraceRuntimePause:
+		if zh {
+			return "运行时暂停点位内实测 Sleep、D 状态和 I/O 等待并集"
+		}
+		return "union of measured Sleep, D-state and I/O wait within runtime pause calls"
+	case types.TraceGCCompletionWait:
+		if zh {
+			return "完整 GC 完成等待点位内的实测线程等待并集；GC 执行者和触发原因需单独取证"
+		}
+		return "union of measured waits within complete GC completion wait calls; collector identity and trigger require separate evidence"
+	case types.TraceMemoryPageFaultDuration, types.TraceMemoryDirectReclaim:
+		if zh {
+			return "完整内存处理点位内的实测排他 Running，扣除子调用"
+		}
+		return "measured exclusive Running within complete memory handling calls, excluding child calls"
+	case types.TraceMediaCodec, types.TraceGraphicsAPIWork, types.TraceGraphicsBufferWork, types.TraceAudioProcessing:
+		if zh {
+			return "完整 API 调用内的 CPU 侧实测排他 Running，扣除子调用"
+		}
+		return "measured CPU-side exclusive Running within complete API calls, excluding child calls"
+	case types.TraceDataSerialize, types.TraceCompression, types.TraceCrypto, types.TraceDataSort, types.TraceObjectAllocation:
+		if zh {
+			return "完整阶段点位内的实测排他 Running，扣除子调用"
+		}
+		return "measured exclusive Running within complete stage markers, excluding child calls"
+	case types.TraceDatabaseQuery:
+		if zh {
+			return "完整数据库查询或执行点位内的实测 Running 并集"
+		}
+		return "measured Running union within complete database query or execution markers"
+	case types.TraceDatabaseLock:
+		if zh {
+			return "完整数据库连接或锁等待点位内实测 Sleep、D 和 I/O 等待并集；持有者需单独取证"
+		}
+		return "measured union of Sleep, D-state and I/O wait within complete database connection or lock wait markers; ownership requires separate evidence"
+	case types.TraceDatabaseCommit:
+		if zh {
+			return "事务结束或提交点位内已知调度状态的实测并集；提交结果与持久化需单独取证"
+		}
+		return "measured union of known scheduler states within transaction-end or commit markers; outcome and durability require separate evidence"
+	case types.TraceAOSPRenderWait:
+		if zh {
+			return "关联同一帧的完整 postAndWait 点位内实测 Sleep 并集"
+		}
+		return "measured Sleep union within complete postAndWait markers associated with the same frame"
+	case types.TraceAOSPRenderState:
+		if zh {
+			return "关联同一帧的完整 syncFrameState 点位内实测 Running 并集"
+		}
+		return "measured Running union within complete syncFrameState markers associated with the same frame"
+	case types.TraceOHRSSyncWait, types.TraceOHRSCacheWait, types.TraceOHRSHandoffWait, types.TraceOHRSOutputWait:
+		if zh {
+			return "以鸿蒙阶段内实测 Sleep、D 和 I/O 等待计量，嵌套已分类阶段只计一次"
+		}
+		return "measured Sleep, D-state and I/O wait in Harmony stages with nested stages attributed once"
+	case types.TraceGCExecution:
+		if zh {
+			return "GC 执行点位内的实测排他 Running"
+		}
+		return "measured exclusive Running inside GC execution markers"
+	case types.TraceResourceFrequencyCap, types.TraceFrequencyRampDelay:
+		if zh {
+			return "实际 Running 区间内按同调频域线性频率比例估算的缺口"
+		}
+		return "estimated linear frequency deficit in measured Running within the same frequency domain"
+	case types.TraceIRQRunningOverlap:
+		if zh {
+			return "目标线程调度 Running 与同核完整中断执行的实测重叠"
+		}
+		return "measured overlap of target scheduled Running and complete interrupts on the same CPU"
+	case types.TraceCapacityRestrictedRunning, types.TraceHigherCapacityIdle, types.TraceHigherCapacityOccupied:
+		if zh {
+			return "目标线程调度 Running 与切入亲和或可用核状态的实测重叠"
+		}
+		return "measured overlap of target scheduled Running with switch-in affinity or eligible CPU state"
+	case types.TraceGraphicsReadbackCPU, types.TraceTextLayout, types.TraceAndroidRVPrefetch, types.TraceComposeLayout,
+		types.TraceGraphicsContextCreation, types.TraceGraphicsCapture, types.TraceInputHandler, types.TraceShaderCacheCPU,
+		types.TraceAndroidRepeatedTraversal, types.TraceComposeRecomposition, types.TraceAndroidRVBind, types.TraceAndroidRVCreate,
+		types.TraceClassLoading, types.TraceImageEncode, types.TraceOHPageLoad, types.TraceOHRSMarshal:
+		if zh {
+			return "完整点位内的实测排他 Running，扣除嵌套调用"
+		}
+		return "exclusive Running measured inside complete markers, excluding nested calls"
+	case types.TraceBufferQueueWait:
+		if zh {
+			return "Buffer 提交或请求点位内实测 Sleep、D 和 I/O 等待并集"
+		}
+		return "measured union of Sleep, D-state and I/O wait inside Buffer submission or request markers"
+	case types.TraceHarmonyBufferWait:
+		if zh {
+			return "鸿蒙 Buffer 或 Fence 调用内实测 Sleep、D 和 I/O 等待并集"
+		}
+		return "measured union of Sleep, D-state and I/O wait inside Harmony Buffer or Fence calls"
+	case types.TraceGraphicsReadbackWait, types.TraceGraphicsReadbackFenceWait, types.TraceGPUCompletionWait, types.TraceOHFFRTWait:
+		if zh {
+			return "完整点位内的实测 Sleep、D 和 I/O 等待并集"
+		}
+		return "measured union of Sleep, D-state and I/O wait in complete markers"
+	case types.TraceOHDirtyLayout, types.TraceOHActiveAnimation:
+		if zh {
+			return "按同一线程匹配点位内的实测 Running 并集计量"
+		}
+		return "measured Running union in qualifying markers on the same thread"
+	case types.TraceOHUIUpdate, types.TraceOHUIInput, types.TraceOHUITransaction, types.TraceOHRSTransaction,
+		types.TraceOHRSSync, types.TraceOHRSCache, types.TraceOHRSHandoff, types.TraceOHRSOutput,
+		types.TraceOHRSDirect, types.TraceOHRSSkip, types.TraceOHCustomBuild, types.TraceOHLazyBuild,
+		types.TraceOHTextMeasure,
+		types.TraceOHUIBuild, types.TraceOHUIAnimation, types.TraceOHRSAnimation,
+		types.TraceOHRSOcclusion, types.TraceOHRSPrepare, types.TraceOHRSDraw:
+		if zh {
+			return "同一线程完整鸿蒙阶段点位内的实测排他 Running，已扣除嵌套调用"
+		}
+		return "measured exclusive Running in complete Harmony stage markers on the same thread after subtracting nested calls"
+	case types.TraceOHUILayout, types.TraceOHUIRenderTask:
+		if zh {
+			return "同一线程 UITaskScheduler 范围内完整阶段的实测 Running 并集"
+		}
+		return "measured Running union within complete stages under UITaskScheduler on the same thread"
+	case types.TraceOHRSCommand:
+		if zh {
+			return "RS 指令阶段点位内实测 Running 并集；应用事务归属需单独取证"
+		}
+		return "measured Running union within RS command markers; application transaction ownership requires separate evidence"
+	case types.TraceOHHardwareCommit:
+		if zh {
+			return "硬件层提交点位内实测 Running 并集；送显完成需单独取证"
+		}
+		return "measured Running union within hardware layer commit markers; display completion requires separate evidence"
+	case types.TraceNetworkProcessing:
+		if zh {
+			return "同一线程的 HTTP 回调处理调用内实测 Running 并集"
+		}
+		return "measured Running union within same-thread network response processing calls"
+	case types.TraceNetworkConnect, types.TraceNetworkDNS, types.TraceNetworkResponseWait, types.TraceNetworkTLS:
+		if zh {
+			return "同一线程的完整网络阶段调用内实测 Sleep、D 和 I/O 等待并集"
+		}
+		return "measured union of same-thread Sleep, D-state and I/O wait inside complete network phase calls"
+	}
 	parts := decision.Magnitude.Components
 	caliber := ""
 	if parts != nil {

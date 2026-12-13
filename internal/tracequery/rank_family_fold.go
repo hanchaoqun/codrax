@@ -1102,7 +1102,7 @@ func rootCauseItemFromSemanticSpanFamily(q Query, fam SemanticSpanFamily, hasCau
 	// branch is retired (see rootCauseItemFromSemanticTraceSpan).
 	publishedEffectiveMs := participationMs
 	sortBoostedMs := 0.0
-	if publishedEffectiveMs > 0 {
+	if publishedEffectiveMs > 0 && rep.Subcategory != "shader_cache_hit" {
 		sortBoostedMs = semanticTraceSpanEffectiveImpactMs(work, projection, TraceSpanSummary{DurationMs: fam.TotalMs})
 	}
 	// SHADERCACHE-1: the family label speaks the proven cache outcome (the

@@ -11307,12 +11307,13 @@ func semanticSeatBoundInfo(pools ...semanticSeatPoolBound) traceMarkSemanticBoun
 
 func traceSpanFromEvents(start, end Event, kind, source string) TraceSpanSummary {
 	span := TraceSpanSummary{
-		SourcePath: source,
-		Thread:     threadRefFromEvent(start),
-		CPU:        start.CPU,
-		CPUKnown:   true,
-		Kind:       kind,
-		Name:       start.SpanName,
+		openingHiTraceMetadata: kind == "sync" && start.SpanValue != "",
+		SourcePath:             source,
+		Thread:                 threadRefFromEvent(start),
+		CPU:                    start.CPU,
+		CPUKnown:               true,
+		Kind:                   kind,
+		Name:                   start.SpanName,
 		// LCK-2 (§18.E): the opening B row's payload pid — the emitter's OWN
 		// pid-namespace process id — travels with the span so the rung-②
 		// ns-span owner derivation can key a contention span to its container.
@@ -11835,6 +11836,10 @@ type interruptPairingLane struct {
 }
 
 func computeInterruptActivity(idx *Index, q Query, typ EventType, coreByCPU map[int]string, max int) ([]InterruptActivity, []string) {
+	return computeInterruptActivityWithPairs(idx, q, typ, coreByCPU, max, nil)
+}
+
+func computeInterruptActivityWithPairs(idx *Index, q Query, typ EventType, coreByCPU map[int]string, max int, onPair func(Event, Event, float64, float64)) ([]InterruptActivity, []string) {
 	if idx == nil {
 		return nil, nil
 	}
@@ -11973,6 +11978,9 @@ func computeInterruptActivity(idx *Index, q Query, typ EventType, coreByCPU map[
 			// unrelated future window.
 			if interruptPairHasValidationFailure(idx, interruptDurationFamily(typ), start.Ts, ev.Ts, start.Line, ev.Line) {
 				continue
+			}
+			if onPair != nil {
+				onPair(start, ev, clipStart, clipEnd)
 			}
 			if item == nil {
 				item = ensure(start, baseName, key, source)
@@ -17004,7 +17012,18 @@ func buildRootCauseRankFromWithCache(idx *Index, q Query, chain ChainResult, sta
 	// single-span constructor prices the wait row of that member).
 	semanticConsumed := map[int]bool{}
 	semanticItemsStart := len(items)
-	semanticFamilies := SemanticSpanFamiliesForStats(&chain, &stats)
+	var reviewed reviewedExecutionGroups
+	semanticStats := stats
+	if q.TargetScope != TargetScopeProcess {
+		closed := completePhysicalThreadMarkers(idx, chain.Target.PID, stats.traceSpanFullInventory, nil)
+		reviewed = reviewedExecutionMarkers(closed)
+		gc := gcCollectionMarkers(closed)
+		semanticStats = withoutGCCollectionSpans(reviewed.withoutLegacySpans(stats), gc)
+		for _, marker := range gc {
+			markSemanticSpanConsumed(semanticConsumed, stats.TraceSpans, marker)
+		}
+	}
+	semanticFamilies := SemanticSpanFamiliesForStats(&chain, &semanticStats)
 	for _, fam := range semanticFamilies {
 		if len(fam.Members) == 1 && !fam.ownWorkSplit {
 			if item, ok := rootCauseItemFromSemanticTraceSpan(q, chain, fam.Members[0], hasCausalChain); ok {
@@ -17040,6 +17059,23 @@ func buildRootCauseRankFromWithCache(idx *Index, q Query, chain ChainResult, sta
 		}
 	}
 	stampOwnWorkOnCPU(items[semanticItemsStart:], chain.Target, targetRunningIntervalsForRank(idx, q, chain, cache))
+	if item, ok := measureARTAppImageUpdate(idx, q, chain.Target, stats.traceSpanFullInventory, cache); ok {
+		items = append(items, item)
+	}
+	items = append(items, measureKnownMarkerCPUWork(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
+	items = append(items, measureNetworkMechanisms(idx, q, chain.Target, stats, cache)...)
+	items = append(items, measureRuntimeMemoryMechanisms(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
+	items = append(items, measureReviewedExecution(q, chain.Target, reviewed, cache)...)
+	items = append(items, measureNativeAPIRunning(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
+	items = append(items, measureSupplementaryCPUWork(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
+	items = append(items, measureDatabaseMechanisms(idx, q, chain.Target, stats, cache)...)
+	items = append(items, measureRenderMechanisms(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
+	items = append(items, measureAOSPApplicationMechanisms(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
+	items = append(items, measureDependencyMechanisms(idx, q, chain, stats, cache)...)
+	items = append(items, measureSchedulerMechanisms(idx, q, chain.Target, cache, len(stats.IRQActivity)+len(stats.SoftIRQActivity) > 0, len(stats.CPUConstraints) > 0)...)
+	if item, ok := measureStorageSync(idx, q, chain.Target, stats, cache); ok {
+		items = append(items, item)
+	}
 	for i, span := range stats.TraceSpans {
 		if semanticConsumed[i] {
 			continue
@@ -20308,7 +20344,7 @@ func rootCauseItemFromSemanticTraceSpan(q Query, chain ChainResult, span TraceSp
 	// row (披露≠清零), never a pricing input.
 	publishedEffectiveMs := projection.ImpactMs
 	sortBoostedMs := 0.0
-	if publishedEffectiveMs > 0 {
+	if publishedEffectiveMs > 0 && span.Subcategory != "shader_cache_hit" {
 		sortBoostedMs = semanticTraceSpanEffectiveImpactMs(work, projection, span)
 	}
 	// DCS E4: a boundary-straddling span was minted from its window-clipped
@@ -21271,6 +21307,9 @@ func rootCauseItemCanBeDirectOnChain(item RootCauseRankItem) bool {
 }
 
 func rootCauseTypeCanBeDirectOnChain(typ string) bool {
+	if types.TraceMeasuredMarkerMechanism(typ) {
+		return true
+	}
 	switch typ {
 	case "runnable_wait", "scheduler_latency", "priority_inversion_runnable_wait", "fragmented_runnable_wait",
 		"running", "fragmented_running",
@@ -21692,6 +21731,9 @@ func rootCauseItemIsRelationOnlySemantic(item RootCauseRankItem) bool {
 // (SELF-ALL §29.61.2 needs the token form on faces that carry no rank item —
 // one list, two shapes; extracted verbatim, zero behavior change).
 func rootCauseTypeIsSemanticSpanWork(typ string) bool {
+	if types.TraceMeasuredMarkerMechanism(typ) && !types.TraceMeasuredMarkerWallClockMechanism(typ) {
+		return true
+	}
 	switch typ {
 	case "jit_compile", "class_verification", "shader_compile", "runtime_compile", "texture_upload", "gc_pause":
 		return true
@@ -21738,6 +21780,11 @@ func stampRootCauseRankAnalysisTargetSubject(items []RootCauseRankItem, target T
 // into actionable system causes (调度压力 / 算力供给 / IO阻塞 / D状态), not a
 // counterpart's behavior. Unregistered tokens compete (absence never demotes).
 func rootCauseItemIsTargetWaitSymptomType(item RootCauseRankItem) bool {
+	// These rows own the issuer's measured waits within an identified call.
+	// Generic Sleep rows only describe the waiting state.
+	if types.TraceMeasuredMarkerWallClockMechanism(item.Type) {
+		return false
+	}
 	spec, ok := CausalTokenSpecFor(strings.TrimSpace(item.Type))
 	if !ok {
 		return false

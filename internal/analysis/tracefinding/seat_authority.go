@@ -171,10 +171,13 @@ func BuildSeatFrameCausalityAuthority(input types.ObservationLedgerInput) SeatFr
 
 // NodeQualifier shares the same evidence boundary for the report headline and
 // the sidecar. A paired measurement or a wakeup edge gives no frame mechanism.
+// An ART phase's measured Running also needs a separate frame link, even when
+// the same trace contains a verified frame.
 func (a SeatFrameCausalityAuthority) NodeQualifier(node types.TraceCausalProjectionNode) string {
 	qualifier := a.SeatQualifier(append([]string{node.EvidenceID}, node.MergedEvidenceIDs...)...)
 	if qualifier == types.TraceCausalQualifierProven &&
-		(a.Paired && !candidateCausalityExplicitlyProven(node.Causality) || types.TracePriorityMechanismQualifier(node) != "" ||
+		((a.Paired || types.TraceMeasuredMarkerMechanism(node.TypeToken)) && !candidateCausalityExplicitlyProven(node.Causality) ||
+			types.TracePriorityMechanismQualifier(node) != "" ||
 			node.Causality == "on_wakeup_chain" || node.Causality == "overlap_only") {
 		return types.TraceCausalQualifierFrameUnproven
 	}
