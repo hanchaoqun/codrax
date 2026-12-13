@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hanchaoqun/codrax/internal/attachment"
@@ -151,11 +152,21 @@ func WriteResult(a Args) Result {
 		return Result{}
 	}
 	body := BuildBody(a)
+	prepare := sync.OnceValues(func() (func(string) string, error) {
+		return preview.PrepareStandaloneMarkdownHTML([]byte(body))
+	})
+	render := func(title string) (string, error) {
+		page, err := prepare()
+		if err != nil {
+			return "", err
+		}
+		return page(title), nil
+	}
 	var result Result
 	if writeDefault {
-		result = writeDefaultDump(a, body)
+		result = writeDefaultDump(a, body, render)
 	}
-	if explicitRootCausePath := writeExplicitReportCopies(explicit, body, a.RootCauseReport, a.RootCauseUnavailableReason, a.comparisonReport()); explicitRootCausePath != "" {
+	if explicitRootCausePath := writeExplicitReportCopies(explicit, body, render, a.RootCauseReport, a.RootCauseUnavailableReason, a.comparisonReport()); explicitRootCausePath != "" {
 		result.RootCauseJSONPath = explicitRootCausePath
 	}
 	return result
@@ -165,7 +176,7 @@ func WriteResult(a Args) Result {
 // retention, write the canonical <timestamp>-<pid>.md, then its .html
 // sibling. body is the already-composed BuildBody product shared with any
 // explicit report copies.
-func writeDefaultDump(a Args, body string) Result {
+func writeDefaultDump(a Args, body string, render func(string) (string, error)) Result {
 	if err := os.MkdirAll(a.Dir, 0o755); err != nil {
 		logging.Warning("[output_dump] mkdir %s failed: %v", a.Dir, err)
 		if requiresDefaultRootCauseSidecar(a) {
@@ -188,7 +199,7 @@ func writeDefaultDump(a Args, body string) Result {
 	if htmlPath == "" {
 		return result
 	}
-	htmlBody, err := BuildHTML(filepath.Base(path), body)
+	htmlBody, err := render(filepath.Base(path))
 	if err != nil {
 		logging.Warning("[output_dump] render html for %s failed: %v", path, err)
 		return result

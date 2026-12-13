@@ -720,8 +720,8 @@ section.trace-projection-detail li,
 section.trace-projection-evidence li { margin: .2em 0; }
 /* TRACE-AUDIT-BUDGET1: the lossless audit DOM remains complete, while large
    generated detail/evidence rosters start with a bounded visible preview.
-   Client-side code adds .trace-audit-overflow only inside the exact typed
-   wrappers above; without JavaScript every item remains visible. This uses an
+   Only generated audit sections and native timeline tables are folded.
+   Without JavaScript every item remains visible. This uses an
    ordinary explicit button (not a disclosure element), and print expands all. */
 .trace-audit-overflow { display: none !important; }
 .trace-audit-toggle { display: block; column-span: all; margin: .65em 0 .9em; padding: .42em .72em; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--link); font: inherit; cursor: pointer; }
@@ -865,6 +865,54 @@ function escapeHTML(value) {
     });
     attachToggle(section, hidden, groups.length);
   });
+
+  document.querySelectorAll("main > blockquote").forEach(function (section) {
+    var heading = section.querySelector(":scope > p:first-child > strong");
+    if (!heading || !["系统补充：Trace 关键观测核对", "System supplement: Trace observation check"].includes(heading.textContent)) return;
+    var items = Array.from(section.querySelectorAll(":scope > ul > li"));
+    attachToggle(section, items.slice(visibleLimit), items.length);
+  });
+
+  // A native timeline is scoped by its side, source version and query window.
+  // Compare the complete nodes before applying any visibility classes.
+  var timelines = [];
+  document.querySelectorAll("main > table").forEach(function (table) {
+    var source = table.previousElementSibling;
+    var title = source && source.previousElementSibling;
+    if (!title || title.tagName !== "P" || source.tagName !== "P" ||
+        !/^(原始来源：|Original source: )/.test(source.textContent)) return;
+    var header = Array.from(table.querySelectorAll("thead th"), function (th) { return th.textContent; }).join("|");
+    if (header !== "线程|状态|开始（秒，含）|结束（秒，不含）|持续（ms）|执行CPU|实际起点（秒）|实际终点（秒）|起点行|末端证据行|唤醒行|等待位置" &&
+        header !== "CPU|开始（秒，含）|结束（秒，不含）|频率（kHz）|持续（ms）|证据起行|证据末行") return;
+    var count = table.tBodies[0].rows.length;
+    if (count <= visibleLimit) return;
+    var same = timelines.find(function (entry) {
+      return entry.title.isEqualNode(title) && entry.source.isEqualNode(source) && entry.table.isEqualNode(table);
+    });
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "trace-audit-toggle";
+    if (same) {
+      button.textContent = zh ? "查看前文相同的时序表（" + count + " 行）" : "Go to identical timeline (" + count + " rows)";
+      button.addEventListener("click", function () {
+        if (same.button.getAttribute("aria-expanded") === "false") same.button.click();
+        same.button.focus();
+        same.button.scrollIntoView();
+      });
+      table.replaceWith(button);
+      return;
+    }
+    timelines.push({title: title, source: source, table: table, button: button});
+    table.before(button);
+    button.addEventListener("click", function () {
+      var closed = table.classList.toggle("trace-audit-overflow");
+      button.setAttribute("aria-expanded", String(!closed));
+      button.textContent = zh
+        ? (closed ? "展开" : "收起") + "时序明细（" + count + " 行）"
+        : (closed ? "Show" : "Hide") + " timeline (" + count + " rows)";
+    });
+  });
+  timelines.forEach(function (entry) { entry.button.click(); });
 })();
 ` + reportTOCScript + `
 if (window.mermaid) {

@@ -155,13 +155,13 @@ func recordExplicitReportWrite(r ExplicitReport, w ExplicitReportWrite) {
 // are logged at WARN with the offending path and recorded for the CLI
 // status surface — like the default dump, they must never alter answer
 // delivery.
-func writeExplicitReportCopies(r ExplicitReport, body string, rootCauses *types.TraceRootCauseReportV2, unavailableReason string, comparison *types.TraceComparisonReport) string {
+func writeExplicitReportCopies(r ExplicitReport, body string, render func(string) (string, error), rootCauses *types.TraceRootCauseReportV2, unavailableReason string, comparison *types.TraceComparisonReport) string {
 	if p := strings.TrimSpace(r.MarkdownPath); p != "" {
 		recordExplicitReportWrite(r, publishExplicitReport(context.Background(), r, "markdown", p, []byte(body)))
 	}
 	p := strings.TrimSpace(r.HTMLPath)
 	if p != "" {
-		htmlBody, err := BuildHTML(filepath.Base(p), body)
+		htmlBody, err := render(filepath.Base(p))
 		if err != nil {
 			logging.Warning("[output_dump] render html for explicit report %s failed: %v", p, err)
 			recordExplicitReportWrite(r, ExplicitReportWrite{Kind: "html", Path: p, Err: err})

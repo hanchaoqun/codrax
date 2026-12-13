@@ -274,6 +274,21 @@ func TestA2NextStepTemplateSentencesRetired(t *testing.T) {
 	}
 }
 
+func TestFrameSelfWorkloadNextStepRequiresSavingsVerification(t *testing.T) {
+	section := runtimeTraceProjElimSection{
+		direction: "self_workload", maxEff: 17.036,
+		entries: []runtimeTraceProjElimEntry{{row: runtimeTraceProjTreeRow{
+			Node: types.TraceCausalProjectionNode{Subject: "RenderThread-59899", EffectiveImpactMS: 17.036},
+		}}},
+	}
+	for zh, qualifier := range map[bool]string{true: "实际收益待验证", false: "savings unverified"} {
+		action, ok := runtimeTraceNextStepDirectionActionFor(section, zh)
+		if !ok || !strings.Contains(action.text, "17.036ms") || !strings.Contains(action.text, "RenderThread-59899") || !strings.Contains(action.text, qualifier) {
+			t.Fatalf("unqualified or missing self-workload estimate: %s", action.text)
+		}
+	}
+}
+
 // TestA2NextStepDirectionActionsFromSections — 件1 正臂: a published ◎
 // direction section synthesizes exactly one subject+value action row whose
 // value is the section head's 最大可消 bytes; the unresolved tail section

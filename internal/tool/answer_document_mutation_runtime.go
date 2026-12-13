@@ -7485,11 +7485,11 @@ func materializeRuntimeTraceSemanticSpanTableBlock(doc *types.AnswerDocumentV2, 
 	// The two tables share the sentence that explains their columns; only the
 	// opening, which says what the rows are, differs.
 	text := "trace 中的确定性语义优化阶段(类校验/JIT编译/着色器编译/运行时编译/纹理上传/GC暂停等)"
-	columnsText := ":每行分别列出原始窗内墙钟与" + tracefence.OptimizationPotentialZH + "；后者仅在存在精确链上归因时发布。时长与 E# 证据均可经证据索引定位到 trace 行号区间。"
+	columnsText := ":每行分别列出原始窗内墙钟与" + tracefence.OptimizationPotentialZH + "；后者仅在存在精确链上归因时发布。链上归因不能证明整段耗时都可消除。时长与 E# 证据均可经证据索引定位到 trace 行号区间。"
 	if !zh {
 		title = tracefence.SectionOptimizationEN
 		text = "Deterministic semantic optimization stages found in the trace (class verification, JIT, shader or runtime compilation, texture upload, and explicit GC pauses)"
-		columnsText = ": each row separates raw in-window wall time from " + tracefence.OptimizationPotentialEN + "; the latter is published only when precise on-chain attribution is available. Durations and E# tags resolve to trace line spans via the evidence index."
+		columnsText = ": each row separates raw in-window wall time from " + tracefence.OptimizationPotentialEN + "; the latter is published only when precise on-chain attribution is available. Attribution alone does not establish that the entire duration can be eliminated. Durations and E# tags resolve to trace line spans via the evidence index."
 	}
 	if waits {
 		title = tracefence.SectionRecordedWaitZH

@@ -91,23 +91,39 @@ func RenderMarkdownHTML(markdown []byte) (string, error) {
 // inlines the Mermaid browser runtime so the saved file can be opened directly
 // without a local server, CDN, or markdown application.
 func RenderStandaloneMarkdownHTML(title string, markdown []byte) (string, error) {
+	page, err := PrepareStandaloneMarkdownHTML(markdown)
+	if err != nil {
+		return "", err
+	}
+	return page(title), nil
+}
+
+// PrepareStandaloneMarkdownHTML shares the rendered body across titles for one delivery.
+func PrepareStandaloneMarkdownHTML(markdown []byte) (func(string) string, error) {
 	body, err := RenderMarkdownHTML(markdown)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	mermaidJS, err := assets.ReadFile(mermaidAssetPath)
-	if err != nil {
-		return "", err
+	var mermaidJS []byte
+	if strings.Contains(body, `<div class="mermaid">`) {
+		mermaidJS, err = assets.ReadFile(mermaidAssetPath)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if strings.TrimSpace(title) == "" {
-		title = "Codrax Markdown Preview"
-	}
-	return renderHTMLPage(pageArgs{
-		Title:     title,
+	page := pageArgs{
 		BodyHTML:  body,
 		MermaidJS: string(mermaidJS),
 		Lang:      markdownDocumentLanguage(markdown),
-	}), nil
+	}
+	return func(title string) string {
+		if strings.TrimSpace(title) == "" {
+			title = "Codrax Markdown Preview"
+		}
+		args := page
+		args.Title = title
+		return renderHTMLPage(args)
+	}, nil
 }
 
 func markdownDocumentLanguage(markdown []byte) string {
