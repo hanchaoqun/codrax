@@ -79,7 +79,7 @@ type handshakeFlow struct {
 type handshakeCollector map[flowKey]*handshakeFlow
 
 func (rows handshakeCollector) consume(p Packet, d packetDomain, t transportView, scale uint32) error {
-	if p.InterfaceIndex == nil || *p.InterfaceIndex == 0 {
+	if !hasPairingInterface(p) {
 		return errHandshakeDomain
 	}
 	if p.IPProtocol == nil {

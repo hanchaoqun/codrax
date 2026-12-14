@@ -156,9 +156,7 @@ func (c *dnsCollector) consume(p Packet, d packetDomain, transport transportView
 		return nil
 	}
 	flow, dir, reason := packetFlowKey(p, d)
-	// A classic capture with no per-record interface index does not prove
-	// that identical reversed tuples were seen on the same interface.
-	if reason != "" || dir == 0 || !flow.interfaceKnown {
+	if reason != "" || dir == 0 || !hasPairingInterface(p) {
 		c.out.UnsupportedDNSRecords++
 		return nil
 	}
@@ -240,7 +238,7 @@ func StreamDNS(ctx context.Context, path string, limit int, responseRecords []ui
 	out := c.out
 	out.sourcePath, out.sourceIdentity = path, inv.sourceIdentity
 	out.View, out.Status = "dns_transactions", "complete"
-	out.Scope = "complete scan of eligible unfragmented UDP/53 datagrams with a recorded interface and one uncompressed question; " +
+	out.Scope = "complete scan of eligible unfragmented UDP/53 datagrams with a nonzero interface index and one uncompressed question; " +
 		"only uniquely matched observed endpoints yield capture-clock intervals, not server or application time; " +
 		"no matching response in this scope does not establish failure; unsupported_dns_records counts only recognized candidate datagrams excluded during decoding"
 	out.PCAPSHA256, out.CaptureRecords = fmt.Sprintf("%x", h.Sum(nil)), inv.PacketCount

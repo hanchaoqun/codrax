@@ -201,6 +201,12 @@ func packetFlowKey(p Packet, domain packetDomain) (flowKey, int, string) {
 	return key, direction, ""
 }
 
+// Raw endpoint grouping preserves an explicit zero separately from a missing
+// field. Neither proves that two packets used the same capture interface.
+func hasPairingInterface(p Packet) bool {
+	return p.InterfaceIndex != nil && *p.InterfaceIndex != 0
+}
+
 // Callers must already have the network addresses, protocol and port prefix;
 // knowing these matching operands alone does not prove a complete header.
 func bidirectionalFlowKey(p Packet, domain packetDomain, src, dst uint16) (flowKey, int) {

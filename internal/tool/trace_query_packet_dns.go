@@ -18,7 +18,7 @@ func packetDNSMillis(ticks uint64, unit string) string {
 }
 
 func packetDNSPublication(r types.ObservationRecord, p pcapinput.DNSResult) types.RuntimeMeasurementPublication {
-	const scope = "只统计带接口标识、未分片、可解码单个未压缩问题的 UDP/53 数据报。包号从 1 开始。时间差来自抓包时钟，不代表服务端处理、应用耗时或线程等待。未见回复不证明超时、失败或丢包。"
+	const scope = "只统计带非零接口编号、未分片、可解码单个未压缩问题的 UDP/53 数据报。包号从 1 开始。时间差来自抓包时钟，不代表服务端处理、应用耗时或线程等待。未见回复不证明超时、失败或丢包。"
 	table := func(view types.RuntimeMeasurementView, label string, columns ...string) types.RuntimeMeasurementTable {
 		return types.RuntimeMeasurementTable{ObservationID: r.ID, View: view, Label: label, Columns: columns, Notes: []string{"来源：" + r.SourceRef.Path, scope}}
 	}
