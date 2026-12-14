@@ -9,8 +9,9 @@ type investigationNativeReferenceContext struct {
 	ReferenceIndex      *int       `json:"reference_index,omitempty"`
 	Label               string     `json:"label"`
 	Columns             []string   `json:"columns"`
-	Rows                [][]string `json:"rows,omitempty"`      // in the reference's row_indices order
-	RowNotes            []string   `json:"row_notes,omitempty"` // aligned with rows, not display ordinals
+	Rows                [][]string `json:"rows,omitempty"`        // in the reference's row_indices order
+	RowNotes            []string   `json:"row_notes,omitempty"`   // aligned with rows, not display ordinals
+	RowDetails          []string   `json:"row_details,omitempty"` // optional excerpts of the shared note
 	OriginalSource      string     `json:"original_source,omitempty"`
 	QueryWindow         string     `json:"query_window,omitempty"`
 	QuerySelection      string     `json:"query_selection,omitempty"`
@@ -109,12 +110,16 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 			context.ReferenceIndex = &index
 			if context.requireCitedRows {
 				annotations := table.RowAnnotations()
+				details := table.RowDetails()
 				hasNote := false
 				for _, pos := range ref.RowIndices {
 					if pos < 0 || pos >= len(table.Rows) {
 						return nil
 					}
 					context.Rows = append(context.Rows, table.Rows[pos])
+					if len(details) != 0 {
+						context.RowDetails = append(context.RowDetails, details[pos])
+					}
 					if len(annotations) != 0 {
 						context.RowNotes = append(context.RowNotes, annotations[pos])
 						hasNote = hasNote || annotations[pos] != ""

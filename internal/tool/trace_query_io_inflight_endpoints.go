@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/tracequery"
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -109,7 +108,7 @@ func ioResidenceNote(r *tracequery.IOInFlightResidenceRange, count int) string {
 
 // Native notes use one-based display positions like the endpoint margins.
 // Include only rows in this view: a rollup has no position on the roster.
-func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups bool) string {
+func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups bool) []string {
 	var rows []string
 	add := func(i int, r *tracequery.IOInFlightResidenceRange, count int, account ioInFlightEndpointAccount, ok bool) {
 		note := ioResidenceNote(r, count)
@@ -117,8 +116,9 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 			note += account.balanceNote()
 		}
 		if note != "" {
-			rows = append(rows, fmt.Sprintf("第 %d 行 %s", i+1, note))
+			note = fmt.Sprintf("第 %d 行 %s", i+1, note)
 		}
+		rows = append(rows, note)
 	}
 	for i, g := range stats.Groups {
 		a, ok := ioInFlightGroupEndpoints(stats, g)
@@ -130,7 +130,7 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 			add(len(stats.Groups)+i, g.FullResidenceMs, g.AcceptedPairCount, a, ok && ioInFlightHasEndpointWindow(stats))
 		}
 	}
-	return strings.Join(rows, "")
+	return rows
 }
 
 func ioInFlightRollupSummary(g tracequery.IOInFlightOperationRollup) string {
@@ -189,8 +189,8 @@ func ioInFlightEndpointDistribution(r types.ObservationRecord, stats *tracequery
 	t.AppendRowNotes(rowNotes)
 	// Preserve the source/window prefix and the boundary-note suffix in
 	// limited model previews, just as for the original distribution.
+	t.AppendRowDetails(fmt.Sprintf("完整配对后再限展示：单项操作共 %d 组，省略 %d 组；合并行省略 %d 组。合并行从该域的完整时间轴得出，不能再与明细相加。", stats.GroupCount, stats.OmittedGroups, stats.OmittedOperationRollups), ioInFlightRowMeasures(stats, true))
 	t.Notes = append(t.Notes,
-		fmt.Sprintf("完整配对后再限展示：单项操作共 %d 组，省略 %d 组；合并行省略 %d 组。合并行从该域的完整时间轴得出，不能再与明细相加。", stats.GroupCount, stats.OmittedGroups, stats.OmittedOperationRollups)+ioInFlightRowMeasures(stats, true),
 		"同一时刻，多笔在途请求只为区间并集计时一次，累计请求时间则逐笔计时。窗内发起事件还可能未配对；配对内完成数不是所有完成事件数。配对请求的在途时间不代表设备排队、硬件忙闲或线程等待，也不能排除这些情况。")
 	return t, len(t.Rows) != 0
 }

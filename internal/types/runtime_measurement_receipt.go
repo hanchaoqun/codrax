@@ -34,6 +34,10 @@ type RuntimeMeasurementTable struct {
 	// RowNoteKeys binds these zero-based slots by exact content.
 	RowNoteIndices []int    `json:"row_note_indices,omitempty"`
 	RowNoteKeys    []string `json:"row_note_keys,omitempty"`
+	// Optional offsets into a shared producer note. The first offset skips
+	// its general preface; subsequent offsets are exclusive row ends.
+	RowDetailOffsets []int  `json:"row_detail_offsets,omitempty"`
+	RowDetailKey     string `json:"row_detail_key,omitempty"`
 	// RowLabels are producer-supplied navigation only, never member IDs.
 	RowLabels []string `json:"row_labels,omitempty"`
 	// DefaultPresentation selects the producer's minimal lossless fact view.
@@ -133,7 +137,7 @@ func (t RuntimeMeasurementTable) IsValid() bool {
 			return false
 		}
 	}
-	return (len(t.RowLabels) == 0 || len(t.RowLabels) == len(t.Rows)) && t.validRowNoteBindings()
+	return (len(t.RowLabels) == 0 || len(t.RowLabels) == len(t.Rows)) && t.validRowNoteBindings() && t.validRowDetails()
 }
 
 func (t RuntimeMeasurementTable) Clone() RuntimeMeasurementTable {
@@ -153,6 +157,7 @@ func (t RuntimeMeasurementTable) Clone() RuntimeMeasurementTable {
 	out.Notes = append([]string(nil), t.Notes...)
 	out.RowNoteIndices = append([]int(nil), t.RowNoteIndices...)
 	out.RowNoteKeys = append([]string(nil), t.RowNoteKeys...)
+	out.RowDetailOffsets = append([]int(nil), t.RowDetailOffsets...)
 	out.RowLabels = append([]string(nil), t.RowLabels...)
 	if t.Rows != nil {
 		out.Rows = make([][]string, len(t.Rows))

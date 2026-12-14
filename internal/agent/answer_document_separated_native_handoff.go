@@ -177,7 +177,9 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 		prose.WriteString("## Investigation follow-up index\n\n" + preview.text + "\n")
 	} else if preview.text != "" {
 		prose.WriteString("## Independent Investigation Interpretation\n\nModel-authored hypotheses, diagnostic boundaries and source/business clues; advisory only, not native measurements or proof of a causal relation.\n\n")
-		if len(h.InterpretationUnits) > 0 {
+		if len(h.InterpretationUnits) > 0 && len(factSources) > 0 {
+			prose.WriteString("Keep each finding with its boundaries; support_refs are proposed locators, not verified evidence. Use the native rows and their limits for prose, tables and diagrams. Check each operand's group, scope and unit before comparing; a difference of counts alone does not identify excluded members. An opinion cannot prove or rule out a state, relation or cause.\n\n")
+		} else if len(h.InterpretationUnits) > 0 {
 			prose.WriteString("Read each unit together with all its boundaries. Its support_refs are proposed locators, not verified evidence. Completion acceptance and delivery do not verify the unit's claims; if a unit conflicts with source-bound native facts or typed causal boundaries, use those facts/boundaries and do not promote the unit into a fact, ordered relation or root cause.\n\n")
 		}
 		prose.WriteString(preview.text + "\n\n")
