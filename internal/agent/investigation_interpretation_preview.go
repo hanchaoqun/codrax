@@ -105,6 +105,10 @@ func investigationUnitWithOfferedSelectors(u types.InvestigationInterpretationUn
 // per typed window-table identity: each unit is printed through
 // investigationUnitWithOfferedSelectors with that request's twin decision.
 func previewInvestigationFactNarrativeWithOfferedSelectors(h *types.InvestigationNativeFactHandoff, budget int, sanitize func(string) string, nativeReferencesCurrent bool, contexts map[int][]investigationNativeReferenceContext, factSources boundedInvestigationFactSources, twins map[string]string) investigationInterpretationPreview {
+	return previewInvestigationFactNarrativeWithRowSpace(h, budget, 0, sanitize, nativeReferencesCurrent, contexts, factSources, twins)
+}
+
+func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeFactHandoff, budget, rowSpace int, sanitize func(string) string, nativeReferencesCurrent bool, contexts map[int][]investigationNativeReferenceContext, factSources boundedInvestigationFactSources, twins map[string]string) investigationInterpretationPreview {
 	var out investigationInterpretationPreview
 	if h == nil || h.InterpretationRole == types.InvestigationNativeRestatement {
 		return out
@@ -115,6 +119,7 @@ func previewInvestigationFactNarrativeWithOfferedSelectors(h *types.Investigatio
 	budget = max(0, budget)
 	var parts []string
 	var bases, compactParts []string
+	requiredRowBytes := make(map[int]int)
 	var eligible []bool
 	var deferred []int
 	unitMode := len(h.InterpretationUnits) > 0
@@ -142,6 +147,7 @@ func previewInvestigationFactNarrativeWithOfferedSelectors(h *types.Investigatio
 			if len(unit.NativeRefs) > 0 {
 				part += "  native_reference_status=" + status + "; Address validation does not validate text, arithmetic, causality or diagram notes, and does not certify row publication.\n\n"
 				if context := contexts[i]; nativeReferencesCurrent && len(context) > 0 {
+					withoutScope := len(part)
 					if limits := investigationNativeReferenceLimits(context); len(limits) > 0 {
 						encoded, _ := json.Marshal(limits)
 						part += "  native_reference_limits=" + string(encoded) + "\n\n"
@@ -161,6 +167,7 @@ func previewInvestigationFactNarrativeWithOfferedSelectors(h *types.Investigatio
 							if len(part) <= len(base) {
 								base = part
 							}
+							requiredRowBytes[i] = len(base) - withoutScope
 							break
 						}
 					}
@@ -223,8 +230,12 @@ func previewInvestigationFactNarrativeWithOfferedSelectors(h *types.Investigatio
 		if bases[i] != "" {
 			part = bases[i]
 		}
-		if eligible[i] && len(part) <= budget-baseBytes {
-			baseBytes += len(part)
+		// Charge only the mandatory row and its limit against otherwise unused
+		// space. No credit for model text, optional detail or omitted units.
+		rowBytes := min(rowSpace, requiredRowBytes[i])
+		if eligible[i] && len(part)-rowBytes <= budget-baseBytes {
+			rowSpace -= rowBytes
+			baseBytes += len(part) - rowBytes
 			shown = append(shown, i)
 		}
 	}
