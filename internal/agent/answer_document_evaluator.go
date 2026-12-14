@@ -22363,7 +22363,10 @@ func answerDocumentFallbackEvidenceRows(ctx *types.AgentContext, limit, textLimi
 	// row from user or model prose here.
 	var observationRecords []types.ObservationRecord
 	if ctx != nil && ctx.Mutable != nil {
-		observationRecords = answerDocObservationLedger(ctx).Records
+		principal, background, _ := answerDocIOWindowObservationRecords(ctx, answerDocObservationLedger(ctx).Records)
+		// The fallback has no separate background card. Keep independent
+		// closed waits without importing their query's unverified statistics.
+		observationRecords = append(principal, answerDocIndependentIOWaitRecords(ctx, background)...)
 	}
 	for _, record := range answerDocObservationPromptRecords(ctx, observationRecords, limit) {
 		if !types.AnswerEvidenceOriginCarriesOriginSpecificSupport(record.Origin) {
