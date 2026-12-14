@@ -367,7 +367,8 @@ func (t *EmitChangePlan) Execute(ctx *types.BusContext, params json.RawMessage) 
 	dec.DisallowUnknownFields()
 	var p emitChangePlanParams
 	if err := dec.Decode(&p); err != nil {
-		return rejectPlanDecode(t.Name(), params, &p, err, emitChangePlanSchemaReminder)
+		res, decodeErr := failStrictDecodeWithErrorMessage(t.Name(), time.Now(), err, nil, params, t.Name()+" rejected: ", "")
+		return withPlanDecodeRepair(res, decodeErr, &p, err, emitChangePlanSchemaReminder)
 	}
 	p.VerificationProbes = append(p.VerificationProbes, changeLocalVerificationProbes(p.Changes)...)
 

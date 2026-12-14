@@ -11,8 +11,8 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
-func rejectPlanDecode(name string, raw json.RawMessage, dst any, err error, reminder string) (types.ToolResult, error) {
-	res, retErr := failStrictDecodeWithErrorMessage(name, time.Now(), err, nil, raw, name+" rejected: ", "")
+// Keep the emitter's strict failure and any higher-priority repair intact.
+func withPlanDecodeRepair(res types.ToolResult, retErr error, dst any, err error, reminder string) (types.ToolResult, error) {
 	if res.Repair == nil {
 		if repair := planStringArrayRepair(err, dst); repair != nil {
 			res.Repair = repair
@@ -21,7 +21,7 @@ func rejectPlanDecode(name string, raw json.RawMessage, dst any, err error, remi
 		}
 	}
 	res.Summary += ". " + reminder
-	pack := planRepairPackFromToolRepair(name, "strict_decode_failed", res.Summary, res.Repair)
+	pack := planRepairPackFromToolRepair(res.ToolName, "strict_decode_failed", res.Summary, res.Repair)
 	return attachPlanRepairPack(res, pack), retErr
 }
 
