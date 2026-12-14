@@ -4825,6 +4825,8 @@ func firstPrimaryTraceQueryMarker(markers []traceQueryRecipeDiscoveryMarker) tra
 type traceQueryNormalizedWindow struct {
 	RequestedStart      float64
 	RequestedEnd        float64
+	RequestedStartSet   bool
+	RequestedEndSet     bool
 	LookupStart         float64
 	LookupEnd           float64
 	NormalizationCaveat string
@@ -4833,10 +4835,12 @@ type traceQueryNormalizedWindow struct {
 
 func normalizedTraceQueryWindow(p traceQueryParams) traceQueryNormalizedWindow {
 	window := traceQueryNormalizedWindow{
-		RequestedStart: p.TimeStart.Seconds(),
-		RequestedEnd:   p.TimeEnd.Seconds(),
-		LookupStart:    p.TimeStart.Seconds(),
-		LookupEnd:      p.TimeEnd.Seconds(),
+		RequestedStart:    p.TimeStart.Seconds(),
+		RequestedEnd:      p.TimeEnd.Seconds(),
+		RequestedStartSet: p.TimeStart.Set(),
+		RequestedEndSet:   p.TimeEnd.Set(),
+		LookupStart:       p.TimeStart.Seconds(),
+		LookupEnd:         p.TimeEnd.Seconds(),
 	}
 	startTol := p.TimeStart.QueryToleranceSeconds()
 	endTol := p.TimeEnd.QueryToleranceSeconds()
@@ -4859,10 +4863,12 @@ func normalizedTraceQueryWindow(p traceQueryParams) traceQueryNormalizedWindow {
 	if traceSecondNeedsNormalizationNote(p.TimeStart) || traceSecondNeedsNormalizationNote(p.TimeEnd) {
 		window.NormalizationCaveat = "trace timestamp strings were normalized to seconds: " + strings.Join(parts, ", ")
 	}
-	if startTol > 0 || endTol > 0 {
+	// Line selection bypasses the search time gates entirely.
+	if (startTol > 0 || endTol > 0) && p.LineStart.Int() == 0 && p.LineEnd.Int() == 0 {
+		requested, matching := window.lookupWindowNotes()
 		window.LookupCaveat = fmt.Sprintf(
-			"trace_timestamp_lookup_window requested_window=%.6f..%.6f matching_window=%.6f..%.6f matching_window_policy=lookup_only_boundary_tolerance query_tolerance_seconds=start±%.9f/end±%.9f; event lookup has no statistical denominator. Separate causal/statistical calculations require a verified requested measurement window, never the lookup-tolerance expansion.",
-			window.RequestedStart, window.RequestedEnd, window.LookupStart, window.LookupEnd, startTol, endTol)
+			"trace_timestamp_lookup_window %s %s matching_window_policy=lookup_only_boundary_tolerance query_tolerance_seconds=start±%.9f/end±%.9f; event lookup has no statistical denominator. Separate causal/statistical calculations require a verified requested measurement window, never the lookup-tolerance expansion.",
+			requested, matching, startTol, endTol)
 	}
 	return window
 }
@@ -4875,8 +4881,7 @@ func traceQueryAnnotateLookupWindowContract(records []types.ObservationRecord, w
 	if len(records) == 0 || window.LookupCaveat == "" {
 		return
 	}
-	requested := fmt.Sprintf("requested_window=%.6f..%.6f", window.RequestedStart, window.RequestedEnd)
-	matching := fmt.Sprintf("matching_window=%.6f..%.6f", window.LookupStart, window.LookupEnd)
+	requested, matching := window.lookupWindowNotes()
 	for i := range records {
 		records[i].RichNotes = append(records[i].RichNotes,
 			requested,
@@ -4959,8 +4964,8 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 		sanitizeForBanner(firstNonEmptyTraceString(result.TargetScope, p.TargetScope, tracequery.TargetScopeThread)),
 		positiveIntBannerValue(p.LineStart.Int()),
 		positiveIntBannerValue(p.LineEnd.Int()),
-		traceSecondBannerValue(p.TimeStart),
-		traceSecondBannerValue(p.TimeEnd),
+		traceSecondBannerValue(p.TimeStart, result.View),
+		traceSecondBannerValue(p.TimeEnd, result.View),
 		sanitizeForBanner(strings.Join(p.TraceMarkActions.Strings(), ",")),
 		sanitizeForBanner(p.Pattern),
 		sanitizeForBanner(strings.Join(p.Patterns, ",")),
@@ -4978,7 +4983,22 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 	if filters := traceQueryEventFieldFiltersJSON(p.EventFieldFilters); filters != "" {
 		fmt.Fprintf(&b, "event_field_filters=%s\n", filters)
 	}
-	fmt.Fprintf(&b, "source=%s lines=%d parsed_events=%d timestamp_unit=%s selected_window=%s..%s seconds\n", result.SourcePath, result.LineCount, result.EventCount, firstNonEmptyTraceString(result.TimeUnit, "seconds"), traceQueryDisplaySeconds(result.TimeStart), traceQueryDisplaySeconds(result.TimeEnd))
+	fmt.Fprintf(&b, "source=%s lines=%d parsed_events=%d timestamp_unit=%s", result.SourcePath, result.LineCount, result.EventCount, firstNonEmptyTraceString(result.TimeUnit, "seconds"))
+	showWindow := result.View != "event_search"
+	if !showWindow {
+		// A search may use tolerant bounds, a line selector or a normalized
+		// index envelope. Only repeat a genuine, unchanged caller window.
+		b.WriteString(" role=lookup_only")
+		showWindow = p.LineStart.Int() == 0 && p.LineEnd.Int() == 0 && p.TimeStart.Set() && p.TimeEnd.Set() &&
+			result.TimeStart == p.TimeStart.Seconds() && result.TimeEnd == p.TimeEnd.Seconds()
+	}
+	if showWindow {
+		fmt.Fprintf(&b, " selected_window=%s..%s seconds", traceQueryDisplaySeconds(result.TimeStart), traceQueryDisplaySeconds(result.TimeEnd))
+	}
+	b.WriteByte('\n')
+	if coverage := result.EventSearchCoverage; coverage != nil {
+		b.WriteString(types.FormatTraceEventSearchScanScope(coverage.ScanScope) + "\n")
+	}
 	// Census is an exact scalar inventory of the selected records, not a
 	// reconstruction from the visible cohort/Top-N details. Keep one copy
 	// ahead of the preview cap, even when independent cohorts fill the tail.
@@ -4993,17 +5013,17 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 	}
 	writeTraceMarkerQueryNavigation(&b, result)
 	writeTraceNativeIntervalNavigation(&b, result)
-	writeTraceEventFilterAndIONavigation(&b, result, p, sourceLabel)
+	endpointWindow := writeTraceEventFilterAndIONavigation(&b, result, p, sourceLabel)
 	if coverage := result.EventSearchCoverage; coverage != nil {
 		observedTime := "unknown"
 		if coverage.ScopeTimeEnd >= coverage.ScopeTimeStart &&
 			(coverage.ScopeTimeStart != 0 || coverage.ScopeTimeEnd != 0 || coverage.ScopeTimestampRows > 0) {
-			observedTime = fmt.Sprintf("%.6f..%.6f", coverage.ScopeTimeStart, coverage.ScopeTimeEnd)
+			observedTime = traceQueryDisplaySeconds(coverage.ScopeTimeStart) + ".." + traceQueryDisplaySeconds(coverage.ScopeTimeEnd)
 		}
 		if coverage.ScanScope != nil {
 			observedTime = "absent"
 			if coverage.ScanScope.ObservedCount > 0 {
-				observedTime = fmt.Sprintf("%.6f..%.6f", coverage.ScopeTimeStart, coverage.ScopeTimeEnd)
+				observedTime = traceQueryDisplaySeconds(coverage.ScopeTimeStart) + ".." + traceQueryDisplaySeconds(coverage.ScopeTimeEnd)
 			}
 		}
 		scopeTimestampRows := "unknown"
@@ -5012,14 +5032,13 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 		}
 		matchedTime := "absent"
 		if coverage.MatchedTotal > 0 {
-			matchedTime = fmt.Sprintf("%.6f..%.6f", coverage.MatchedTimeStart, coverage.MatchedTimeEnd)
+			matchedTime = traceQueryDisplaySeconds(coverage.MatchedTimeStart) + ".." + traceQueryDisplaySeconds(coverage.MatchedTimeEnd)
 		}
 		fmt.Fprintf(&b, "event_search_coverage scope_kind=%s scope_complete=%t observed_timestamp_envelope=%s scope_timestamp_rows=%s matched_timestamp_envelope=%s matched_total=%d emitted=%d enumeration_complete=%t\n",
 			sanitizeForBanner(coverage.ScopeKind), coverage.ScopeComplete,
 			observedTime,
 			scopeTimestampRows, sanitizeForBanner(matchedTime),
 			coverage.MatchedTotal, coverage.Emitted, coverage.EnumerationComplete)
-		b.WriteString(types.FormatTraceEventSearchScanScope(coverage.ScanScope) + "\n")
 		b.WriteString(tracequery.FormatEventSearchCoverageForReaders(coverage, nil, false) + "\n")
 	}
 	if selection := result.ThreadSelection; selection != nil {
@@ -6013,15 +6032,23 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 			if ev.Type == tracequery.EventPerfSample {
 				raw = traceQueryPerfSampleRawForModel(raw)
 			}
-			fmt.Fprintf(&b, "- line=%d ts=%.6f type=%s thread=%s%s%s%s%s raw=%s\n",
+			ts := fmt.Sprintf("%.6f", ev.Ts)
+			detail := traceEventResourceDetail(ev) + traceQueryJankEventDetail(ev.Event)
+			if result.View == "event_search" {
+				ts = traceQueryDisplaySeconds(ev.Ts)
+				if endpointWindow != nil && (ev.Ts < endpointWindow.StartTs || ev.Ts >= endpointWindow.EndTs) && tracequery.HasIOActivityEndpoint(ev.Event) {
+					detail += " outside_endpoint_window"
+				}
+			}
+			fmt.Fprintf(&b, "- line=%d ts=%s type=%s thread=%s%s%s%s%s raw=%s\n",
 				ev.Line,
-				ev.Ts,
+				ts,
 				ev.Type,
 				traceThreadLabel(tracequery.ThreadRef{Comm: ev.Comm, PID: ev.PID, TGID: ev.TGID}),
 				traceEventProvenanceDetail(ev),
 				traceEventPriorityDetail(ev),
 				traceEventSchedulerDetail(ev)+traceEventSchedulerIdentityDetail(ev.Event),
-				traceEventResourceDetail(ev)+traceQueryJankEventDetail(ev.Event),
+				detail,
 				raw,
 			)
 		}
@@ -7989,7 +8016,10 @@ func floatBannerValue(v float64) string {
 	return fmt.Sprintf("%.6f", v)
 }
 
-func traceSecondBannerValue(v TraceSecond) string {
+func traceSecondBannerValue(v TraceSecond, view string) string {
+	if view == "event_search" && v.Set() {
+		return traceQueryDisplaySeconds(v.Seconds())
+	}
 	if !v.Set() || v.Seconds() == 0 {
 		return ""
 	}
