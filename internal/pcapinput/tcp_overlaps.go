@@ -3,10 +3,8 @@ package pcapinput
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"sort"
 
@@ -51,132 +49,47 @@ type TCPOverlapsResult struct {
 }
 
 func (r TCPOverlapsResult) ValidateCurrentSource() error {
-	body, err := json.Marshal(r)
-	if err != nil || !r.sourceIdentity.Initialized() || sha256.Sum256(body) != r.payloadHash {
-		return errors.New("pcap_tcp_unbound_or_changed_payload")
-	}
-	identity, err := filegeneration.FromPath(r.sourcePath)
-	if err != nil || !r.sourceIdentity.SameVersion(identity) {
-		return errors.New("pcap_tcp_source_changed_or_unavailable")
-	}
-	return nil
+	return validateTCPSource(r, r.sourcePath, r.sourceIdentity, r.payloadHash)
 }
 
 // Space depends on packet count, not on advertised sequence gaps or payload
 // sizes. The work guard also bounds adversarial nested retransmissions.
-const (
-	maxTCPDataSegments = 1 << 18
-	maxTCPRangeVisits  = 1 << 24
-)
+const maxTCPRangeVisits = 1 << 24
 
 var (
 	errOverlapBudget   = errors.New("pcap_tcp_overlap_budget_exceeded")
 	errOverlapSequence = errors.New("pcap_tcp_sequence_span_ambiguous")
 )
 
-type tcpSegment struct {
-	record, tick uint64
-	seq          uint32
-	length       uint32
-}
-
 type tcpDirection struct {
 	flow     *handshakeFlow
 	segments []tcpSegment
 }
 
-type tcpConversation struct {
-	first, latest, close uint64
-	inconsistent         bool
-	current              [2]*tcpDirection
-}
-
-func (c *tcpConversation) hasUniqueOpening(f *handshakeFlow) bool {
-	return !c.inconsistent && f.stage == observedTriple && f.member.SYNRecord == c.first
-}
-
+// Keep the same physical scan order for range work and failure reporting.
 type overlapCollector struct {
-	openings      handshakeCollector
-	conversations map[*handshakeFlow]*tcpConversation
-	streams       []*tcpDirection
-	result        TCPOverlapsResult
+	streams []*tcpDirection
+	current map[*handshakeFlow]*overlapDirections
 }
 
-func (c *overlapCollector) consume(p Packet, d packetDomain, t transportView, scale uint32) error {
-	// Share the exact interface/domain and opening checks. A later reused
-	// tuple can withdraw candidate status, so decide that only after EOF.
-	if err := c.openings.consume(p, d, t, scale); err != nil {
-		return err
+type overlapDirections struct {
+	generation uint64
+	direction  [2]*tcpDirection
+}
+
+func (c *overlapCollector) observe(f *handshakeFlow, conv *tcpConversation, direction int, seg tcpSegment) {
+	pair := c.current[f]
+	if pair == nil || pair.generation != conv.generation {
+		pair = &overlapDirections{generation: conv.generation}
+		c.current[f] = pair
 	}
-	if p.IPProtocol == nil || *p.IPProtocol != 6 {
-		return nil
+	i := (direction + 1) / 2
+	if pair.direction[i] == nil {
+		pair.direction[i] = &tcpDirection{flow: f}
+		c.streams = append(c.streams, pair.direction[i])
 	}
-	if p.Truncated || !t.datagramCaptured || p.DecodeStatus != "transport_header_decoded" {
-		return errHandshakeUnknown
-	}
-	key, direction := bidirectionalFlowKey(p, d, *p.SourcePort, *p.DestinationPort)
-	if direction == 0 {
-		return errHandshakeUnknown
-	}
-	opening := c.openings[key]
-	conv := c.conversations[opening]
-	if conv == nil {
-		conv = &tcpConversation{first: p.Ordinal}
-		c.conversations[opening] = conv
-	}
-	tick := uint64(p.Timestamp.Seconds)*uint64(scale) + uint64(p.Timestamp.Fraction)
-	if tick < conv.latest {
-		return errHandshakeUnknown
-	}
-	conv.latest = tick
-	c.result.TCPPackets++
-	flags := t.prefix[13]
-	length := t.declaredLength - int(t.prefix[12]>>4)*4
-	seq := binary.BigEndian.Uint32(t.prefix[4:8])
-	const fin, syn, rst, ack = 1, 2, 4, 16
-	// A contradictory observation from either direction, even an empty
-	// ACK, can defeat attribution of the entire opening. Compare modulo
-	// 2^32 only within an unambiguous half-space of both initial numbers.
-	if opening.stage == observedTriple && conv.close == 0 && flags&(syn|rst) == 0 {
-		local, peer := opening.clientSeq+1, opening.serverSeq+1
-		if direction != opening.direction {
-			local, peer = peer, local
-		}
-		if flags&ack == 0 || uint64(seq-local)+uint64(length) >= 1<<31 || binary.BigEndian.Uint32(t.prefix[8:12])-peer >= 1<<31 {
-			conv.inconsistent = true
-		}
-	}
-	// After openings.consume, a SYN+ACK can retain observedTriple only
-	// when the original reply's direction and both numbers match. Such a
-	// repeat is not a new opening. Never bridge a close or uncertain tuple.
-	sameReply := flags&(syn|ack) == syn|ack && conv.close == 0 && conv.hasUniqueOpening(opening)
-	if flags&rst != 0 || (flags&syn != 0 && !sameReply) {
-		conv.current = [2]*tcpDirection{}
-	}
-	if flags&(fin|rst) != 0 && conv.close == 0 {
-		conv.close = p.Ordinal
-	}
-	if length > 0 {
-		if flags&(syn|rst|ack) != ack {
-			return errHandshakeUnknown
-		}
-		if c.result.DataPackets >= maxTCPDataSegments {
-			return errOverlapBudget
-		}
-		i := (direction + 1) / 2
-		if conv.current[i] == nil {
-			conv.current[i] = &tcpDirection{flow: opening}
-			c.streams = append(c.streams, conv.current[i])
-		}
-		stream := conv.current[i]
-		stream.segments = append(stream.segments, tcpSegment{p.Ordinal, tick, seq, uint32(length)})
-		c.result.DataPackets++
-		c.result.DataBytes += uint64(length)
-	}
-	if flags&fin != 0 {
-		conv.current = [2]*tcpDirection{}
-	}
-	return nil
+	stream := pair.direction[i]
+	stream.segments = append(stream.segments, seg)
 }
 
 // candidateOpening is deliberately stricter than a repeated range. Both
@@ -254,56 +167,33 @@ func StreamTCPOverlaps(ctx context.Context, path string, limit int) (TCPOverlaps
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if limit <= 0 {
-		limit = DefaultLimit
+	observations := overlapCollector{current: make(map[*handshakeFlow]*overlapDirections)}
+	c, err := scanTCPData(ctx, path, observations.observe)
+	if errors.Is(err, errTCPDataBudget) {
+		return TCPOverlapsResult{}, errOverlapBudget // Preserve the public overlap error.
 	}
-	limit = min(limit, MaxLimit)
-	c := overlapCollector{openings: make(handshakeCollector), conversations: make(map[*handshakeFlow]*tcpConversation)}
-	h := sha256.New()
-	inv, err := scan(ctx, path, 1, c.consume, h)
 	if err != nil {
-		for _, safe := range []error{context.Canceled, context.DeadlineExceeded, errHandshakeBudget, errHandshakeDomain, errHandshakeUnknown, errOverlapBudget} {
-			if errors.Is(err, safe) {
-				return TCPOverlapsResult{}, safe
-			}
-		}
-		return TCPOverlapsResult{}, errors.New("pcap_tcp_source_scan_failed")
+		return TCPOverlapsResult{}, err
 	}
-	if inv.Status != "complete" {
-		return TCPOverlapsResult{}, errors.New("pcap_tcp_capture_incomplete")
-	}
-	if inv.Header.LinkType != 276 {
-		return TCPOverlapsResult{}, errHandshakeDomain
-	}
-	out := c.result
+	out := TCPOverlapsResult{TCPPackets: c.tcpPackets, DataPackets: c.dataPackets, DataBytes: c.dataBytes}
 	out.View, out.Status = "tcp_overlaps", "complete"
 	out.Scope = "Each data packet counts positions covered by the union of earlier data in the same direction and interface, split at observed opens and closes. " +
 		"Only a unique verified opening permits a retransmission candidate. Capture duplication is possible; neither payload equality, retransmission nor packet loss is proven. " +
 		"Prior record and elapsed refer to the first owner of the lowest repeated position."
-	out.SourceSHA256 = fmt.Sprintf("%x", h.Sum(nil))
-	out.SourceBytes, out.PacketCount = inv.SourceBytes, inv.PacketCount
-	out.sourcePath, out.sourceIdentity = path, inv.sourceIdentity
-	out.TimeUnit = "microseconds"
-	if inv.Header.Resolution == "nanosecond" {
-		out.TimeUnit = "nanoseconds"
-	}
+	out.SourceSHA256, out.SourceBytes, out.PacketCount = c.sourceSHA256, c.sourceBytes, c.packetCount
+	out.sourcePath, out.sourceIdentity, out.TimeUnit = path, c.sourceIdentity, c.unit
 	visits := maxTCPRangeVisits
-	for _, s := range c.streams {
+	for _, s := range observations.streams {
 		if err := s.collect(ctx, c.conversations[s.flow], &visits, &out); err != nil {
 			return TCPOverlapsResult{}, err
 		}
 	}
 	sort.Slice(out.Members, func(i, j int) bool { return out.Members[i].Record < out.Members[j].Record })
-	if out.Members == nil {
-		out.Members = []TCPOverlap{}
-	}
-	h.Reset()
-	if err := json.NewEncoder(h).Encode(out.Members); err != nil {
+	out.OverlapPackets = uint64(len(out.Members))
+	out.Members, out.OrderedSHA256, err = tcpDataRoster(out.Members, limit)
+	if err != nil {
 		return TCPOverlapsResult{}, err
 	}
-	out.OrderedSHA256 = fmt.Sprintf("%x", h.Sum(nil))
-	out.OverlapPackets = uint64(len(out.Members))
-	out.Members = append([]TCPOverlap{}, out.Members[:min(len(out.Members), limit)]...)
 	out.Shown = uint64(len(out.Members))
 	out.Omitted = out.OverlapPackets - out.Shown
 	body, err := json.Marshal(out)
