@@ -99,6 +99,9 @@ func TestHMC306PacketFlowDTOExactSchemaAndDisposition(t *testing.T) {
 	} {
 		t.Run(tc.typ.Name(), func(t *testing.T) {
 			_, schema := detailSchemaFingerprint(tc.typ)
+			if tc.typ == reflect.TypeOf(tracewire.PacketFlowsResult{}) {
+				schema = beforePacketFlowTarget(t, schema)
+			}
 			if schema != tc.want {
 				t.Fatalf("unreviewed flow DTO schema: got=%s want=%s", schema, tc.want)
 			}

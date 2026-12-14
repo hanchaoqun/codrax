@@ -58,6 +58,13 @@ type flowCollector struct {
 // exhaustion retains exact tracked groups and excluded-record counts, but the
 // all-flow count remains unknown and no complete result is claimed.
 func StreamFlows(ctx context.Context, path string, limit int) (FlowResult, error) {
+	return StreamFlowsForTarget(ctx, path, limit, nil)
+}
+
+// StreamFlowsForTarget keeps original record validation and source identity.
+// An absent target alone selects the full capture. Compare raw, family-aware
+// addresses before charging the group budget, including on ungroupable IPs.
+func StreamFlowsForTarget(ctx context.Context, path string, limit int, target *netip.Addr) (FlowResult, error) {
 	if limit <= 0 {
 		limit = DefaultLimit
 	}
@@ -65,13 +72,55 @@ func StreamFlows(ctx context.Context, path string, limit int) (FlowResult, error
 		limit = MaxLimit
 	}
 	c := flowCollector{groups: make(map[flowKey]*flowAccumulator), ungrouped: make(map[string]*tracewire.PacketFlowStats)}
-	inventory, err := stream(ctx, path, 1, c.consume)
+	visit := c.consume
+	var scope *tracewire.PacketFlowTarget
+	var matches tracewire.PacketFlowStats
+	var first, last Timestamp
+	var outOfOrder uint64
+	if target != nil {
+		ip := *target
+		if !ip.IsValid() || ip.Zone() != "" {
+			return FlowResult{}, fmt.Errorf("packet_target_ip must be one exact IPv4 or IPv6 address without a zone")
+		}
+		scope = &tracewire.PacketFlowTarget{IP: ip.String()}
+		visit = func(p Packet, domain packetDomain) error {
+			switch {
+			case !domain.source.IsValid() || !domain.target.IsValid():
+				scope.UnresolvedPackets++
+				return nil
+			case domain.source != ip && domain.target != ip:
+				scope.NonmatchingPackets++
+				return nil
+			}
+			if err := addFlowStats(&matches, p); err != nil {
+				return err
+			}
+			if matches.Packets == 1 {
+				first = p.Timestamp
+			} else if less(p.Timestamp, last) {
+				outOfOrder++
+			}
+			last = p.Timestamp
+			return c.consume(p, domain)
+		}
+	}
+	inventory, err := stream(ctx, path, 1, visit)
 	if err != nil {
 		return FlowResult{}, err
 	}
 	p := inventory.PacketInventoryResult
+	if scope != nil {
+		scope.ScannedPackets = p.PacketCount
+		p.PacketCount, p.CapturedBytes, p.OriginalBytes = matches.Packets, matches.CapturedBytes, matches.OriginalBytes
+		p.TruncatedPackets, p.OutOfOrderPackets = matches.TruncatedPackets, outOfOrder
+		p.MinTimestamp, p.MaxTimestamp = matches.MinTimestamp, matches.MaxTimestamp
+		p.FirstTimestamp, p.LastTimestamp = nil, nil
+		if matches.Packets != 0 {
+			p.FirstTimestamp, p.LastTimestamp = &first, &last
+		}
+	}
 	out := FlowResult{sourceIdentity: inventory.sourceIdentity, PacketFlowsResult: tracewire.PacketFlowsResult{
-		View: "packet_flows", SourcePath: p.SourcePath, Status: p.Status, TimeDomain: p.TimeDomain,
+		View: "packet_flows", SourcePath: p.SourcePath, Status: p.Status, TimeDomain: p.TimeDomain, Target: scope,
 		Header: p.Header, SourceBytes: p.SourceBytes, PacketCount: p.PacketCount, CapturedBytes: p.CapturedBytes,
 		OriginalBytes: p.OriginalBytes, TruncatedPackets: p.TruncatedPackets, GroupedPackets: c.grouped,
 		UngroupedPackets: c.excluded, TrackedFlowCount: uint64(len(c.groups)), GroupLimit: MaxFlowGroups,

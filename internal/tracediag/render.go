@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hanchaoqun/codrax/internal/tracequery"
+	"github.com/hanchaoqun/codrax/internal/tracewire"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -821,7 +822,7 @@ var packetFlowsExactDetailTypes = func() map[reflect.Type]bool {
 
 func walkStructDetailWithPolicy(v reflect.Value, path string, emit func(string), depth int, policy *detailRenderPolicy) {
 	t := v.Type()
-	if packetInventoryExactDetailTypes[t] || packetFlowsExactDetailTypes[t] || packetDNSExactDetailTypes[t] {
+	if packetInventoryExactDetailTypes[t] || packetFlowsExactDetailTypes[t] || packetDNSExactDetailTypes[t] || t == reflect.TypeOf(tracewire.PacketFlowTarget{}) {
 		// Packet DTO presence is native evidence: required zero/false survives,
 		// optional nil stays unknown, and exact epoch strings are never aligned.
 		renderExactNativeDTO(v, path, emit, depth, policy)

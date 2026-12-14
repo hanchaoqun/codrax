@@ -28,6 +28,18 @@ type PacketFlowsResult struct {
 	Members             []PacketFlow          `json:"members"`
 	Ungrouped           []PacketFlowUngrouped `json:"ungrouped"`
 	Failure             *PacketFailure        `json:"failure,omitempty"`
+	Target              *PacketFlowTarget     `json:"target,omitempty"`
+}
+
+// An explicit selector partitions the scanned prefix into packet_count
+// (matched on either endpoint), nonmatching and unresolved records. The
+// header, source size and failure offsets always refer to the original file;
+// packet counts, frame lengths, times and endpoint groups refer to matches.
+type PacketFlowTarget struct {
+	IP                 string `json:"ip"`
+	ScannedPackets     uint64 `json:"scanned_packets"`
+	NonmatchingPackets uint64 `json:"nonmatching_packets"`
+	UnresolvedPackets  uint64 `json:"unresolved_packets"`
 }
 
 // PacketFlowStats counts original records, including duplicate bytes. The

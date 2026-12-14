@@ -443,6 +443,7 @@ func packetPreparationPreview(source string, sourceBytes int64, h pcapinput.Head
 	optional := []string{
 		"Inventory: complete record counts with bounded record preview; endpoint groups: TCP/UDP directional frame counts/bytes, not sessions.\n",
 		"DNS timing: use view=packet_dns on the same source for UDP/53 pairs, percentiles and requests with no observed reply.\n",
+		"For one IP, set packet_target_ip on packet_flows. Either endpoint matches; no full-traffic fallback on zero.\n",
 		"Queries validate packet records; malformed tails remain partial. Preview limits do not bound the scanned population.\n",
 		"No scheduler time, line or thread filters apply. Captured/original frame bytes are separate quantities, not payload or bandwidth.\n",
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/netip"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -27,6 +28,22 @@ func traceQueryPacketSelectionRepair(hint string) types.ToolResult {
 	return types.ToolResult{ToolName: "trace_query", Summary: hint, Timestamp: time.Now(), Repair: &types.ToolRepair{Code: "packet_inventory_selection_invalid", Hint: hint, Fields: []string{"view", "source", "path", "limit"}, Metadata: map[string]string{"stage": types.ToolRepairStageTraceSourceSelection, "status": types.ToolRepairStatusActionRecommended}}}
 }
 
+// Raw presence distinguishes omission (the only unrestricted query) from an
+// explicitly empty or null target. Never recover a malformed IP by dropping it.
+func traceQueryPacketTarget(p traceQueryParams) (*netip.Addr, *types.ToolResult) {
+	if p.PacketTargetIP == nil {
+		return nil, nil
+	}
+	var addr netip.Addr
+	if p.Comparison != nil || tracequery.CanonicalViewName(p.View) != tracequery.ViewPacketFlows ||
+		json.Unmarshal(p.PacketTargetIP, &addr) != nil || !addr.IsValid() || addr.Zone() != "" {
+		r := traceQueryPacketSelectionRepair("packet_target_ip requires a single packet_flows query with one exact IPv4 or IPv6 address without a port, zone or prefix. Omit only for an unfiltered query.")
+		r.Repair.Fields = []string{"view", "packet_target_ip"}
+		return nil, &r
+	}
+	return &addr, nil
+}
+
 func traceQueryPacketInventoryInput(raw json.RawMessage, p traceQueryParams) *types.ToolResult {
 	if !tracequery.IsPacketView(p.View) {
 		return nil
@@ -37,13 +54,16 @@ func traceQueryPacketInventoryInput(raw json.RawMessage, p traceQueryParams) *ty
 	}
 	var unsupported []string
 	for key := range keys {
+		if key == "packet_target_ip" && tracequery.CanonicalViewName(p.View) == tracequery.ViewPacketFlows {
+			continue
+		}
 		if key != "source" && key != "path" && key != "view" && key != "limit" {
 			unsupported = append(unsupported, key)
 		}
 	}
 	sort.Strings(unsupported)
 	if len(unsupported) > 0 || p.Limit.Int() < 0 || p.Limit.Int() > pcapinput.MaxLimit {
-		r := traceQueryPacketSelectionRepair(fmt.Sprintf("%s accepts source/path and limit=1..%d (omitted/0 uses %d) only; unsupported explicit fields: %v. Remove them and retry this same source. PCAP epoch time must not be filtered using Trace seconds.", tracequery.CanonicalViewName(p.View), pcapinput.MaxLimit, pcapinput.DefaultLimit, unsupported))
+		r := traceQueryPacketSelectionRepair(fmt.Sprintf("%s accepts source/path and limit=1..%d (omitted/0 uses %d); only packet_flows also accepts packet_target_ip. Unsupported explicit fields: %v. Retry this same source without Trace coordinates.", tracequery.CanonicalViewName(p.View), pcapinput.MaxLimit, pcapinput.DefaultLimit, unsupported))
 		return &r
 	}
 	return nil
@@ -62,14 +82,14 @@ func traceQuerySourceIsPCAP(path string) bool {
 
 // A packet view never falls through to a record inventory. One validated
 // execution owns the payload, model preview and native tables for this call.
-func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path string) (types.ToolResult, error) {
+func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path string, target *netip.Addr) (types.ToolResult, error) {
 	physical, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return types.ToolResult{ToolName: t.Name(), Summary: err.Error(), Timestamp: time.Now()}, nil
 	}
 	path = filepath.Clean(physical)
 	view := tracequery.CanonicalViewName(p.View)
-	query, err := tracequery.StreamPacketQuery(contextFromBus(ctx), path, view, p.Limit.Int())
+	query, err := tracequery.StreamPacketQueryForTarget(contextFromBus(ctx), path, view, p.Limit.Int(), target)
 	if err != nil {
 		if traceQueryIsCancellation(err) {
 			return traceQueryCancellationResult(p.View, path, err), nil
@@ -88,6 +108,10 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 	case tracequery.ViewPacketFlows:
 		filename, prefix, suffix = "packet-flows.json", "pcap-flows", "endpoint-groups"
 		subject, description = "packet endpoint groups", "Complete packet endpoint grouping; bounded group preview; native epoch clock and directional frame lengths, not sessions or causal relationships"
+		if target := query.Payload.PacketFlows.Target; target != nil {
+			subject += " for IP " + target.IP
+			description = packetFlowTargetScope(*query.Payload.PacketFlows)
+		}
 	case tracequery.ViewPacketDNS:
 		filename, prefix, suffix = "packet-dns.json", "pcap-dns", "dns"
 		subject, description = "DNS request/reply timing", "Unique DNS pairs on the capture clock, full-population percentiles and bounded previews. No application timing or causal inference."
@@ -123,19 +147,26 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 		publication = packetInventoryPublication(r, result)
 	case tracequery.ViewPacketFlows:
 		result := *query.Payload.PacketFlows
+		if result.Target != nil {
+			fmt.Fprintln(&text, description, "下列记录、端点组合、帧字节和时间仅限命中部分。")
+		}
 		if result.Status != "complete" || result.FlowCount == nil {
 			reason := "incomplete group coverage"
 			if result.Failure != nil {
 				reason = fmt.Sprintf("%s at byte %d", result.Failure.Code, result.Failure.Offset)
 			}
-			return types.ToolResult{ToolName: t.Name(), Summary: fmt.Sprintf("Packet endpoint query partial: %s; scanned records=%d, tracked groups=%d, group budget exceeded=%t. Neither a complete census nor global Top N is published. Partial original facts: %s", reason, result.PacketCount, result.TrackedFlowCount, result.GroupBudgetExceeded, payloadRef), RawRef: payloadRef, Timestamp: time.Now()}, nil
+			return types.ToolResult{ToolName: t.Name(), Summary: text.String() + fmt.Sprintf("Packet endpoint query partial: %s; in-scope records=%d, tracked groups=%d, group budget exceeded=%t. Neither a complete census nor global Top N is published. Partial original facts: %s", reason, result.PacketCount, result.TrackedFlowCount, result.GroupBudgetExceeded, payloadRef), RawRef: payloadRef, Timestamp: time.Now()}, nil
 		}
 		fmt.Fprintf(&text, "PCAP endpoint groups: source=%s; status=complete; records=%d; grouped records=%d; ungrouped records=%d; endpoint groups=%d; displayed groups=%d; omitted groups=%d. Ordering is captured frame bytes descending. Epoch observation bounds=%s..%s (%s precision). Groups are not sessions, connections or requests; frame lengths are not payload.\n", path, result.PacketCount, result.GroupedPackets, result.UngroupedPackets, *result.FlowCount, len(result.Members), result.OmittedTrackedFlows, packetTimestamp(result.MinTimestamp), packetTimestamp(result.MaxTimestamp), result.Header.Resolution)
 		for _, flow := range result.Members {
 			fmt.Fprintf(&text, "%s %s A=%s B=%s: records=%d captured/original=%d/%d bytes; A-to-B=%d B-to-A=%d same-endpoint=%d.\n", flow.Protocol, packetFlowDomain(flow), packetFlowEndpoint(flow.EndpointA), packetFlowEndpoint(flow.EndpointB), flow.Stats.Packets, flow.Stats.CapturedBytes, flow.Stats.OriginalBytes, flow.AToB.Packets, flow.BToA.Packets, flow.SameEndpoint.Packets)
 		}
-		fmt.Fprintf(&text, "Full native payload: %s. For exact directional counts, frame bytes and epoch bounds reuse packet_flows_observation summary/members/distribution selectors; no copied rows are needed.\n", payloadRef)
 		publication = packetFlowsPublication(r, result)
+		var views []string
+		for _, table := range publication.Tables {
+			views = append(views, string(table.View))
+		}
+		fmt.Fprintf(&text, "Full native payload: %s. Reuse packet_flows_observation %s selectors from this query; no copied rows are needed.\n", payloadRef, strings.Join(views, "/"))
 	case tracequery.ViewPacketDNS:
 		publication = packetDNSPublication(r, *query.Payload.PacketDNS)
 		writeDNSPreview(&text, publication)
