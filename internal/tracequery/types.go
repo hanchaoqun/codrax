@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/hanchaoqun/codrax/internal/attachment"
+	"github.com/hanchaoqun/codrax/internal/pcapinput"
 	"github.com/hanchaoqun/codrax/internal/tracewire"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
@@ -1273,6 +1274,7 @@ type Result struct {
 	// by it.
 	IntegrityCaveatForms []types.TraceIntegrityCaveatForm `json:"-"`
 
+	PacketDNS       *pcapinput.DNSResult             `json:"packet_dns,omitempty"`
 	PacketFlows     *tracewire.PacketFlowsResult     `json:"packet_flows,omitempty"`
 	PacketInventory *tracewire.PacketInventoryResult `json:"packet_inventory,omitempty"`
 

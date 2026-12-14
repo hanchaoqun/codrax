@@ -510,13 +510,10 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 		if err := traceCatalogBindQuery(ctx, catalogTickets, p, path, material); err != nil {
 			return traceQueryPreparedMaterialFailure(path, p.View, err), nil
 		}
-		if tracequery.CanonicalViewName(p.View) == tracequery.ViewPacketFlows {
-			return t.packetFlows(ctx, p, path)
-		}
-		return t.packetInventory(ctx, p, path)
+		return t.packetQuery(ctx, p, path)
 	}
 	if traceQuerySourceIsPCAP(path) {
-		return traceQueryPacketSelectionRepair("This source is a packet capture. Retry with view=packet_inventory for packet records or view=packet_flows for bidirectional endpoint groups, source/path and optional limit only; scheduler Trace views and coordinates do not apply."), nil
+		return traceQueryPacketSelectionRepair("This source is a packet capture. Retry with view=packet_dns for DNS pairs and timing, view=packet_inventory for packet records or view=packet_flows for bidirectional endpoint groups, source/path and optional limit only; scheduler Trace views and coordinates do not apply."), nil
 	}
 	if err := tracequery.ValidateTraceInputPath(runCtx, path); err != nil {
 		// Preserve the established cancellation contract: a warm canceled call

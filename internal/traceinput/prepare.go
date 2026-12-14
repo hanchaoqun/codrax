@@ -442,6 +442,7 @@ func packetPreparationPreview(source string, sourceBytes int64, h pcapinput.Head
 	required := fmt.Sprintf("# codrax-source: %s\nClassic PCAP 2.4; source_bytes=%d; link_type=%d; timestamp_resolution=%s.\nQuery material: original binary. Preparation: global header validated; packet records not queried.\nClock: native epoch seconds; no Trace-clock alignment.\nQuery (optional limit):\ntrace_query {\"source\":\"attached_trace\",\"view\":\"packet_inventory\"}\ntrace_query {\"source\":\"attached_trace\",\"view\":\"packet_flows\"}\n", source, sourceBytes, h.LinkType, h.Resolution)
 	optional := []string{
 		"Inventory: complete record counts with bounded record preview; endpoint groups: TCP/UDP directional frame counts/bytes, not sessions.\n",
+		"DNS timing: use view=packet_dns on the same source for UDP/53 pairs, percentiles and requests with no observed reply.\n",
 		"Queries validate packet records; malformed tails remain partial. Preview limits do not bound the scanned population.\n",
 		"No scheduler time, line or thread filters apply. Captured/original frame bytes are separate quantities, not payload or bandwidth.\n",
 	}

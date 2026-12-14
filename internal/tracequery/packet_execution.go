@@ -50,8 +50,8 @@ func (r PacketQueryResult) SourceVersionToken() string {
 // The ordinary indexed Run and Trace recovery adapters remain out of domain.
 func StreamPacketQuery(ctx context.Context, path, view string, limit int) (PacketQueryResult, error) {
 	var out PacketQueryResult
-	if view != ViewPacketInventory && view != ViewPacketFlows {
-		return out, fmt.Errorf("packet execution requires packet_inventory or packet_flows, got %q", view)
+	if !IsPacketView(view) || CanonicalViewName(view) != view {
+		return out, fmt.Errorf("packet execution requires packet_inventory, packet_flows or packet_dns, got %q", view)
 	}
 	if limit < 0 || limit > pcapinput.MaxLimit {
 		return out, fmt.Errorf("packet member limit must be between 0 and %d", pcapinput.MaxLimit)
@@ -70,6 +70,12 @@ func StreamPacketQuery(ctx context.Context, path, view string, limit int) (Packe
 			return PacketQueryResult{}, err
 		}
 		out.Payload.PacketFlows, out.receipt = &r.PacketFlowsResult, r
+	case ViewPacketDNS:
+		r, err := pcapinput.StreamDNS(ctx, path, limit, nil)
+		if err != nil {
+			return PacketQueryResult{}, err
+		}
+		out.Payload.PacketDNS, out.receipt = &r, r
 	}
 	b, err := json.Marshal(out.Payload)
 	if err != nil {

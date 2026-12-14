@@ -208,6 +208,7 @@ type ViewCompaction struct {
 }
 
 var viewCapacityTable = map[string]ViewCapacity{
+	ViewPacketDNS:           {View: ViewPacketDNS, Execution: ExecutionStreamingPacket, DefaultLimit: 32, MaxLimit: 64, Dimension: CompactionDimensionEvents},
 	ViewPacketFlows:         {View: ViewPacketFlows, Execution: ExecutionStreamingPacket, DefaultLimit: 32, MaxLimit: 64, Dimension: CompactionDimensionEvents},
 	ViewPacketInventory:     {View: ViewPacketInventory, Execution: ExecutionStreamingPacket, DefaultLimit: 32, MaxLimit: 64, Dimension: CompactionDimensionEvents},
 	ViewPerfSamplingTree:    {View: ViewPerfSamplingTree, Execution: ExecutionIndexedTrace, DefaultLimit: 64, MaxLimit: 256, Dimension: CompactionDimensionEvents},

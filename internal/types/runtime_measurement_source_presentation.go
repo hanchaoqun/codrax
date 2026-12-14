@@ -99,7 +99,7 @@ func (t RuntimeMeasurementTable) NativeSourceTitleBasis() (RuntimeMeasurementSou
 		OriginalSource: p.original, QuerySource: p.queryPath, QuerySourceVersion: p.generation,
 		Role: p.role, RoleBasis: p.roleBasis, QueryWindow: p.window.format(""), QuerySelection: p.selection,
 		ReferenceLimit: p.referenceUse.limit(), ReferenceTID: p.referenceTID,
-		RequireCitedRows: p.referenceUse == runtimeMeasurementReferenceEndpoints || p.referenceUse == runtimeMeasurementReferenceInFlight,
+		RequireCitedRows: p.referenceUse == runtimeMeasurementReferenceEndpoints || p.referenceUse == runtimeMeasurementReferenceInFlight || p.referenceUse == runtimeMeasurementReferenceDNS,
 	}, true
 }
 

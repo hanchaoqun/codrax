@@ -22,6 +22,7 @@ const launchInstancesSchemaAddition = "LaunchInstances|*tracequery.LaunchInstanc
 
 func resultSchemaBeforeLaunchInstances(t *testing.T, schema string) string {
 	t.Helper()
+	schema = resultSchemaBeforePacketDNS(t, schema)
 	var previous []string
 	count := 0
 	for _, field := range strings.Split(schema, ";") {

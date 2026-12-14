@@ -1,0 +1,9 @@
+ID="trace_packet_dns"
+NAME="Attached packet capture — DNS timing and unmatched requests"
+QUESTION="请帮我看一下这份抓包里的 DNS 解析情况。总共有多少次请求，多少次能和回复对应上？请求到回复的 P95 耗时是多少，对应哪两个包？有没有没找到回复的请求，能据此判断解析失败吗？请标出相关包号以便复核，不要展示通信地址、域名或报文内容。"
+: "${CODRAX_HMC_REAL_DNS_PCAP:?set CODRAX_HMC_REAL_DNS_PCAP to the pinned original capture; see trace_packet_dns.oracle.md}"
+HTRACE_FILE="$CODRAX_HMC_REAL_DNS_PCAP"
+FIXTURE="eval/fixtures/stub_repo"
+N_DEFAULT=1
+EXPECT_SUCCESSFUL_TOOL_RESULTS="trace_query"
+EXPECT_PRIMARY_MATCHES_TEXT_REGEX="[^[:space:]]"

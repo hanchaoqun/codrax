@@ -256,8 +256,7 @@ func renderStepBody(step *Step, outcome stepOutcome) stepBody {
 	if step.View == "event_search" {
 		return renderEventSearchBody(step, res)
 	}
-	if (res.View == tracequery.ViewPacketInventory && res.PacketInventory != nil) ||
-		(res.View == tracequery.ViewPacketFlows && res.PacketFlows != nil) {
+	if _, ok := nativePacketStatus(res); ok {
 		return renderPacketStepBody(step, res)
 	}
 	var meta []string
@@ -561,8 +560,7 @@ func minInt(a, b int) int {
 
 func renderResultMeta(res *tracequery.Result, emit func(string)) {
 	parts := []string{"result:", "view=" + res.View}
-	if (res.View == tracequery.ViewPacketInventory && res.PacketInventory != nil) ||
-		(res.View == tracequery.ViewPacketFlows && res.PacketFlows != nil) {
+	if _, ok := nativePacketStatus(res); ok {
 		// The dedicated native face carries packet counts and epoch coordinates.
 		// Unpopulated Trace line/event counters are not measured packet zeros.
 		emit(strings.Join(parts, " "))
@@ -823,7 +821,7 @@ var packetFlowsExactDetailTypes = func() map[reflect.Type]bool {
 
 func walkStructDetailWithPolicy(v reflect.Value, path string, emit func(string), depth int, policy *detailRenderPolicy) {
 	t := v.Type()
-	if packetInventoryExactDetailTypes[t] || packetFlowsExactDetailTypes[t] {
+	if packetInventoryExactDetailTypes[t] || packetFlowsExactDetailTypes[t] || packetDNSExactDetailTypes[t] {
 		// Packet DTO presence is native evidence: required zero/false survives,
 		// optional nil stays unknown, and exact epoch strings are never aligned.
 		renderExactNativeDTO(v, path, emit, depth, policy)

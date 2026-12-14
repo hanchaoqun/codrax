@@ -15,6 +15,14 @@ func capabilityMetricDescriptors() []MetricCapability {
 		return MetricCapability{ID: id, Summary: summary, Outputs: outputs, Requirements: requirements, Limitations: []string{limit}}
 	}
 	metrics := []MetricCapability{
+		m(ViewPacketDNS, "Observed UDP DNS request/reply timing and coverage.", []CapabilityOutput{
+			o("packet_dns", "capture_records request_records response_records unique_pairs unanswered_request_count orphan_responses", "count", "all capture records vs eligible endpoints; one pair accounts for one request and one response"),
+			o("packet_dns", "ambiguous_requests ambiguous_responses invalid_time_pairs unsupported_dns_records", "count", "ambiguous endpoints, clock-reversed pairs and recognized but unsupported records have no measured interval"),
+			o("packet_dns", "pcap_sha256 pair_roster_sha256", "identity", "original capture and complete ordered pair roster before preview"),
+			o("packet_dns", "unanswered_request_records", "record number", "bounded request preview with no matched response in scope"),
+			o("packet_dns.members", "request_record response_record elapsed", "record numbers / capture_us or capture_ns", "pairs in request order; native unit is packet_dns.unit, not Trace seconds"),
+			o("packet_dns.percentiles", "percentile rank request_record response_record elapsed", "percent / rank / record numbers / native ticks", "nearest rank over all unique pairs; actual witnesses, not additional pairs; empty if none"),
+		}, r("", nil, "", "Complete classic PCAP scan, recorded interface, unfragmented UDP/53 and a single uncompressed question. Unsupported observations cannot prove absence."), PacketDNSTeaching),
 		m(ViewPacketFlows, "Observed TCP/UDP endpoint groups and directional recorded frame accounting.", []CapabilityOutput{
 			o("packet_flows", "packet_count grouped_packets ungrouped_packets truncated_packets out_of_order_packets", "count", "complete scanned record population only when status=complete; grouped and ungrouped partition records, not connections"),
 			o("packet_flows", "flow_count tracked_flow_count omitted_tracked_flows group_limit", "count", "flow_count is present only for complete group coverage; tracked groups and preview omissions do not replace an unknown total; independent group memory cap is 4096"),

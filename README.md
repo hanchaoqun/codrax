@@ -34,7 +34,9 @@ codrax --repo /path/to/your/code-repo --request "这个配置项在哪里定义�
 
 LLM provider、MCP、trace、operation skills 等详细配置见 [docs/user_guide.md](docs/user_guide.md)。
 
-经典 PCAP 的 UDP DNS 配对也可以完全离线运行，不需要模型或仓库：
+通过 `--htrace capture.pcap` 附加经典 PCAP 后，可直接询问 DNS 请求、未见回复的包号或 P95 耗时。对应查询为 `trace_query {"source":"attached_trace","view":"packet_dns","limit":4}`，原生表格按毫秒展示，预览上限分别作用于有效配对和未见回复两组。抓包时钟不套用 Trace 时间窗。
+
+UDP DNS 配对也可以完全离线运行，不需要模型或仓库；按指定回复包号复核时使用以下命令：
 
 ```bash
 codrax trace dns --input capture.pcap --response-records 20,41 --limit 4

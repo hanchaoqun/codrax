@@ -54,7 +54,7 @@ func TestHMC307UndeclaredExecutionFailsClosed(t *testing.T) {
 }
 
 func TestHMC307PacketViewRejectedBeforeIndexedAccess(t *testing.T) {
-	for _, view := range []string{ViewPacketFlows, ViewPacketInventory} {
+	for _, view := range []string{ViewPacketFlows, ViewPacketInventory, ViewPacketDNS} {
 		got := Run(nil, Query{View: view, TimeStart: 1, TimeEnd: 2})
 		if got.View != view || len(got.Events) != 0 || len(got.EvidencePack) != 0 || !strings.Contains(strings.Join(got.Caveats, "\n"), "no indexed_run execution adapter") {
 			t.Fatalf("unimplemented entry acquired results: %+v", got)

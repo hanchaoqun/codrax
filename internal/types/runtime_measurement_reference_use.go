@@ -16,6 +16,7 @@ const (
 	runtimeMeasurementReferenceSamples
 	runtimeMeasurementReferenceEndpoints
 	runtimeMeasurementReferenceInFlight
+	runtimeMeasurementReferenceDNS
 )
 
 func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementReferenceUse {
@@ -30,6 +31,8 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 		return runtimeMeasurementReferenceEndpoints
 	case "io_inflight", RuntimeIOInFlightGroupsPredicate:
 		return runtimeMeasurementReferenceInFlight
+	case "packet_dns_observation":
+		return runtimeMeasurementReferenceDNS
 	default:
 		return runtimeMeasurementReferenceUnspecified
 	}
@@ -37,6 +40,8 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 
 func (u runtimeMeasurementReferenceUse) limit() string {
 	switch u {
+	case runtimeMeasurementReferenceDNS:
+		return "Percentiles use all uniquely timed pairs, not the preview. No observed reply does not prove timeout or loss. Capture intervals are not server, app or thread time."
 	case runtimeMeasurementReferenceSchedulerPopulation:
 		return "Closed system-wide intervals; runnable is not running. Zero contribution is not absence. Peak or busy time does not prove sustained saturation or a thread cause."
 	case runtimeMeasurementReferenceThreadStates:

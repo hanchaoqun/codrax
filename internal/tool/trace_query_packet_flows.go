@@ -1,78 +1,14 @@
 package tool
 
 import (
-	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"net"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/hanchaoqun/codrax/internal/tracequery"
 	"github.com/hanchaoqun/codrax/internal/tracewire"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
-
-func (t *TraceQuery) packetFlows(ctx *types.BusContext, p traceQueryParams, path string) (types.ToolResult, error) {
-	physical, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return types.ToolResult{ToolName: t.Name(), Summary: err.Error(), Timestamp: time.Now()}, nil
-	}
-	path = filepath.Clean(physical)
-	query, err := tracequery.StreamPacketQuery(contextFromBus(ctx), path, tracequery.ViewPacketFlows, p.Limit.Int())
-	if err != nil {
-		if traceQueryIsCancellation(err) {
-			return traceQueryCancellationResult(p.View, path, err), nil
-		}
-		return types.ToolResult{ToolName: t.Name(), Summary: "Packet endpoint query failed; no complete census was published: " + err.Error(), Timestamp: time.Now()}, nil
-	}
-	result := *query.Payload.PacketFlows
-	payload, err := json.Marshal(query.Payload)
-	if err != nil {
-		return types.ToolResult{ToolName: t.Name(), Summary: err.Error(), Timestamp: time.Now()}, nil
-	}
-	payloadRef := StoreBlobArtifact(ctxWorkDir(ctx), t.Name(), "packet-flows.json", string(payload))
-	if result.Status != "complete" || result.FlowCount == nil {
-		reason := "incomplete group coverage"
-		if result.Failure != nil {
-			reason = fmt.Sprintf("%s at byte %d", result.Failure.Code, result.Failure.Offset)
-		}
-		return types.ToolResult{ToolName: t.Name(), Summary: fmt.Sprintf("Packet endpoint query partial: %s; scanned records=%d, tracked groups=%d, group budget exceeded=%t. Neither a complete census nor global Top N is published. Partial original facts: %s", reason, result.PacketCount, result.TrackedFlowCount, result.GroupBudgetExceeded, payloadRef), RawRef: payloadRef, Timestamp: time.Now()}, nil
-	}
-	if err := query.ValidateCurrentSource(); err != nil {
-		return types.ToolResult{ToolName: t.Name(), Summary: err.Error(), RawRef: payloadRef, Timestamp: time.Now()}, nil
-	}
-	scope := fmt.Sprintf("pcap-flows:%x", sha256.Sum256(append([]byte(query.SourceVersionToken()+"\x00"+strconv.Itoa(p.Limit.Int())+"\x00"), payload...)))
-	var text strings.Builder
-	fmt.Fprintf(&text, "PCAP endpoint groups: source=%s; status=complete; records=%d; grouped records=%d; ungrouped records=%d; endpoint groups=%d; displayed groups=%d; omitted groups=%d. Ordering is captured frame bytes descending. Epoch observation bounds=%s..%s (%s precision). Groups are not sessions, connections or requests; frame lengths are not payload.\n", path, result.PacketCount, result.GroupedPackets, result.UngroupedPackets, *result.FlowCount, len(result.Members), result.OmittedTrackedFlows, packetTimestamp(result.MinTimestamp), packetTimestamp(result.MaxTimestamp), result.Header.Resolution)
-	for _, flow := range result.Members {
-		fmt.Fprintf(&text, "%s %s A=%s B=%s: records=%d captured/original=%d/%d bytes; A-to-B=%d B-to-A=%d same-endpoint=%d.\n", flow.Protocol, packetFlowDomain(flow), packetFlowEndpoint(flow.EndpointA), packetFlowEndpoint(flow.EndpointB), flow.Stats.Packets, flow.Stats.CapturedBytes, flow.Stats.OriginalBytes, flow.AToB.Packets, flow.BToA.Packets, flow.SameEndpoint.Packets)
-	}
-	fmt.Fprintf(&text, "Full native payload: %s. For exact directional counts, frame bytes and epoch bounds reuse packet_flows_observation summary/members/distribution selectors; no copied rows are needed.\n", payloadRef)
-	preview, rawRef := StoreBlob(ctx, t.Name(), text.String())
-	if rawRef == "" {
-		rawRef = payloadRef
-	}
-	now := time.Now()
-	ref := types.ObservationSourceRef{Kind: types.ObservationSourceRuntimeArtifact, Path: path, ArtifactKind: "trace", TimeDomain: "pcap_epoch_seconds", ClockAlignment: "unaligned", PayloadRef: payloadRef, RawRef: rawRef, QueryScopeID: scope}
-	r := types.ObservationRecord{ID: "trace_query:" + scope + "#endpoint-groups", Origin: types.AnswerEvidenceOriginRuntimeArtifact, Producer: "trace_query", Role: types.AnswerAggregateRoleSupportingCoverage, GroundingPolicy: types.ClaimGroundingHard, ProvenanceLane: types.ObservationProvenanceArtifactSpan, SourceRef: ref, ClaimKey: "packet_flows_observation", Predicate: "packet_flows_observation", Subject: "packet endpoint groups", Object: "complete", Summary: "Complete packet endpoint grouping; bounded group preview; native epoch clock and directional frame lengths, not sessions or causal relationships", ObservedAt: now.Format(time.RFC3339Nano), Confidence: 1}
-	publication := packetFlowsPublication(r, result)
-	data, err := json.Marshal(publication)
-	if err != nil || len(data) > 64<<10 {
-		return types.ToolResult{ToolName: t.Name(), Summary: "Packet endpoint publication exceeds the bounded native receipt; no truncated publication was accepted", RawRef: payloadRef, Timestamp: now}, nil
-	}
-	r.RichNotes = []string{types.TraceNoteKeyRuntimeMeasurement + "=" + string(data)}
-	sealed, ok := types.PublishRuntimeRawMeasurement(r)
-	if !ok {
-		return types.ToolResult{ToolName: t.Name(), Summary: "Packet endpoint raw-fact publication validation failed", RawRef: payloadRef, Timestamp: now}, nil
-	}
-	if err := query.ValidateCurrentSource(); err != nil {
-		return types.ToolResult{ToolName: t.Name(), Summary: err.Error(), RawRef: payloadRef, Timestamp: now}, nil
-	}
-	return types.ToolResult{ToolName: t.Name(), Success: true, Summary: preview, RawRef: rawRef, Timestamp: now, Observations: []types.ObservationRecord{sealed}, TraceQuerySourceRead: types.TraceQueryPhysicalSourceReadCandidate(path)}, nil
-}
 
 func packetFlowEndpoint(e tracewire.PacketFlowEndpoint) string {
 	return net.JoinHostPort(e.Address, strconv.Itoa(int(e.Port)))

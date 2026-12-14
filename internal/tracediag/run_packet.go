@@ -21,6 +21,20 @@ func scriptUsesPacketDomain(s *Script) bool {
 	return false
 }
 
+// A declared packet view is not evidence without its matching native face.
+// Derive report admission and completion from the same typed result.
+func nativePacketStatus(res *tracequery.Result) (string, bool) {
+	switch {
+	case res.View == tracequery.ViewPacketInventory && res.PacketInventory != nil:
+		return res.PacketInventory.Status, true
+	case res.View == tracequery.ViewPacketFlows && res.PacketFlows != nil:
+		return res.PacketFlows.Status, true
+	case res.View == tracequery.ViewPacketDNS && res.PacketDNS != nil:
+		return res.PacketDNS.Status, true
+	}
+	return "", false
+}
+
 // One script has one physical source. A packet execution domain has no Trace
 // thread, line or relative-clock selectors, including inherited defaults.
 // V2 static steps remain valid; Trace discovery/fan-out needs a separate run.
@@ -102,7 +116,14 @@ func runPacketScript(ctx context.Context, opts Options, w io.Writer, script *Scr
 	rw.line(fmt.Sprintf("codrax_version=%s build_time=%s generated_at=%s", opts.Version, opts.BuildTime, at.Format(time.RFC3339)))
 	rw.line(fmt.Sprintf("capture=%s size_bytes=%d sha256=%s source_version=%s", filepath.Base(physical), version.SourceBytes(), digest, version.Fingerprint()))
 	rw.line(fmt.Sprintf("script=%s version=%d steps=%d execution=streaming_packet", filepath.Base(opts.ScriptPath), script.Version, len(script.Steps)))
-	rw.line("说明: 原件只读;时间为 PCAP 原生 epoch 秒,不对齐 Trace 时钟;帧长不是应用载荷。全部记录聚合与最多 64 个可见记录/流分开;max_lines 仅限制展示。")
+	explanation := "说明: 原件只读;时间为 PCAP 原生 epoch 秒,不对齐 Trace 时钟;帧长不是应用载荷。全部记录聚合与最多 64 个可见记录/流分开;max_lines 仅限制展示。"
+	for _, step := range script.Steps {
+		if step.View == tracequery.ViewPacketDNS {
+			explanation = "说明: 原件只读;PCAP 记录时间为 epoch 秒，DNS 配对时差按 unit 的微秒或纳秒，不对齐 Trace 时钟。帧长不是应用载荷。全量统计与每类最多 64 个预览分开;max_lines 仅限制展示。"
+			break
+		}
+	}
+	rw.line(explanation)
 	statuses := make([]StepStatus, 0, len(script.Steps))
 	packetDisplays := make([]string, len(script.Steps))
 	for i := range script.Steps {
@@ -139,8 +160,7 @@ func runPacketScript(ctx context.Context, opts Options, w io.Writer, script *Scr
 			if body.total > len(body.lines) {
 				rw.line(fmt.Sprintf("…共 %d 行,按帽截断至 %d,余 %d 行未列", body.total, len(body.lines), body.total-len(body.lines)))
 			}
-			complete := query.Payload.PacketInventory != nil && query.Payload.PacketInventory.Status == "complete" || query.Payload.PacketFlows != nil && query.Payload.PacketFlows.Status == "complete"
-			if !complete {
+			if native, ok := nativePacketStatus(&query.Payload); !ok || native != "complete" {
 				status.Err = fmt.Errorf("packet query incomplete; retained partial observations do not establish a complete capture")
 				rw.line("[步骤失败] " + status.Err.Error())
 			}

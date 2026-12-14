@@ -8,7 +8,7 @@ const PacketFlowsTeaching = "For classic PCAP endpoint traffic use view=packet_f
 // request-text heuristic. Packet observations cannot inherit Trace coordinates.
 func IsPacketView(view string) bool {
 	switch CanonicalViewName(view) {
-	case ViewPacketInventory, ViewPacketFlows:
+	case ViewPacketInventory, ViewPacketFlows, ViewPacketDNS:
 		return true
 	}
 	return false

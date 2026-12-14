@@ -8,12 +8,32 @@ import (
 	"github.com/hanchaoqun/codrax/internal/tracequery"
 )
 
+// Admit only the three reviewed public DNS shapes through Result. The
+// private source identity embedded in the query receipt is not a DTO field.
+var packetDNSExactDetailTypes = func() map[reflect.Type]bool {
+	root := reflect.TypeOf(tracequery.Result{}.PacketDNS).Elem()
+	admitted := map[reflect.Type]bool{root: true}
+	for _, name := range []string{"Members", "Percentiles"} {
+		if f, ok := root.FieldByName(name); ok && f.Type.Kind() == reflect.Slice {
+			admitted[f.Type.Elem()] = true
+		}
+	}
+	return admitted
+}()
+
+func isEmbeddedDNSPair(owner reflect.Type, field reflect.StructField) bool {
+	return field.Anonymous && field.Tag.Get("json") == "" && field.Name == "DNSPair" &&
+		packetDNSExactDetailTypes[owner] && packetDNSExactDetailTypes[field.Type]
+}
+
 // Row positions come from the typed renderer, never from matching report text.
 // The native preview census and the report's actually written complete rows
 // have separate authorities, including when the outer report cap is reached.
 type packetReportAccounting struct {
 	memberRows   []int
 	categoryRows []int
+	dns          bool
+	unanswered   []int
 	nativeStatus string
 	failure      string
 }
@@ -29,6 +49,10 @@ func (a *packetReportAccounting) summary(shownLines int) string {
 		return count
 	}
 	members, categories := visible(a.memberRows), visible(a.categoryRows)
+	if a.dns {
+		unanswered := visible(a.unanswered)
+		return fmt.Sprintf("native_status=%s native_preview_members=%d displayed_members=%d undisplayed_preview_members=%d native_percentiles=%d displayed_percentiles=%d native_preview_unanswered=%d displayed_unanswered=%d; 分位见证不另计配对，展示省略不改变原生聚合或查询完成状态", a.nativeStatus, len(a.memberRows), members, len(a.memberRows)-members, len(a.categoryRows), categories, len(a.unanswered), unanswered)
+	}
 	return fmt.Sprintf("native_status=%s native_preview_members=%d displayed_members=%d undisplayed_preview_members=%d native_classification_entries=%d displayed_classification_entries=%d undisplayed_classification_entries=%d%s; 展示省略不改变原生聚合或查询完成状态", a.nativeStatus, len(a.memberRows), members, len(a.memberRows)-members, len(a.categoryRows), categories, len(a.categoryRows)-categories, a.failure)
 }
 
@@ -49,15 +73,20 @@ func renderPacketStepBody(step *Step, res *tracequery.Result) stepBody {
 	renderResultMeta(res, emit)
 	var root reflect.Value
 	var categories []string
-	if res.PacketInventory != nil && res.View == tracequery.ViewPacketInventory {
+	switch res.View {
+	case tracequery.ViewPacketInventory:
 		root = reflect.ValueOf(res.PacketInventory).Elem()
 		categories = []string{"Protocols", "DecodeStatuses", "Directions"}
-	} else {
+	case tracequery.ViewPacketFlows:
 		root = reflect.ValueOf(res.PacketFlows).Elem()
 		categories = []string{"Ungrouped"}
+	case tracequery.ViewPacketDNS:
+		root = reflect.ValueOf(res.PacketDNS).Elem()
+		categories = []string{"Percentiles"}
+		a.dns = true
 	}
 	a.nativeStatus = formatScalar(root.FieldByName("Status"))
-	if failure := root.FieldByName("Failure"); !failure.IsNil() {
+	if failure := root.FieldByName("Failure"); failure.IsValid() && !failure.IsNil() {
 		var lines []string
 		renderExactNativeDTO(failure.Elem(), "failure", func(line string) { lines = append(lines, line) }, 0, nil)
 		a.failure = " native_failure={" + strings.Join(lines, " | ") + "}"
@@ -72,6 +101,9 @@ func renderPacketStepBody(step *Step, res *tracequery.Result) stepBody {
 	for _, field := range append([]string{"Members"}, categories...) {
 		value := head.FieldByName(field)
 		value.Set(reflect.Zero(value.Type()))
+	}
+	if a.dns {
+		head.FieldByName("UnansweredRequestRecords").SetZero()
 	}
 	renderExactNativeDTO(head, path, emit, 0, &nonEventDetailPolicy)
 	emitCollection := func(name string, positions *[]int) {
@@ -88,6 +120,11 @@ func renderPacketStepBody(step *Step, res *tracequery.Result) stepBody {
 	}
 	for _, name := range categories {
 		emitCollection(name, &a.categoryRows)
+	}
+	if a.dns {
+		// Keep the unmatched preview ahead of ordinary pairs, like the
+		// native members table. Percentiles already show paired witnesses.
+		emitCollection("UnansweredRequestRecords", &a.unanswered)
 	}
 	emitCollection("Members", &a.memberRows)
 	return stepBody{lines: sink.lines, total: sink.total, packet: a}

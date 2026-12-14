@@ -19,7 +19,7 @@ import (
 )
 
 func traceQueryPacketInventorySchema(schema string) string {
-	teaching, _ := json.Marshal(tracequery.PacketInventoryTeaching + " " + tracequery.PacketFlowsTeaching)
+	teaching, _ := json.Marshal(strings.Join([]string{tracequery.PacketDNSTeaching, tracequery.PacketInventoryTeaching, tracequery.PacketFlowsTeaching}, " "))
 	return strings.Replace(schema, "The deterministic trace view to compute.", "The deterministic trace view to compute. "+string(teaching[1:len(teaching)-1]), 1)
 }
 
@@ -60,50 +60,92 @@ func traceQuerySourceIsPCAP(path string) bool {
 	return err == nil && pcapinput.HasMagic(b[:])
 }
 
-func (t *TraceQuery) packetInventory(ctx *types.BusContext, p traceQueryParams, path string) (types.ToolResult, error) {
+// A packet view never falls through to a record inventory. One validated
+// execution owns the payload, model preview and native tables for this call.
+func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path string) (types.ToolResult, error) {
 	physical, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return types.ToolResult{ToolName: t.Name(), Summary: err.Error(), Timestamp: time.Now()}, nil
 	}
 	path = filepath.Clean(physical)
-	query, err := tracequery.StreamPacketQuery(contextFromBus(ctx), path, tracequery.ViewPacketInventory, p.Limit.Int())
+	view := tracequery.CanonicalViewName(p.View)
+	query, err := tracequery.StreamPacketQuery(contextFromBus(ctx), path, view, p.Limit.Int())
 	if err != nil {
 		if traceQueryIsCancellation(err) {
 			return traceQueryCancellationResult(p.View, path, err), nil
 		}
-		return types.ToolResult{ToolName: t.Name(), Summary: "Packet capture query failed; no complete inventory was published: " + err.Error(), Timestamp: time.Now()}, nil
+		return types.ToolResult{ToolName: t.Name(), Summary: "Packet query failed; no complete facts were published: " + err.Error(), Timestamp: time.Now()}, nil
 	}
-	result := *query.Payload.PacketInventory
 	payload, err := json.Marshal(query.Payload)
 	if err != nil {
 		return types.ToolResult{ToolName: t.Name(), Summary: err.Error(), Timestamp: time.Now()}, nil
 	}
-	payloadRef := StoreBlobArtifact(ctxWorkDir(ctx), t.Name(), "packet-inventory.json", string(payload))
-	if result.Status != "complete" {
-		return types.ToolResult{ToolName: t.Name(), Summary: fmt.Sprintf("Packet inventory incomplete: %s at byte %d after %d valid records. This is not a zero-packet or complete-capture result. Partial raw record facts: %s", result.Failure.Code, result.Failure.Offset, result.PacketCount, payloadRef), RawRef: payloadRef, Timestamp: time.Now()}, nil
+	var filename, prefix, suffix, subject, description string
+	switch view {
+	case tracequery.ViewPacketInventory:
+		filename, prefix, suffix = "packet-inventory.json", "pcap", "packets"
+		subject, description = "packet capture records", "Complete file record inventory; bounded packet preview; native epoch clock, lengths and explicit protocol decoding status"
+	case tracequery.ViewPacketFlows:
+		filename, prefix, suffix = "packet-flows.json", "pcap-flows", "endpoint-groups"
+		subject, description = "packet endpoint groups", "Complete packet endpoint grouping; bounded group preview; native epoch clock and directional frame lengths, not sessions or causal relationships"
+	case tracequery.ViewPacketDNS:
+		filename, prefix, suffix = "packet-dns.json", "pcap-dns", "dns"
+		subject, description = "DNS request/reply timing", "Unique DNS pairs on the capture clock, full-population percentiles and bounded previews. No application timing or causal inference."
+	default:
+		return traceQueryPacketSelectionRepair("No native publication for this packet view."), nil
 	}
+	scope := fmt.Sprintf("%s:%x", prefix, sha256.Sum256(append([]byte(query.SourceVersionToken()+"\x00"+strconv.Itoa(p.Limit.Int())+"\x00"), payload...)))
+	payloadRef := StoreBlobArtifact(ctxWorkDir(ctx), t.Name(), filename, string(payload))
 	if err := query.ValidateCurrentSource(); err != nil {
-		return types.ToolResult{ToolName: t.Name(), Summary: err.Error(), Timestamp: time.Now()}, nil
+		return types.ToolResult{ToolName: t.Name(), Summary: err.Error(), RawRef: payloadRef, Timestamp: time.Now()}, nil
 	}
-	scope := fmt.Sprintf("pcap:%x", sha256.Sum256(append([]byte(query.SourceVersionToken()+"\x00"+strconv.Itoa(p.Limit.Int())+"\x00"), payload...)))
-	minTime, maxTime := packetTimestamp(result.MinTimestamp), packetTimestamp(result.MaxTimestamp)
+	now := time.Now()
+	ref := types.ObservationSourceRef{Kind: types.ObservationSourceRuntimeArtifact, Path: path, ArtifactKind: "trace", TimeDomain: "pcap_epoch_seconds", ClockAlignment: "unaligned", PayloadRef: payloadRef, QueryScopeID: scope}
+	predicate := view + "_observation"
+	r := types.ObservationRecord{ID: "trace_query:" + scope + "#" + suffix, Origin: types.AnswerEvidenceOriginRuntimeArtifact, Producer: "trace_query", Role: types.AnswerAggregateRoleSupportingCoverage, GroundingPolicy: types.ClaimGroundingHard, ProvenanceLane: types.ObservationProvenanceArtifactSpan, SourceRef: ref, ClaimKey: predicate, Predicate: predicate, Subject: subject, Object: "complete", Summary: description, ObservedAt: now.Format(time.RFC3339Nano), Confidence: 1}
+	var publication types.RuntimeMeasurementPublication
 	var text strings.Builder
-	fmt.Fprintf(&text, "PCAP packet inventory: source=%s; status=complete; records=%d; members=%d; omitted=%d. Epoch seconds min=%s max=%s (%s precision); captured frame bytes=%d; original frame bytes=%d; truncated records=%d. These lengths are not transport payload or physical bandwidth. No scheduler clock alignment, PID or thread identity.\n", path, result.PacketCount, len(result.Members), result.OmittedPackets, minTime, maxTime, result.Header.Resolution, result.CapturedBytes, result.OriginalBytes, result.TruncatedPackets)
-	for _, row := range result.Protocols {
-		fmt.Fprintf(&text, "Protocol %s: %d records.\n", row.Label, row.Count)
+	switch view {
+	case tracequery.ViewPacketInventory:
+		result := *query.Payload.PacketInventory
+		if result.Status != "complete" {
+			return types.ToolResult{ToolName: t.Name(), Summary: fmt.Sprintf("Packet inventory incomplete: %s at byte %d after %d valid records. This is not a zero-packet or complete-capture result. Partial raw record facts: %s", result.Failure.Code, result.Failure.Offset, result.PacketCount, payloadRef), RawRef: payloadRef, Timestamp: time.Now()}, nil
+		}
+		minTime, maxTime := packetTimestamp(result.MinTimestamp), packetTimestamp(result.MaxTimestamp)
+		fmt.Fprintf(&text, "PCAP packet inventory: source=%s; status=complete; records=%d; members=%d; omitted=%d. Epoch seconds min=%s max=%s (%s precision); captured frame bytes=%d; original frame bytes=%d; truncated records=%d. These lengths are not transport payload or physical bandwidth. No scheduler clock alignment, PID or thread identity.\n", path, result.PacketCount, len(result.Members), result.OmittedPackets, minTime, maxTime, result.Header.Resolution, result.CapturedBytes, result.OriginalBytes, result.TruncatedPackets)
+		for _, row := range result.Protocols {
+			fmt.Fprintf(&text, "Protocol %s: %d records.\n", row.Label, row.Count)
+		}
+		for _, row := range result.Members {
+			fmt.Fprintf(&text, "Record %d @ byte %d: epoch=%s; captured/original=%d/%d bytes; protocol=%s; %s:%s -> %s:%s; direction=%s; decode=%s; decoder_prefix_limited=%t; capture_truncated=%t.\n", row.Ordinal, row.FileOffset, row.Timestamp.Decimal, row.CapturedBytes, row.OriginalBytes, row.Protocol, packetString(row.SourceAddress), packetPort(row.SourcePort), packetString(row.DestinationAddress), packetPort(row.DestinationPort), row.Direction, row.DecodeStatus, row.DecoderPrefixLimited, row.Truncated)
+		}
+		fmt.Fprintf(&text, "Full native payload: %s. Reuse the native packet_inventory_observation summary/members/distribution selectors for factual presentation; member preview does not replace the complete record inventory.\n", payloadRef)
+		publication = packetInventoryPublication(r, result)
+	case tracequery.ViewPacketFlows:
+		result := *query.Payload.PacketFlows
+		if result.Status != "complete" || result.FlowCount == nil {
+			reason := "incomplete group coverage"
+			if result.Failure != nil {
+				reason = fmt.Sprintf("%s at byte %d", result.Failure.Code, result.Failure.Offset)
+			}
+			return types.ToolResult{ToolName: t.Name(), Summary: fmt.Sprintf("Packet endpoint query partial: %s; scanned records=%d, tracked groups=%d, group budget exceeded=%t. Neither a complete census nor global Top N is published. Partial original facts: %s", reason, result.PacketCount, result.TrackedFlowCount, result.GroupBudgetExceeded, payloadRef), RawRef: payloadRef, Timestamp: time.Now()}, nil
+		}
+		fmt.Fprintf(&text, "PCAP endpoint groups: source=%s; status=complete; records=%d; grouped records=%d; ungrouped records=%d; endpoint groups=%d; displayed groups=%d; omitted groups=%d. Ordering is captured frame bytes descending. Epoch observation bounds=%s..%s (%s precision). Groups are not sessions, connections or requests; frame lengths are not payload.\n", path, result.PacketCount, result.GroupedPackets, result.UngroupedPackets, *result.FlowCount, len(result.Members), result.OmittedTrackedFlows, packetTimestamp(result.MinTimestamp), packetTimestamp(result.MaxTimestamp), result.Header.Resolution)
+		for _, flow := range result.Members {
+			fmt.Fprintf(&text, "%s %s A=%s B=%s: records=%d captured/original=%d/%d bytes; A-to-B=%d B-to-A=%d same-endpoint=%d.\n", flow.Protocol, packetFlowDomain(flow), packetFlowEndpoint(flow.EndpointA), packetFlowEndpoint(flow.EndpointB), flow.Stats.Packets, flow.Stats.CapturedBytes, flow.Stats.OriginalBytes, flow.AToB.Packets, flow.BToA.Packets, flow.SameEndpoint.Packets)
+		}
+		fmt.Fprintf(&text, "Full native payload: %s. For exact directional counts, frame bytes and epoch bounds reuse packet_flows_observation summary/members/distribution selectors; no copied rows are needed.\n", payloadRef)
+		publication = packetFlowsPublication(r, result)
+	case tracequery.ViewPacketDNS:
+		publication = packetDNSPublication(r, *query.Payload.PacketDNS)
+		writeDNSPreview(&text, publication)
 	}
-	for _, row := range result.Members {
-		fmt.Fprintf(&text, "Record %d @ byte %d: epoch=%s; captured/original=%d/%d bytes; protocol=%s; %s:%s -> %s:%s; direction=%s; decode=%s; decoder_prefix_limited=%t; capture_truncated=%t.\n", row.Ordinal, row.FileOffset, row.Timestamp.Decimal, row.CapturedBytes, row.OriginalBytes, row.Protocol, packetString(row.SourceAddress), packetPort(row.SourcePort), packetString(row.DestinationAddress), packetPort(row.DestinationPort), row.Direction, row.DecodeStatus, row.DecoderPrefixLimited, row.Truncated)
-	}
-	fmt.Fprintf(&text, "Full native payload: %s. Reuse the native packet_inventory_observation summary/members/distribution selectors for factual presentation; member preview does not replace the complete record inventory.\n", payloadRef)
 	preview, rawRef := StoreBlob(ctx, t.Name(), text.String())
 	if rawRef == "" {
 		rawRef = payloadRef
 	}
-	now := time.Now()
-	ref := types.ObservationSourceRef{Kind: types.ObservationSourceRuntimeArtifact, Path: path, ArtifactKind: "trace", TimeDomain: "pcap_epoch_seconds", ClockAlignment: "unaligned", PayloadRef: payloadRef, RawRef: rawRef, QueryScopeID: scope}
-	r := types.ObservationRecord{ID: "trace_query:" + scope + "#packets", Origin: types.AnswerEvidenceOriginRuntimeArtifact, Producer: "trace_query", Role: types.AnswerAggregateRoleSupportingCoverage, GroundingPolicy: types.ClaimGroundingHard, ProvenanceLane: types.ObservationProvenanceArtifactSpan, SourceRef: ref, ClaimKey: "packet_inventory_observation", Predicate: "packet_inventory_observation", Subject: "packet capture records", Object: "complete", Summary: "Complete file record inventory; bounded packet preview; native epoch clock, lengths and explicit protocol decoding status", ObservedAt: now.Format(time.RFC3339Nano), Confidence: 1}
-	publication := packetInventoryPublication(r, result)
+	r.SourceRef.RawRef = rawRef
+	publication.Source = r.SourceRef
 	data, err := json.Marshal(publication)
 	if err != nil || len(data) > 64<<10 {
 		return types.ToolResult{ToolName: t.Name(), Summary: "Packet publication exceeds the bounded native receipt; no truncated publication was accepted", RawRef: payloadRef, Timestamp: now}, nil

@@ -55,6 +55,7 @@ var runtimeMeasurementProducerContracts = [...]runtimeMeasurementProducerContrac
 	{RuntimeResourceMeasurementPredicate, runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementDistributionView, runtimeMeasurementProducerResource, runtimeMeasurementProducerWindowUnspecified},
 	{"packet_inventory_observation", runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementDistributionView, runtimeMeasurementProducerRaw, runtimeMeasurementProducerWindowUnspecified},
 	{"packet_flows_observation", runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementDistributionView, runtimeMeasurementProducerRaw, runtimeMeasurementProducerWindowUnspecified},
+	{"packet_dns_observation", runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementDistributionView, runtimeMeasurementProducerRaw, runtimeMeasurementProducerWindowUnspecified},
 	{TraceBusinessSpanPredicate, runtimeMeasurementSummaryView, runtimeMeasurementProducerInterval, runtimeMeasurementProducerWindowVariable},
 	{"trace_span_members_observation", runtimeMeasurementMembersView, runtimeMeasurementProducerInterval, runtimeMeasurementProducerWindowVariable},
 	{"io_inflight", runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementTimelineView, runtimeMeasurementProducerInterval, runtimeMeasurementProducerWindowVariable},
