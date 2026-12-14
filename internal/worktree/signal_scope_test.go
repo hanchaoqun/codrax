@@ -120,6 +120,9 @@ func runSignalScopeHelper(t *testing.T, mode string, check func(string, error)) 
 	var out bytes.Buffer
 	command.Stdout, command.Stderr = &out, &out
 	runErr := command.Run()
+	if strings.Contains(out.String(), "DATA RACE") {
+		t.Fatalf("race report in helper\n%s", out.String())
+	}
 	check(out.String(), runErr)
 }
 

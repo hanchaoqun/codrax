@@ -19,6 +19,7 @@ import (
 )
 
 const replLogSignalHelperEnv = "CODRAX_TEST_REPL_LOG_SIGNAL_HELPER"
+const replLogSignalDirEnv = "CODRAX_TEST_REPL_LOG_SIGNAL_DIR"
 
 // replLogSignalRunner can be canceled, as the production runner can, so the
 // REPL arms its own signal handler.
@@ -40,7 +41,7 @@ func TestPrepareAttachedLogFileFirstCommandSignals(t *testing.T) {
 		t.Skip("process SIGINT/SIGTERM acceptance is Unix-only")
 	}
 	if mode := os.Getenv(replLogSignalHelperEnv); mode != "" {
-		replLogSignalHelper(t, mode)
+		replLogSignalHelper(t, mode, os.Getenv(replLogSignalDirEnv))
 		return
 	}
 	executable, err := os.Executable()
@@ -53,8 +54,13 @@ func TestPrepareAttachedLogFileFirstCommandSignals(t *testing.T) {
 	}{{"interrupt", 0}, {"terminate", 143}, {"double-interrupt", 130}} {
 		t.Run(test.mode, func(t *testing.T) {
 			command := exec.Command(executable, "-test.run=^TestPrepareAttachedLogFileFirstCommandSignals$", "-test.count=1", "-test.timeout=20s")
-			command.Env = append(os.Environ(), replLogSignalHelperEnv+"="+test.mode)
+			// The helper may be ended by the signal exit, so it cannot clean
+			// up its own temporary files: the parent owns the directory.
+			command.Env = append(os.Environ(), replLogSignalHelperEnv+"="+test.mode, replLogSignalDirEnv+"="+t.TempDir())
 			output, err := command.CombinedOutput()
+			if strings.Contains(string(output), "DATA RACE") {
+				t.Fatalf("race report in helper\n%s", output)
+			}
 			code := 0
 			var exitErr *exec.ExitError
 			if errors.As(err, &exitErr) {
@@ -72,9 +78,9 @@ func TestPrepareAttachedLogFileFirstCommandSignals(t *testing.T) {
 	}
 }
 
-func replLogSignalHelper(t *testing.T, mode string) {
+func replLogSignalHelper(t *testing.T, mode, dir string) {
 	worktree.InstallSignalHandler() // as initApp does
-	path := filepath.Join(t.TempDir(), "first.log")
+	path := filepath.Join(dir, "first.log")
 	if err := os.WriteFile(path, []byte("first line\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

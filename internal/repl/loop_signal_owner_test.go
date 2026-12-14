@@ -42,6 +42,9 @@ func TestLoopOwnsSignalsFromFirstCommand(t *testing.T) {
 			command := exec.Command(executable, "-test.run=^TestLoopOwnsSignalsFromFirstCommand$", "-test.count=1", "-test.timeout=20s")
 			command.Env = append(os.Environ(), loopSignalOwnerHelperEnv+"="+test.mode)
 			output, err := command.CombinedOutput()
+			if strings.Contains(string(output), "DATA RACE") {
+				t.Fatalf("race report in helper\n%s", output)
+			}
 			code := 0
 			var exitErr *exec.ExitError
 			if errors.As(err, &exitErr) {

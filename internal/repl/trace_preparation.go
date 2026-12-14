@@ -143,6 +143,11 @@ func (r *REPL) loadPreparedTrace(path string) (err error) {
 		r.tracePreparation.CompareAndSwap(op, nil)
 	}()
 	r.installCancelSignalHandler()
+	if r.signalExiting.Load() {
+		// The process is terminating on a signal and would cut off this
+		// preparation's rollback. Create nothing.
+		return errors.New("codrax is exiting on a signal; trace not prepared")
+	}
 	var lease *scriptInputLease
 	if !r.interactive() {
 		lease, err = r.scriptedInputOwner().beginRuntime(op.Cancel, nil)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -275,5 +276,54 @@ func TestRegistryExposesNamespacedTools(t *testing.T) {
 	server, raw, ok := reg.ResolveNamespaced("fake__fetch_logs")
 	if !ok || server.Name() != "fake" || raw != "fetch.logs" {
 		t.Fatalf("ResolveNamespaced failed: server=%v raw=%q ok=%t", server, raw, ok)
+	}
+}
+
+// Close may run while tool calls are in flight (signal cleanup hooks close the
+// registry while a Run is still calling tools). A call racing Close must fail
+// with an error, never dereference the cleared stdin or leave writeMu held.
+func TestStdioServerCloseDuringInFlightCallsFailsCleanly(t *testing.T) {
+	big := json.RawMessage(`{"value":"` + strings.Repeat("x", 16<<10) + `"}`)
+	for round := 0; round < 20; round++ {
+		s := fakeServer(t)
+		if err := s.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if err := s.Initialize(nil); err != nil {
+			_ = s.Close()
+			t.Fatalf("Initialize: %v", err)
+		}
+		var wg sync.WaitGroup
+		panics := make(chan any, 8)
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() {
+					if r := recover(); r != nil {
+						panics <- r
+					}
+				}()
+				for j := 0; j < 50; j++ {
+					if _, err := s.CallTool("echo_tool", big); err != nil {
+						return
+					}
+				}
+			}()
+		}
+		time.Sleep(time.Duration(round%8) * time.Millisecond)
+		_ = s.Close()
+		done := make(chan struct{})
+		go func() { wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("round %d: in-flight calls hung after Close", round)
+		}
+		select {
+		case r := <-panics:
+			t.Fatalf("round %d: call racing Close panicked: %v", round, r)
+		default:
+		}
 	}
 }

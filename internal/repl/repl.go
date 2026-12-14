@@ -876,16 +876,30 @@ type REPL struct {
 	// the log channel resolved to).
 	attachedTraceMaxBytes int
 
-	// runInFlight reports whether the REPL is currently inside a
-	// runner.Run() call. Set true around dispatchTurn / handleApprove
-	// / handleChat etc.; cleared when the call returns. Drives the
-	// SIGINT handler's behaviour: in-flight + first signal → cancel
-	// the Run; in-flight + second signal within doubleSigCancelWindow
-	// → worktree cleanup + os.Exit; idle → ignore
-	// (bubbletea / readline owns the input line's Ctrl+C semantics).
+	// runInFlight reports whether the REPL is running a turn: a
+	// runner.Run() call (dispatchTurn / handleApprove / handleChat etc.)
+	// or a direct LLM turn (beginREPLDirectLLMInFlight). Drives the
+	// signal handler's first-tap behaviour, after an in-flight trace
+	// preparation (which takes the first tap as its cancel): in-flight →
+	// cancel the turn; otherwise → warn that a second Ctrl+C within
+	// doubleSigCancelWindow exits. A second tap within the window (in
+	// any state) or SIGTERM runs cleanup and exits (see
+	// installCancelSignalHandler). At the interactive prompt the input
+	// widget sees Ctrl+C as a key, not a signal.
 	runInFlight   atomic.Bool
 	cancelSigOnce sync.Once    // installs the signal handler exactly once per REPL lifetime
-	lastCancelSig atomic.Int64 // unix nano of the previous Ctrl+C while in-flight; backs the double-tap escalation
+	lastCancelSig atomic.Int64 // unix nano of the previous SIGINT/SIGTERM (any state); backs the double-tap escalation
+	// signalExiting is set once the process is terminating on a signal:
+	// either the REPL could not take signal ownership because an earlier
+	// signal was already decided as exit (worktree.ClaimSignalOwner
+	// refused), or the REPL's own handler decided to exit (SIGTERM or a
+	// double tap). Owned work (trace preparation) must not start then:
+	// the exit would cut off its rollback. The handler stores it before
+	// it looks for an in-flight preparation, and loadPreparedTrace
+	// publishes its operation before it reads the flag, so either the
+	// handler waits for that preparation's rollback or the preparation
+	// refuses to start.
+	signalExiting atomic.Bool
 
 	// turnCancelMu + turnCancel form the per-turn HTTP-level
 	// cancellation surface for non-pipeline paths (chitchat
@@ -6176,7 +6190,8 @@ func (r *REPL) installCancelSignalHandler() {
 		// drives cleanup on its own exit paths.
 		ch := make(chan os.Signal, 4)
 		if !worktree.ClaimSignalOwner(ch) {
-			return // already terminating on an earlier signal
+			r.signalExiting.Store(true) // already terminating on an earlier signal
+			return
 		}
 		go func() {
 			for sig := range ch {
@@ -6184,6 +6199,10 @@ func (r *REPL) installCancelSignalHandler() {
 				prev := r.lastCancelSig.Swap(now)
 				doubleTap := prev > 0 && time.Duration(now-prev) < doubleSigCancelWindow
 				if doubleTap || sig == syscall.SIGTERM {
+					// No trace preparation may start from here on; one
+					// that already published its operation is found
+					// below (see signalExiting).
+					r.signalExiting.Store(true)
 					// A locally prepared output is unpublished owned data.
 					// Wait for its rollback before process exit skips defers.
 					if op := r.tracePreparation.Load(); op != nil {
