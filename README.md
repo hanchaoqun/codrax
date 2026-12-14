@@ -71,6 +71,16 @@ codrax trace tcp-first-byte --input capture.pcap --late-starts --limit 4
 
 `--late-starts` 单列在无载荷的反向 FIN 之后才采集到的流起点，要求数据序号范围完整位于 FIN 之前，且随后看到发起方确认到 FIN+1。此名册不改变默认计数。两种视图均需可确认方向的唯一握手，只描述采集点的观察，不能据此判定发送顺序、应用请求响应或服务端耗时。
 
+要按时段比较 TCP 实际采集的载荷与首次观察到的序号字节，可运行：
+
+```bash
+codrax trace tcp-throughput --input capture.pcap --limit 4
+```
+
+从最早的 TCP 数据时戳起每 5 秒一窗，恰在边界的包计入下一窗。末窗截至最后一个数据时戳（含），按每窗 `observed_duration` 换算十进制 kbit/s，时间单位见 `time_unit`。若所有数据同戳或末包恰在新窗起点，该窗保留字节数，速率为 `null`。中间没有观察到载荷的窗口记 0，不证明链路空闲。无载荷不生成窗口；超过 16,384 窗拒绝出数。
+
+每窗按发起方、对端和方向未确认分列，仅从唯一握手到首个 FIN（含其载荷）或 RST 归属双方。每个包的载荷计入所在窗口；`distinct_sequence_bytes` 只在同一接口、同一代流、同一方向首次看见相应位置时计入，后续窗口的重复部分仍计入 `repeated_sequence_bytes`。这两部分之和为 `data_bytes`。窗口覆盖全部 TCP 数据，不是单个进程的应用吞吐，也不能证明对端收到这些字节。`--limit` 只限制预览。
+
 ## 编译
 
 Codrax 是 Go 项目，推荐 Go 1.22.5 或更新版本。因为仓库使用 CGO 和本地解析依赖，编译机器需要可用的 C/C++ 工具链。

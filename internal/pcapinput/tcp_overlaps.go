@@ -62,8 +62,9 @@ var (
 )
 
 type tcpDirection struct {
-	flow     *handshakeFlow
-	segments []tcpSegment
+	flow      *handshakeFlow
+	direction int
+	segments  []tcpSegment
 }
 
 // Keep the same physical scan order for range work and failure reporting.
@@ -85,7 +86,7 @@ func (c *overlapCollector) observe(f *handshakeFlow, conv *tcpConversation, dire
 	}
 	i := (direction + 1) / 2
 	if pair.direction[i] == nil {
-		pair.direction[i] = &tcpDirection{flow: f}
+		pair.direction[i] = &tcpDirection{flow: f, direction: direction}
 		c.streams = append(c.streams, pair.direction[i])
 	}
 	stream := pair.direction[i]
@@ -104,12 +105,31 @@ func (s tcpDirection) candidateOpening(conv *tcpConversation) uint64 {
 	return f.member.SYNRecord
 }
 
-// Split at all segment boundaries, not into individual bytes. A previously
-// occupied cell contributes only once to a later segment, even if it was
-// observed repeatedly or the new packet bridges several earlier segments.
 func (s tcpDirection) collect(ctx context.Context, conv *tcpConversation, visits *int, out *TCPOverlapsResult) error {
 	if len(s.segments) < 2 {
 		return nil
+	}
+	return s.coverage(ctx, conv, visits, func(_ tcpSegment, row TCPOverlap) {
+		if row.RepeatedBytes == 0 {
+			return
+		}
+		out.Members = append(out.Members, row)
+		out.RepeatedBytes += row.RepeatedBytes
+		if row.SYNRecord != 0 {
+			out.CandidatePackets++
+			out.CandidateBytes += row.RepeatedBytes
+		}
+	})
+}
+
+// Visit all segments in this direction, including those with zero overlap.
+// Split at segment boundaries, not into individual bytes. Each occupied cell
+// contributes once to a later packet, even across measurement windows.
+func (s tcpDirection) coverage(ctx context.Context, conv *tcpConversation, visits *int, visit func(tcpSegment, TCPOverlap)) error {
+	if len(s.segments) == 1 {
+		p := s.segments[0]
+		visit(p, TCPOverlap{Record: p.record, PayloadBytes: uint64(p.length), SYNRecord: s.candidateOpening(conv)})
+		return ctx.Err()
 	}
 	anchor := s.segments[0].seq
 	edges := make([]int64, 0, 2*len(s.segments))
@@ -148,15 +168,7 @@ func (s tcpDirection) collect(ctx context.Context, conv *tcpConversation, visits
 				first[j] = p
 			}
 		}
-		if row.RepeatedBytes == 0 {
-			continue
-		}
-		out.Members = append(out.Members, row)
-		out.RepeatedBytes += row.RepeatedBytes
-		if opening != 0 {
-			out.CandidatePackets++
-			out.CandidateBytes += row.RepeatedBytes
-		}
+		visit(*p, row)
 	}
 	return nil
 }
