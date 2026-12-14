@@ -50,7 +50,7 @@ func validatePacketScriptDomain(s *Script) error {
 		bad = bad || step.PID != 0 || strings.TrimSpace(step.PIDFrom) != "" || strings.TrimSpace(step.Thread) != "" || strings.TrimSpace(step.Window) != "" || step.LineStart != 0 || step.LineEnd != 0 || strings.TrimSpace(step.Pattern) != "" || len(step.Patterns) != 0 || len(step.EventTypes) != 0 || len(step.EventNames) != 0 || len(step.TraceMarkActions) != 0 || len(step.EventFieldFilters) != 0 || step.WindowsFrom != nil
 	}
 	if bad {
-		return fmt.Errorf("tracediag: packet execution does not accept Trace coordinates, filters, inputs or discoveries; only label/view/max_lines and report budgets apply")
+		return fmt.Errorf("tracediag: packet execution does not accept Trace coordinates, filters, inputs or discoveries; only label/view/max_lines, packet_target_ip for packet_flows and report budgets apply")
 	}
 	return nil
 }
@@ -133,7 +133,7 @@ func runPacketScript(ctx context.Context, opts Options, w io.Writer, script *Scr
 		step := &script.Steps[i]
 		status := StepStatus{Label: step.Label, View: step.View}
 		writeStepHeader(rw, i+1, len(script.Steps), step)
-		query, queryErr := tracequery.StreamPacketQuery(ctx, material.QueryPath(), step.View, 64)
+		query, queryErr := tracequery.StreamPacketQueryForTarget(ctx, material.QueryPath(), step.View, 64, step.packetTarget)
 		if err := validate(); err != nil {
 			return 0, err
 		}

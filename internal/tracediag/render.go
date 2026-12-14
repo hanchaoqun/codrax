@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/hanchaoqun/codrax/internal/tracequery"
-	"github.com/hanchaoqun/codrax/internal/tracewire"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -167,6 +166,9 @@ func stepParamsEcho(step *Step) string {
 		// int64 precision or fail on an unsupported dynamic value.
 		filters, _ := json.Marshal(step.EventFieldFilters)
 		parts = append(parts, "event_field_filters="+string(filters))
+	}
+	if step.PacketTargetIP != nil {
+		parts = append(parts, "packet_target_ip="+string(*step.PacketTargetIP))
 	}
 	parts = append(parts, fmt.Sprintf("max_lines=%d", step.EffectiveMaxLines()))
 	if len(parts) == 0 {
@@ -820,9 +822,20 @@ var packetFlowsExactDetailTypes = func() map[reflect.Type]bool {
 	return admitted
 }()
 
+// The optional selector is a separate extension of the original flow DTOs.
+// Bind exactly that type through the query result, never through a path in
+// the rendered text or a direct dependency on the wire package.
+var packetFlowTargetDetailType = func() reflect.Type {
+	field, ok := reflect.TypeOf(tracequery.Result{}.PacketFlows).Elem().FieldByName("Target")
+	if !ok || field.Type.Kind() != reflect.Pointer || field.Type.Elem().Kind() != reflect.Struct {
+		return nil
+	}
+	return field.Type.Elem()
+}()
+
 func walkStructDetailWithPolicy(v reflect.Value, path string, emit func(string), depth int, policy *detailRenderPolicy) {
 	t := v.Type()
-	if packetInventoryExactDetailTypes[t] || packetFlowsExactDetailTypes[t] || packetDNSExactDetailTypes[t] || t == reflect.TypeOf(tracewire.PacketFlowTarget{}) {
+	if packetInventoryExactDetailTypes[t] || packetFlowsExactDetailTypes[t] || packetDNSExactDetailTypes[t] || t == packetFlowTargetDetailType {
 		// Packet DTO presence is native evidence: required zero/false survives,
 		// optional nil stays unknown, and exact epoch strings are never aligned.
 		renderExactNativeDTO(v, path, emit, depth, policy)

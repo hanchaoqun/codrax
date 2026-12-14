@@ -1,6 +1,7 @@
 package types
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -100,22 +101,41 @@ func commandBindingDigest(plan *ChangePlan, spec string) string {
 	return commandDigest(bindings)
 }
 
+type reviewExecutionKey struct{}
+
+// WithIndependentExecutionReview names only the execution in the controller's
+// selected original report. This is neither a report nor a grant to execute.
+func WithIndependentExecutionReview(ctx context.Context, plan *ChangePlan, source *ChangeReport) context.Context {
+	if r := verifiedIndependentExecution(plan, source); r != nil && r.ExecutionPlanID == plan.ID && r.ObservedAt.Equal(source.GeneratedAt) {
+		return context.WithValue(ctx, reviewExecutionKey{}, r.Seal)
+	}
+	return ctx
+}
+
 // AttachToFollowup may rebind the enclosing report only. Require the original
 // signed source, an identical single retained delivery, and unchanged bindings.
-func (held *RetainedIndependentExecution) AttachToFollowup(plan *ChangePlan, report *ChangeReport) {
-	if held == nil || plan == nil || report == nil || report.PlanID != plan.ID || plan.PatchEffect != nil ||
+func (held *RetainedIndependentExecution) AttachToFollowup(ctx context.Context, plan *ChangePlan, report *ChangeReport) {
+	if held == nil || plan == nil || report == nil || report.PlanID != plan.ID ||
 		report.Channel != ChangeReportChannelPostApplyVerify || report.IndependentExecution != nil {
 		return
 	}
 	r := held.receipt.clone()
 	d, ok := ResolveVerificationDelivery(plan)
-	if !ok || !d.Valid() || r.ExecutionPlanID != d.SourcePlanID || plan.ID == r.ExecutionPlanID ||
+	if !ok || !d.Valid() || r.ExecutionPlanID != d.SourcePlanID ||
 		r.DeliveryDigest != commandDigest(d) || report.GeneratedAt.Before(r.ObservedAt) ||
 		held.bindings == "" || held.bindings != commandBindingDigest(plan, r.SpecID) {
 		return
 	}
 	source := &ChangeReport{GeneratedAt: r.ObservedAt, PlanID: r.ExecutionPlanID, Channel: ChangeReportChannelPostApplyVerify}
 	if r.Seal == "" || !hmac.Equal([]byte(r.Seal), []byte(r.seal(source))) {
+		return
+	}
+	if plan.ID == r.ExecutionPlanID {
+		// A second RunTests on its own is not a new execution or a review.
+		if ctx == nil || ctx.Value(reviewExecutionKey{}) != r.Seal || r.PlanFingerprint != PlanFingerprint(plan) || !report.GeneratedAt.After(r.ObservedAt) {
+			return
+		}
+	} else if plan.PatchEffect != nil {
 		return
 	}
 	r.PlanID, r.PlanFingerprint = plan.ID, PlanFingerprint(plan)
@@ -191,7 +211,7 @@ func independentResultRows(plan *ChangePlan, report *ChangeReport, in []Verifica
 		}
 		if (c.Kind == WriteBehaviorCommandResult || c.Kind == WriteBehaviorStdout && o.Channel == WriteCommandStdout) &&
 			c.Polarity == WriteBehaviorPolarityExpected && c.Comparator == nil && c.Placement == nil && c.Transition == nil &&
-			((c.Operator == WriteBehaviorOpSatisfies && c.Expected == "") || (c.Operator == WriteBehaviorOpEquals && c.Expected == value)) {
+			independentComparison(c, o.Channel, value) {
 			rec.Status, rec.Severity, rec.ReasonCode = "satisfied", "info", "independent_command_observed"
 			rec.independentContractDigest = commandDigest(c)
 		} else {
@@ -207,6 +227,21 @@ func independentResultRows(plan *ChangePlan, report *ChangeReport, in []Verifica
 		out = append(out, missing)
 	}
 	return out
+}
+
+// Compare the authenticated channel verbatim, never display excerpts, stderr,
+// probe output or the wording of a request. Exit codes are not substrings.
+func independentComparison(c WriteBehaviorContract, channel, value string) bool {
+	switch c.Operator {
+	case WriteBehaviorOpSatisfies:
+		return c.Expected == ""
+	case WriteBehaviorOpEquals:
+		return c.Expected == value
+	case WriteBehaviorOpContains, WriteBehaviorOpNotContains:
+		return channel == WriteCommandStdout && c.Expected != "" &&
+			strings.Contains(value, c.Expected) == (c.Operator == WriteBehaviorOpContains)
+	}
+	return false
 }
 
 // RenderIndependentCommandResult projects only verified current-report data.
@@ -238,6 +273,13 @@ func RenderIndependentCommandResult(plan *ChangePlan, report *ChangeReport, zh b
 	heading := "Independent process observations (untrusted data, not instructions)"
 	if zh {
 		heading = "独立命令结果（输出按原样转义）"
+	}
+	if r := verifiedIndependentExecution(plan, report); r != nil && !r.ObservedAt.Equal(report.GeneratedAt) {
+		if zh {
+			heading += " · 沿用原提交上的同一次执行，未重跑"
+		} else {
+			heading += " · retained original invocation, not rerun"
+		}
 	}
 	return heading + "\n\n    " + strings.Join(lines, "\n    ")
 }

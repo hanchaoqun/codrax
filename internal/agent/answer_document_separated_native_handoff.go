@@ -8,9 +8,17 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
-// Exact full public projection plus fresh contract binding, never the selector
-// ID alone. This local receipt is written only after rows and all notes survive
-// the roster's actual budgets. It confers no completeness or causal authority.
+// A decoded span can check the visibility of its exact public table without
+// recreating private state. Its original population must bind independently.
+func measurementDisplayKey(table types.RuntimeMeasurementTable) string {
+	b, err := json.Marshal(table)
+	if err != nil || !table.IsValid() {
+		return ""
+	}
+	return string(b)
+}
+
+// Narrative compression additionally requires the current private binding.
 func nativeFactHandoffViewKey(table types.RuntimeMeasurementTable) string {
 	// Identical visible cells can come from different source generations.
 	// A detached copy cannot stand in for a current source-owned table.
@@ -38,11 +46,10 @@ func (p *answerDocNativePresentationReceipt) measurementViewPresentation(table t
 	if p == nil {
 		return answerDocMeasurementViewPresentation{}
 	}
-	key := nativeFactHandoffViewKey(table)
-	if detail, found := p.measurementViewDetails[key]; found {
+	if detail, found := p.measurementViewDetails[measurementDisplayKey(table)]; found {
 		return detail
 	}
-	complete := p.measurementViews[key]
+	complete := p.measurementViews[nativeFactHandoffViewKey(table)]
 	return answerDocMeasurementViewPresentation{complete, complete}
 }
 
@@ -57,15 +64,15 @@ func (p *answerDocNativePresentationReceipt) observeMeasurementViewDetails(table
 	if p.measurementViews == nil {
 		p.measurementViews = map[string]bool{}
 	}
-	if _, found := p.measurementViews[key]; found {
-		prior := p.measurementViewPresentation(table)
+	display := measurementDisplayKey(table)
+	if prior, found := p.measurementViewDetails[display]; found {
 		rowsComplete = rowsComplete && prior.rowsComplete
 		notesComplete = notesComplete && prior.notesComplete
 	}
 	if p.measurementViewDetails == nil {
 		p.measurementViewDetails = map[string]answerDocMeasurementViewPresentation{}
 	}
-	p.measurementViewDetails[key] = answerDocMeasurementViewPresentation{rowsComplete, notesComplete}
+	p.measurementViewDetails[display] = answerDocMeasurementViewPresentation{rowsComplete, notesComplete}
 	p.measurementViews[key] = rowsComplete && notesComplete
 }
 
@@ -148,10 +155,10 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 					}
 					counted[key] = true
 					projection.selectedViews++
-					if p != nil && p.measurementViews[nativeFactHandoffViewKey(*r.BoundTable)] {
+					detail := p.measurementViewPresentation(*r.BoundTable)
+					if detail.rowsComplete && detail.notesComplete && p.measurementViews[nativeFactHandoffViewKey(*r.BoundTable)] {
 						projection.completeViews++
 					}
-					detail := p.measurementViewPresentation(*r.BoundTable)
 					if detail.rowsComplete {
 						projection.rowsCompleteViews++
 					}

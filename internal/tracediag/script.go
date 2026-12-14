@@ -17,6 +17,7 @@ package tracediag
 import (
 	"fmt"
 	"math"
+	"net/netip"
 	"os"
 	"regexp"
 	"sort"
@@ -239,8 +240,10 @@ type Step struct {
 	EventFieldFilters []EventFieldFilter `yaml:"event_field_filters"`
 	MaxLines          int                `yaml:"max_lines"`
 	WindowsFrom       *WindowsFrom       `yaml:"windows_from"`
+	PacketTargetIP    *PacketTargetIP    `yaml:"packet_target_ip,omitempty"`
 
 	// Resolved fields (populated by Validate; not part of the YAML schema).
+	packetTarget    *netip.Addr
 	windowStart     float64
 	windowEnd       float64
 	windowSet       bool
@@ -250,6 +253,35 @@ type Step struct {
 	requestedMaxRaw int
 	windowOrigin    *WindowProvenance
 	pidFromResolved bool
+}
+
+// yaml.v3 skips scalar unmarshalers for null. Seed a non-nil empty value
+// so only omission leaves it untouched. The decoder callback preserves the
+// caller's KnownFields setting, including for nested step objects.
+func (s *Step) UnmarshalYAML(decode func(any) error) error {
+	type wireStep Step
+	raw := wireStep{PacketTargetIP: new(PacketTargetIP)}
+	if err := decode(&raw); err != nil {
+		return err
+	}
+	if raw.PacketTargetIP == nil {
+		return fmt.Errorf("packet_target_ip cannot be null; omit it for all traffic")
+	}
+	if *raw.PacketTargetIP == "" {
+		raw.PacketTargetIP = nil
+	}
+	*s = Step(raw)
+	return nil
+}
+
+type PacketTargetIP string
+
+func (ip *PacketTargetIP) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.ScalarNode || node.Tag != "!!str" || node.Value == "" {
+		return fmt.Errorf("packet_target_ip must be a nonempty IP address string")
+	}
+	*ip = PacketTargetIP(node.Value)
+	return nil
 }
 
 // EventFieldFilter mirrors the engine's closed predicate DTO locally so every
@@ -352,7 +384,7 @@ func parseScript(data []byte, overrides ScriptOverrides) (*Script, error) {
 	dec.KnownFields(true)
 	var script Script
 	if err := dec.Decode(&script); err != nil {
-		return nil, fmt.Errorf("tracediag: script decode failed (unknown keys are rejected; step fields include pattern/patterns/event_types/trace_mark_actions/event_field_filters/event_names; v2 adds inputs/limits/discoveries/windows_from/pid_from): %w", err)
+		return nil, fmt.Errorf("tracediag: script decode failed (unknown keys are rejected; step fields include pattern/patterns/event_types/trace_mark_actions/event_field_filters/event_names/packet_target_ip; v2 adds inputs/limits/discoveries/windows_from/pid_from): %w", err)
 	}
 	if override := strings.TrimSpace(overrides.Window); override != "" {
 		script.Defaults.Window = override
@@ -518,6 +550,17 @@ func (s *Script) validateStep(i int, step *Step, seen map[string]bool, discoveri
 	}
 	if !viewSupported(step.View) {
 		return fmt.Errorf("%s (%s): unknown view %q; supported: %s", at, step.Label, step.View, strings.Join(allSupportedViews(), ", "))
+	}
+	step.packetTarget = nil
+	if step.PacketTargetIP != nil {
+		if step.View != tracequery.ViewPacketFlows {
+			return fmt.Errorf("%s (%s): packet_target_ip is only valid for view=packet_flows", at, step.Label)
+		}
+		ip, err := netip.ParseAddr(string(*step.PacketTargetIP))
+		if err != nil || ip.Zone() != "" {
+			return fmt.Errorf("%s (%s): packet_target_ip must be one exact IPv4 or IPv6 address without a port, zone or prefix", at, step.Label)
+		}
+		step.packetTarget = &ip
 	}
 	if step.View != "format_census" {
 		if err := tracequery.ValidateViewExecution(step.View, tracequery.ExecutionEntryTraceDiag); err != nil {

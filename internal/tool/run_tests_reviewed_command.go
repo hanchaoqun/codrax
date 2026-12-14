@@ -204,7 +204,7 @@ func observeReviewedCommand(ctx *types.BusContext, plan *types.ChangePlan, repor
 	}
 	if a.used.Load() {
 		if held := a.held.Load(); held != nil && held.root == dir {
-			held.receipt.AttachToFollowup(plan, report)
+			held.receipt.AttachToFollowup(ctx.Context(), plan, report)
 		}
 		return
 	}

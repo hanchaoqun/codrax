@@ -94,10 +94,18 @@ func TestB1713StepSchemaEvolutionAddsReviewedEventFilters(t *testing.T) {
 		t.Fatalf("local YAML scalar migration changed the closed predicate face: %s", filterSchema)
 	}
 	_, schema := paramSchemaFingerprint(reflect.TypeOf(Step{}))
+	// HMC396: verify and reverse just the appended packet selector before
+	// replaying the older event filter and exact-name schema checks.
+	const target = ";PacketTargetIP|*tracediag.PacketTargetIP|packet_target_ip,omitempty"
+	previous, ok := strings.CutSuffix(schema, target)
+	oldSum := sha256.Sum256([]byte(previous))
+	if !ok || hex.EncodeToString(oldSum[:]) != "24a97d9bbfba0bb8b4002a5544052a70a2898a0cd339170f1a914dd56d942751" {
+		t.Fatalf("expected only the reviewed optional packet selector: %s", schema)
+	}
 	var prior []string
 	added := 0
 	namesAdded := 0
-	for _, field := range strings.Split(schema, ";") {
+	for _, field := range strings.Split(previous, ";") {
 		if field == "EventFieldFilters|[]tracediag.EventFieldFilter|event_field_filters" {
 			added++
 			continue

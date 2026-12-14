@@ -34,6 +34,15 @@ func traceCatalogQueryPlan(p traceQueryParams, raw json.RawMessage, artifactID s
 	delete(args, "path")
 	args["view"] = tracequery.CanonicalViewName(p.View)
 	object := tracecatalog.Object{Kind: "capture", ID: "all"}
+	if ip, invalid := traceQueryPacketTarget(p); invalid != nil {
+		return tracecatalog.Plan{}, fmt.Errorf("%s", invalid.Summary)
+	} else if ip != nil {
+		if invalid := traceQueryPacketInventoryInput(raw, p); invalid != nil {
+			return tracecatalog.Plan{}, fmt.Errorf("%s", invalid.Summary)
+		}
+		object = tracecatalog.Object{Kind: "packet_target_ip", ID: ip.String()}
+		args["packet_target_ip"] = ip.String()
+	}
 	if p.PID.Int() > 0 {
 		object = tracecatalog.Object{Kind: "thread", ID: strconv.Itoa(p.PID.Int())}
 		if p.TargetScope == tracequery.TargetScopeProcess {
@@ -151,6 +160,22 @@ func traceCatalogBindQuery(ctx *types.BusContext, tickets []traceCatalogQueryTic
 		}
 		fingerprint = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(original+"\x00"+identity.CacheToken())))
 		validate = material.ValidateOriginalSource
+	} else if tracequery.IsPacketView(p.View) {
+		// The scheduler version probe admits text only. Bind the same
+		// generation as the native packet reader, independent of selector.
+		v, err := tracequery.CapturePacketSourceVersion(contextFromBus(ctx), path)
+		if err != nil {
+			return err
+		}
+		fingerprint = v.Fingerprint()
+		validate = func(c context.Context) error {
+			if material != nil {
+				if err := material.Validate(c, material.Preview()); err != nil {
+					return err
+				}
+			}
+			return v.Validate(c)
+		}
 	} else {
 		v, err := tracequery.CaptureTraceSourceVersionContext(contextFromBus(ctx), path)
 		if err != nil {

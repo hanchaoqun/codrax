@@ -3610,6 +3610,31 @@ func (o *Orchestrator) runControllerApplyPlanTransition(run *types.WriteWorkflow
 	return writeControllerApplyTransitionApplied, nil
 }
 
+// Only an explicitly requested verification-only review may refer to the
+// source batch's signed command. Never install its verdict or test results.
+func (o *Orchestrator) commandReviewContext(ctx context.Context, run *types.WriteWorkflowRun, plan *types.ChangePlan) context.Context {
+	if plan == nil || plan.PatchEffect == nil || run == nil || run.RunID == "" ||
+		!activeWorkflowBatchVerifyOnly(run) || !activeBatchProofFollowupPurpose(run) {
+		return ctx
+	}
+	owner := workflowReportOwningBatch(run, plan.ID)
+	if owner == nil || owner.ID == "" || owner.ID == run.ActiveBatchID {
+		return ctx
+	}
+	for _, event := range run.ProgressLedger {
+		if event.BatchID != owner.ID || event.ReasonCode != "verification_proof_followup_requested" {
+			continue
+		}
+		attempt, ok := selectedWorkflowReportAttempt(run, plan.ID)
+		if !ok || attempt.Kind != "verify" || !reportartifact.IsExactID(attempt.ReportID) {
+			return ctx
+		}
+		source, _ := o.loadWorkflowAttemptReport(attempt)
+		return types.WithIndependentExecutionReview(ctx, plan, source)
+	}
+	return ctx
+}
+
 func (o *Orchestrator) runControllerVerifyBatch(stepsUsed *int) error {
 	if o == nil || o.busCtx == nil || o.busCtx.Mutable == nil {
 		return fmt.Errorf("write controller verify batch missing context")
@@ -3624,6 +3649,9 @@ func (o *Orchestrator) runControllerVerifyBatch(stepsUsed *int) error {
 		logging.Info("[orchestrator] controller verify skipped (--skip-verify); plan marked applied without test execution")
 		return nil
 	}
+	previous := o.busCtx.Ctx
+	defer func() { o.busCtx.Ctx = previous }()
+	o.busCtx.Ctx = o.commandReviewContext(o.busCtx.Context(), o.busCtx.Mutable.WriteWorkflowRun(), o.busCtx.Mutable.ChangePlan())
 	_, err := o.runControllerWriteStage(types.StageVerify, stepsUsed)
 	return err
 }

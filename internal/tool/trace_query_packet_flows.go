@@ -32,6 +32,12 @@ func packetFlowTargetScope(p tracewire.PacketFlowsResult) string {
 		return ""
 	}
 	scope := fmt.Sprintf("目标 IP %s（源或目的地址精确相同，每条限计一次）：扫描 %d 条，明确不匹配 %d 条，地址无法判定 %d 条，命中 %d 条。", t.IP, t.ScannedPackets, t.NonmatchingPackets, t.UnresolvedPackets, p.PacketCount)
+	if p.Status == "complete" {
+		scope += "三类记录互斥，合计为扫描记录数。"
+		if p.PacketCount == 0 {
+			scope += "命中记录的两种帧字节总和各为 0；没有首末时间。"
+		}
+	}
 	switch {
 	case p.Status != "complete":
 		return scope + "结果不完整，不能判定完整范围。"
