@@ -43,6 +43,7 @@ func buildIOInFlightOperationRollups(q Query, groups map[ioInFlightGroupKey]*ioI
 				allKnown = false // do not publish a known-only subset as a whole domain
 				break
 			}
+			roll.FullResidenceMs = mergeIOResidence(roll.FullResidenceMs, roll.AcceptedPairCount, g.FullResidenceMs, g.AcceptedPairCount)
 			roll.AcceptedPairCount += g.AcceptedPairCount
 			roll.IssueCount += g.IssueCount
 			counts.BothInside += c.BothInside

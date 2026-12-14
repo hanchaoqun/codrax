@@ -10,6 +10,8 @@ const (
 	runtimeMeasurementReferenceSchedulerPopulation
 	runtimeMeasurementReferenceThreadStates
 	runtimeMeasurementReferenceSamples
+	runtimeMeasurementReferenceEndpoints
+	runtimeMeasurementReferenceInFlight
 )
 
 func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementReferenceUse {
@@ -20,6 +22,10 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 		return runtimeMeasurementReferenceThreadStates
 	case RuntimeSamplingMeasurementPredicate:
 		return runtimeMeasurementReferenceSamples
+	case "io_activity":
+		return runtimeMeasurementReferenceEndpoints
+	case "io_inflight", RuntimeIOInFlightGroupsPredicate:
+		return runtimeMeasurementReferenceInFlight
 	default:
 		return runtimeMeasurementReferenceUnspecified
 	}
@@ -33,6 +39,10 @@ func (u runtimeMeasurementReferenceUse) limit() string {
 		return "Only this thread's observed states. Running, runnable (waiting for CPU), sleep, D and I/O wait are distinct; zero in one cannot rule out another. Wakeup is not execution."
 	case runtimeMeasurementReferenceSamples:
 		return "Only recorded sample points and weights. Unknown sample type does not establish running; no sample is not inactivity. Samples do not prove duration, a call, or a cause."
+	case runtimeMeasurementReferenceEndpoints:
+		return "Only the cited endpoint phase and group. Use the native selection, not expanded search hits. Starts and completions are separate events, not pairs."
+	case runtimeMeasurementReferenceInFlight:
+		return "Use the cited group only; detail is not subtotal. Separate full residence, window union and summed request time. Neither device state, queue nor thread wait follows."
 	default:
 		return ""
 	}

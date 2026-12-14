@@ -13,7 +13,7 @@ import (
 // Both the individual summary and the group census render the same native
 // quantities, with the same unavailable values and precision.
 func ioInFlightSummaryColumns() []string {
-	return []string{"Peak concurrent requests", "Mean concurrent requests", "Busy time (ms)", "Request-time area (request·ms)", "Accepted complete pairs", "Starts inside query"}
+	return []string{"Peak concurrent requests", "Mean concurrent requests", "In-flight interval union (ms)", "Summed request time (request·ms)", "Accepted complete pairs", "Starts inside query"}
 }
 
 func ioInFlightSummaryCells(group tracequery.IOInFlightGroup) []string {
@@ -64,6 +64,9 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	summary := table(types.RuntimeMeasurementSummary, ioInFlightSummaryColumns(), [][]string{ioInFlightSummaryCells(group)},
 		"Concurrent-request peak and mean, busy time, request-time area and accepted complete-pair count use successfully paired requests. Starts inside query is a separate count of in-range issue events retained by source and identity checks: it can include unpaired or ambiguous issues, and excludes start endpoints outside the selected range.",
 		"Mean includes time with zero contribution from these accepted pairs, not proof of device idle. Busy time is a union, not duration at peak depth; it measures window time covered by at least one accepted request, not device activity or hardware queue depth. Request-time area is not wall-clock delay.")
+	if note := ioResidenceNote(group.FullResidenceMs, group.AcceptedPairCount); note != "" {
+		summary.Notes = append(summary.Notes, note)
+	}
 	if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
 		summary.Notes = append(summary.Notes, fmt.Sprintf("Started inside the window AND accepted as complete pairs: %d (intersection of Accepted complete pairs and Starts inside query, not a count of completions inside the window).", n))
 	}

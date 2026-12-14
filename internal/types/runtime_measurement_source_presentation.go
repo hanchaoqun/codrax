@@ -85,6 +85,9 @@ type RuntimeMeasurementSourceTitleBasis struct {
 	// be used. Neither a display label nor model text can set these values.
 	ReferenceLimit string `json:"use_limit,omitempty"`
 	ReferenceTID   int    `json:"tid,omitempty"`
+	// Grouped observations can carry both disjoint and overlapping scopes.
+	// Retain the actual cited cells with any forwarded interpretation.
+	RequireCitedRows bool `json:"-"`
 }
 
 func (t RuntimeMeasurementTable) NativeSourceTitleBasis() (RuntimeMeasurementSourceTitleBasis, bool) {
@@ -96,6 +99,7 @@ func (t RuntimeMeasurementTable) NativeSourceTitleBasis() (RuntimeMeasurementSou
 		OriginalSource: p.original, QuerySource: p.queryPath, QuerySourceVersion: p.generation,
 		Role: p.role, RoleBasis: p.roleBasis, QueryWindow: p.window.format(""), QuerySelection: p.selection,
 		ReferenceLimit: p.referenceUse.limit(), ReferenceTID: p.referenceTID,
+		RequireCitedRows: p.referenceUse == runtimeMeasurementReferenceEndpoints || p.referenceUse == runtimeMeasurementReferenceInFlight,
 	}, true
 }
 

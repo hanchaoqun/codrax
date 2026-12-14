@@ -13,6 +13,8 @@ import (
 func renderIOInFlightDetail(value any, path string, emit func(string)) {
 	seconds := func(value float64) string { return strconv.FormatFloat(value, 'f', -1, 64) }
 	switch item := value.(type) {
+	case tracequery.IOInFlightResidenceRange:
+		emit(fmt.Sprintf("- %s: min=%s max=%s", path, formatFloatToken(item.Min), formatFloatToken(item.Max)))
 	case tracequery.IOInFlightValues:
 		emit(fmt.Sprintf("- %s: peak_requests=%d mean_requests=%s busy_ms=%s request_ms=%s", path,
 			item.PeakRequests, formatFloatToken(item.MeanRequests), formatFloatToken(item.BusyMs), formatFloatToken(item.RequestMs)))

@@ -153,6 +153,17 @@ func previewInvestigationFactNarrativeWithOfferedSelectors(h *types.Investigatio
 					part += "  native_reference_context=" + string(encoded) + "\n\n"
 					encoded, _ = json.Marshal(compactInvestigationNativeReferenceContexts(context))
 					compactPart = base + "  native_reference_context=" + string(encoded) + "\n\n"
+					// A group-local claim must not outlive its actual population.
+					// If even compact coordinates do not fit, omit the whole unit.
+					for _, ref := range context {
+						if ref.requireCitedRows {
+							base = compactPart
+							if len(part) <= len(base) {
+								base = part
+							}
+							break
+						}
+					}
 				}
 			} else {
 				part += "  native_reference_status=" + status + "\n\n"

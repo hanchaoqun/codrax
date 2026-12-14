@@ -62,6 +62,7 @@ func reverseTraceQueryRecordedWaitEvolution(description string) (string, bool) {
 
 func traceQueryDescriptionBeforeRecordedWaitEvolution(t *testing.T, description string) string {
 	t.Helper()
+	description = traceQueryDescriptionBeforeResidenceEvolution(t, description)
 	prior, ok := reverseTraceQueryRecordedWaitEvolution(description)
 	if !ok {
 		t.Fatal("recorded-wait teaching is not the unique approved change of its three slots")
@@ -92,6 +93,7 @@ func TestHMC378TraceQueryRecordedWaitDescriptionOnlyEvolution(t *testing.T) {
 			t.Errorf("the unqualified mandate %q is still model-facing", retired)
 		}
 	}
+	description = traceQueryDescriptionBeforeResidenceEvolution(t, description)
 	for name, mutated := range map[string]string{
 		"missing":   strings.Replace(description, " "+traceRecordedWaitTeachingLiteral, "", 1),
 		"duplicate": description + " " + traceRecordedWaitTeachingLiteral,

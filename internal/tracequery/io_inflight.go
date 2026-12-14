@@ -37,6 +37,29 @@ type ioInFlightGroupAccumulator struct {
 	deltas map[float64]int
 }
 
+// Counts precede the merge. Never restart a missing range after overflow,
+// or mutate a contributing operation's range when building a subtotal.
+func mergeIOResidence(prior *IOInFlightResidenceRange, priorCount int, next *IOInFlightResidenceRange, nextCount int) *IOInFlightResidenceRange {
+	if nextCount == 0 {
+		return prior
+	}
+	if next == nil || (priorCount != 0 && prior == nil) {
+		return nil
+	}
+	if priorCount == 0 {
+		value := *next
+		return &value
+	}
+	prior.Min = min(prior.Min, next.Min)
+	prior.Max = max(prior.Max, next.Max)
+	return prior
+}
+
+func (pair ioInFlightInterval) residenceMs() (float64, bool) {
+	ms := (pair.end - pair.start) * 1000
+	return ms, ioInFlightFinite(ms) && ms >= 0
+}
+
 // This result extends the existing non-block replay, not a second matcher.
 // The legacy wrapper continues returning only summaries and caveats.
 type storagePairingResult struct {
@@ -186,6 +209,11 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 			return
 		}
 		acc := groupFor(pair.key)
+		var residence *IOInFlightResidenceRange
+		if ms, ok := pair.residenceMs(); ok {
+			residence = &IOInFlightResidenceRange{Min: ms, Max: ms}
+		}
+		acc.group.FullResidenceMs = mergeIOResidence(acc.group.FullResidenceMs, acc.group.AcceptedPairCount, residence, 1)
 		acc.group.AcceptedPairCount++
 		if c := acc.group.EndpointWindowCounts; c != nil {
 			issue := out.Window.StartTs <= pair.start && pair.start < out.Window.EndTs

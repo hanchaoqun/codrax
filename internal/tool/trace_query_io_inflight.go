@@ -97,7 +97,10 @@ func traceQueryIOInFlightTimeline(group tracequery.IOInFlightGroup) string {
 
 func traceQueryIOInFlightNotes(stats *tracequery.IOInFlightStats, group tracequery.IOInFlightGroup) []string {
 	basis := traceQueryIOInFlightBasis(stats)
-	scope := "values_unavailable=" + group.ValuesUnavailableReason + "; 完整配对区间裁入时间窗；行范围优先时无时间分母；未完成不补窗尾；跨层不可加；非目标等待"
+	// The bounded summary already carries peak duration and its denominator.
+	// Put the independent full measure beside the count margins, not after it.
+	scope := ioResidenceNote(group.FullResidenceMs, group.AcceptedPairCount) +
+		"values_unavailable=" + group.ValuesUnavailableReason + "; 在途按窗裁剪；行优先无时间分母；未完成不补窗尾；跨层不可加；非设备忙闲/排队或目标等待"
 	if a, ok := ioInFlightGroupEndpoints(stats, group); ok {
 		basis += fmt.Sprintf("; paired_starts_in_window=%d", a.pairedStarts())
 		// This existing same-group note has room in the compact review.
@@ -146,6 +149,9 @@ func writeTraceIOInFlight(b *strings.Builder, stats *tracequery.IOInFlightStats)
 			traceQueryIOInFlightGroup(group), sanitizeForBanner(group.SourcePath), traceQueryIOInFlightSummary(group), group.OmittedSegments)
 		if note := ioInFlightEndpointNote(stats, group); note != "" {
 			fmt.Fprintf(b, "    - %s\n", note)
+		}
+		if note := ioResidenceNote(group.FullResidenceMs, group.AcceptedPairCount); note != "" {
+			fmt.Fprintf(b, "    - %s不代表设备忙闲、排队或线程等待。\n", note)
 		}
 		for _, segment := range group.Segments {
 			fmt.Fprintf(b, "    - [%s,%s) seconds: %d requests\n", traceQueryDisplaySeconds(segment.StartTs), traceQueryDisplaySeconds(segment.EndTs), segment.Requests)

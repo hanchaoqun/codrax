@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/tracequery"
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -88,6 +89,33 @@ func ioInFlightEndpointColumns() []string {
 	return []string{"两端均在窗内", "仅发起在窗内", "仅完成在窗内", "两端均在窗外"}
 }
 
+func ioResidenceNote(r *tracequery.IOInFlightResidenceRange, count int) string {
+	if r == nil || count <= 0 || !(0 <= r.Min && r.Min <= r.Max) || math.IsInf(r.Max, 0) {
+		return ""
+	}
+	return fmt.Sprintf("完整驻留 %.12g–%.12g ms（未裁窗）；", r.Min, r.Max)
+}
+
+// Native notes use one-based display positions like the endpoint margins.
+// Include only rows in this view: a rollup has no position on the roster.
+func ioResidenceRows(stats *tracequery.IOInFlightStats, includeRollups bool) string {
+	var rows []string
+	add := func(i int, r *tracequery.IOInFlightResidenceRange, count int) {
+		if note := ioResidenceNote(r, count); note != "" {
+			rows = append(rows, fmt.Sprintf("第 %d 行 %s", i+1, note))
+		}
+	}
+	for i, g := range stats.Groups {
+		add(i, g.FullResidenceMs, g.AcceptedPairCount)
+	}
+	if includeRollups {
+		for i, g := range stats.OperationRollups {
+			add(len(stats.Groups)+i, g.FullResidenceMs, g.AcceptedPairCount)
+		}
+	}
+	return strings.Join(rows, "")
+}
+
 func ioInFlightRollupSummary(g tracequery.IOInFlightOperationRollup) string {
 	a, ok := ioInFlightEndpoints(g.EndpointWindowCounts, g.AcceptedPairCount, g.IssueCount, nil)
 	if !ok {
@@ -95,6 +123,7 @@ func ioInFlightRollupSummary(g tracequery.IOInFlightOperationRollup) string {
 	}
 	v := ioInFlightValueCells(g.Values)
 	return a.countsNote(g.Layer, g.EndpointFamily, g.Dev, fmt.Sprintf("同层同设备 %d 种操作合并", g.OperationCount)) +
+		ioResidenceNote(g.FullResidenceMs, g.AcceptedPairCount) +
 		fmt.Sprintf("配对 %d；均在窗内 %d，仅发起 %d，仅完成 %d，两端均在窗外 %d；在途并集 %s ms，累计 %s 请求·ms，峰值 %s 请求。不能据此判断设备排队。",
 			g.AcceptedPairCount, a.BothInside, a.IssueOnly, a.CompleteOnly, a.NeitherInside, v[2], v[3], v[0])
 }
@@ -141,7 +170,7 @@ func ioInFlightEndpointDistribution(r types.ObservationRecord, stats *tracequery
 	// Preserve the source/window prefix and the boundary-note suffix in
 	// limited model previews, just as for the original distribution.
 	t.Notes = append(t.Notes,
-		fmt.Sprintf("完整配对后再限展示：单项操作共 %d 组，省略 %d 组；合并行省略 %d 组。合并行从该域的完整时间轴得出，不能再与明细相加。", stats.GroupCount, stats.OmittedGroups, stats.OmittedOperationRollups),
+		fmt.Sprintf("完整配对后再限展示：单项操作共 %d 组，省略 %d 组；合并行省略 %d 组。合并行从该域的完整时间轴得出，不能再与明细相加。", stats.GroupCount, stats.OmittedGroups, stats.OmittedOperationRollups)+ioResidenceRows(stats, true),
 		"同一时刻，多笔在途请求只为区间并集计时一次，累计请求时间则逐笔计时。窗内发起事件还可能未配对；配对请求的在途时间不代表设备排队、硬件忙闲或线程等待。")
 	return t, len(t.Rows) != 0
 }

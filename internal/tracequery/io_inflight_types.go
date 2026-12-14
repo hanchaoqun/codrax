@@ -50,6 +50,7 @@ type IOInFlightGroup struct {
 	// query has this half-open-window statistic. Old publications omit it.
 	PairedStartsInWindow *int                            `json:"paired_starts_in_window,omitempty"`
 	EndpointWindowCounts *IOInFlightEndpointWindowCounts `json:"endpoint_window_counts,omitempty"`
+	FullResidenceMs      *IOInFlightResidenceRange       `json:"full_residence_ms,omitempty"`
 	// IssueCount counts admitted start endpoints inside the selected query,
 	// independently of whether they later formed an unambiguous complete pair.
 	IssueCount              int                    `json:"issue_count"`
@@ -80,6 +81,14 @@ type IOInFlightEndpointWindowCounts struct {
 	NeitherInside int `json:"neither_inside"`
 }
 
+// IOInFlightResidenceRange measures actual issue-to-completion times of
+// every admitted pair, not their window intersections or retained witnesses.
+// Nil means empty, unmeasurable or unpublished; a zero-width range is real.
+type IOInFlightResidenceRange struct {
+	Min float64 `json:"min"`
+	Max float64 `json:"max"`
+}
+
 // IOInFlightOperationRollup combines distinct native operation partitions
 // of one source, layer, endpoint family and known device. Counts may add;
 // values are measured on the merged timeline. No detail roster is implied.
@@ -92,6 +101,7 @@ type IOInFlightOperationRollup struct {
 	AcceptedPairCount    int                             `json:"accepted_pair_count"`
 	IssueCount           int                             `json:"issue_count"`
 	EndpointWindowCounts *IOInFlightEndpointWindowCounts `json:"endpoint_window_counts,omitempty"`
+	FullResidenceMs      *IOInFlightResidenceRange       `json:"full_residence_ms,omitempty"`
 	Values               *IOInFlightValues               `json:"values,omitempty"`
 }
 
