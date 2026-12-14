@@ -91,6 +91,10 @@ type tcpConversation struct {
 	current              [2]*tcpDirection
 }
 
+func (c *tcpConversation) hasUniqueOpening(f *handshakeFlow) bool {
+	return !c.inconsistent && f.stage == observedTriple && f.member.SYNRecord == c.first
+}
+
 type overlapCollector struct {
 	openings      handshakeCollector
 	conversations map[*handshakeFlow]*tcpConversation
@@ -142,9 +146,11 @@ func (c *overlapCollector) consume(p Packet, d packetDomain, t transportView, sc
 			conv.inconsistent = true
 		}
 	}
-	// Don't bridge any visible opening or close. FIN can carry final data.
-	// We don't interpret SYN data, reset data or data without an ACK.
-	if flags&(syn|rst) != 0 {
+	// After openings.consume, a SYN+ACK can retain observedTriple only
+	// when the original reply's direction and both numbers match. Such a
+	// repeat is not a new opening. Never bridge a close or uncertain tuple.
+	sameReply := flags&(syn|ack) == syn|ack && conv.close == 0 && conv.hasUniqueOpening(opening)
+	if flags&rst != 0 || (flags&syn != 0 && !sameReply) {
 		conv.current = [2]*tcpDirection{}
 	}
 	if flags&(fin|rst) != 0 && conv.close == 0 {
@@ -178,7 +184,7 @@ func (c *overlapCollector) consume(p Packet, d packetDomain, t transportView, sc
 // already underway when capture began, an earlier incarnation or a close.
 func (s tcpDirection) candidateOpening(conv *tcpConversation) uint64 {
 	f := s.flow
-	if conv.inconsistent || f.stage != observedTriple || f.member.SYNRecord != conv.first ||
+	if !conv.hasUniqueOpening(f) ||
 		s.segments[0].record < f.member.ThirdACKRecord || (conv.close != 0 && s.segments[0].record > conv.close) {
 		return 0
 	}
