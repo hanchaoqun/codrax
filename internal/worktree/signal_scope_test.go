@@ -1,0 +1,153 @@
+package worktree
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func signalScopeCount() int {
+	signalScopesMu.Lock()
+	defer signalScopesMu.Unlock()
+	return len(signalScopes)
+}
+
+// A signal decided while a scope is registered cancels the scope and is
+// consumed; after release the same decision falls back to the normal path.
+func TestClaimSignalScopeDecidesEachSignalOnce(t *testing.T) {
+	prev := signalHandlerSuppressed.Load()
+	signalHandlerSuppressed.Store(false)
+	t.Cleanup(func() { signalHandlerSuppressed.Store(prev) })
+
+	ctx, release := ClaimSignalScope(context.Background())
+	if ctx.Err() != nil {
+		t.Fatalf("scope canceled before any signal: %v", ctx.Err())
+	}
+	if !signalOwnedElsewhere(syscall.SIGINT) {
+		t.Fatal("signal read while a scope is registered must be consumed by the scope")
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("scope not canceled by its signal: %v", ctx.Err())
+	}
+	release()
+	release() // idempotent
+	if n := signalScopeCount(); n != 0 {
+		t.Fatalf("release left %d scope(s) registered", n)
+	}
+	if signalOwnedElsewhere(syscall.SIGTERM) {
+		t.Fatal("signal read after release must take the cleanup-and-exit path")
+	}
+	SetSignalHandlerSuppressed(true)
+	if !signalOwnedElsewhere(syscall.SIGINT) {
+		t.Fatal("REPL suppression must still own signals when no scope is registered")
+	}
+}
+
+// Releasing one scope leaves the other registered and uncanceled.
+func TestClaimSignalScopeReleaseIsPerScope(t *testing.T) {
+	a, releaseA := ClaimSignalScope(context.Background())
+	b, releaseB := ClaimSignalScope(context.Background())
+	defer releaseB()
+	releaseA()
+	if !errors.Is(a.Err(), context.Canceled) {
+		t.Fatalf("released scope context still live: %v", a.Err())
+	}
+	if b.Err() != nil {
+		t.Fatalf("releasing one scope canceled another: %v", b.Err())
+	}
+	if n := signalScopeCount(); n != 1 {
+		t.Fatalf("scopes registered = %d, want 1", n)
+	}
+}
+
+// The dispatcher is held after it has read the signal and before it decides
+// it — the window in which a separate subscriber could already have canceled
+// the scope and released. The scope must not see the signal on its own, and
+// once the dispatcher decides, the process must not exit.
+func TestClaimSignalScopeLateDispatcherDoesNotExit(t *testing.T) {
+	runSignalScopeHelper(t, "late-dispatch", func(out string, err error) {
+		if err != nil || !strings.Contains(out, "SIGSCOPE RELEASED") {
+			t.Fatalf("late dispatcher exited the process after the scope consumed its signal: %v\n%s", err, out)
+		}
+	})
+}
+
+// A signal nobody owns still runs cleanup hooks and terminates.
+func TestClaimSignalScopeUnownedSignalStillExits(t *testing.T) {
+	runSignalScopeHelper(t, "after-release", func(out string, err error) {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.Success() || !strings.Contains(out, "SIGSCOPE CLEANUP") {
+			t.Fatalf("unowned signal did not run cleanup and terminate: %v\n%s", err, out)
+		}
+	})
+}
+
+const signalScopeHelperKey = "CODRAX_TEST_SIGNAL_SCOPE_HELPER"
+
+func runSignalScopeHelper(t *testing.T, mode string, check func(string, error)) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("self-signal subprocess regression is Unix-only")
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(executable, "-test.run=^TestSignalScopeHelperProcess$", "-test.count=1", "-test.timeout=20s")
+	command.Env = append(os.Environ(), signalScopeHelperKey+"="+mode)
+	var out bytes.Buffer
+	command.Stdout, command.Stderr = &out, &out
+	runErr := command.Run()
+	check(out.String(), runErr)
+}
+
+func TestSignalScopeHelperProcess(t *testing.T) {
+	mode := os.Getenv(signalScopeHelperKey)
+	if mode == "" {
+		t.Skip("helper process only")
+	}
+	self, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch mode {
+	case "late-dispatch":
+		entered, gate := make(chan struct{}), make(chan struct{})
+		beforeSignalDispatch = func() {
+			close(entered)
+			<-gate
+		}
+		InstallSignalHandler()
+		ctx, release := ClaimSignalScope(context.Background())
+		if err := self.Signal(os.Interrupt); err != nil {
+			t.Fatal(err)
+		}
+		<-entered
+		if ctx.Err() != nil {
+			t.Fatalf("scope saw the signal before the dispatcher decided it: %v", ctx.Err())
+		}
+		close(gate)
+		<-ctx.Done()
+		release()
+		fmt.Println("SIGSCOPE RELEASED")
+	case "after-release":
+		RegisterSignalCleanupHook(func() { fmt.Println("SIGSCOPE CLEANUP") })
+		_, release := ClaimSignalScope(context.Background())
+		release()
+		if err := self.Signal(os.Interrupt); err != nil {
+			t.Fatal(err)
+		}
+		<-time.After(10 * time.Second) // the dispatcher terminates the process first
+		t.Fatal("SIGSCOPE SURVIVED an unowned signal")
+	default:
+		t.Fatalf("unknown helper mode %q", mode)
+	}
+}

@@ -441,8 +441,9 @@ var signalCleanupHooks []func()
 // signal fires the handler finds an already-emptied map. Two calls
 // to rm -rf on the same path are safe (second is no-op / IsNotExist).
 //
-// Must be called exactly once at process startup from cmd/root.go.
-// Tests that exercise the handler directly do so by calling
+// Called once at process startup from cmd/root.go; ClaimSignalScope
+// also calls it so a scope's signals always come from this one
+// dispatcher. Tests that exercise the handler directly do so by calling
 // cleanActiveSessions() — the extracted inner function — which
 // bypasses signal registration entirely.
 func InstallSignalHandler() {
@@ -457,17 +458,19 @@ func InstallSignalHandler() {
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		for sig := range ch {
-			// Suppression check: when the REPL is alive it owns the
-			// signal disposition (one Ctrl+C = cancel current Run,
-			// double-tap = exit). Without this gate both this
-			// handler and the REPL's would race on the first
-			// signal — this handler would always win because it
-			// terminates the process immediately, and the REPL's
-			// cancel + double-tap UX would never engage. The REPL
-			// is responsible for calling CleanActiveSessions itself
-			// on its own exit paths so worktree state is still
-			// recovered correctly.
-			if signalHandlerSuppressed.Load() {
+			if hook := beforeSignalDispatch; hook != nil {
+				hook()
+			}
+			// Ownership check, decided once per signal under the scope
+			// lock: a registered ClaimSignalScope consumes the signal
+			// (its context is canceled), and while the REPL is alive it
+			// owns the signal disposition (one Ctrl+C = cancel current
+			// Run, double-tap = exit). Without this gate this handler
+			// would always win because it terminates the process
+			// immediately. The REPL is responsible for calling
+			// CleanActiveSessions itself on its own exit paths so
+			// worktree state is still recovered correctly.
+			if signalOwnedElsewhere(sig) {
 				continue
 			}
 			logging.Warning("[worktree] received %s, discarding %d active session(s)",
@@ -487,8 +490,15 @@ func InstallSignalHandler() {
 // signalHandlerSuppressed gates the package-level SIGINT/SIGTERM
 // handler. The REPL flips this to true while it is alive so its own
 // signal handler can implement the cancel-current-Run vs. force-exit
-// UX without the worktree handler racing it to os.Exit.
+// UX without the worktree handler racing it to os.Exit. It is a
+// lifetime switch: bounded work that needs signal ownership for a
+// while uses ClaimSignalScope instead of toggling it.
 var signalHandlerSuppressed atomic.Bool
+
+// beforeSignalDispatch is a test-only hook run by the dispatcher
+// after it reads a signal and before it decides it. Set it before
+// InstallSignalHandler; production never sets it.
+var beforeSignalDispatch func()
 
 // RegisterSignalCleanupHook installs a process-shutdown cleanup callback for
 // resources that live beside worktrees (for example external helper processes).
@@ -524,7 +534,9 @@ func runSignalCleanupHooks() {
 // arrives. The REPL sets this to true at Loop start so a single
 // Ctrl+C is interpreted as "cancel the in-flight Run" rather than
 // "exit codrax". Single-shot CLI callers leave it false (default)
-// so historical "Ctrl+C exits cleanly" behaviour is preserved.
+// so historical "Ctrl+C exits cleanly" behaviour is preserved; a
+// CLI step that must finish its own rollback before exit claims a
+// ClaimSignalScope for that step rather than toggling this switch.
 //
 // CleanActiveSessions remains exported so the REPL can drive
 // worktree cleanup itself on its own exit paths (idle Ctrl+C,
