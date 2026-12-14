@@ -1,5 +1,9 @@
 package types
 
+// A small measured depth is as inconclusive about a hardware queue as a
+// large one. This limit survives even when no explanation units are shown.
+const IORequestStateBoundary = "Request observations neither confirm nor rule out device queueing, saturation, idle time or thread waits."
+
 // An interpretation boundary is producer teaching, not new evidence or a
 // hard check on model prose. The current source/row binder owns when it can
 // accompany a reference. Unknown producer semantics keep the legacy path.
@@ -40,9 +44,9 @@ func (u runtimeMeasurementReferenceUse) limit() string {
 	case runtimeMeasurementReferenceSamples:
 		return "Only recorded sample points and weights. Unknown sample type does not establish running; no sample is not inactivity. Samples do not prove duration, a call, or a cause."
 	case runtimeMeasurementReferenceEndpoints:
-		return "Only the cited endpoint phase and group. Use the native selection, not expanded search hits. Starts and completions are separate events, not pairs."
+		return "Use the selected endpoint phase and group, not search hits. Direction rows partition the total; directions can span operations. Starts and completions are events, not pairs. " + IORequestStateBoundary
 	case runtimeMeasurementReferenceInFlight:
-		return "Use the cited group only; detail is not subtotal. Separate full residence, window union and summed request time. Neither device state, queue nor thread wait follows."
+		return "Keep detail apart from subtotals and paired endpoints apart from raw events. Separate full residence, window union and summed request time. " + IORequestStateBoundary
 	default:
 		return ""
 	}

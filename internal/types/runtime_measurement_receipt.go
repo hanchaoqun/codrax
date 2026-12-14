@@ -30,6 +30,10 @@ type RuntimeMeasurementTable struct {
 	Columns       []string
 	Rows          [][]string
 	Notes         []string
+	// RowNoteIndices maps each original row to its producer-owned annotation
+	// in Notes. Both coordinates are zero-based. Omitted for legacy tables;
+	// neither a matching length nor a display ordinal implies a binding.
+	RowNoteIndices []int `json:"row_note_indices,omitempty"`
 	// DefaultPresentation selects the producer's minimal lossless fact view.
 	// It is display intent only, not completeness, source or causal authority.
 	DefaultPresentation bool                         `json:"default_presentation,omitempty"`
@@ -127,6 +131,16 @@ func (t RuntimeMeasurementTable) IsValid() bool {
 			return false
 		}
 	}
+	if len(t.RowNoteIndices) > 0 {
+		if len(t.RowNoteIndices) != len(t.Rows) {
+			return false
+		}
+		for _, index := range t.RowNoteIndices {
+			if index < 0 || index >= len(t.Notes) || strings.TrimSpace(t.Notes[index]) == "" {
+				return false
+			}
+		}
+	}
 	return true
 }
 
@@ -145,6 +159,7 @@ func (t RuntimeMeasurementTable) Clone() RuntimeMeasurementTable {
 	}
 	out.Columns = append([]string(nil), t.Columns...)
 	out.Notes = append([]string(nil), t.Notes...)
+	out.RowNoteIndices = append([]int(nil), t.RowNoteIndices...)
 	if t.Rows != nil {
 		out.Rows = make([][]string, len(t.Rows))
 		for i := range t.Rows {

@@ -25,11 +25,11 @@ func traceQueryIOActivityLabel(g tracequery.IOActivityGroup) string {
 }
 
 func traceQueryIOActivityValueRow(label string, v tracequery.IOActivityValues, rates *tracequery.IOActivityRates) []string {
-	eventRate, byteRate := "unavailable", "unavailable"
+	byteRate := "unavailable"
 	if rates != nil {
-		eventRate, byteRate = traceQueryIOActivityNumber(&rates.EventsPerSecond), traceQueryIOActivityNumber(rates.KnownBytesPerSecond)
+		byteRate = traceQueryIOActivityNumber(rates.KnownBytesPerSecond)
 	}
-	return []string{label, strconv.Itoa(v.EventCount), strconv.Itoa(v.KnownByteEventCount), traceQueryIOActivityBytes(v.KnownBytes), traceQueryIOActivityNumber(v.KnownSizeMeanBytes), eventRate, byteRate}
+	return []string{label, strconv.Itoa(v.EventCount), strconv.Itoa(v.KnownByteEventCount), traceQueryIOActivityBytes(v.KnownBytes), traceQueryIOActivityNumber(v.KnownSizeMeanBytes), traceQueryIOEventRate(rates), byteRate}
 }
 
 func traceQueryIOActivityReceipt(r types.ObservationRecord, s *tracequery.IOActivityStats, g tracequery.IOActivityGroup) string {

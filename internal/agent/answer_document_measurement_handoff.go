@@ -316,6 +316,10 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 				writtenNotes[note] = true
 			}
 		}
+		for _, note := range measurementNotes.publishRowNotes(&b, table, rowPreview, writtenNotes, publication) {
+			samplingFacts.note(table, note)
+			writtenNotes[note] = true
+		}
 		for _, note := range measurementNotes.publishExisting(&b, table.Notes, writtenNotes, publication) {
 			samplingFacts.note(table, note)
 			writtenNotes[note] = true

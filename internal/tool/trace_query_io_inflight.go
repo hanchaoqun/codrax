@@ -135,6 +135,7 @@ func writeTraceIOInFlight(b *strings.Builder, stats *tracequery.IOInFlightStats)
 	}
 	fmt.Fprintf(b, "- io_inflight %s; all_issuers; groups=%d omitted_groups=%d; window_unavailable=%s\n",
 		traceQueryIOInFlightBasis(stats), stats.GroupCount, stats.OmittedGroups, sanitizeForBanner(stats.WindowUnavailableReason))
+	b.WriteString("  - busy_ms = interval union, request_ms = sum over paired requests. Keep operation groups separate from their subtotal. " + types.IORequestStateBoundary + "\n")
 	for _, c := range stats.Coverage {
 		fmt.Fprintf(b, "  - pairing coverage: %s; topology_complete=%t; reasons=%s\n",
 			traceQueryIOInFlightCoverageSummary(c), c.TopologyComplete, sanitizeForBanner(strings.Join(c.Reasons, ",")))
@@ -151,7 +152,7 @@ func writeTraceIOInFlight(b *strings.Builder, stats *tracequery.IOInFlightStats)
 			fmt.Fprintf(b, "    - %s\n", note)
 		}
 		if note := ioResidenceNote(group.FullResidenceMs, group.AcceptedPairCount); note != "" {
-			fmt.Fprintf(b, "    - %s不代表设备忙闲、排队或线程等待。\n", note)
+			fmt.Fprintf(b, "    - %s\n", note)
 		}
 		for _, segment := range group.Segments {
 			fmt.Fprintf(b, "    - [%s,%s) seconds: %d requests\n", traceQueryDisplaySeconds(segment.StartTs), traceQueryDisplaySeconds(segment.EndTs), segment.Requests)

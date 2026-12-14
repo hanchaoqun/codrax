@@ -166,11 +166,14 @@ func ioInFlightEndpointDistribution(r types.ObservationRecord, stats *tracequery
 		}
 	}
 	t.Notes = []string{fmt.Sprintf("查询窗 [%s, %s) 秒，按原始发起、完成时点分别分类；恰在右端的完成事件不在窗内，即使请求区间完全落在窗内。", traceQueryDisplaySeconds(stats.Window.StartTs), traceQueryDisplaySeconds(stats.Window.EndTs)), "来源：" + r.SourceRef.Path}
-	t.Notes = append(t.Notes, rowNotes...)
+	for _, note := range rowNotes {
+		t.RowNoteIndices = append(t.RowNoteIndices, len(t.Notes))
+		t.Notes = append(t.Notes, note)
+	}
 	// Preserve the source/window prefix and the boundary-note suffix in
 	// limited model previews, just as for the original distribution.
 	t.Notes = append(t.Notes,
 		fmt.Sprintf("完整配对后再限展示：单项操作共 %d 组，省略 %d 组；合并行省略 %d 组。合并行从该域的完整时间轴得出，不能再与明细相加。", stats.GroupCount, stats.OmittedGroups, stats.OmittedOperationRollups)+ioResidenceRows(stats, true),
-		"同一时刻，多笔在途请求只为区间并集计时一次，累计请求时间则逐笔计时。窗内发起事件还可能未配对；配对请求的在途时间不代表设备排队、硬件忙闲或线程等待。")
+		"同一时刻，多笔在途请求只为区间并集计时一次，累计请求时间则逐笔计时。窗内发起事件还可能未配对；配对内完成数不是所有完成事件数。配对请求的在途时间不代表设备排队、硬件忙闲或线程等待，也不能排除这些情况。")
 	return t, len(t.Rows) != 0
 }

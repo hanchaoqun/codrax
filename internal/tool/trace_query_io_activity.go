@@ -30,6 +30,15 @@ func traceQueryIOActivityBytes(v *uint64) string {
 	return strconv.FormatUint(*v, 10)
 }
 
+// The same rate cell belongs to this direction and its own window, even in
+// the terse tool return. A line selection does not yield a numeric rate.
+func traceQueryIOEventRate(rates *tracequery.IOActivityRates) string {
+	if rates == nil {
+		return "unavailable"
+	}
+	return traceQueryIOActivityNumber(&rates.EventsPerSecond)
+}
+
 func traceQueryIOActivitySummary(g tracequery.IOActivityGroup) string {
 	v := g.Values
 	s := fmt.Sprintf("endpoint_events=%d known_size=%d unknown_size=%d invalid_size=%d overflow_size=%d known_bytes=%s byte_sum_overflow=%t",
@@ -38,6 +47,15 @@ func traceQueryIOActivitySummary(g tracequery.IOActivityGroup) string {
 		s += fmt.Sprintf(" events_per_second=%s known_bytes_per_second=%s", traceQueryIOActivityNumber(&g.Rates.EventsPerSecond), traceQueryIOActivityNumber(g.Rates.KnownBytesPerSecond))
 	} else {
 		s += " rates=unavailable"
+	}
+	// Keep the operation partition beside its parent phase/device even when
+	// the first investigation only sees the ordinary tool result. Use the
+	// summary table's values, including measured zeros and unknown rates.
+	if len(g.Directions) != 0 {
+		s += "; included directions (events,events/s):"
+		for _, d := range g.Directions {
+			s += fmt.Sprintf(" %s=(%d,%s)", d.Direction, d.Values.EventCount, traceQueryIOEventRate(d.Rates))
+		}
 	}
 	return s
 }
@@ -58,6 +76,7 @@ func writeTraceIOActivity(b *strings.Builder, s *tracequery.IOActivityStats) {
 	}
 	fmt.Fprintf(b, "- io_activity %s; groups=%d omitted_groups=%d; supported_endpoints=%d rejected_endpoints=%d unresolved_sources=%d; capture completeness unknown\n",
 		traceQueryIOActivityBasis(s), s.GroupCount, s.OmittedGroups, s.Coverage.SupportedEndpointCount, s.Coverage.RejectedEndpointCount, s.Coverage.UnresolvedSourceCount)
+	b.WriteString("  - Each phase counts raw endpoint events, not pairs. Directions partition its total and can combine several operations; a missing group is not a measured zero.\n")
 	for _, g := range s.Groups {
 		fmt.Fprintf(b, "  - %s source=%q; %s; time_buckets=%d omitted_buckets=%d\n", traceQueryIOActivityGroup(g), g.SourcePath, traceQueryIOActivitySummary(g), g.BucketCount, g.OmittedBuckets)
 	}

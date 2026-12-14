@@ -9,7 +9,8 @@ type investigationNativeReferenceContext struct {
 	ReferenceIndex      *int       `json:"reference_index,omitempty"`
 	Label               string     `json:"label"`
 	Columns             []string   `json:"columns"`
-	Rows                [][]string `json:"rows,omitempty"` // in the reference's row_indices order
+	Rows                [][]string `json:"rows,omitempty"`      // in the reference's row_indices order
+	RowNotes            []string   `json:"row_notes,omitempty"` // aligned with rows, not display ordinals
 	OriginalSource      string     `json:"original_source,omitempty"`
 	QueryWindow         string     `json:"query_window,omitempty"`
 	QuerySelection      string     `json:"query_selection,omitempty"`
@@ -31,7 +32,7 @@ func investigationNativeTableContext(table types.RuntimeMeasurementTable) (inves
 		OriginalSource: source.OriginalSource, QueryWindow: source.QueryWindow,
 		QuerySelection: source.QuerySelection, Role: source.Role, RoleBasis: source.RoleBasis,
 		UseLimit: source.ReferenceLimit, ThreadTID: source.ReferenceTID,
-		requireCitedRows: source.RequireCitedRows,
+		requireCitedRows: source.RequireCitedRows || len(table.RowNoteIndices) > 0,
 	}, true
 }
 
@@ -112,6 +113,9 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 						return nil
 					}
 					context.Rows = append(context.Rows, table.Rows[pos])
+					if len(table.RowNoteIndices) != 0 {
+						context.RowNotes = append(context.RowNotes, table.Notes[table.RowNoteIndices[pos]])
+					}
 				}
 			}
 			contexts = append(contexts, context)
@@ -128,7 +132,7 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 func compactInvestigationNativeReferenceContexts(in []investigationNativeReferenceContext) []investigationNativeReferenceContext {
 	out := make([]investigationNativeReferenceContext, len(in))
 	for i, context := range in {
-		out[i] = investigationNativeReferenceContext{ReferenceIndex: context.ReferenceIndex, Label: context.Label, Columns: context.Columns, Rows: context.Rows, ScopeDetailsOmitted: true}
+		out[i] = investigationNativeReferenceContext{ReferenceIndex: context.ReferenceIndex, Label: context.Label, Columns: context.Columns, Rows: context.Rows, RowNotes: context.RowNotes, ScopeDetailsOmitted: true}
 	}
 	return out
 }
