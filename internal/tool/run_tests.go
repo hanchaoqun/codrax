@@ -2175,7 +2175,7 @@ func verificationProbeMissingObservedContractRefs(plan *types.ChangePlan, report
 	}
 	contracts := types.ChangePlanVerificationBehaviorContracts(plan)
 	required := types.RequiredWriteBehaviorContractIDs(contracts, true)
-	covered := types.CoveredWriteBehaviorContractIDs(contracts, verificationConfidenceRecordsFromReport(plan, report))
+	covered := types.CoveredWriteBehaviorContractIDs(contracts, verificationConfidenceRecords(plan, report, nil))
 	return sortedStringSet(subtractStringSet(required, covered))
 }
 
@@ -3567,6 +3567,13 @@ func mergeVerificationDiagnostics(existing, next []types.VerificationDiagnostic)
 }
 
 func verificationConfidenceRecordsFromReport(plan *types.ChangePlan, report *types.ChangeReport) []types.VerificationConfidenceRecord {
+	return verificationConfidenceRecords(plan, report, projectTestObservationConfidenceRecords(plan, report))
+}
+
+// Probe-only reports have no project execution to assess yet. Only the
+// assembled report (including early exits) supplies project observations;
+// these still pass through the same independent-command authority check.
+func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeReport, projectObservations []types.VerificationConfidenceRecord) []types.VerificationConfidenceRecord {
 	if report == nil {
 		return nil
 	}
@@ -3589,7 +3596,7 @@ func verificationConfidenceRecordsFromReport(plan *types.ChangePlan, report *typ
 	for _, cmd := range report.ExecutedCommands {
 		out = append(out, verificationConfidenceFromCommand(cmd, status)...)
 	}
-	out = append(out, projectTestObservationConfidenceRecords(plan, report)...)
+	out = append(out, projectObservations...)
 	if plan != nil && reportHasPassedVerificationProbeObservation(report) {
 		contracts := types.ChangePlanVerificationBehaviorContracts(plan)
 		required := types.HardRequiredWriteBehaviorContractIDs(contracts)
