@@ -122,7 +122,8 @@ func (held *RetainedIndependentExecution) AttachToFollowup(ctx context.Context, 
 	r := held.receipt.clone()
 	d, ok := ResolveVerificationDelivery(plan)
 	if !ok || !d.Valid() || r.ExecutionPlanID != d.SourcePlanID ||
-		r.DeliveryDigest != commandDigest(d) || report.GeneratedAt.Before(r.ObservedAt) ||
+		r.DeliveryDigest != commandDigest(d) || !report.GeneratedAt.After(r.ObservedAt) ||
+		plan.Status == PlanStatusRejected || plan.Status == PlanStatusMerged ||
 		held.bindings == "" || held.bindings != commandBindingDigest(plan, r.SpecID) {
 		return
 	}
@@ -132,7 +133,7 @@ func (held *RetainedIndependentExecution) AttachToFollowup(ctx context.Context, 
 	}
 	if plan.ID == r.ExecutionPlanID {
 		// A second RunTests on its own is not a new execution or a review.
-		if ctx == nil || ctx.Value(reviewExecutionKey{}) != r.Seal || r.PlanFingerprint != PlanFingerprint(plan) || !report.GeneratedAt.After(r.ObservedAt) {
+		if ctx == nil || ctx.Value(reviewExecutionKey{}) != r.Seal || r.PlanFingerprint != PlanFingerprint(plan) {
 			return
 		}
 	} else if plan.PatchEffect != nil {

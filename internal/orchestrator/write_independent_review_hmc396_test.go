@@ -37,7 +37,7 @@ func TestHMC396ControllerReviewSelectsOnlyOriginalAttempt(t *testing.T) {
 	if first == nil || second == nil {
 		t.Fatal("failed to publish attempts")
 	}
-	for _, scenario := range []string{"current", "unrequested", "another-owner", "other-attempt", "not-review", "not-verify-only", "missing-attempt", "plan-changed", "same-time"} {
+	for _, scenario := range []string{"current", "unrequested", "another-owner", "other-attempt", "not-review", "not-verify-only", "missing-attempt", "plan-changed", "same-time", "another-plan"} {
 		t.Run(scenario, func(t *testing.T) {
 			run := verificationDeliveryRun()
 			run.ActiveBatchID = "review"
@@ -52,6 +52,8 @@ func TestHMC396ControllerReviewSelectsOnlyOriginalAttempt(t *testing.T) {
 			switch scenario {
 			case "unrequested":
 				run.ProgressLedger = nil
+			case "another-plan":
+				run.Batches[1].PlanID = "unrelated"
 			case "another-owner":
 				run.ProgressLedger[0].BatchID = "unrelated"
 			case "other-attempt":

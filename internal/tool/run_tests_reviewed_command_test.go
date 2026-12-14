@@ -163,6 +163,18 @@ func TestIndependentExecutionFollowupHMC396(t *testing.T) {
 	if r == nil || r.PlanID != follow.ID || r.ExecutionPlanID != p.ID || r.InvocationID != first.IndependentExecution.InvocationID || r.Seal == first.IndependentExecution.Seal {
 		t.Fatalf("wrong proof-only join: %+v", r)
 	}
+	stale := &types.ChangeReport{PlanID: follow.ID, GeneratedAt: first.GeneratedAt, Channel: types.ChangeReportChannelPostApplyVerify}
+	observeReviewedCommand(ctx, follow, stale, 10*time.Second)
+	if stale.IndependentExecution != nil {
+		t.Error("same timestamp cannot establish a later review")
+	}
+	for _, status := range []string{types.PlanStatusRejected, types.PlanStatusMerged} {
+		follow.Status = status
+		if check() != nil {
+			t.Errorf("archived plan %s borrowed a live observation", status)
+		}
+	}
+	follow.Status = types.PlanStatusNoChangeRequired
 	follow.CumulativeVerificationScope.BehaviorContracts[0].Expected = "8"
 	if check() != nil {
 		t.Fatal("rewritten binding reused source observation")

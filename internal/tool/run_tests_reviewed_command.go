@@ -176,6 +176,7 @@ func commandExitOnly(err error, state *os.ProcessState) bool {
 func observeReviewedCommand(ctx *types.BusContext, plan *types.ChangePlan, report *types.ChangeReport, timeout time.Duration) {
 	a, _ := ctx.Context().Value(reviewedCommandKey{}).(*ReviewedCommand)
 	if a == nil || ctx.Mode != types.ModeApply || ctx.PipelineStage != types.StageVerify || plan == nil || ctx.Context().Err() != nil ||
+		plan.Status == types.PlanStatusRejected || plan.Status == types.PlanStatusMerged ||
 		report.PlanID != plan.ID || report.Channel != types.ChangeReportChannelPostApplyVerify || report.IndependentExecution != nil {
 		return
 	}

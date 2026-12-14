@@ -3613,8 +3613,9 @@ func (o *Orchestrator) runControllerApplyPlanTransition(run *types.WriteWorkflow
 // Only an explicitly requested verification-only review may refer to the
 // source batch's signed command. Never install its verdict or test results.
 func (o *Orchestrator) commandReviewContext(ctx context.Context, run *types.WriteWorkflowRun, plan *types.ChangePlan) context.Context {
-	if plan == nil || plan.PatchEffect == nil || run == nil || run.RunID == "" ||
-		!activeWorkflowBatchVerifyOnly(run) || !activeBatchProofFollowupPurpose(run) {
+	active, ok := activeWorkflowBatch(run)
+	if plan == nil || plan.PatchEffect == nil || !ok || run.RunID == "" || active.PlanID != "" ||
+		active.ExecutionMode != types.WriteWorkflowBatchExecutionVerifyOnly || !activeBatchProofFollowupPurpose(run) {
 		return ctx
 	}
 	owner := workflowReportOwningBatch(run, plan.ID)
