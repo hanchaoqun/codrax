@@ -40,6 +40,9 @@ type RuntimeMeasurementTable struct {
 	RowDetailKey     string `json:"row_detail_key,omitempty"`
 	// RowLabels are producer-supplied navigation only, never member IDs.
 	RowLabels []string `json:"row_labels,omitempty"`
+	// Grouping addresses the producer's own cells. It is display navigation
+	// only: a subtotal does not grant membership or completion authority.
+	Grouping *RuntimeMeasurementGrouping `json:"grouping,omitempty"`
 	// DefaultPresentation selects the producer's minimal lossless fact view.
 	// It is display intent only, not completeness, source or causal authority.
 	DefaultPresentation bool                         `json:"default_presentation,omitempty"`
@@ -137,13 +140,14 @@ func (t RuntimeMeasurementTable) IsValid() bool {
 			return false
 		}
 	}
-	return (len(t.RowLabels) == 0 || len(t.RowLabels) == len(t.Rows)) && t.validRowNoteBindings() && t.validRowDetails()
+	return (len(t.RowLabels) == 0 || len(t.RowLabels) == len(t.Rows)) && t.validRowNoteBindings() && t.validRowDetails() && t.Grouping.valid(len(t.Rows), len(t.Columns))
 }
 
 func (t RuntimeMeasurementTable) Clone() RuntimeMeasurementTable {
 	out := t
 	out.EventData = t.EventData.Clone()
 	out.MemberSet = t.MemberSet.clone()
+	out.Grouping = t.Grouping.clone()
 	if t.DisplayPopulation != nil {
 		population := *t.DisplayPopulation
 		population.RowIDs = append([]string(nil), t.DisplayPopulation.RowIDs...)

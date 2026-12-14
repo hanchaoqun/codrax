@@ -145,6 +145,19 @@ func ioInFlightRollupSummary(g tracequery.IOInFlightOperationRollup) string {
 			g.AcceptedPairCount, a.BothInside, a.IssueOnly, a.CompleteOnly, a.NeitherInside, v[2], v[3], v[0], v[1])
 }
 
+// Both views use the same parent dimensions as the accepted-pair witnesses.
+// The distribution inserts a scope column before the operation column.
+func ioInFlightGrouping(details, operationColumn int, hasSubtotals bool) *types.RuntimeMeasurementGrouping {
+	g := &types.RuntimeMeasurementGrouping{
+		DetailRows: details,
+		DetailBy:   map[string]int{"layer": 0, "endpoint_family": 1, "device": 2, "operation": operationColumn},
+	}
+	if hasSubtotals {
+		g.SubtotalBy = map[string]int{"layer": 0, "endpoint_family": 1, "device": 2}
+	}
+	return g
+}
+
 // A second view on the same original query. Unlike the members view, it
 // grants no roster/completion authority: subtotals overlap their detail rows.
 func ioInFlightEndpointDistribution(r types.ObservationRecord, stats *tracequery.IOInFlightStats) (types.RuntimeMeasurementTable, bool) {
@@ -186,6 +199,7 @@ func ioInFlightEndpointDistribution(r types.ObservationRecord, stats *tracequery
 		}
 	}
 	t.Notes = []string{fmt.Sprintf("查询窗 [%s, %s) 秒，按原始发起、完成时点分别分类；恰在右端的完成事件不在窗内，即使请求区间完全落在窗内。", traceQueryDisplaySeconds(stats.Window.StartTs), traceQueryDisplaySeconds(stats.Window.EndTs)), "来源：" + r.SourceRef.Path}
+	t.Grouping = ioInFlightGrouping(len(stats.Groups), 4, len(stats.OperationRollups) > 0)
 	t.AppendRowNotes(rowNotes)
 	// Preserve the source/window prefix and the boundary-note suffix in
 	// limited model previews, just as for the original distribution.

@@ -1,0 +1,42 @@
+package types
+
+import "maps"
+
+// A grouped view lists detail rows first, then optional subtotals. Subtotals
+// name only dimensions they retain. Display labels and subtotal captions
+// (including a caption in a rolled-up column) are never parsed as identities.
+type RuntimeMeasurementGrouping struct {
+	DetailRows int            `json:"detail_rows"`
+	DetailBy   map[string]int `json:"detail_by"`
+	SubtotalBy map[string]int `json:"subtotal_by,omitempty"`
+}
+
+func (g *RuntimeMeasurementGrouping) clone() *RuntimeMeasurementGrouping {
+	if g == nil {
+		return nil
+	}
+	return &RuntimeMeasurementGrouping{g.DetailRows, maps.Clone(g.DetailBy), maps.Clone(g.SubtotalBy)}
+}
+
+func (g *RuntimeMeasurementGrouping) valid(rows, columns int) bool {
+	if g == nil {
+		return true
+	}
+	if g.DetailRows < 0 || g.DetailRows > rows || len(g.DetailBy) == 0 || len(g.SubtotalBy) >= len(g.DetailBy) ||
+		(g.DetailRows < rows) != (len(g.SubtotalBy) > 0) {
+		return false
+	}
+	seen := map[int]bool{}
+	for name, column := range g.DetailBy {
+		if name == "" || column < 0 || column >= columns || seen[column] {
+			return false
+		}
+		seen[column] = true
+	}
+	for name, column := range g.SubtotalBy {
+		if detail, ok := g.DetailBy[name]; !ok || column != detail {
+			return false
+		}
+	}
+	return true
+}

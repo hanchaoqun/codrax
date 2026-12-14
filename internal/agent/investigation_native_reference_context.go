@@ -1,25 +1,41 @@
 package agent
 
-import "github.com/hanchaoqun/codrax/internal/types"
+import (
+	"maps"
+
+	"github.com/hanchaoqun/codrax/internal/types"
+)
+
+type investigationRowGroup struct {
+	Role string            `json:"role"`
+	By   map[string]string `json:"by"`
+}
+
+type investigationGroupOwnership struct {
+	ParentGroup map[string]string       `json:"parent_group,omitempty"`
+	RowGroups   []investigationRowGroup `json:"row_groups,omitempty"`
+}
 
 // A compact navigation descriptor, not a new measurement or source credential.
 // The unit still carries its exact observation/query address. Full source path,
 // version and producer notes remain in the native table, not inferred here.
 type investigationNativeReferenceContext struct {
-	ReferenceIndex      *int       `json:"reference_index,omitempty"`
-	Label               string     `json:"label"`
-	Columns             []string   `json:"columns"`
-	Rows                [][]string `json:"rows,omitempty"`        // in the reference's row_indices order
-	RowNotes            []string   `json:"row_notes,omitempty"`   // aligned with rows, not display ordinals
-	RowDetails          []string   `json:"row_details,omitempty"` // optional excerpts of the shared note
-	OriginalSource      string     `json:"original_source,omitempty"`
-	QueryWindow         string     `json:"query_window,omitempty"`
-	QuerySelection      string     `json:"query_selection,omitempty"`
-	Role                string     `json:"role,omitempty"`
-	RoleBasis           string     `json:"role_basis,omitempty"`
-	UseLimit            string     `json:"use_limit,omitempty"`
-	ThreadTID           int        `json:"tid,omitempty"`
-	ScopeDetailsOmitted bool       `json:"scope_details_omitted,omitempty"`
+	RowRoles       []string   `json:"row_roles,omitempty"`
+	ReferenceIndex *int       `json:"reference_index,omitempty"`
+	Label          string     `json:"label"`
+	Columns        []string   `json:"columns"`
+	Rows           [][]string `json:"rows,omitempty"`        // in the reference's row_indices order
+	RowNotes       []string   `json:"row_notes,omitempty"`   // aligned with rows, not display ordinals
+	RowDetails     []string   `json:"row_details,omitempty"` // optional excerpts of the shared note
+	investigationGroupOwnership
+	OriginalSource      string `json:"original_source,omitempty"`
+	QueryWindow         string `json:"query_window,omitempty"`
+	QuerySelection      string `json:"query_selection,omitempty"`
+	Role                string `json:"role,omitempty"`
+	RoleBasis           string `json:"role_basis,omitempty"`
+	UseLimit            string `json:"use_limit,omitempty"`
+	ThreadTID           int    `json:"tid,omitempty"`
+	ScopeDetailsOmitted bool   `json:"scope_details_omitted,omitempty"`
 	requireCitedRows    bool
 }
 
@@ -74,6 +90,12 @@ func investigationNativeReferenceLimits(in []investigationNativeReferenceContext
 func investigationNativeReferenceNavigation(in []investigationNativeReferenceContext) []investigationNativeReferenceContext {
 	out := append([]investigationNativeReferenceContext(nil), in...)
 	for i := range out {
+		// Inline rows already include all grouping columns. Keep the producer's
+		// role next to each row without charging a second copy of its cells.
+		for _, g := range out[i].RowGroups {
+			out[i].RowRoles = append(out[i].RowRoles, g.Role)
+		}
+		out[i].RowGroups = nil
 		if out[i].ReferenceIndex != nil && out[i].UseLimit != "" {
 			// Already delivered with the unit, not a second scope description.
 			out[i].QueryWindow, out[i].QuerySelection, out[i].UseLimit, out[i].ThreadTID = "", "", "", 0
@@ -108,6 +130,9 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 			}
 			index := j
 			context.ReferenceIndex = &index
+			if table.MemberSet != nil {
+				context.ParentGroup = maps.Clone(table.MemberSet.ParentGroup)
+			}
 			if context.requireCitedRows {
 				annotations := table.RowAnnotations()
 				details := table.RowDetails()
@@ -117,6 +142,17 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 						return nil
 					}
 					context.Rows = append(context.Rows, table.Rows[pos])
+					if grouping := table.Grouping; grouping != nil {
+						role, columns := "detail", grouping.DetailBy
+						if pos >= grouping.DetailRows {
+							role, columns = "subtotal", grouping.SubtotalBy
+						}
+						group := investigationRowGroup{Role: role, By: map[string]string{}}
+						for name, col := range columns {
+							group.By[name] = table.Rows[pos][col]
+						}
+						context.RowGroups = append(context.RowGroups, group)
+					}
 					if len(details) != 0 {
 						context.RowDetails = append(context.RowDetails, details[pos])
 					}
@@ -142,8 +178,8 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 // column label or an accepted interpretation to make navigation metadata fit.
 func compactInvestigationNativeReferenceContexts(in []investigationNativeReferenceContext) []investigationNativeReferenceContext {
 	out := make([]investigationNativeReferenceContext, len(in))
-	for i, context := range in {
-		out[i] = investigationNativeReferenceContext{ReferenceIndex: context.ReferenceIndex, Label: context.Label, Columns: context.Columns, Rows: context.Rows, RowNotes: context.RowNotes, ScopeDetailsOmitted: true}
+	for i, context := range investigationNativeReferenceNavigation(in) {
+		out[i] = investigationNativeReferenceContext{ReferenceIndex: context.ReferenceIndex, Label: context.Label, Columns: context.Columns, Rows: context.Rows, RowNotes: context.RowNotes, RowRoles: context.RowRoles, investigationGroupOwnership: context.investigationGroupOwnership, ScopeDetailsOmitted: true}
 	}
 	return out
 }

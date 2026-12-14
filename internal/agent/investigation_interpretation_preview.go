@@ -14,6 +14,7 @@ type investigationInterpretationPreview struct {
 	sanitized                  bool
 	indexOnly                  bool
 	contextOmittedUnits        int
+	partial                    bool
 }
 
 // Budget complete declared units, never a claim separated from its limits.
@@ -271,6 +272,7 @@ func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeF
 		out.indexOnly = len(deferred) == len(parts)
 	}
 	if len(shown) < len(parts) && !out.indexOnly {
+		out.partial = true
 		kind := "legacy paragraphs"
 		if unitMode {
 			kind = "declared units"

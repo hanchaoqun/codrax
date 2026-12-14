@@ -12,7 +12,10 @@ import (
 // ID alone. This local receipt is written only after rows and all notes survive
 // the roster's actual budgets. It confers no completeness or causal authority.
 func nativeFactHandoffViewKey(table types.RuntimeMeasurementTable) string {
-	b, err := json.Marshal(table)
+	// Identical visible cells can come from different source generations.
+	// A detached copy cannot stand in for a current source-owned table.
+	basis, current := table.NativeSourceTitleBasis()
+	b, err := json.Marshal([]any{table, current, basis})
 	if err != nil || !table.IsValid() {
 		return ""
 	}
@@ -169,6 +172,17 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 		twins = types.TraceWindowTableRecordTwinsForAgentContext(ctx)
 	}
 	preview := previewInvestigationFactNarrativeWithOfferedSelectors(h, budget, sanitizePriorDraftForSummary, nativeReferencesCurrent, referenceContexts, factSources, twins)
+	header := "## Independent Investigation Interpretation\n\nModel-authored hypotheses, diagnostic boundaries and source/business clues; advisory only, not native measurements or proof of a causal relation.\n\n"
+	if len(h.InterpretationUnits) > 0 && len(factSources) > 0 {
+		header += "Keep each finding with its boundaries; support_refs are proposed locators, not verified evidence. Use the native rows and their limits for prose, tables and diagrams. Check each operand's group, scope and unit before comparing; a difference of counts alone does not identify excluded members. An opinion cannot prove or rule out a state, relation or cause.\n\n"
+	} else if len(h.InterpretationUnits) > 0 {
+		header += "Read each unit together with all its boundaries. Its support_refs are proposed locators, not verified evidence. Completion acceptance and delivery do not verify the unit's claims; if a unit conflicts with source-bound native facts or typed causal boundaries, use those facts/boundaries and do not promote the unit into a fact, ordered relation or root cause.\n\n"
+	}
+	if preview.partial && !preview.sanitized && nativeReferencesCurrent && projection.nativeViewsComplete() {
+		if lead, body, ok := investigationPublishedRowIndex(h, referenceContexts, factSources, twins, len(header), budget); ok {
+			header, preview.text, preview.publishedBytes = lead, body, len(body)
+		}
+	}
 	projection.sanitized = preview.sanitized
 	projection.interpretationBytes = preview.totalBytes
 	projection.publishedInterpretationBytes = preview.publishedBytes
@@ -176,12 +190,7 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 	if preview.indexOnly {
 		prose.WriteString("## Investigation follow-up index\n\n" + preview.text + "\n")
 	} else if preview.text != "" {
-		prose.WriteString("## Independent Investigation Interpretation\n\nModel-authored hypotheses, diagnostic boundaries and source/business clues; advisory only, not native measurements or proof of a causal relation.\n\n")
-		if len(h.InterpretationUnits) > 0 && len(factSources) > 0 {
-			prose.WriteString("Keep each finding with its boundaries; support_refs are proposed locators, not verified evidence. Use the native rows and their limits for prose, tables and diagrams. Check each operand's group, scope and unit before comparing; a difference of counts alone does not identify excluded members. An opinion cannot prove or rule out a state, relation or cause.\n\n")
-		} else if len(h.InterpretationUnits) > 0 {
-			prose.WriteString("Read each unit together with all its boundaries. Its support_refs are proposed locators, not verified evidence. Completion acceptance and delivery do not verify the unit's claims; if a unit conflicts with source-bound native facts or typed causal boundaries, use those facts/boundaries and do not promote the unit into a fact, ordered relation or root cause.\n\n")
-		}
+		prose.WriteString(header)
 		prose.WriteString(preview.text + "\n\n")
 	}
 	if projection.sanitized {
