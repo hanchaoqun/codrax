@@ -21,6 +21,23 @@ type tcpSegment struct {
 	length       uint32
 }
 
+const (
+	tcpFIN = 1
+	tcpSYN = 2
+	tcpRST = 4
+	tcpACK = 16
+)
+
+// Both the ordinary opening and any later witnesses must fit the same
+// unambiguous half of the two sequence spaces, including across a wrap.
+func (s tcpSegment) consistent(f *handshakeFlow, direction int, ack uint32, flags byte) bool {
+	local, peer := f.clientSeq+1, f.serverSeq+1
+	if direction != f.direction {
+		local, peer = peer, local
+	}
+	return flags&tcpACK != 0 && uint64(s.seq-local)+uint64(s.length) < 1<<31 && ack-peer < 1<<31
+}
+
 // Post-handshake measurements need both SYN sequence spaces and must never
 // bridge a close. A generation separates even unattributed data ranges, while
 // an opening is eligible only after all packets have been inspected.
@@ -38,6 +55,7 @@ type tcpDataCapture struct {
 	openings                           handshakeCollector
 	conversations                      map[*handshakeFlow]*tcpConversation
 	visit                              func(*handshakeFlow, *tcpConversation, int, tcpSegment)
+	observePacket                      func(*handshakeFlow, *tcpConversation, int, tcpSegment, uint32, byte)
 	tcpPackets, dataPackets, dataBytes uint64
 	sourceSHA256, unit                 string
 	sourceBytes                        int64
@@ -76,48 +94,51 @@ func (c *tcpDataCapture) consume(p Packet, d packetDomain, t transportView, scal
 	flags := t.prefix[13]
 	length := t.declaredLength - int(t.prefix[12]>>4)*4
 	seq := binary.BigEndian.Uint32(t.prefix[4:8])
-	const fin, syn, rst, ack = 1, 2, 4, 16
+	ack := binary.BigEndian.Uint32(t.prefix[8:12])
+	segment := tcpSegment{p.Ordinal, tick, seq, uint32(length)}
 	// A contradictory observation from either direction, even an empty
 	// ACK, can defeat attribution of the entire opening. Compare modulo
 	// 2^32 only within an unambiguous half-space of both initial numbers.
-	if opening.stage == observedTriple && conv.close == 0 && flags&(syn|rst) == 0 {
-		local, peer := opening.clientSeq+1, opening.serverSeq+1
-		if direction != opening.direction {
-			local, peer = peer, local
-		}
-		if flags&ack == 0 || uint64(seq-local)+uint64(length) >= 1<<31 || binary.BigEndian.Uint32(t.prefix[8:12])-peer >= 1<<31 {
-			conv.inconsistent = true
-		}
+	if opening.stage == observedTriple && conv.close == 0 && flags&(tcpSYN|tcpRST) == 0 && !segment.consistent(opening, direction, ack, flags) {
+		conv.inconsistent = true
 	}
 	// After openings.consume, a SYN+ACK can retain observedTriple only
 	// when the original reply's direction and both numbers match. Such a
 	// repeat is not a new opening. Never bridge a close or uncertain tuple.
-	sameReply := flags&(syn|ack) == syn|ack && conv.close == 0 && conv.hasUniqueOpening(opening)
-	if flags&rst != 0 || (flags&syn != 0 && !sameReply) {
+	sameReply := flags&(tcpSYN|tcpACK) == tcpSYN|tcpACK && conv.close == 0 && conv.hasUniqueOpening(opening)
+	if flags&tcpRST != 0 || (flags&tcpSYN != 0 && !sameReply) {
 		conv.generation++
 	}
-	if flags&(fin|rst) != 0 && conv.close == 0 {
+	if flags&(tcpFIN|tcpRST) != 0 && conv.close == 0 {
 		conv.close = p.Ordinal
 	}
 	if length > 0 {
-		if flags&(syn|rst|ack) != ack {
+		if flags&(tcpSYN|tcpRST|tcpACK) != tcpACK {
 			return errHandshakeUnknown
 		}
 		if c.dataPackets >= maxTCPDataSegments {
 			return errTCPDataBudget
 		}
-		c.visit(opening, conv, direction, tcpSegment{p.Ordinal, tick, seq, uint32(length)})
+		c.visit(opening, conv, direction, segment)
 		c.dataPackets++
 		c.dataBytes += uint64(length)
 	}
-	if flags&fin != 0 {
+	if c.observePacket != nil {
+		c.observePacket(opening, conv, direction, segment, ack, flags)
+	}
+	if flags&tcpFIN != 0 {
 		conv.generation++
 	}
 	return nil
 }
 
 func scanTCPData(ctx context.Context, path string, visit func(*handshakeFlow, *tcpConversation, int, tcpSegment)) (tcpDataCapture, error) {
-	c := tcpDataCapture{openings: make(handshakeCollector), conversations: make(map[*handshakeFlow]*tcpConversation), visit: visit}
+	return tcpDataCapture{visit: visit}.scan(ctx, path)
+}
+
+func (c tcpDataCapture) scan(ctx context.Context, path string) (tcpDataCapture, error) {
+	c.openings = make(handshakeCollector)
+	c.conversations = make(map[*handshakeFlow]*tcpConversation)
 	h := sha256.New()
 	inv, err := scan(ctx, path, 1, c.consume, h)
 	if err != nil {
@@ -136,6 +157,7 @@ func scanTCPData(ctx context.Context, path string, visit func(*handshakeFlow, *t
 	}
 
 	c.visit = nil
+	c.observePacket = nil
 	c.sourceSHA256, c.sourceBytes, c.sourceIdentity, c.packetCount = fmt.Sprintf("%x", h.Sum(nil)), inv.SourceBytes, inv.sourceIdentity, inv.PacketCount
 	c.unit = "microseconds"
 	if inv.Header.Resolution == "nanosecond" {

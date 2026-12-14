@@ -118,6 +118,10 @@ func StreamTCPFirstByte(ctx context.Context, path string, limit int) (TCPFirstBy
 	if err != nil {
 		return TCPFirstByteResult{}, err
 	}
+	return witnesses.result(ctx, path, limit, c)
+}
+
+func (witnesses firstDataCollector) result(ctx context.Context, path string, limit int, c tcpDataCapture) (TCPFirstByteResult, error) {
 	out := TCPFirstByteResult{
 		View: "tcp_first_byte", Status: "complete", TimeUnit: c.unit,
 		Scope: "One row per unique TCP opening with no earlier tuple traffic and consistent sequence spaces. Stop at the first FIN (including its data) or RST. " +
@@ -159,6 +163,7 @@ func StreamTCPFirstByte(ctx context.Context, path string, limit int) (TCPFirstBy
 	}
 	sort.Slice(out.Members, func(i, j int) bool { return out.Members[i].SYNRecord < out.Members[j].SYNRecord })
 	out.EligibleOpenings = uint64(len(out.Members))
+	var err error
 	out.Members, out.OrderedSHA256, err = tcpDataRoster(out.Members, limit)
 	if err != nil {
 		return TCPFirstByteResult{}, err

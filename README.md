@@ -60,6 +60,17 @@ codrax trace tcp-overlaps --input capture.pcap --limit 4
 
 `--limit`（1–64）只限制展示，不改变总计和完整名册摘要。结果只给包号、相对时差和统计，不输出地址、端口或载荷。以上离线命令均不需要模型凭证，也不抓取实时流量。
 
+要比较发起方首次发送数据后看见的第一个反向数据包，与对端数据流的起点，可运行：
+
+```bash
+codrax trace tcp-first-byte --input capture.pcap --limit 4
+codrax trace tcp-first-byte --input capture.pcap --late-starts --limit 4
+```
+
+默认按采集顺序报告 `first_reverse_after_initiator`。首见包可能乱序，`reverse_stream_start` 才是首次见到对端流偏移 0 的包。两包时戳相同时用包号区分；对端先发时，早于发起方数据的流起点没有相对时差。`from_initiator` 的单位见 `time_unit`。默认统计到首个 FIN（含其载荷）或 RST，缺测不等于零或超时。
+
+`--late-starts` 单列在无载荷的反向 FIN 之后才采集到的流起点，要求数据序号范围完整位于 FIN 之前，且随后看到发起方确认到 FIN+1。此名册不改变默认计数。两种视图均需可确认方向的唯一握手，只描述采集点的观察，不能据此判定发送顺序、应用请求响应或服务端耗时。
+
 ## 编译
 
 Codrax 是 Go 项目，推荐 Go 1.22.5 或更新版本。因为仓库使用 CGO 和本地解析依赖，编译机器需要可用的 C/C++ 工具链。
