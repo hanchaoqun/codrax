@@ -277,12 +277,13 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 		// Share only exact note bytes, independently of table equivalence.
 		// Definitions precede the selector, so references never depend on a
 		// later record. The original table and its receipt are unchanged.
-		scopeNotes := table.Notes[:min(2, len(table.Notes))]
+		generalNotes := measurementGeneralNotes(table)
+		scopeNotes := generalNotes[:min(2, len(generalNotes))]
 		var boundaryNotes []string
-		if table.View == types.RuntimeMeasurementSummary && (count > 0 || len(table.Rows) == 0) && len(table.Notes) > 2 {
-			boundaryNotes = table.Notes[2:]
-		} else if count > 0 && len(table.Notes) > 2 {
-			boundaryNotes = table.Notes[max(2, len(table.Notes)-2):]
+		if table.View == types.RuntimeMeasurementSummary && (count > 0 || len(table.Rows) == 0) && len(generalNotes) > 2 {
+			boundaryNotes = generalNotes[2:]
+		} else if count > 0 && len(generalNotes) > 2 {
+			boundaryNotes = generalNotes[max(2, len(generalNotes)-2):]
 		}
 		scopeRefs := measurementNotes.references(&b, scopeNotes)
 		boundaryRefs := measurementNotes.references(&b, boundaryNotes)
@@ -320,7 +321,7 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 			samplingFacts.note(table, note)
 			writtenNotes[note] = true
 		}
-		for _, note := range measurementNotes.publishExisting(&b, table.Notes, writtenNotes, publication) {
+		for _, note := range measurementNotes.publishExisting(&b, generalNotes, writtenNotes, publication) {
 			samplingFacts.note(table, note)
 			writtenNotes[note] = true
 		}

@@ -108,14 +108,20 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 			index := j
 			context.ReferenceIndex = &index
 			if context.requireCitedRows {
+				annotations := table.RowAnnotations()
+				hasNote := false
 				for _, pos := range ref.RowIndices {
 					if pos < 0 || pos >= len(table.Rows) {
 						return nil
 					}
 					context.Rows = append(context.Rows, table.Rows[pos])
-					if len(table.RowNoteIndices) != 0 {
-						context.RowNotes = append(context.RowNotes, table.Notes[table.RowNoteIndices[pos]])
+					if len(annotations) != 0 {
+						context.RowNotes = append(context.RowNotes, annotations[pos])
+						hasNote = hasNote || annotations[pos] != ""
 					}
+				}
+				if !hasNote {
+					context.RowNotes = nil
 				}
 			}
 			contexts = append(contexts, context)

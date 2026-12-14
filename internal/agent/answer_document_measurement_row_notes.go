@@ -14,13 +14,14 @@ func (n runtimeMeasurementNoteNavigation) publishRowNotes(b *strings.Builder, t 
 		return nil
 	}
 	var notes []string
+	annotations := t.RowAnnotations()
 	for i := range preview.Rows {
 		pos := i
 		if len(preview.SourceRowIndices) > 0 {
 			pos = preview.SourceRowIndices[i]
 		}
-		note := t.Notes[t.RowNoteIndices[pos]]
-		if !written[note] {
+		note := annotations[pos]
+		if note != "" && !written[note] {
 			notes = append(notes, note)
 		}
 	}
@@ -43,4 +44,25 @@ func (n runtimeMeasurementNoteNavigation) publishRowNotes(b *strings.Builder, t 
 		n[note] = pending[note]
 	}
 	return notes
+}
+
+// After optional deletion a row note may occupy a former scope or boundary
+// slot. Only the row preview can publish it, even if previously interned.
+func measurementGeneralNotes(t types.RuntimeMeasurementTable) []string {
+	if len(t.RowNoteIndices) == 0 {
+		return t.Notes
+	}
+	rowNotes := make(map[string]bool, len(t.RowNoteIndices))
+	for _, note := range t.RowAnnotations() {
+		if note != "" {
+			rowNotes[note] = true
+		}
+	}
+	var general []string
+	for _, note := range t.Notes {
+		if !rowNotes[note] {
+			general = append(general, note)
+		}
+	}
+	return general
 }
