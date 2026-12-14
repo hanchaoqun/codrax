@@ -4855,10 +4855,10 @@ func normalizedTraceQueryWindow(p traceQueryParams) traceQueryNormalizedWindow {
 	}
 	var parts []string
 	if p.TimeStart.Set() {
-		parts = append(parts, fmt.Sprintf("time_start=%s normalized=%.6f", sanitizeForBanner(p.TimeStart.Raw()), p.TimeStart.Seconds()))
+		parts = append(parts, fmt.Sprintf("time_start=%s normalized=%s", sanitizeForBanner(p.TimeStart.Raw()), traceQueryDisplaySeconds(window.RequestedStart)))
 	}
 	if p.TimeEnd.Set() {
-		parts = append(parts, fmt.Sprintf("time_end=%s normalized=%.6f", sanitizeForBanner(p.TimeEnd.Raw()), p.TimeEnd.Seconds()))
+		parts = append(parts, fmt.Sprintf("time_end=%s normalized=%s", sanitizeForBanner(p.TimeEnd.Raw()), traceQueryDisplaySeconds(window.RequestedEnd)))
 	}
 	if traceSecondNeedsNormalizationNote(p.TimeStart) || traceSecondNeedsNormalizationNote(p.TimeEnd) {
 		window.NormalizationCaveat = "trace timestamp strings were normalized to seconds: " + strings.Join(parts, ", ")
@@ -4989,6 +4989,10 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 		// A search may use tolerant bounds, a line selector or a normalized
 		// index envelope. Only repeat a genuine, unchanged caller window.
 		b.WriteString(" role=lookup_only")
+		if (p.LineStart.Int() > 0 || p.LineEnd.Int() > 0) &&
+			(p.TimeStart.QueryToleranceSeconds() > 0 || p.TimeEnd.QueryToleranceSeconds() > 0) {
+			b.WriteString(" query_tolerance_seconds=not_applied (line selection takes precedence)")
+		}
 		showWindow = p.LineStart.Int() == 0 && p.LineEnd.Int() == 0 && p.TimeStart.Set() && p.TimeEnd.Set() &&
 			result.TimeStart == p.TimeStart.Seconds() && result.TimeEnd == p.TimeEnd.Seconds()
 	}
@@ -8018,7 +8022,13 @@ func floatBannerValue(v float64) string {
 
 func traceSecondBannerValue(v TraceSecond, view string) string {
 	if view == "event_search" && v.Set() {
-		return traceQueryDisplaySeconds(v.Seconds())
+		// The legacy parameter banner uses six decimals. Keep the exact
+		// input beside any rounded field, never as an applied scan bound.
+		display := fmt.Sprintf("%.6f", v.Seconds())
+		if exact := traceQueryDisplaySeconds(v.Seconds()); exact != display {
+			return display + " (rounded; exact_input_seconds=" + exact + ")"
+		}
+		return display
 	}
 	if !v.Set() || v.Seconds() == 0 {
 		return ""

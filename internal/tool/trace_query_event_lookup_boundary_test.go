@@ -96,3 +96,35 @@ func TestTraceQueryEventLookupNoInventedMeasurementWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestEventSearchBannerSeparatesDisplayPrecisionFromAppliedBounds(t *testing.T) {
+	path, err := filepath.Abs("../../eval/fixtures/hmosperf_io_inflight/events.systrace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	ctx := &types.BusContext{RepoRoot: dir, WorkDir: dir, Mutable: types.NewMutableState("precision")}
+	r := businessRefTestQuery(t, ctx, map[string]any{
+		"view": "event_search", "path": path, "time_start": "1s 2ms 915ns", "time_end": "1s 9ms 999us 999ns",
+	})
+	for _, want := range []string{
+		"time_start=1.002001", "time_end=1.010000",
+		"normalized=1.002000915", "normalized=1.009999999",
+		"exact_input_seconds=1.002000915", "exact_input_seconds=1.009999999",
+		"scan_selector=time[1.002000915,1.009999999]",
+	} {
+		if !strings.Contains(r.Summary, want) {
+			t.Errorf("missing %q: %s", want, r.Summary)
+		}
+	}
+	for _, key := range []string{"line_start", "line_end"} {
+		r := businessRefTestQuery(t, ctx, map[string]any{
+			"view": "event_search", "path": path, key: 5, "time_start": "1.003s", "time_end": "1.004s",
+		})
+		if !strings.Contains(r.Summary, "query_tolerance_seconds=not_applied") ||
+			strings.Contains(r.Summary, "matching_window=") || strings.Contains(r.Summary, "selected_window=") ||
+			strings.Contains(strings.Join(requireEventSearchInventory(t, r).RichNotes, " "), "matching_window_policy=") {
+			t.Fatalf("line bounds must not acquire a time selector: %s", r.Summary)
+		}
+	}
+}
