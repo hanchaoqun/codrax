@@ -69,9 +69,8 @@ func projectTestResultScopeCatalog(report *types.ChangeReport) []projectTestResu
 // exactly once, and only for path membership; the caller still compares the
 // original complete suite/ID with the declaration. No result is rewritten.
 func projectTestResultSuiteForCandidate(candidate types.TestSurfaceCandidate, result types.TestResult, scopes []projectTestResultScope) (string, bool) {
-	localSuite, suiteKey, suiteOK := projectTestResultLocalIdentity(result.Suite, scopes)
-	_, idKey, idOK := projectTestResultLocalIdentity(result.AssertionID, scopes)
-	if !suiteOK || !idOK || suiteKey != idKey {
+	localSuite, suiteKey, ok := projectTestIdentityPairScope(result.Suite, result.AssertionID, scopes)
+	if !ok {
 		return "", false
 	}
 	workingDir := strings.TrimSpace(candidate.WorkingDir)
@@ -79,6 +78,14 @@ func projectTestResultSuiteForCandidate(candidate types.TestSurfaceCandidate, re
 		return localSuite, suiteKey == ""
 	}
 	return localSuite, suiteKey == testSurfaceCandidateKey(candidate.Runner, candidate.Framework, workingDir)
+}
+
+// Declaration consistency does not establish file membership. Only a fresh
+// execution can join this pair to a particular command and selected file.
+func projectTestIdentityPairScope(suite, id string, scopes []projectTestResultScope) (string, string, bool) {
+	local, suiteKey, suiteOK := projectTestResultLocalIdentity(suite, scopes)
+	_, idKey, idOK := projectTestResultLocalIdentity(id, scopes)
+	return local, suiteKey, suiteOK && idOK && suiteKey == idKey
 }
 
 func projectTestResultLocalIdentity(value string, scopes []projectTestResultScope) (string, string, bool) {
