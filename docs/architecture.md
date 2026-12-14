@@ -3502,6 +3502,8 @@ MCP typed line support 是可选协议：server 若返回 `version:"codrax.mcp.o
 
 ### 13.7 internal/tracediag — `--tracediag` 零 LLM 确定性收集模式
 
+**原生抓包与精确端点**：v1/v2 静态步骤 `{label: endpoint, view: packet_flows, packet_target_ip: "192.0.2.1"}` 与 `trace_query`、目录计划共用原生抓包统计。该可选字段只接受单个 IPv4/IPv6 字符串，不接受空值、端口、区域或网段。脚本回显原参数，执行传解析后的地址给 `StreamPacketQueryForTarget`，不经调度 Trace 的窗口或线程继承。目录将规范地址写进查询对象和执行参数，并用抓包版本核对原件。先按源或目的地址匹配（同包最多一次），再分组和限制预览；命中、明确不匹配、地址不可判定是同一总体的互斥分类。省略才表示全件。命中为空时包数及两种字节和为 0，首末时点未知；不能改用全件作目标，也不能把端点当进程、连接、调度因果或跨钟见证。
+
 **B1713 数值条件镜像**：静态 Step 同样接受 `event_field_filters`，经本地闭合 YAML DTO 映射到引擎共享验证/谓词，参数回显使用精确字符串整数。新 Step/DTO 字段和输出叶子逐项渲染处置后重钉，工具→脚本跨面 census 同批更新。示例 `examples/tracediag/collect_jank_events.yaml` 查询 `jank_frames >= 2`；可组合帧数范围、appid、原生纳秒条件及原有外层时间/物理行范围。不支持把原生时钟猜成调度时间，也不从清单自动加冕根因。
 
 **原始事件名镜像**：工具与静态Step均接受`event_names`，仅用于`event_search`，同经引擎验证为最多16个、区分大小写、保留名称字节的精确OR集合；与其它筛选AND。`event_types`继续表示原有归一化类别，历史RQ/BIO等别名不改语义。marker名称是`tracing_mark_write`等载体，不是业务区间标签；业务标签仍用`pattern`/`span_name`。参数、结果和最终事件清单均保留名称合同，不以搜索行数冒充IO请求数或速率分母。
