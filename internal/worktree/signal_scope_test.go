@@ -23,9 +23,10 @@ func signalScopeCount() int {
 // A signal decided while a scope is registered cancels the scope and is
 // consumed; after release the same decision falls back to the normal path.
 func TestClaimSignalScopeDecidesEachSignalOnce(t *testing.T) {
-	prev := signalHandlerSuppressed.Load()
-	signalHandlerSuppressed.Store(false)
-	t.Cleanup(func() { signalHandlerSuppressed.Store(prev) })
+	restoreSignalOwnerState(t)
+	signalScopesMu.Lock()
+	signalOwner, signalExitDecided = nil, false
+	signalScopesMu.Unlock()
 
 	ctx, release := ClaimSignalScope(context.Background())
 	if ctx.Err() != nil {
@@ -45,9 +46,10 @@ func TestClaimSignalScopeDecidesEachSignalOnce(t *testing.T) {
 	if signalOwnedElsewhere(syscall.SIGTERM) {
 		t.Fatal("signal read after release must take the cleanup-and-exit path")
 	}
-	SetSignalHandlerSuppressed(true)
-	if !signalOwnedElsewhere(syscall.SIGINT) {
-		t.Fatal("REPL suppression must still own signals when no scope is registered")
+	late, releaseLate := ClaimSignalScope(context.Background())
+	defer releaseLate()
+	if !errors.Is(late.Err(), context.Canceled) || signalScopeCount() != 0 {
+		t.Fatalf("scope claimed after the exit decision must start canceled and unregistered: err=%v scopes=%d", late.Err(), signalScopeCount())
 	}
 }
 
@@ -76,6 +78,18 @@ func TestClaimSignalScopeLateDispatcherDoesNotExit(t *testing.T) {
 	runSignalScopeHelper(t, "late-dispatch", func(out string, err error) {
 		if err != nil || !strings.Contains(out, "SIGSCOPE RELEASED") {
 			t.Fatalf("late dispatcher exited the process after the scope consumed its signal: %v\n%s", err, out)
+		}
+	})
+}
+
+// A scope claimed while the dispatcher is already running cleanup for an
+// unowned signal could never be canceled (the dispatcher reads no further
+// signal) and would be cut off by the termination; it must start canceled.
+func TestClaimSignalScopeAfterExitDecisionStartsCanceled(t *testing.T) {
+	runSignalScopeHelper(t, "claim-after-exit", func(out string, err error) {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.Success() || !strings.Contains(out, "SIGSCOPE BORN CANCELED") {
+			t.Fatalf("scope claimed after the exit decision was granted live: %v\n%s", err, out)
 		}
 	})
 }
@@ -131,8 +145,14 @@ func TestSignalScopeHelperProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 		<-entered
-		if ctx.Err() != nil {
+		// While the dispatcher is held, nothing else may cancel the scope.
+		// A separate subscriber would do so within this window; the wait can
+		// only miss such a subscriber under extreme load, never fail the
+		// one-dispatcher design.
+		select {
+		case <-ctx.Done():
 			t.Fatalf("scope saw the signal before the dispatcher decided it: %v", ctx.Err())
+		case <-time.After(200 * time.Millisecond):
 		}
 		close(gate)
 		<-ctx.Done()
@@ -147,6 +167,48 @@ func TestSignalScopeHelperProcess(t *testing.T) {
 		}
 		<-time.After(10 * time.Second) // the dispatcher terminates the process first
 		t.Fatal("SIGSCOPE SURVIVED an unowned signal")
+	case "claim-after-exit":
+		entered, hold := make(chan struct{}), make(chan struct{})
+		RegisterSignalCleanupHook(func() {
+			close(entered)
+			<-hold // cleanup still running (e.g. helper processes shutting down)
+		})
+		InstallSignalHandler()
+		if err := self.Signal(os.Interrupt); err != nil {
+			t.Fatal(err)
+		}
+		<-entered
+		ctx, release := ClaimSignalScope(context.Background())
+		if ctx.Err() == nil {
+			t.Fatal("SIGSCOPE LIVE: scope granted after the exit decision")
+		}
+		release()
+		fmt.Println("SIGSCOPE BORN CANCELED")
+		close(hold)
+		<-time.After(10 * time.Second) // the dispatcher terminates the process first
+		t.Fatal("SIGSCOPE SURVIVED after the exit decision")
+	case "owner-arm-window":
+		entered, gate := make(chan struct{}), make(chan struct{})
+		beforeSignalDispatch = func() {
+			close(entered)
+			<-gate
+		}
+		InstallSignalHandler()
+		if err := self.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		<-entered // read by the dispatcher, not decided yet
+		ch := make(chan os.Signal, 4)
+		if !ClaimSignalOwner(ch) {
+			t.Fatal("owner claim refused")
+		}
+		close(gate)
+		select {
+		case sig := <-ch:
+			fmt.Println("SIGOWNER RECEIVED", sig)
+		case <-time.After(10 * time.Second):
+			t.Fatal("SIGOWNER SWALLOWED: no owner saw the SIGTERM")
+		}
 	default:
 		t.Fatalf("unknown helper mode %q", mode)
 	}

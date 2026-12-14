@@ -19,7 +19,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -882,7 +881,7 @@ type REPL struct {
 	// / handleChat etc.; cleared when the call returns. Drives the
 	// SIGINT handler's behaviour: in-flight + first signal → cancel
 	// the Run; in-flight + second signal within doubleSigCancelWindow
-	// → re-raise so worktree cleanup + os.Exit can run; idle → ignore
+	// → worktree cleanup + os.Exit; idle → ignore
 	// (bubbletea / readline owns the input line's Ctrl+C semantics).
 	runInFlight   atomic.Bool
 	cancelSigOnce sync.Once    // installs the signal handler exactly once per REPL lifetime
@@ -6122,10 +6121,13 @@ func (r *REPL) currentFocusSlice() []string {
 // owns echo in the line-oriented (scripted/piped) branch.
 // installCancelSignalHandler arms a SIGINT listener that drives the
 // Run-in-flight cancel path. Idempotent (sync.Once); a single REPL
-// instance never reaches two handlers. Suppresses worktree's
-// package-level handler so the two don't race — REPL takes full
-// ownership of SIGINT for its lifetime and is responsible for
-// invoking worktree.CleanActiveSessions on its own exit paths.
+// instance never reaches two handlers. Loop arms it at start; bounded
+// steps that can run outside Loop (trace and log preparation) arm it
+// too. The REPL takes lifetime ownership from the worktree package's
+// one signal dispatcher (worktree.ClaimSignalOwner), which then
+// forwards every signal here instead of cleaning up and exiting, so
+// the two never race; the REPL runs worktree.RunSignalCleanupHooks
+// and worktree.CleanActiveSessions on its own exit paths.
 //
 // Unified double-tap semantic across BOTH states (in-Run AND idle
 // prompt): a SINGLE Ctrl+C never quits the process. The dock
@@ -6149,8 +6151,8 @@ func (r *REPL) currentFocusSlice() []string {
 //   - Second signal within the window: escalate to clean exit
 //     regardless of state. During local trace preparation, first wait
 //     for owned unpublished files to roll back; this is not a timed
-//     force-kill. Drive worktree cleanup ourselves since
-//     the package handler is suppressed; print "Goodbye!" and
+//     force-kill. Drive cleanup hooks and worktree cleanup ourselves
+//     since the REPL owns signals; print "Goodbye!" and
 //     os.Exit(130). Two consecutive Ctrl+C presses (within 2 s) are
 //     the universal "I really want out" signal.
 //
@@ -6168,14 +6170,14 @@ func (r *REPL) installCancelSignalHandler() {
 		return // test stub or single-shot Runner — Ctrl+C keeps default semantics
 	}
 	r.cancelSigOnce.Do(func() {
-		// Take ownership of SIGINT for the REPL's lifetime. The
-		// worktree handler installed at cmd/root.go startup goes
-		// passive while this flag is set; the REPL drives cleanup
-		// on its own exit paths via worktree.CleanActiveSessions().
-		worktree.SetSignalHandlerSuppressed(true)
-
+		// Take ownership of SIGINT/SIGTERM for the REPL's lifetime.
+		// The worktree dispatcher (installed at cmd/root.go startup)
+		// forwards every signal it reads from now on to ch; the REPL
+		// drives cleanup on its own exit paths.
 		ch := make(chan os.Signal, 4)
-		signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
+		if !worktree.ClaimSignalOwner(ch) {
+			return // already terminating on an earlier signal
+		}
 		go func() {
 			for sig := range ch {
 				now := time.Now().UnixNano()
@@ -6191,13 +6193,20 @@ func (r *REPL) installCancelSignalHandler() {
 					}
 					// Second signal within the window — escalate to
 					// clean exit, regardless of in-Run / idle state.
-					// Drive cleanup ourselves since the package handler is
-					// suppressed, but do not let cleanup block the advertised
-					// force-exit path. On a swapping host or a stuck worktree
-					// filesystem, the second Ctrl+C must still terminate.
+					// Drive cleanup ourselves since the REPL owns signals:
+					// the same cleanup hooks (helper processes such as MCP
+					// servers) and worktree discard the package handler
+					// runs, concurrently, but do not let cleanup block the
+					// advertised force-exit path. On a swapping host or a
+					// stuck worktree filesystem, the second Ctrl+C must
+					// still terminate.
+					var cleanup sync.WaitGroup
+					cleanup.Add(2)
+					go func() { defer cleanup.Done(); worktree.RunSignalCleanupHooks() }()
+					go func() { defer cleanup.Done(); worktree.CleanActiveSessions() }()
 					done := make(chan struct{})
 					go func() {
-						worktree.CleanActiveSessions()
+						cleanup.Wait()
 						close(done)
 					}()
 					select {
@@ -6538,6 +6547,10 @@ func (r *REPL) buildTurnMemoryContext(label, line string, kind memory.Kind) stri
 
 func (r *REPL) Loop() error {
 	defer func() { r.scriptInput.close() }()
+	// Own Ctrl+C/SIGTERM from the first command on (a single Ctrl+C never
+	// quits; SIGTERM or a double tap exits), not only once a Run, direct
+	// turn or preparation has armed it.
+	r.installCancelSignalHandler()
 	r.banner()
 	memNudgeShown := false
 	for {

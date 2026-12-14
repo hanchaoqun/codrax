@@ -54,7 +54,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -454,22 +453,23 @@ func InstallSignalHandler() {
 	}
 	signalHandlerInstalled = true
 
-	ch := make(chan os.Signal, 1)
+	// Buffered for a double tap: every signal of the process, including
+	// those forwarded to the lifetime owner, passes through this channel.
+	ch := make(chan os.Signal, 4)
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		for sig := range ch {
 			if hook := beforeSignalDispatch; hook != nil {
 				hook()
 			}
-			// Ownership check, decided once per signal under the scope
-			// lock: a registered ClaimSignalScope consumes the signal
-			// (its context is canceled), and while the REPL is alive it
-			// owns the signal disposition (one Ctrl+C = cancel current
-			// Run, double-tap = exit). Without this gate this handler
+			// Ownership check, decided once per signal under the owner
+			// lock: registered scopes are canceled and the lifetime owner
+			// (the REPL: one Ctrl+C = cancel current Run, double-tap =
+			// exit) receives the signal. Without this gate this handler
 			// would always win because it terminates the process
-			// immediately. The REPL is responsible for calling
-			// CleanActiveSessions itself on its own exit paths so
-			// worktree state is still recovered correctly.
+			// immediately. The REPL runs RunSignalCleanupHooks and
+			// CleanActiveSessions itself on its own exit paths so worktree
+			// state and helper processes are still recovered.
 			if signalOwnedElsewhere(sig) {
 				continue
 			}
@@ -486,14 +486,6 @@ func InstallSignalHandler() {
 		}
 	}()
 }
-
-// signalHandlerSuppressed gates the package-level SIGINT/SIGTERM
-// handler. The REPL flips this to true while it is alive so its own
-// signal handler can implement the cancel-current-Run vs. force-exit
-// UX without the worktree handler racing it to os.Exit. It is a
-// lifetime switch: bounded work that needs signal ownership for a
-// while uses ClaimSignalScope instead of toggling it.
-var signalHandlerSuppressed atomic.Bool
 
 // beforeSignalDispatch is a test-only hook run by the dispatcher
 // after it reads a signal and before it decides it. Set it before
@@ -529,25 +521,14 @@ func runSignalCleanupHooks() {
 	}
 }
 
-// SetSignalHandlerSuppressed toggles whether the package-level
-// SIGINT/SIGTERM handler should run cleanup-and-exit when a signal
-// arrives. The REPL sets this to true at Loop start so a single
-// Ctrl+C is interpreted as "cancel the in-flight Run" rather than
-// "exit codrax". Single-shot CLI callers leave it false (default)
-// so historical "Ctrl+C exits cleanly" behaviour is preserved; a
-// CLI step that must finish its own rollback before exit claims a
-// ClaimSignalScope for that step rather than toggling this switch.
-//
-// CleanActiveSessions remains exported so the REPL can drive
-// worktree cleanup itself on its own exit paths (idle Ctrl+C,
-// double-tap escalate, /exit).
-func SetSignalHandlerSuppressed(b bool) {
-	signalHandlerSuppressed.Store(b)
-}
+// RunSignalCleanupHooks runs the registered cleanup hooks, the same ones the
+// package handler runs before terminating. A lifetime signal owner (the REPL)
+// calls it on its own signal exit paths.
+func RunSignalCleanupHooks() { runSignalCleanupHooks() }
 
 // CleanActiveSessions is the exported variant of cleanActiveSessions.
-// REPL calls it on exit paths the suppressed package handler can no
-// longer cover. Internal callers (the package handler's pre-exit
+// REPL calls it on exit paths the package handler does not cover while
+// the REPL owns signals. Internal callers (the package handler's pre-exit
 // cleanup) keep using the lowercase version.
 func CleanActiveSessions() { cleanActiveSessions() }
 
