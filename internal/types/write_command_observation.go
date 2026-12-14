@@ -77,8 +77,8 @@ func (o *WriteCommandObservation) Framing() string {
 
 // IndependentCommandConfidence keeps genuine test/probe observations for
 // their own refs. A typed invocation requires evidence of another process;
-// the existing runners produce no such receipt. This read-only projection is
-// used on both emission and reload. Never infer process identity from prose.
+// ordinary runners produce no such receipt. Default to missing before the
+// supervised observer's separate receipt is checked on emission and reload.
 func IndependentCommandConfidence(plan *ChangePlan, in []VerificationConfidenceRecord) []VerificationConfidenceRecord {
 	var refs []string
 	bound := map[string]bool{}
@@ -90,12 +90,23 @@ func IndependentCommandConfidence(plan *ChangePlan, in []VerificationConfidenceR
 		}
 	}
 	if len(bound) == 0 {
+		for i, r := range in {
+			if strings.TrimSpace(r.Category) == "independent_command_observations" {
+				out := append([]VerificationConfidenceRecord(nil), in[:i]...)
+				for _, other := range in[i+1:] {
+					if strings.TrimSpace(other.Category) != "independent_command_observations" {
+						out = append(out, other)
+					}
+				}
+				return out
+			}
+		}
 		return in
 	}
 	out := make([]VerificationConfidenceRecord, 0, len(in)+1)
 	for _, r := range in {
 		// Regenerate the system-owned disclosure for the current contract set.
-		if r.Category == "independent_command_observations" {
+		if strings.TrimSpace(r.Category) == "independent_command_observations" {
 			continue
 		}
 		if r.Status == "satisfied" && (VerificationConfidenceRecordIsContractWitness(r) || r.Category == "probe_placement_refs") && len(r.ContractRefs) > 0 {

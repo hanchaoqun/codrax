@@ -45,7 +45,7 @@ func (v *plannerProofPresentation) ownsCriterion(row string) bool {
 }
 
 // Only a controller-shaped behavior obligation for an exact contract in the
-// private grant can be presented as eligible for either form. An unrecognized
+// private grant gets a more specific evidence requirement. An unrecognized
 // or probe-only row keeps its original wording. No task or answer prose is
 // read, and this projection is never consumed by a validation gate.
 func (v *plannerProofPresentation) criterion(row string) string {
@@ -81,6 +81,9 @@ func (v *plannerProofPresentation) criterion(row string) string {
 	for _, contract := range v.grant.Contracts {
 		if id != "" && id == contract.ID {
 			fields[required] = "fresh_verification_evidence_required=true"
+			if contract.CommandObservation != nil {
+				fields[required] = "independent_command_receipt_required=true"
+			}
 			return strings.Join(fields, " ")
 		}
 	}

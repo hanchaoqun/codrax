@@ -11086,6 +11086,9 @@ func (o *Orchestrator) publishWriteWorkflowCompletionResult(run types.WriteWorkf
 		result = strings.TrimSpace(fallback)
 	}
 	if terminal := renderWriteWorkflowTerminalStatus(run, o.busCtx.Language); terminal != "" {
+		if observed := types.RenderIndependentCommandResult(o.busCtx.Mutable.ChangePlan(), o.busCtx.Mutable.ChangeReport(), isLangZh(o.busCtx.Language)); observed != "" {
+			result = strings.TrimRight(result, "\n") + "\n\n" + observed
+		}
 		result = strings.TrimRight(result, "\n") + terminal
 	}
 	o.setWriteWorkflowCompletionResult(run, result)

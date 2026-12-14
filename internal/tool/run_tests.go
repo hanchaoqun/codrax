@@ -468,6 +468,15 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 		}
 		applyChangedPathVerificationCoverageForPlan(ctx, authorityPlan, report, enforceCompleteCoverage)
 		if !dryRunProbe && auditWorktree {
+			if ctx.PipelineStage == types.StageVerify {
+				if report.Channel == "" {
+					report.Channel = types.ChangeReportChannelPostApplyVerify
+				}
+				if report.GeneratedAt.IsZero() {
+					report.GeneratedAt = time.Now()
+				}
+				observeReviewedCommand(ctx, authorityPlan, report, timeout)
+			}
 			// The locked re-verify inherits the caller's timeout_seconds:
 			// a slow suite that passed under it must not be killed under
 			// the default in its locked re-run.
@@ -488,6 +497,9 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 				report.Channel = types.ChangeReportChannelPostApplyVerify
 			}
 			report = types.EffectiveExistingTestExecutionReport(authorityPlan, report)
+			if report.IndependentExecution != nil {
+				report.VerificationConfidence = types.EffectiveVerificationConfidence(authorityPlan, report)
+			}
 		}
 		return report
 	}
@@ -512,6 +524,9 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 		}
 		installRunTestsReport(ctx, report, dryRunProbe)
 		if plan := ctx.Mutable.ChangePlan(); plan != nil {
+			if cmdResult := types.RenderIndependentCommandResult(plan, report, false); cmdResult != "" {
+				base += "\n\n" + cmdResult
+			}
 			if identities := types.RenderCurrentNativeTestIdentitySnapshot(plan.ID, report); identities != "" {
 				base += "\n\n" + identities
 			}

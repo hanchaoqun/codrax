@@ -181,7 +181,7 @@ func EffectiveVerificationConfidence(plan *ChangePlan, report *ChangeReport) []V
 	}
 	out = effectivePlanOwnedSourceComparisons(plan, report, out)
 	out = effectiveNativeTestRegistrationConfidence(plan, report, out)
-	out = IndependentCommandConfidence(plan, out)
+	out = effectiveIndependentConfidence(plan, report, out)
 	python := pythonReportProbes(plan, report)
 	if len(python) == 0 {
 		return excludeCumulativeNativeRegistrationConfidence(report, out)

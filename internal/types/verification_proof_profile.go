@@ -456,7 +456,7 @@ func BuildVerificationProofLedger(primaryPlan *ChangePlan, primaryReport *Change
 	// contract_ref may resolve it below. Never let one target_behavior path
 	// blanket-sign all contracts in the plan.
 	for _, artifact := range unique {
-		out.addRequiredBehaviorContractLedgerItems(artifact.Plan)
+		out.addRequiredBehaviorContractLedgerItems(artifact.Plan, artifact.Report)
 	}
 	out.resolveHistoricalVerificationFailures(primaryPlan, primaryReport, unique)
 	out.resolveSuccessfulRunnerMissingEscalations(primaryReport)
@@ -992,7 +992,7 @@ func (ledger *VerificationProofLedger) addVerificationConfidenceLedgerItems(plan
 			ledger.Obligations = append(ledger.Obligations, item)
 		}
 		switch strings.TrimSpace(rec.Category) {
-		case "probe_contract_refs", "probe_soft_contract_refs", "project_test_contract_refs", "source_contract_refs", "probe_placement_refs":
+		case "probe_contract_refs", "probe_soft_contract_refs", "project_test_contract_refs", "source_contract_refs", "probe_placement_refs", "independent_command_observations":
 			refs := dedupTrimWriteWorkflowRunStrings(rec.ContractRefs)
 			if len(refs) == 0 {
 				add(base)
@@ -1173,7 +1173,7 @@ func verificationConfidenceWitnessRejectedRecord(rec VerificationConfidenceRecor
 	}
 }
 
-func (ledger *VerificationProofLedger) addRequiredBehaviorContractLedgerItems(plan *ChangePlan) {
+func (ledger *VerificationProofLedger) addRequiredBehaviorContractLedgerItems(plan *ChangePlan, report *ChangeReport) {
 	if ledger == nil || plan == nil {
 		return
 	}
@@ -1186,6 +1186,14 @@ func (ledger *VerificationProofLedger) addRequiredBehaviorContractLedgerItems(pl
 		}
 	}
 	ordered := make([]string, 0, len(ids))
+	observed := map[string]VerificationConfidenceRecord{}
+	if len(independent) > 0 && report != nil {
+		for _, r := range effectiveIndependentConfidence(plan, report, nil) {
+			if r.Category == "independent_command_observations" && len(r.ContractRefs) == 1 {
+				observed[r.ContractRefs[0]] = r
+			}
+		}
+	}
 	for id := range ids {
 		if id = strings.TrimSpace(id); id != "" {
 			ordered = append(ordered, id)
@@ -1194,13 +1202,20 @@ func (ledger *VerificationProofLedger) addRequiredBehaviorContractLedgerItems(pl
 	sort.Strings(ordered)
 	for _, id := range ordered {
 		reason, detail := "behavior_contract_observation_missing", "required behavior contract has no typed observation carrying this exact contract_ref"
+		status := VerificationProofLedgerItemMissing
 		if independent[id] {
 			reason, detail = independentCommandNotObserved, "required independent command channel has no execution receipt for the requested invocation on the applied revision"
+			if rec, ok := observed[id]; ok {
+				reason, detail = rec.ReasonCode, rec.Detail
+				if rec.Status == "satisfied" {
+					status, reason = VerificationProofLedgerItemCovered, rec.ReasonCode
+				}
+			}
 		}
 		ledger.Obligations = append(ledger.Obligations, VerificationProofLedgerItem{
 			ID:          verificationProofLedgerStableID("required_behavior_contract", plan.ID, id),
 			Kind:        "behavior_contract",
-			Status:      VerificationProofLedgerItemMissing,
+			Status:      status,
 			Source:      "change_plan_behavior_contract",
 			PlanID:      strings.TrimSpace(plan.ID),
 			ReasonCode:  reason,
@@ -1239,6 +1254,7 @@ func missingRequiredWriteBehaviorContractObservationIDs(plan *ChangePlan, report
 
 func missingCumulativeRequiredWriteBehaviorContractObservationIDs(artifacts []VerificationProofArtifact) []string {
 	required := map[string]struct{}{}
+	localDebt := map[string]bool{}
 	var contracts []WriteBehaviorContract
 	var records []VerificationConfidenceRecord
 	for _, artifact := range artifacts {
@@ -1249,11 +1265,23 @@ func missingCumulativeRequiredWriteBehaviorContractObservationIDs(artifacts []Ve
 				required[id] = struct{}{}
 			}
 		}
-		if artifact.Report != nil {
-			records = append(records, EffectiveVerificationConfidence(artifact.Plan, artifact.Report)...)
+		local := EffectiveVerificationConfidence(artifact.Plan, artifact.Report)
+		records = append(records, local...)
+		// Exact refs and argv may be identical across different applied
+		// revisions. A different report cannot attest this execution.
+		for _, c := range ChangePlanVerificationBehaviorContracts(artifact.Plan) {
+			if c.CommandObservation == nil || !IsHardRequiredWriteBehaviorContract(c) {
+				continue
+			}
+			if _, ok := CoveredWriteBehaviorContractIDs([]WriteBehaviorContract{c}, local)[strings.TrimSpace(c.ID)]; !ok {
+				localDebt[strings.TrimSpace(c.ID)] = true
+			}
 		}
 	}
 	covered := CoveredWriteBehaviorContractIDs(contracts, records)
+	for id := range localDebt {
+		delete(covered, id)
+	}
 	missing := make([]string, 0, len(required))
 	for id := range required {
 		if _, ok := covered[id]; !ok {
@@ -1404,7 +1432,7 @@ func resolveVerificationProofLedgerObligations(in []VerificationProofLedgerItem)
 	unresolvedDerivedContracts := map[string]bool{}
 	for _, item := range in {
 		if item.Kind == "behavior_contract" && ((item.Status == VerificationProofLedgerItemUnverified && item.ReasonCode == derivedBehaviorContractWitnessMissing) ||
-			(item.Status == VerificationProofLedgerItemMissing && item.ReasonCode == independentCommandNotObserved)) {
+			(item.Status == VerificationProofLedgerItemMissing && (item.ReasonCode == independentCommandNotObserved || item.ReasonCode == "independent_command_assertion_unverified"))) {
 			unresolvedDerivedContracts[item.PlanID+"\x00"+item.ContractRef] = true
 		}
 		if item.Status != VerificationProofLedgerItemCovered {

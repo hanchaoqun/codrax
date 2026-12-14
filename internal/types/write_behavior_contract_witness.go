@@ -208,11 +208,11 @@ func VerificationConfidenceRecordWitnessKind(rec VerificationConfidenceRecord) (
 // predicate: a satisfied contract-lane record whose witness kind the
 // contract's kind admits, naming the contract by exact id.
 func VerificationConfidenceRecordCoversContract(rec VerificationConfidenceRecord, contract WriteBehaviorContract) bool {
-	// No current writer emits an independent, applied-revision-bound child
-	// receipt with separate stdout and exit status. A test/probe observation,
-	// even one with this exact ref, cannot be lent to the requested process.
+	// Only the verified report projection carries this private contract stamp.
 	if contract.CommandObservation != nil {
-		return false
+		return rec.Status == "satisfied" && rec.Category == "independent_command_observations" &&
+			len(rec.ContractRefs) == 1 && rec.ContractRefs[0] == contract.ID &&
+			rec.independentContractDigest != "" && rec.independentContractDigest == commandDigest(contract)
 	}
 	if strings.TrimSpace(rec.Status) != "satisfied" || !VerificationConfidenceRecordIsContractWitness(rec) {
 		return false
@@ -250,7 +250,16 @@ func CoveredWriteBehaviorContractIDs(contracts []WriteBehaviorContract, records 
 	// the shared id alone cannot cover the independent command obligation.
 	for _, c := range contracts {
 		if c.CommandObservation != nil && IsHardRequiredWriteBehaviorContract(c) {
-			delete(out, strings.TrimSpace(c.ID))
+			witnessed := false
+			for _, rec := range records {
+				if VerificationConfidenceRecordCoversContract(rec, c) {
+					witnessed = true
+					break
+				}
+			}
+			if !witnessed {
+				delete(out, strings.TrimSpace(c.ID))
+			}
 		}
 	}
 	return out

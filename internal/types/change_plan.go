@@ -30,7 +30,7 @@ const NativeProjectTestObservationBindingTeaching = "Prefer an existing native p
 
 // Identity spelling is shared by ordinary authoring and both plan schemas.
 // It describes existing parser/qualifier output, not a new permission or join.
-const NativeProjectTestObservationIdentityTeaching = "Use the exact TestResult.suite and TestResult.assertion_id pair from the current held report if available. A first plan does not require running tests: derive the pair from inspected tests and runner protocol. At repo root use raw identities; elsewhere prefix both once with runner[/framework]@working_dir:: (repo-relative; framework only for Python/Java when present). Example: test_ok (checks.Case) in pkg gives assertion_suite=python/unittest@pkg::checks.Case, assertion_id=python/unittest@pkg::test_ok. A displayed identity is not proof or authorization."
+const NativeProjectTestObservationIdentityTeaching = "Use the exact TestResult.suite and TestResult.assertion_id pair when available; otherwise use inspected tests and runner protocol, not a filename guess. At repo root use raw identities; elsewhere prefix both once with runner[/framework]@working_dir:: (repo-relative; framework only for Python/Java when present). In pkg, test_ok (checks.Case) gives assertion_suite=python/unittest@pkg::checks.Case, assertion_id=python/unittest@pkg::test_ok; tests.checks.Case gives assertion_suite=python/unittest@pkg::tests.checks.Case, assertion_id=python/unittest@pkg::test_ok. A displayed identity is not proof or authorization."
 
 const NativeTestRegistrationAssertionSelectionTeaching = "For currently authorized read-only registration, prefer an assertion_ref from the displayed retained-source identity choices instead of copying assertion_suite/assertion_id. It selects only that exact producer pair; still inspect the complete current test file and independently supply test_path and contract_refs. Omit both identity strings when using the reference, or provide the identical complete pair. A reference does not supply file-read permission, behavior mapping, or execution proof; verification must execute the same identity again. Without an offered reference, the explicit pair remains supported."
 
@@ -38,7 +38,7 @@ const NativeTestRegistrationAssertionSelectionShapeTeaching = "When the current 
 
 const EmptyChangePlanTeaching = "Do not write an ordinary source-change plan whose changes[] array is empty. Empty changes have three separately validated typed routes: a scheduler-labelled verification_proof_followup with verification_probes[] over the already-applied worktree; a replan accepted by the emit tool as a typed passing-probe no-change sentinel; or current controller-authorized read-only existing-test registration with project_test_observations[] and no verification_probes or contract changes. Never infer any route from prose."
 
-const NativeProjectTestObservationSuiteTeaching = "Exact TestResult.suite emitted by the project runner. Native forms: Go = go test -json Package (the import path, not the source package clause); unittest = full text inside (...) without the parentheses; pytest = nodeid before its last ::; Jest = testResults[].name; Cargo = cargo; JUnit = testsuite.name; RSpec = examples[].file_path; Swift = XCTest class. Do not append the test method unless that protocol includes it in the suite. Preserve the non-root project prefix when present."
+const NativeProjectTestObservationSuiteTeaching = "Exact TestResult.suite emitted by the project runner. Native forms: Go = go test -json Package (import path); unittest = full module and qualified class, including package components (text runner: inside (...) without the parentheses); pytest = nodeid before its last ::; Jest = testResults[].name; Cargo = cargo; JUnit = testsuite.name; RSpec = examples[].file_path; Swift = XCTest class. Append the method only if that protocol includes it. Keep any non-root project prefix."
 
 const NativeProjectTestObservationAssertionIDTeaching = "Exact TestResult.assertion_id emitted by the project runner, not source assertion code, an expected-value expression, or explanatory prose. Native forms: Go = Test including /subtest; unittest = test method name; pytest = nodeid after its last :: including parameters; Jest = ancestor titles and test title joined by \" > \" (spaces included); Cargo = full test path; JUnit = classname#name, or name when classname is absent; RSpec = full_description; Swift = XCTest method. Preserve separators, parameter values and any non-root project prefix exactly."
 
@@ -745,6 +745,7 @@ func PlanFingerprint(plan *ChangePlan) string {
 		AcceptanceTests         []string                 `json:"acceptance_tests,omitempty"`
 		VerificationProbes      []VerificationProbe      `json:"verification_probes,omitempty"`
 		ProjectTestObservations []ProjectTestObservation `json:"project_test_observations,omitempty"`
+		CommandBindings         []WriteBehaviorContract  `json:"command_bindings,omitempty"`
 		TargetPaths             []string                 `json:"target_paths"`
 		PhaseGroupID            string                   `json:"phase_group_id,omitempty"`
 		PhaseIndex              int                      `json:"phase_index,omitempty"`
@@ -759,6 +760,13 @@ func PlanFingerprint(plan *ChangePlan) string {
 		TargetPaths:             append([]string(nil), plan.TargetPaths...),
 		PhaseGroupID:            plan.PhaseGroupID,
 		PhaseIndex:              plan.PhaseIndex,
+	}
+	// Preserve legacy fingerprints without independent commands. The process
+	// spec, channel ownership and exact comparator are reviewed together.
+	for _, contract := range ChangePlanVerificationBehaviorContracts(plan) {
+		if contract.CommandObservation != nil {
+			payload.CommandBindings = append(payload.CommandBindings, contract)
+		}
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -948,6 +956,8 @@ type StructuredEdit struct {
 // finalize stage reads this file and renders a user-visible
 // AnswerDocument describing the change and its test outcome.
 type ChangeReport struct {
+	IndependentExecution *IndependentExecutionReceipt `json:"independent_execution,omitempty"`
+
 	// Read-only cumulative projection: a current native registration cannot
 	// borrow these exact contract refs from another report. Never persisted.
 	verificationExcludedContractRefs map[string]bool
@@ -1385,6 +1395,9 @@ type ChangedPathVerificationCoverage struct {
 // it to decide how much to trust a local pass/unavailable result without
 // parsing natural-language summaries.
 type VerificationConfidenceRecord struct {
+	// Recomputed only from a matching command receipt, never from report JSON.
+	independentContractDigest string
+
 	Source            string   `json:"source,omitempty"`
 	Category          string   `json:"category,omitempty"`
 	Status            string   `json:"status,omitempty"`

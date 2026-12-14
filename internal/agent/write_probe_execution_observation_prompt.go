@@ -39,8 +39,12 @@ func buildWriteProbeExecutionObservationSection(ctx *types.AgentContext, consume
 			return ""
 		}
 		body := types.RenderVerificationProbeExecutionObservations(types.CurrentReportProbeExecutionObservations(report), false)
+		independent := types.RenderIndependentCommandResult(ctx.Mutable.ChangePlan(), report, false)
 		if body == "" {
-			return ""
+			return independent
+		}
+		if independent != "" {
+			body += "\n\n" + independent
 		}
 		return heading + fmt.Sprintf("Report plan: %q. ", report.PlanID) + boundary + body
 	}
