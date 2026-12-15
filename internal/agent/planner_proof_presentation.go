@@ -84,6 +84,20 @@ func (v *plannerProofPresentation) criterion(row string) string {
 			if contract.CommandObservation != nil {
 				fields[required] = "independent_command_receipt_required=true"
 			}
+			// Older criteria use evidence_ref as the obligation ID. Only
+			// the current grant can supply the actual source coordinate.
+			if _, ok := types.ParseAnswerSourceLocationSurface(contract.EvidenceRef); ok {
+				out := fields[:0]
+				for _, f := range fields {
+					if f != "evidence_ref="+id {
+						out = append(out, f)
+					}
+				}
+				if known["contract_ref"] == "" {
+					out = append(out, "contract_ref="+id)
+				}
+				fields = append(out, "source_ref="+contract.EvidenceRef)
+			}
 			return strings.Join(fields, " ")
 		}
 	}

@@ -149,8 +149,15 @@ func existingTestExecutionReceiptMatches(plan *ChangePlan, delivery Verification
 			return false
 		}
 	}
-	if report.PlanID != plan.ID || report.Channel != ChangeReportChannelPostApplyVerify ||
-		r.PlanID != plan.ID || !verificationDeliveryReceiptSourceMatches(plan, delivery, r.SourcePlanID) ||
+	return verificationDeliveryReceiptSourceMatches(plan, delivery, r.SourcePlanID) &&
+		nativeFileInvocationMatches(plan.ID, delivery, report, r, invocations)
+}
+
+// Common physical identity checks. Callers separately enforce source ownership
+// and registration authority; historical navigation never grants either.
+func nativeFileInvocationMatches(planID string, delivery VerificationDeliverySnapshot, report *ChangeReport, r ExistingTestExecutionReceipt, invocations *NativeTestInvocationIndex) bool {
+	if report.PlanID != planID || report.Channel != ChangeReportChannelPostApplyVerify ||
+		r.PlanID != planID || delivery.PatchEffect == nil ||
 		delivery.AppliedCommitSHA == "" || r.AppliedCommitSHA != delivery.AppliedCommitSHA ||
 		r.PatchEffectID == "" || r.PatchEffectID != delivery.PatchEffect.RecordID ||
 		r.DiffFingerprint == "" || r.DiffFingerprint != delivery.PatchEffect.DiffFingerprint ||

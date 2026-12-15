@@ -145,6 +145,29 @@ func nativeTestRegistrationAssertionReceipt(plan *ChangePlan, report *ChangeRepo
 	return found, found != nil
 }
 
+// A method span describes a source location, not its semantic coverage. Use
+// identical containment for historical navigation and current verification.
+func (r ExistingTestExecutionReceipt) methodRange(digest string) ExistingTestAssertionSourceRange {
+	var span ExistingTestAssertionSourceRange
+	if len(r.AssertionSourceRanges) > r.AssertionCount {
+		return span
+	}
+	for _, current := range r.AssertionSourceRanges {
+		if current.AssertionDigest == digest {
+			if span.AssertionDigest != "" {
+				return ExistingTestAssertionSourceRange{}
+			}
+			span = current
+		}
+	}
+	return span
+}
+
+func (span ExistingTestAssertionSourceRange) contains(file string, loc AnswerSourceLocationSurface) bool {
+	return loc.File == file && span.LineStart > 0 && span.LineEnd >= span.LineStart &&
+		loc.LineStart >= span.LineStart && loc.LineEnd <= span.LineEnd
+}
+
 // NativeTestRegistrationContractRefs keeps the exact execution identity and
 // contract applicability distinct. When the active contract names a line in
 // a registered test file, only the same physical method range can witness it.
@@ -162,17 +185,8 @@ func NativeTestRegistrationContractRefs(plan *ChangePlan, report *ChangeReport, 
 		return nil
 	}
 	var span ExistingTestAssertionSourceRange
-	if unique && len(receipt.AssertionSourceRanges) <= receipt.AssertionCount {
-		assertion := ExistingTestAssertionDigest(report.TestResults[resultIndex])
-		for _, current := range receipt.AssertionSourceRanges {
-			if current.AssertionDigest == assertion {
-				if span.AssertionDigest != "" {
-					span = ExistingTestAssertionSourceRange{}
-					break
-				}
-				span = current
-			}
-		}
+	if unique {
+		span = receipt.methodRange(ExistingTestAssertionDigest(report.TestResults[resultIndex]))
 	}
 	var out []string
 	for _, ref := range observation.ContractRefs {
@@ -188,8 +202,7 @@ func NativeTestRegistrationContractRefs(plan *ChangePlan, report *ChangeReport, 
 			continue
 		}
 		if loc, ok := ParseAnswerSourceLocationSurface(contract.EvidenceRef); ok && nativeTestRegistrationFileSHA(plan, loc.File) != "" {
-			if loc.File != receipt.TestPath || span.LineStart <= 0 || span.LineEnd < span.LineStart ||
-				loc.LineStart < span.LineStart || loc.LineEnd > span.LineEnd {
+			if !span.contains(receipt.TestPath, loc) {
 				continue
 			}
 		}

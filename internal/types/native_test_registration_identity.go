@@ -35,6 +35,7 @@ func (m *MutableState) InstallNativeTestRegistrationIdentity(authorizationID str
 			g.identitySnapshot += hint
 		}
 	}
+	g.appendMethodHints(report)
 }
 
 // NativeTestRegistrationSourceIdentitiesAvailable is a planning capability,

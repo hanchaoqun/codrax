@@ -39,7 +39,9 @@ func existingTestExecutionReceipts(ctx *types.BusContext, invocation runnerPlan,
 		assertions++
 		digest := types.ExistingTestAssertionDigest(row)
 		digests = append(digests, digest)
-		if observed.registrationDigest != "" && origin.LineStart > 0 && origin.LineEnd >= origin.LineStart {
+		// Preserve the producer's exact method location on first observation
+		// too. Only a fresh registration digest can use it for proof.
+		if origin.LineStart > 0 && origin.LineEnd >= origin.LineStart {
 			sourceRanges = append(sourceRanges, types.ExistingTestAssertionSourceRange{
 				AssertionDigest: digest, LineStart: origin.LineStart, LineEnd: origin.LineEnd,
 			})
