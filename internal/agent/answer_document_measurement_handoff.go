@@ -97,11 +97,28 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 	}
 	previewCounts := runtimeMeasurementDistinctPreviewRowsTiered(choices, budgetKeys, admittedByPosition)
 	var b strings.Builder
-	if ctx.AnalysisIR != nil && len(types.RuntimeNativeFactDisplaySelections(&ctx.AnalysisIR.RequestModel, view.RuntimeMeasurementContract)) > 0 {
-		b.WriteString(types.RuntimeNativeFactDisplayTeaching + "\n")
+	accepted, automatic := acceptedNativeAnswerDisplay(ctx, view)
+	var request *types.RequestModel
+	if ctx.AnalysisIR != nil {
+		request = &ctx.AnalysisIR.RequestModel
+	} else if ctx.Mutable != nil {
+		request = ctx.Mutable.RequestModel()
 	}
-	b.WriteString(renderAcceptedNativeAnswerDisplay(ctx, view))
+	if defaults := types.RuntimeNativeFactDisplaySelections(request, view.RuntimeMeasurementContract); len(defaults) > 0 {
+		b.WriteString(types.RuntimeNativeFactDisplayTeaching + "\n")
+		if automatic == nil {
+			automatic = make(map[string]bool, len(defaults))
+		}
+		for _, r := range defaults {
+			id, kind := view.RuntimeMeasurementContract.OfferedSelector(r.ObservationID, r.View)
+			automatic[id+"\x00"+string(kind)] = true
+		}
+	}
+	b.WriteString(accepted)
 	b.WriteString("### 已核对的测量表 / Verified measurement tables\n\n")
+	if len(automatic) > 0 {
+		b.WriteString("- final_display=automatic: already included; do not copy its values into another table. Reserve optional tables for an independent comparison or new information. For different units or populations, use separate columns or label each row, even if counts coincide.\n")
+	}
 	if contentShared {
 		b.WriteString("- Content dictionary: native_measurement_content stores an exact display preview or data_ref to native_measurement_data, plus its own complete producer notes via note_refs to native_measurement_note. Shared data stores only those displayed rows and source_row_indices; it does not make a partial preview complete or share another query's coverage notes. query_receipt resolves that selector's own full native source/query coordinates; its source_title and population metadata stay independent. Equal display bytes never merge queries, denominators, permissions, causal relations or completion. Select the original observation_id/view, not a dictionary ID.\n")
 	}
@@ -186,6 +203,9 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 	for i, table := range choices {
 		writtenNotes := map[string]bool{}
 		sourceTitle := sourcePresentations.selectorWithIdentity(&b, table, ctx.AnswerRequestIdentity)
+		if automatic[table.ObservationID+"\x00"+string(table.View)] {
+			sourceTitle += "; final_display=automatic"
+		}
 		wasPreviewed := previewed[table.ObservationID]
 		count := previewCounts[i]
 		if count > 0 {
