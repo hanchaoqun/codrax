@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hanchaoqun/codrax/internal/tool"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -15,6 +16,10 @@ import (
 // verbatim raw-request evidence. It deliberately does not classify user intent
 // by keywords or inspect model prose/rationale.
 func writeAnalysisIRQualityRejection(ir *types.WriteAnalysisIR) string {
+	return writeAnalysisIRQualityRejectionInRun(nil, ir)
+}
+
+func writeAnalysisIRQualityRejectionInRun(bus *types.BusContext, ir *types.WriteAnalysisIR) string {
 	if ir == nil {
 		return ""
 	}
@@ -26,25 +31,22 @@ func writeAnalysisIRQualityRejection(ir *types.WriteAnalysisIR) string {
 		if rejection := writeAnalysisPlacementQualityRejection(i, contract, raw); rejection != "" {
 			return rejection
 		}
-		if !writeAnalysisContractNeedsExactGrounding(contract) {
-			continue
-		}
-		expected := strings.TrimSpace(contract.Expected)
-		if expected == "" || strings.Contains(raw, expected) {
-			continue
-		}
-		if writeBehaviorContractGroundsExactExpected(contract, raw) {
+		if reviewedReportContract(bus, raw, contract) || !ungroundedExactOperand(contract, raw) {
 			continue
 		}
 		return fmt.Sprintf(
 			"behavior_contracts[%d] id=%q uses exact operator %q with expected=%q, but that exact expected value is not present in raw_request and no grounded comparator is attached",
-			i, contract.ID, contract.Operator, expected,
+			i, contract.ID, contract.Operator, strings.TrimSpace(contract.Expected),
 		)
 	}
 	return ""
 }
 
 func repairWriteAnalysisIRQuality(ir *types.WriteAnalysisIR) (*types.WriteAnalysisIR, []string) {
+	return repairWriteAnalysisIRQualityInRun(nil, ir)
+}
+
+func repairWriteAnalysisIRQualityInRun(bus *types.BusContext, ir *types.WriteAnalysisIR) (*types.WriteAnalysisIR, []string) {
 	if ir == nil {
 		return nil, nil
 	}
@@ -56,6 +58,12 @@ func repairWriteAnalysisIRQuality(ir *types.WriteAnalysisIR) (*types.WriteAnalys
 	var repairs []string
 	for i := range repaired.Request.BehaviorContracts {
 		contract := &repaired.Request.BehaviorContracts[i]
+		// An independently requested report has an observable even when
+		// nobody knows its value in advance. Resolve this before generic
+		// operand calibration can erase the whole channel.
+		if reviewedReportContract(bus, raw, *contract) {
+			continue
+		}
 		if rejection := writeAnalysisPlacementQualityRejection(i, *contract, raw); rejection != "" {
 			// An incomplete or ungrounded local relation has no requirement
 			// authority. Retain its meaning for planning: removing placement
@@ -64,18 +72,10 @@ func repairWriteAnalysisIRQuality(ir *types.WriteAnalysisIR) (*types.WriteAnalys
 			contract.Source = appendWriteAnalysisContractSource(contract.Source, types.WriteBehaviorContractSourcePlanningOnlyUngrounded)
 			repairs = append(repairs, fmt.Sprintf("behavior_contracts[%d] id=%q authority=planning_only", i, contract.ID))
 		}
-		if writeAnalysisContractNeedsExactGrounding(*contract) {
-			expected := strings.TrimSpace(contract.Expected)
-			if expected != "" && !strings.Contains(raw, expected) && !writeBehaviorContractGroundsExactExpected(*contract, raw) {
-				// Missing grounding removes requirement authority, not the
-				// model's proposed meaning (including a negative operator).
-				contract.Required = false
-				contract.Source = appendWriteAnalysisContractSource(contract.Source, types.WriteBehaviorContractSourcePlanningOnlyUngrounded)
-				repairs = append(repairs, fmt.Sprintf("behavior_contracts[%d] id=%q authority=planning_only", i, contract.ID))
-			}
-		}
-		if writeAnalysisContractNeedsRequirementAuthority(*contract) &&
-			!writeAnalysisContractHasRequirementAuthority(*contract, raw) {
+		if ungroundedExactOperand(*contract, raw) || (writeAnalysisContractNeedsRequirementAuthority(*contract) &&
+			!writeAnalysisContractHasRequirementAuthority(*contract, raw)) {
+			// Missing grounding removes requirement authority, not the
+			// model's proposed meaning (including a negative operator).
 			contract.Required = false
 			contract.Source = appendWriteAnalysisContractSource(contract.Source, types.WriteBehaviorContractSourcePlanningOnlyUngrounded)
 			repairs = append(repairs, fmt.Sprintf("behavior_contracts[%d] id=%q authority=planning_only", i, contract.ID))
@@ -86,6 +86,38 @@ func repairWriteAnalysisIRQuality(ir *types.WriteAnalysisIR) (*types.WriteAnalys
 	}
 	sort.Strings(repairs)
 	return repaired, repairs
+}
+
+// Only a live, independently reviewed invocation can corroborate a simple
+// observation without a known operand. Retain any exact comparison verbatim
+// as an additional check: the authorized result is still shown on mismatch,
+// but independentComparison cannot sign it. Neither a digit in argv nor a
+// predicted value is evidence that the comparison passed.
+func reviewedReportContract(bus *types.BusContext, raw string, c types.WriteBehaviorContract) bool {
+	o := c.CommandObservation
+	if o == nil || c.Source != "write_analyzer" || !types.IsHardRequiredWriteBehaviorContract(c) ||
+		c.Polarity != types.WriteBehaviorPolarityExpected || c.Placement != nil || c.Comparator != nil || c.Transition != nil ||
+		!(o.Channel == types.WriteCommandStdout && (c.Kind == types.WriteBehaviorStdout || c.Kind == types.WriteBehaviorCommandResult) ||
+			o.Channel == types.WriteCommandExitCode && c.Kind == types.WriteBehaviorCommandResult) {
+		return false
+	}
+	switch c.Operator {
+	case types.WriteBehaviorOpSatisfies:
+		if c.Expected != "" {
+			return false
+		}
+	case types.WriteBehaviorOpEquals:
+		// The existing receipt verifier compares the exact channel bytes.
+	default:
+		return false
+	}
+	return tool.ReviewedCommandReportRequested(bus, raw, o)
+}
+
+func ungroundedExactOperand(c types.WriteBehaviorContract, raw string) bool {
+	expected := strings.TrimSpace(c.Expected)
+	return writeAnalysisContractNeedsExactGrounding(c) && expected != "" &&
+		!strings.Contains(raw, expected) && !writeBehaviorContractGroundsExactExpected(c, raw)
 }
 
 func writeAnalysisContractNeedsRequirementAuthority(contract types.WriteBehaviorContract) bool {

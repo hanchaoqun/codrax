@@ -2878,9 +2878,9 @@ func (o *Orchestrator) runWriteAnalyzePhase() (int, error) {
 		elapsed := time.Since(started)
 		if err == nil && (out == nil || out.Error == "") {
 			if ir := o.busCtx.Mutable.WriteAnalysisIR(); ir != nil {
-				rejection := writeAnalysisIRQualityRejection(ir)
+				rejection := writeAnalysisIRQualityRejectionInRun(o.busCtx, ir)
 				// Calibrate every IR; ungrounded satisfies contracts are planning-only too.
-				if repaired, repairs := repairWriteAnalysisIRQuality(ir); len(repairs) > 0 && writeAnalysisIRQualityRejection(repaired) == "" {
+				if repaired, repairs := repairWriteAnalysisIRQualityInRun(o.busCtx, ir); len(repairs) > 0 && writeAnalysisIRQualityRejectionInRun(o.busCtx, repaired) == "" {
 					o.busCtx.Mutable.SetWriteAnalysisIR(repaired)
 					logging.Warning("[orchestrator] write_analyze calibrated under-grounded behavior contract(s) on the first valid IR; preserved all other typed fields: %s",
 						strings.Join(repairs, "; "))

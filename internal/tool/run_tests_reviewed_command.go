@@ -78,6 +78,25 @@ func (a *ReviewedCommand) Bind(ctx context.Context) context.Context {
 	return context.WithValue(ctx, reviewedCommandKey{}, a)
 }
 
+// ReviewedCommandReportRequested corroborates an analyzer's channel binding
+// against the current objective and the operator's separate, run-local spec.
+// It neither exposes nor consumes the capability. Execution and verification
+// still need the independent delivery and process checks below.
+func ReviewedCommandReportRequested(bus *types.BusContext, raw string, o *types.WriteCommandObservation) bool {
+	if bus == nil || bus.Mode != types.ModeApply || bus.Mutable == nil || o == nil || len(o.Argv) == 0 ||
+		raw == "" || raw != strings.TrimSpace(types.StripConversationPrefix(bus.Mutable.Objective())) {
+		return false
+	}
+	a, _ := bus.Context().Value(reviewedCommandKey{}).(*ReviewedCommand)
+	if a == nil || a.spec.SpecID() != o.SpecID() {
+		return false
+	}
+	// A standalone invocation need not share a request with an existing
+	// test; in that case the mixed-declaration check may not have run.
+	return o.LiteralSupport == types.WriteCommandArgvMention || o.LiteralSupport == types.WriteCommandScopedMention ||
+		o.LiteralSupport == "" && legacyCommandMention(raw, o.Argv)
+}
+
 // Consume all bytes even on overflow so the child cannot block on a full
 // pipe. A truncated stream cannot witness any channel.
 type commandCapture struct {
