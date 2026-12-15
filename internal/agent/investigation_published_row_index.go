@@ -48,11 +48,7 @@ func investigationPublishedRowIndex(h *types.InvestigationNativeFactHandoff, con
 			}
 			refs = append(refs, ref)
 		}
-		entry := []any{i, refs, u.Text}
-		if len(u.Boundaries) > 0 || len(u.SupportRefs) > 0 {
-			entry = append(entry, u.Boundaries, u.SupportRefs)
-		}
-		units = append(units, entry)
+		units = append(units, investigationIndexedUnit(i, refs, u))
 		addresses = append(addresses, refs)
 		offered = append(offered, u)
 	}
@@ -60,24 +56,80 @@ func investigationPublishedRowIndex(h *types.InvestigationNativeFactHandoff, con
 		return "", "", false
 	}
 	ids, _ := json.Marshal(sources)
-	lead := "## Independent Investigation Interpretation\n\nAdvisory only. [unit, refs, text, boundaries?, unverified support_refs?]. Refs [source, view, rows, group?] index supplied tables (zero-based); [] has no native address. Use each table's limits, groups and units; a difference of counts alone does not identify excluded members. Addresses do not verify claims or causes. observation_ids="
-	encoded, err := json.Marshal(units)
-	body := string(encoded)
-	dictionary := string(ids) + "\n\n"
-	// A long ID list can share the body allowance, never the reverse.
-	if len(lead)+len(dictionary) <= headerBudget {
-		lead += dictionary
-	} else {
-		body = dictionary + body
-	}
-	if err == nil && len(lead) <= headerBudget && len(body) <= bodyBudget {
-		return lead, body, true
+	const inline = "[unit, refs, text, boundaries?, unverified support_refs?]. Refs"
+	if header, body, ok := investigationInlineIndex(inline, ids, units, headerBudget, bodyBudget); ok {
+		return header, body, true
 	}
 
 	// Keep the same validated coordinates, including group ownership. If
 	// inline references do not fit, transpose only the navigation into
 	// the header. Both arrays are total and aligned by original ordinal.
-	return investigationColumnarIndex(offered, ids, addresses, headerBudget, bodyBudget)
+	if header, body, ok := investigationColumnarIndex(offered, ids, addresses, headerBudget, bodyBudget); ok {
+		return header, body, true
+	}
+	return investigationSharedAddressIndex(offered, ids, addresses, headerBudget, bodyBudget)
+}
+
+func investigationInlineIndex(schema string, ids []byte, entries any, headerBudget, bodyBudget int) (string, string, bool) {
+	header := "## Independent Investigation Interpretation\n\nAdvisory only. " + schema + " [source, view, rows, group?] index supplied tables (zero-based); [] has no native address. Use each table's limits, groups and units; a difference of counts alone does not identify excluded members. Addresses do not verify claims or causes. observation_ids="
+	encoded, err := json.Marshal(entries)
+	body := string(encoded)
+	dictionary := string(ids) + "\n\n"
+	// A long ID list can share the body allowance, never the reverse.
+	if len(header)+len(dictionary) <= headerBudget {
+		header += dictionary
+	} else {
+		body = dictionary + body
+	}
+	if err != nil || len(header) > headerBudget || len(body) > bodyBudget {
+		return "", "", false
+	}
+	return header, body, true
+}
+
+func investigationIndexedUnit(i int, refs any, u types.InvestigationInterpretationUnit) []any {
+	entry := []any{i, refs, u.Text}
+	if len(u.Boundaries) > 0 || len(u.SupportRefs) > 0 {
+		entry = append(entry, u.Boundaries, u.SupportRefs)
+	}
+	return entry
+}
+
+// Several findings may cite the same operands in different orders. Intern
+// only the complete, already validated address (including row order and
+// group ownership) within this request. Never share text or support refs.
+func investigationSharedAddressIndex(units []types.InvestigationInterpretationUnit, ids []byte, addresses [][][]any, headerBudget, bodyBudget int) (string, string, bool) {
+	if len(units) < 2 || len(units) != len(addresses) {
+		return "", "", false
+	}
+	var refs []json.RawMessage
+	seen := make(map[string]int)
+	entries := make([][]any, len(units))
+	repeated := false
+	for i, unit := range units {
+		indices := make([]int, len(addresses[i]))
+		for j, address := range addresses[i] {
+			key, err := json.Marshal(address)
+			if err != nil {
+				return "", "", false
+			}
+			index, found := seen[string(key)]
+			if !found {
+				index = len(refs)
+				refs = append(refs, key)
+				seen[string(key)] = index
+			} else {
+				repeated = true
+			}
+			indices[j] = index
+		}
+		entries[i] = investigationIndexedUnit(i, indices, unit)
+	}
+	if !repeated {
+		return "", "", false
+	}
+	const shared = "units: [unit, zero-based indices into refs, text, boundaries?, unverified support_refs?]. refs:"
+	return investigationInlineIndex(shared, ids, map[string]any{"refs": refs, "units": entries}, headerBudget, bodyBudget)
 }
 
 func investigationColumnarIndex(units []types.InvestigationInterpretationUnit, ids []byte, addresses [][][]any, headerBudget, bodyBudget int) (string, string, bool) {
