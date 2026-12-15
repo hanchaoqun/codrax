@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/hanchaoqun/codrax/internal/llm"
+	"github.com/hanchaoqun/codrax/internal/tool"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -11,17 +12,7 @@ import (
 // neither schema projection nor completion creates a population from prose.
 func projectExplorerMeasurementMemberSchema(ctx *types.AgentContext, schemas []llm.ToolSchema) []llm.ToolSchema {
 	const field = "runtime_measurement_member_sets"
-	var choices []types.AnswerRuntimeMeasurementReceipt
-	if ctx != nil && ctx.Mutable != nil && ctx.AnalysisIR != nil {
-		rm := &ctx.AnalysisIR.RequestModel
-		if types.RuntimeMeasurementMemberSetDomain(rm, types.BuildRuntimeSourceAnswerAuthoritySnapshotForAgentContext(ctx, types.ObservationLedger{})) {
-			for _, table := range types.BuildAnswerSemanticViewForAgentContext(ctx).RuntimeMeasurementContract.Choices() {
-				if table.CoversMemberSet(rm) {
-					choices = append(choices, types.AnswerRuntimeMeasurementReceipt{ObservationID: table.ObservationID, View: table.View})
-				}
-			}
-		}
-	}
+	choices := tool.RuntimeMemberSetChoices(types.ToolBusContext(ctx, types.AgentExplorer))
 	out := append([]llm.ToolSchema(nil), schemas...)
 	for i, schema := range out {
 		if schema.Name != explorerCompletionToolName {
@@ -44,6 +35,9 @@ func projectExplorerMeasurementMemberSchema(ctx *types.AgentContext, schemas []l
 			continue
 		}
 		items["enum"], _ = json.Marshal(choices)
+		if ctx.AnalysisIR.RequestModel.Predicates.HasPerMemberTable {
+			property["description"], _ = json.Marshal("Top-level roster selection for completion; native_fact_handoff.runtime_measurements alone does not satisfy it. " + types.RuntimeMeasurementMemberSetTeaching)
+		}
 		property["items"], _ = json.Marshal(items)
 		properties[field], _ = json.Marshal(property)
 		root["properties"], _ = json.Marshal(properties)

@@ -2523,15 +2523,15 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		strings.EqualFold(strings.TrimSpace(resultKind), "resolved") &&
 		justification == "" &&
 		!completionFactsContainMemberSet(aggregateFacts) && len(measurementMemberSets) == 0 {
-		queuePrincipalMemberSetHandoffRepair(ctx, "has_per_member_table")
+		repair, summary := queuePrincipalMemberSetHandoffRepair(ctx, "has_per_member_table")
 		if !preCompleteDowngradeConverges(ctx, types.DowngradeLanePrincipalMemberSetHandoff) {
 			if ctx != nil && ctx.Mutable != nil {
 				ctx.Mutable.EvidenceClosure().BumpPreCompleteDowngrades(1)
 			}
 			return types.ToolResult{
 				ToolName:  t.Name(),
-				Summary:   preCompleteDowngradeSummary(principalMemberSetHandoffDowngradeSummary("has_per_member_table")),
-				Repair:    attachToolJSONSurfaceMetadata(t.Name(), principalMemberSetHandoffRepair("has_per_member_table")),
+				Summary:   preCompleteDowngradeSummary(summary),
+				Repair:    attachToolJSONSurfaceMetadata(t.Name(), repair),
 				Success:   true,
 				Timestamp: time.Now(),
 			}, nil
@@ -4528,13 +4528,22 @@ func queueCompletionFormRepair(ctx *types.BusContext, reasonCode, rationale stri
 	})
 }
 
-func queuePrincipalMemberSetHandoffRepair(ctx *types.BusContext, reasonCode string) {
+func queuePrincipalMemberSetHandoffRepair(ctx *types.BusContext, reasonCode string) (*types.ToolRepair, string) {
+	repair := principalMemberSetHandoffRepair(reasonCode)
+	summary := principalMemberSetHandoffDowngradeSummary(reasonCode)
+	rationale := "principal answer shape requires aggregate_facts.kind=member_set with exact members, or an explicit absence boundary"
+	if choices := RuntimeMemberSetChoices(ctx); len(choices) > 0 {
+		repair.Hint = runtimeRosterRepairHint
+		repair.Fields = append([]string{"runtime_measurement_member_sets"}, repair.Fields...)
+		summary = runtimeRosterRepairSummary(choices)
+		rationale = repair.Hint
+	}
 	if ctx == nil || ctx.Mutable == nil {
-		return
+		return repair, summary
 	}
 	closure := ctx.Mutable.EvidenceClosure()
 	if closure == nil {
-		return
+		return repair, summary
 	}
 	reasonCode = strings.TrimSpace(reasonCode)
 	if reasonCode == "" {
@@ -4544,11 +4553,12 @@ func queuePrincipalMemberSetHandoffRepair(ctx *types.BusContext, reasonCode stri
 		Kind:          types.RepairStructuredHandoff,
 		Subject:       "principal_member_set_handoff:" + reasonCode,
 		Tools:         []string{"emit_investigation_complete"},
-		Rationale:     "principal answer shape requires aggregate_facts.kind=member_set with exact members, or an explicit absence boundary",
+		Rationale:     rationale,
 		Origin:        "emit_investigation_complete.principal_member_set_handoff",
 		DowngradeLane: types.DowngradeLanePrincipalMemberSetHandoff,
 		Stage:         string(types.StageExplore),
 	})
+	return repair, summary
 }
 
 func queuePathDiscoveryAbsenceRepair(ctx *types.BusContext) {
