@@ -2291,7 +2291,10 @@ func renderPlannerVerificationProbeSummary(report *types.ChangeReport, surface t
 	var b strings.Builder
 	fmt.Fprintf(&b, "[run_tests: planner_probe verdict=%s] bounded planner observation: %d/%d passed.", verdict, passed, total)
 	if cand := selectedSurfaceCandidate(surface); cand != nil && cand.HasTestSignal {
-		fmt.Fprintf(&b, " Project suite candidate %s was detected but was not executed by this planner probe; this observation does not replace a project-suite verdict.", cand.ID)
+		fmt.Fprintf(&b, " Default project suite candidate %s was detected but was not executed by this planner probe; this observation does not replace a project-suite verdict.", cand.ID)
+	}
+	if prefix := plannerProbeProjectScopePrefix(report); prefix != "" {
+		fmt.Fprintf(&b, " If declaring an assertion from the unexecuted candidate in the probe directory, prefix both assertion_suite and assertion_id once with %q.", prefix)
 	}
 	if status == types.VerificationStatusPassed {
 		if report.HasTargetExecutionCoverage() {
