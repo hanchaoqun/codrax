@@ -192,6 +192,8 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 	if preview.partial && !preview.sanitized && nativeReferencesCurrent && (projection.nativeViewsComplete() || boundedInvestigationFactScope(ctx)) {
 		if lead, body, ok := investigationPublishedRowIndex(h, referenceContexts, factSources, twins, published, len(header), budget); ok {
 			header, preview.text, preview.publishedBytes = lead, body, len(body)
+		} else if lead, extended := extendInvestigationPreview(preview, h, referenceContexts, factSources, twins, published, len(header), budget); lead != "" {
+			header, preview = lead, extended
 		}
 	}
 	projection.sanitized = preview.sanitized

@@ -15,6 +15,11 @@ type investigationInterpretationPreview struct {
 	indexOnly                  bool
 	contextOmittedUnits        int
 	partial                    bool
+	shown, unitBytes           []int
+}
+
+func investigationOmissionNotice(kind string, count int, shown []int, omitted int) string {
+	return fmt.Sprintf("Interpretation is partial: %d of %d %s shown whole (source indices %v); %d bytes omitted. Omitted material may contain essential limitations: do not treat this preview as a complete interpretation. Full original native_fact_handoff remains available for audit.\n", len(shown), count, kind, shown, omitted)
 }
 
 // Budget complete declared units, never a claim separated from its limits.
@@ -283,8 +288,12 @@ func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeF
 		kind := "legacy paragraphs"
 		if unitMode {
 			kind = "declared units"
+			out.shown = shown
+			for _, part := range parts {
+				out.unitBytes = append(out.unitBytes, len(part))
+			}
 		}
-		fmt.Fprintf(&b, "Interpretation is partial: %d of %d %s shown whole (source indices %v); %d bytes omitted. Omitted material may contain essential limitations: do not treat this preview as a complete interpretation. Full original native_fact_handoff remains available for audit.\n", len(shown), len(parts), kind, shown, out.totalBytes-out.publishedBytes)
+		b.WriteString(investigationOmissionNotice(kind, len(parts), shown, out.totalBytes-out.publishedBytes))
 	}
 	out.text = b.String()
 	return out
