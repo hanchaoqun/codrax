@@ -1,7 +1,9 @@
 package orchestrator
 
 import (
+	"cmp"
 	"reflect"
+	"slices"
 
 	"github.com/hanchaoqun/codrax/internal/reportartifact"
 	"github.com/hanchaoqun/codrax/internal/tool"
@@ -71,20 +73,118 @@ func (o *Orchestrator) reconcileCumulativeCommandRows(run *types.WriteWorkflowRu
 			rows[r.ContractRefs[0]] = r
 		}
 	}
+	scope := planSourceRepairPaths(view, 4)
 	out := make([]impactRepairQueueItem, 0, len(items))
 	for _, item := range items {
-		if item.Source == "verification_proof_ledger" && item.Kind == "behavior_contract" && item.Code == "independent_command_execution_not_observed" {
-			r := rows[item.ContractRef]
+		if ref := reviewBehaviorRef(item, scope); ref != "" && item.Code != types.VerificationProbeMissingRequiredContractReasonCode {
+			r := rows[ref]
 			if r.Status == "satisfied" && r.ReasonCode == "independent_command_observed" {
 				continue
 			}
-			if r.Status == "missing" && r.ReasonCode == "independent_command_assertion_unverified" {
+			if item.Code == "independent_command_execution_not_observed" && r.Status == "missing" && r.ReasonCode == "independent_command_assertion_unverified" {
 				item.Code = r.ReasonCode
 			}
 		}
 		out = append(out, item)
 	}
 	return out
+}
+
+// Only the contract-level coverage producers use these wire shapes. In
+// particular EvidenceRef is NOT a general fallback for a missing ContractRef.
+// Preserve path/symbol/probe-specific findings and unfamiliar diagnostics.
+func reviewBehaviorRef(item impactRepairQueueItem, scope []string) string {
+	if item.Kind != "behavior_contract" || item.Path != "" || item.RelatedPath != "" ||
+		item.Symbol != "" || item.ProbeLanguage != "" ||
+		len(item.Paths) > 0 && !slices.Equal(item.Paths, scope) {
+		return ""
+	}
+	if item.Code == types.VerificationProbeMissingRequiredContractReasonCode &&
+		(item.Source == "verification_proof_ledger" || item.Source == "verification_confidence") &&
+		item.EvidenceRef == "verification_probe:probe_contract_refs" {
+		return item.ContractRef
+	}
+	switch item.Source {
+	case "patch_review":
+		if item.Code == "behavior_contract_without_verify_coverage" && item.ContractRef == "" {
+			return item.EvidenceRef
+		}
+	case "verification_probe", "change_plan_slice":
+		if item.Code == "behavior_contract_coverage_unverified" && item.ContractRef == item.EvidenceRef {
+			return item.ContractRef
+		}
+	case "verification_proof_ledger":
+		switch item.Code {
+		case "derived_behavior_contract_witness_missing":
+			if item.ContractRef == item.EvidenceRef {
+				return item.ContractRef
+			}
+		case "independent_command_execution_not_observed", "independent_command_assertion_unverified", "behavior_contract_observation_missing":
+			if item.EvidenceRef == "" || item.EvidenceRef == "change_plan_behavior_contract" {
+				return item.ContractRef
+			}
+		}
+	}
+	return ""
+}
+
+// Budget review work, not producer rows. The ledger and findings remain
+// intact. Keep the original priority and first position of each obligation,
+// preferring its precise proof reason over a generic impact alias.
+func reviewSeats(plan *types.ChangePlan, items []impactRepairQueueItem) []impactRepairQueueItem {
+	const limit = 4
+	contracts := types.ChangePlanVerificationBehaviorContracts(plan)
+	required := types.RequiredWriteBehaviorContractIDs(contracts, true)
+	command := make(map[string]bool)
+	for _, c := range contracts {
+		command[c.ID] = c.CommandObservation != nil
+	}
+	scope := planSourceRepairPaths(plan, limit)
+	seats := make([]impactRepairQueueItem, 0, len(items))
+	index := make(map[string]int)
+	for _, item := range items {
+		ref := reviewBehaviorRef(item, scope)
+		if _, ok := required[ref]; ok {
+			if i, found := index[ref]; found {
+				if item.Source == "verification_proof_ledger" && item.EvidenceRef == "change_plan_behavior_contract" {
+					item.Priority = seats[i].Priority
+					seats[i] = item
+				}
+				continue
+			}
+			index[ref] = len(seats)
+		}
+		seats = append(seats, item)
+	}
+	// A missing independent receipt still needs verification, but no probe
+	// author can supply it. Break ties in favour of actionable obligations.
+	if len(seats) > limit {
+		slices.SortStableFunc(seats, func(a, b impactRepairQueueItem) int {
+			if a.Priority != b.Priority {
+				return cmp.Compare(a.Priority, b.Priority)
+			}
+			ac := command[reviewBehaviorRef(a, scope)]
+			bc := command[reviewBehaviorRef(b, scope)]
+			if ac == bc {
+				return 0
+			}
+			if ac {
+				return 1
+			}
+			return -1
+		})
+		seats = seats[:limit]
+	}
+	// Resolve producer-specific aliases before adding the explicit wire
+	// reference. A patch finding with both fields set is not a native alias.
+	for i, seat := range seats {
+		if ref := reviewBehaviorRef(seat, scope); ref != "" {
+			if _, ok := required[ref]; ok {
+				seats[i].ContractRef = ref
+			}
+		}
+	}
+	return seats
 }
 
 // Verify-only can review an independent receipt. Neither a probe nor a

@@ -269,7 +269,10 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 			result.UnresolvedCommandMentions = unboundCommandMentions(currentObjective, invocations, constraints)
 		}
 	}()
-	pending, err := bindWriteCommandOrigins(currentObjective, existingTests, invocations, constraints, p.BehaviorContracts)
+	if repair := bindWriteCommandOrigins(currentObjective, existingTests, invocations, constraints, p.BehaviorContracts); repair != nil {
+		return failEmitWithRepair(t.Name(), time.Now(), repair, "emit_write_analysis rejected: %s", repair.Hint)
+	}
+	pending, err := bindUnresolvedCommandRequests(currentObjective, constraints, p.BehaviorContracts)
 	if err != nil {
 		return errResult(t.Name(), "emit_write_analysis rejected: "+err.Error()), nil
 	}

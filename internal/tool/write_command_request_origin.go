@@ -172,46 +172,74 @@ func mixedInvocationOrigin(raw string, spec writeRequestedInvocation, constraint
 // case do not give an inferred test runner the identity of a user-named
 // invocation. A described independent outcome can remain explicit debt
 // without inventing a fully specified process.
-func bindWriteCommandOrigins(raw string, existingTests int, specs []writeRequestedInvocation, constraints []types.WriteConstraint, contracts []types.WriteBehaviorContract) (pending bool, err error) {
-	for _, hint := range constraints {
-		if hint.Kind == writeConstraintCommandLiteral {
-			found := false
-			for _, s := range specs {
-				if hint.Target != "" && (hint.Target == s.StdoutRef || hint.Target == s.ExitCodeRef) {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false, fmt.Errorf("command_request_literal needs a channel reference on its concrete invocation")
-			}
+func bindWriteCommandOrigins(raw string, existingTests int, specs []writeRequestedInvocation, constraints []types.WriteConstraint, contracts []types.WriteBehaviorContract) *types.ToolRepair {
+	var problems []string
+	var repair types.ToolRepair
+	literals := make([][]types.WriteConstraint, len(specs))
+	for i, hint := range constraints {
+		if hint.Kind != writeConstraintCommandLiteral {
+			continue
 		}
-	}
-	for i, s := range specs {
-		explicitOrigin := false
-		for _, h := range constraints {
-			if h.Kind == writeConstraintCommandLiteral && (h.Target == s.StdoutRef || h.Target == s.ExitCodeRef) {
-				explicitOrigin = true
+		found := false
+		for j, s := range specs {
+			if hint.Target != "" && (hint.Target == s.StdoutRef || hint.Target == s.ExitCodeRef) {
+				literals[j] = append(literals[j], hint)
+				found = true
 				break
 			}
 		}
-		if existingTests == 0 && !explicitOrigin {
-			continue
-		}
-		origin, _, e := mixedInvocationOrigin(raw, s, constraints)
-		if e != nil {
-			return false, e
-		}
-		if origin == "" {
-			return false, fmt.Errorf("command_invocations[%d]: keep run_existing_test and any caller behavior; do not invent a process for a function call or declare your chosen test runner. For a separately named command, command_request_literal is optional (target=one channel contract ID, note=the entire verbatim command). If a separate process outcome is requested but argv/cwd is unclear, keep its contract with kind=%s, target=contract ID, note=one exact excerpt describing that outcome", i, types.WriteConstraintUnresolvedCommand)
-		}
-		for j := range contracts {
-			c := &contracts[j]
-			if c.CommandObservation != nil && (c.ID == s.StdoutRef || c.ID == s.ExitCodeRef) {
-				c.CommandObservation.LiteralSupport = origin
-			}
+		if !found {
+			field := fmt.Sprintf("constraints[%d].target", i)
+			repair.Fields = append(repair.Fields, field)
+			problems = append(problems, field+": command_request_literal needs a channel reference on its concrete invocation")
 		}
 	}
+	for i, s := range specs {
+		if existingTests == 0 && len(literals[i]) == 0 {
+			continue
+		}
+		origin, _, err := mixedInvocationOrigin(raw, s, literals[i])
+		prefix := fmt.Sprintf("command_invocations[%d]", i)
+		var links []string
+		for j := range contracts {
+			c := &contracts[j]
+			if c.CommandObservation == nil || c.ID != s.StdoutRef && c.ID != s.ExitCodeRef {
+				continue
+			}
+			if err == nil && origin != "" {
+				c.CommandObservation.LiteralSupport = origin
+				continue
+			}
+			// bindWriteRequestedInvocations already proved a unique owner for
+			// each channel. Return only proposal-local paths, never the failed
+			// argv, contract IDs or assertions as new evidence.
+			channel := c.CommandObservation.Channel
+			field := prefix + "." + channel + "_contract_ref"
+			target := fmt.Sprintf("behavior_contracts[%d]", j)
+			if repair.Metadata == nil {
+				repair.Metadata = make(map[string]string)
+			}
+			repair.Fields = append(repair.Fields, field)
+			repair.Metadata[field] = target
+			links = append(links, channel+"→"+target)
+		}
+		if err != nil || origin == "" {
+			reason := "no unique command in the current request"
+			if err != nil {
+				reason = err.Error()
+			}
+			problems = append(problems, prefix+" ("+strings.Join(links, ", ")+"): "+reason)
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	repair.Code = "write_command_origin_required"
+	repair.Hint = strings.Join(problems, "; ") + ". Keep any run_existing_test, caller behavior and other independent commands with their channel links. If you chose a test runner, omit that invocation, its literal hint and runner-only stdout/exit contracts together; preserve independently required behavior. A direct call needs no invented process. For a named command, optional command_request_literal: target=one channel ID, note=the whole verbatim command. If a separate outcome is requested but argv/cwd is unclear, keep its contract and add a constraint with kind=" + types.WriteConstraintUnresolvedCommand + ", target=contract ID, note=one exact excerpt describing that outcome."
+	return &repair
+}
+
+func bindUnresolvedCommandRequests(raw string, constraints []types.WriteConstraint, contracts []types.WriteBehaviorContract) (pending bool, err error) {
 	for _, hint := range constraints {
 		if hint.Kind != types.WriteConstraintUnresolvedCommand {
 			continue

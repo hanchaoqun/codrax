@@ -482,7 +482,7 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 				if types.IsHardRequiredWriteBehaviorContract(c) {
 					b.WriteString(" hard_required=true")
 				} else {
-					b.WriteString(" soft_required=true")
+					b.WriteString(" soft_required=true (still required for verified close)")
 				}
 			}
 			if c.EvidenceRef != "" {

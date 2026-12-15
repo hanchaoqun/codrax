@@ -449,8 +449,9 @@ func (o *Orchestrator) runWriteControllerWorkflow(stepsUsed *int) error {
 			if o.busCtx.Mode == types.ModeApply && changePlanIsReadOnlyProof(plan) {
 				promoteActiveProofProbeOnlyBatchToVerifyOnly(&run)
 				updateWorkflowRunBatchStatus(&run, run.ActiveBatchID, types.WriteWorkflowBatchVerifying)
-				appendControllerProgress(&run, run.ActiveBatchID, "proof_probe_only_plan_ready",
-					"controller-owned proof follow-up produced no source edits and will execute the registered checks against the current worktree")
+				event := readOnlyProofEventFor(plan)
+				appendControllerProgress(&run, run.ActiveBatchID, event.prefix+"_plan_ready",
+					event.label+" contains no source edits; checks against the current worktree are pending")
 				o.persistWriteWorkflowRun(&run)
 				o.busCtx.TaskState.LastError = ""
 				continue
@@ -1569,6 +1570,33 @@ func changePlanIsNoChangeRequired(plan *types.ChangePlan) bool {
 
 func changePlanIsProofProbeOnly(plan *types.ChangePlan) bool {
 	return changePlanIsNoChangeRequired(plan) && len(plan.VerificationProbes) > 0
+}
+
+// Both read-only carriers share verification gates, not delivery identity.
+// Derive progress from the persisted plan, never from the requested route.
+type readOnlyProofEvent struct {
+	prefix, recovery, label string
+}
+
+func readOnlyProofEventFor(plan *types.ChangePlan) readOnlyProofEvent {
+	if types.IsPersistedNativeTestRegistrationPlan(plan) {
+		return readOnlyProofEvent{"native_test_registration", "controller_dispatch_recovered_native_test_registration_verify", "read-only project test registration"}
+	}
+	return readOnlyProofEvent{"proof_probe_only", "controller_dispatch_recovered_proof_probe_verify", "proof-only probe plan"}
+}
+
+func pendingReadOnlyProofDecision(run *types.WriteWorkflowRun, plan *types.ChangePlan, action writeflow.WorkflowAction) writeflow.WriteWorkflowDecision {
+	event := readOnlyProofEventFor(plan)
+	reason := "current worktree verification is pending for the " + event.label
+	if action == "" {
+		appendControllerProgress(run, run.ActiveBatchID, event.recovery, "controller dispatch failed; "+reason)
+	} else {
+		appendControllerProgress(run, run.ActiveBatchID, event.prefix+"_verify_action_overridden",
+			fmt.Sprintf("controller action %s suppressed; %s", action, reason))
+	}
+	return writeflow.NormalizeWriteWorkflowDecision(writeflow.WriteWorkflowDecision{
+		Action: writeflow.ActionVerifyBatch, ReasonCode: event.prefix + "_verify_required", Reason: reason,
+	})
 }
 
 // promoteActiveProofProbeOnlyBatchToVerifyOnly closes the controller-owned
@@ -2928,9 +2956,7 @@ func (o *Orchestrator) appendCumulativePatchReviewFollowupIfNeeded(run *types.Wr
 		appendStableUnavailableProofFollowupSuppressed(run, run.ActiveBatchID)
 		return false, nil
 	}
-	if len(items) > 4 {
-		items = items[:4]
-	}
+	items = reviewSeats(plan, items)
 	batch := newImpactRepairFollowupBatch(run, run.ActiveBatchID, "cumulative-review", items)
 	if proofFollowupWouldRepeatStableStaticVerification(probeAuthorityPlan, report, &batch, func(language string) bool {
 		return tool.VerificationProbeRuntimeAvailable(language, probeAuthorityPlan.WorktreePath)
@@ -6574,13 +6600,7 @@ func (o *Orchestrator) controllerDecisionFromTypedStateAfterDispatchError(run *t
 		}), true
 	}
 	if activeBatchProofProbeOnlyPendingVerify(run, plan) {
-		appendControllerProgress(run, batchID, "controller_dispatch_recovered_proof_probe_verify",
-			"controller dispatch failed, but typed workflow state requires verification of the proof-only probe plan")
-		return writeflow.NormalizeWriteWorkflowDecision(writeflow.WriteWorkflowDecision{
-			Action:     writeflow.ActionVerifyBatch,
-			ReasonCode: "proof_probe_only_verify_required",
-			Reason:     "typed workflow state requires verification of the proof-only probe plan",
-		}), true
+		return pendingReadOnlyProofDecision(run, plan, ""), true
 	}
 	if o.writePlanCanProceedWithoutApprovalPause(plan) {
 		appendControllerProgress(run, batchID, "controller_dispatch_recovered_ready_plan",
@@ -6645,13 +6665,7 @@ func (o *Orchestrator) normalizeControllerTypedStateDecision(decision writeflow.
 	}
 	if activeBatchProofProbeOnlyPendingVerify(run, plan) {
 		if controllerActionDelaysPostApplyVerify(decision.Action) {
-			appendControllerProgress(run, batchID, "proof_probe_only_verify_action_overridden",
-				fmt.Sprintf("controller action %s suppressed because the active proof-only probe plan has no verification verdict", decision.Action))
-			return writeflow.NormalizeWriteWorkflowDecision(writeflow.WriteWorkflowDecision{
-				Action:     writeflow.ActionVerifyBatch,
-				ReasonCode: "proof_probe_only_verify_required",
-				Reason:     "active proof-only probe plan requires a verification verdict before more planning",
-			})
+			return pendingReadOnlyProofDecision(run, plan, decision.Action)
 		}
 		return decision
 	}
@@ -6870,6 +6884,9 @@ func (o *Orchestrator) controllerVerifyOnlyDecision(decision writeflow.WriteWork
 		batch.ExecutionMode != types.WriteWorkflowBatchExecutionVerifyOnly ||
 		batch.Status == types.WriteWorkflowBatchComplete {
 		return writeflow.WriteWorkflowDecision{}, false
+	}
+	if plan := o.busCtx.Mutable.ChangePlan(); decision.Action != writeflow.ActionVerifyBatch && activeBatchProofProbeOnlyPendingVerify(run, plan) {
+		return pendingReadOnlyProofDecision(run, plan, decision.Action), true
 	}
 	switch batch.Status {
 	case types.WriteWorkflowBatchVerifying:
@@ -8550,9 +8567,7 @@ func impactObligationRepairFollowupDecision(run *types.WriteWorkflowRun, activeB
 	if proofFollowupWouldRepeatStableUnavailableProbe(run, plan, report, items) {
 		return nil, true
 	}
-	if len(items) > 4 {
-		items = items[:4]
-	}
+	items = reviewSeats(plan, items)
 	purpose := repairFollowupPurposeForItems(items)
 	batch := newImpactRepairFollowupBatch(run, activeBatchID, repairFollowupBatchIDSuffix(purpose), items)
 	return &batch, false
