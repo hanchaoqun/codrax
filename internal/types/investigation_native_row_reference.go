@@ -24,27 +24,30 @@ type InvestigationNativeRowReference struct {
 }
 
 func (r InvestigationNativeRowReference) valid() bool {
-	code, _ := r.rowIssue(nil)
-	return code == ""
+	return len(r.rowIssues(InvestigationNativeRowIssue{})) == 0
 }
 
-// The position addresses the submitted row_indices array. It is not a
-// suggested replacement row. A nil length means shape checks only.
-func (r InvestigationNativeRowReference) rowIssue(length *int) (string, *int) {
+// Collect before applying the disclosure budget. Positions identify entries
+// of the submitted array, not replacements. A nil count is shape-only.
+func (r InvestigationNativeRowReference) rowIssues(base InvestigationNativeRowIssue) []InvestigationNativeRowIssue {
 	if strings.TrimSpace(r.ObservationID) == "" || !r.View.IsValid() || len(r.RowIndices) == 0 || len(r.RowIndices) > MaxInvestigationNativeRowIndices {
-		return "invalid_ref_shape", nil
+		base.Code = "invalid_ref_shape"
+		return []InvestigationNativeRowIssue{base}
 	}
+	var issues []InvestigationNativeRowIssue
 	seen := map[int]bool{}
 	for pos, i := range r.RowIndices {
-		if i < 0 || length != nil && i >= *length {
-			return "row_out_of_range", &pos
+		if i < 0 || base.RowCount != nil && i >= *base.RowCount {
+			base.Code, base.RowPosition = "row_out_of_range", &pos
+			issues = append(issues, base)
 		}
 		if seen[i] {
-			return "duplicate_row", &pos
+			base.Code, base.RowPosition = "duplicate_row", &pos
+			issues = append(issues, base)
 		}
 		seen[i] = true
 	}
-	return "", nil
+	return issues
 }
 
 // InvestigationNativeRowRepairs carries only bounded, zero-based positions
@@ -122,10 +125,7 @@ func investigationNativeRowBindings(h *InvestigationNativeFactHandoff, c *Runtim
 				n := len(table.Rows)
 				issue.RowCount = &n
 			}
-			issue.Code, issue.RowPosition = ref.rowIssue(issue.RowCount)
 			switch {
-			case issue.Code != "":
-				// Keep malformed addresses distinct from source failures.
 			case !found:
 				if repairs == nil {
 					return nil, false
@@ -140,11 +140,17 @@ func investigationNativeRowBindings(h *InvestigationNativeFactHandoff, c *Runtim
 				issue.Code = "duplicate_view"
 			}
 			seen[key] = true
-			if issue.Code != "" {
+			issues := ref.rowIssues(issue)
+			if issue.Code != "" || len(issues) > 0 {
 				if repairs == nil {
 					return nil, false
 				}
-				repairs.add(issue)
+				if issue.Code != "" {
+					repairs.add(issue)
+				}
+				for _, row := range issues {
+					repairs.add(row)
+				}
 				valid = false
 			}
 			if !valid {

@@ -87,6 +87,22 @@ func TestHMC404PublicNativeRowRepairs(t *testing.T) {
 	reject(submit(both, unit(subtotal, repeated)), "invalid_unit_shape", 0, issue{0, 1, member.View, "duplicate_row", &four, &one})
 	repeated.RowIndices = []int{3, -1}
 	reject(submit(both, unit(subtotal, repeated)), "invalid_unit_shape", 0, issue{0, 1, member.View, "row_out_of_range", &four, &one})
+	// The budget applies after collecting errors within a single reference.
+	compound := member
+	compound.RowIndices = []int{0, 4, 0, -1, 4}
+	two, three := 2, 3
+	reject(submit(ds, unit(compound)), "invalid_unit_shape", 0, missing,
+		issue{0, 0, member.View, "row_out_of_range", &four, &one},
+		issue{0, 0, member.View, "duplicate_row", &four, &two},
+		issue{0, 0, member.View, "row_out_of_range", &four, &three},
+		issue{0, 0, member.View, "row_out_of_range", &four, &four},
+		issue{0, 0, member.View, "duplicate_row", &four, &four})
+	compound.RowIndices = make([]int, types.MaxInvestigationNativeRowIndices)
+	var first []issue
+	for i := 1; i <= 8; i++ {
+		first = append(first, issue{0, 0, member.View, "duplicate_row", &four, &i})
+	}
+	reject(submit(both, unit(compound)), "invalid_unit_shape", len(compound.RowIndices)-1-len(first), first...)
 	unknown := member
 	unknown.ObservationID = strings.Repeat("unknown-coordinate", 1024)
 	reject(submit(both, unit(unknown)), legacy, 0, issue{0, 0, member.View, "source_not_current", nil, nil})
