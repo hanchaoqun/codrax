@@ -2,7 +2,7 @@ package types
 
 // WriteCommandReportTeaching is shared by the declaration schema and the
 // initial/retry grounding guidance. Reporting a value is not predicting it.
-const WriteCommandReportTeaching = `For each command_invocations channel requested as a report without a comparison, keep its own contract: required=true, polarity=expected, operator=satisfies, expected="" (required string), channel in subject. Do not predict stdout or assume a successful exit. Use equals only for a requested exact comparison; preserve stdout whitespace including any final newline.`
+const WriteCommandReportTeaching = `For each command_invocations channel requested as a report without a comparison, keep its own contract: required=true, polarity=expected, operator=satisfies, expected="" (required string), channel in subject. Omit comparator, placement and transition on that channel; checks of the invoked behavior belong in separate contracts. Do not predict stdout or assume a successful exit. Use equals only for a requested exact comparison; preserve stdout whitespace including any final newline.`
 
 // WriteAnalysisJSONShapeFirstTeaching is the single compact carrier rule used
 // by the write-analysis skill and emit tool. It is intentionally stated before

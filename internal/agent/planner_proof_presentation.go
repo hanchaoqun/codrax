@@ -52,32 +52,12 @@ func (v *plannerProofPresentation) criterion(row string) string {
 	if v == nil || v.grant == nil {
 		return row
 	}
-	fields := strings.Fields(row)
-	known := map[string]string{}
-	required := -1
-	for i, f := range fields {
-		key, val, ok := strings.Cut(f, "=")
-		if !ok {
-			return row
-		}
-		switch key {
-		case "impact_obligation", "kind", "contract_ref", "evidence_ref", "verification_probe_required":
-			if _, duplicate := known[key]; duplicate {
-				return row
-			}
-			known[key] = val
-			if f == "verification_probe_required=true" {
-				required = i
-			}
-		}
-	}
-	if required < 0 || known["kind"] != "behavior_contract" || known["impact_obligation"] == "" {
+	criterion, ok := types.ParseProofBehaviorCriterion(row)
+	if !ok {
 		return row
 	}
-	id := known["contract_ref"]
-	if id == "" {
-		id = known["evidence_ref"]
-	}
+	fields := strings.Fields(row)
+	id, required := criterion.Ref, criterion.Required
 	for _, contract := range v.grant.Contracts {
 		if id != "" && id == contract.ID {
 			fields[required] = "fresh_verification_evidence_required=true"
@@ -93,7 +73,7 @@ func (v *plannerProofPresentation) criterion(row string) string {
 						out = append(out, f)
 					}
 				}
-				if known["contract_ref"] == "" {
+				if criterion.Legacy {
 					out = append(out, "contract_ref="+id)
 				}
 				fields = append(out, "source_ref="+contract.EvidenceRef)

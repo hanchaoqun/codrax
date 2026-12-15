@@ -2914,6 +2914,7 @@ func (o *Orchestrator) appendCumulativePatchReviewFollowupIfNeeded(run *types.Wr
 		return true, nil
 	}
 	items := selectImpactRepairQueueItems(plan, report, 0)
+	items = o.reconcileCumulativeCommandRows(run, plan, report, items)
 	items = filterPassedVerifyGraphTelemetryItems(run, run.ActiveBatchID, items, nativeTestFileRetryCandidates(o.busCtx.Mutable.ChangePlan(), report))
 	items = filterPassedVerifyAdvisoryProofTelemetryItems(report, items)
 	if len(items) == 0 {
@@ -9392,7 +9393,9 @@ func verificationProofProbePlanningFollowupDecisionWithCapability(
 	for _, row := range active.SuccessCriteria {
 		for _, field := range strings.Fields(row) {
 			if field == "verification_probe_required=true" {
-				criteria = append(criteria, row)
+				if proofCriterionNeedsAuthor(row, plan, report) {
+					criteria = append(criteria, row)
+				}
 				break
 			}
 		}

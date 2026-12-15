@@ -40,6 +40,17 @@ func (b verificationDeliveryBinding) matches(ctx *types.BusContext) bool {
 	return ok && current.planID == b.planID && current.root == b.root && current.digest == b.digest
 }
 
+// CurrentVerificationDeliveryMatches checks the same physical boundary used
+// by run_tests, without starting an observer or installing a review plan.
+func CurrentVerificationDeliveryMatches(ctx *types.BusContext, planID string, snapshot types.VerificationDeliverySnapshot) bool {
+	b, ok := bindVerificationDelivery(ctx)
+	if !ok || !snapshot.Valid() || b.planID != planID || b.digest != verificationProbeExecutionDigest(snapshot) {
+		return false
+	}
+	_, err := b.currentCommit(ctx, true)
+	return err == nil
+}
+
 // Native file execution always requires the exact current applied commit and
 // clean tracked bytes. Borrowed probe delivery uses the same check; the own
 // probe protocol retains its historical optional AppliedCommitSHA semantics.
