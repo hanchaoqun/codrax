@@ -186,6 +186,9 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 	if err := query.ValidateCurrentSource(); err != nil {
 		return types.ToolResult{ToolName: t.Name(), Summary: err.Error(), RawRef: payloadRef, Timestamp: now}, nil
 	}
+	// Keep the limit in the query identity. Only a complete, source-checked
+	// native result can also witness exact summary display equivalence.
+	sealed = types.PublishRuntimePacketSummaryIdentity(sealed, query.SourceVersionToken(), payload)
 	return types.ToolResult{ToolName: t.Name(), Success: true, Summary: preview, RawRef: rawRef, Timestamp: now, Observations: []types.ObservationRecord{sealed}, TraceQuerySourceRead: types.TraceQueryPhysicalSourceReadCandidate(path)}, nil
 }
 

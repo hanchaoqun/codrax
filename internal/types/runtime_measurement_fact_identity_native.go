@@ -53,10 +53,14 @@ func qualifyRuntimeMeasurementEquivalentFact(p *RuntimeMeasurementPublication, r
 	}
 	w := r.runtimeMeasurementFactIdentity
 	if p == nil || w == nil || original == "" || w.native == "" || w.record != runtimeSamplingDigest(r) ||
-		w.projection != runtimeRawProjectionDigest(r, *p) || len(p.Tables) != 1 {
+		w.projection != runtimeRawProjectionDigest(r, *p) {
 		return
 	}
-	if _, _, known := TraceObservationContinuousQueryWindow(p.Source); !known {
+	if packetSummaryPredicate(r.Predicate) {
+		qualifyRuntimePacketSummary(p, r, original, replay)
+		return
+	}
+	if _, _, known := TraceObservationContinuousQueryWindow(p.Source); !known || len(p.Tables) != 1 {
 		return
 	}
 	ref := replay.source
