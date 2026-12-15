@@ -342,6 +342,32 @@ func TestHMC325NativeRetentionRejectsPrivateIOProjectionTransplant(t *testing.T)
 	}
 }
 
+func TestHMC403NativeRetentionExcludesWriteAnalysisCommandDebt(t *testing.T) {
+	ctx, path := hmc323BusinessBudgetContext(t)
+	params, err := json.Marshal(map[string]any{
+		"source": "path", "path": path, "view": "window_stats", "pid": 700,
+		"time_start": 5.2, "time_end": 5.312,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := (&tool.TraceQuery{}).Execute(types.ToolBusContext(ctx, types.AgentExplorer), params)
+	if err != nil || !result.Success || len(result.Observations) == 0 || ctx.Mutable.NativeFactRetentionStatus().RetainedQueries != 0 {
+		t.Fatalf("need a real publication before admission: %v", err)
+	}
+	// Even a contaminated shared envelope must retain only the trace facts.
+	result.UnresolvedCommandMentions = []string{"not trace evidence"}
+	ctx.Mutable.AppendDispatchToolResult(result)
+	ctx.Mutable.ResetDispatchToolResults()
+	restored := hmc325BoundaryInput(ctx).ToolResults
+	if len(restored) != 1 || hmc325BoundaryJSON(t, restored[0].Observations) != hmc325BoundaryJSON(t, result.Observations) {
+		t.Fatal("native publication lost or changed during retention")
+	}
+	if len(restored[0].UnresolvedCommandMentions) != 0 {
+		t.Fatal("dispatch-local command debt leaked into the retained trace")
+	}
+}
+
 // Explicit small field ownership inventories force a review when either
 // shared envelope evolves. They do not infer authority from field names.
 func TestHMC325NativeRetentionFieldOwnershipInventory(t *testing.T) {
@@ -350,6 +376,7 @@ func TestHMC325NativeRetentionFieldOwnershipInventory(t *testing.T) {
 		groups map[string][]string
 	}{
 		{types.ToolResult{}, map[string][]string{
+			"write analysis dispatch only, not a native fact":                  {"UnresolvedCommandMentions"},
 			"native encoded core":                                              {"ToolName", "RawRef", "Observations", "TraceEvidenceAuthority", "EnumerationAuthority", "Timestamp", "Success"},
 			"explicit native wire/private witness":                             {"TraceQuerySourceRead", "TraceQueryWindowReplay", "TraceEventSelectionAcquisition", "TraceStatistics", "RuntimeMeasurementPair", "TraceBusinessSpanCandidates", "TraceBusinessSpanRefs"},
 			"admission rejection flag, not fresh facts":                        {"TraceViewCancellation", "ReusedFromRunMemo"},
