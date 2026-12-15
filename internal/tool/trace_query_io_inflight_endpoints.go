@@ -205,6 +205,6 @@ func ioInFlightEndpointDistribution(r types.ObservationRecord, stats *tracequery
 	// limited model previews, just as for the original distribution.
 	t.AppendRowDetails(fmt.Sprintf("完整配对后再限展示：单项操作共 %d 组，省略 %d 组；合并行省略 %d 组。合并行从该域的完整时间轴得出，不能再与明细相加。", stats.GroupCount, stats.OmittedGroups, stats.OmittedOperationRollups), ioInFlightRowMeasures(stats, true))
 	t.Notes = append(t.Notes,
-		"同一时刻，多笔在途请求只为区间并集计时一次，累计请求时间则逐笔计时。窗内发起事件还可能未配对；配对内完成数不是所有完成事件数。配对请求的在途时间不代表设备排队、硬件忙闲或线程等待，也不能排除这些情况。")
+		"同一时刻，多笔在途请求只为区间并集计时一次，累计请求时间则逐笔计时。窗内发起事件还可能未配对；配对内完成数不是所有完成事件数。配对请求的在途时间不代表设备排队、硬件忙闲或线程等待，也不能排除这些情况。"+ioInFlightCoverageNote(stats, stats.Groups...))
 	return t, len(t.Rows) != 0
 }

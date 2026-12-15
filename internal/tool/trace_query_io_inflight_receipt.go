@@ -50,12 +50,8 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	if stats.LineStart > 0 || stats.LineEnd > 0 {
 		notes = append(notes, fmt.Sprintf("Query line range: %d–%d; line selection takes precedence over time parameters.", stats.LineStart, stats.LineEnd))
 	}
-	for _, coverage := range stats.Coverage {
-		if (group.Layer == "block" && coverage.Family == "block") || (group.Layer != "block" && coverage.Family == "storage") {
-			notes = append(notes, fmt.Sprintf("Whole pairing family %s (not this device alone): accepted pairs %d; unpaired starts %d; unpaired completions %d; ambiguous cohorts %d; pairing-suppressed rows %d; rejected rows %d; unresolved sources %d.",
-				coverage.Family, coverage.AcceptedPairCount, coverage.UnpairedStartCount, coverage.UnpairedDoneCount,
-				coverage.AmbiguousCohortCount, coverage.PairingSuppressedCount, coverage.RejectedEndpointRows, coverage.UnresolvedSources))
-		}
+	if coverage := ioInFlightCoverageNote(stats, group); coverage != "" {
+		notes = append(notes, coverage)
 	}
 	table := func(view types.RuntimeMeasurementView, columns []string, rows [][]string, extra ...string) types.RuntimeMeasurementTable {
 		return types.RuntimeMeasurementTable{ObservationID: r.ID, View: view, Label: label,
