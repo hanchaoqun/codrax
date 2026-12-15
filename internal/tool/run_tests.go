@@ -3689,7 +3689,7 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 					Category:     "probe_contract_refs",
 					Status:       "missing",
 					Severity:     "warning",
-					ReasonCode:   "verification_probe_missing_required_contract_ref",
+					ReasonCode:   types.VerificationProbeMissingRequiredContractReasonCode,
 					ContractRefs: missing,
 					Detail:       "passed verification probes did not supply admissible observations for every required behavior contract; declared refs alone are not assertion evidence",
 				})

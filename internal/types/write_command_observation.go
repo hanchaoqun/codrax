@@ -75,6 +75,21 @@ func (o *WriteCommandObservation) Framing() string {
 	return "requested_command_only=" + string(b)
 }
 
+// A declaration for another process is neither ordinary test coverage nor
+// ordinary test debt. Narrow only the two synthesized missing-ref sets;
+// a failed assertion, unavailable runner or unknown diagnostic is not a
+// missing declaration. Production and reloaded reports share this boundary.
+func ordinaryContractProjection(r VerificationConfidenceRecord) bool {
+	switch r.Status {
+	case "satisfied":
+		return VerificationConfidenceRecordIsContractWitness(r) || r.Category == "probe_placement_refs"
+	case "missing":
+		return (r.Source == "verification_probe" && r.Category == "probe_contract_refs" && r.ReasonCode == VerificationProbeMissingRequiredContractReasonCode) ||
+			(r.Source == "project_test_observation" && r.Category == "project_test_contract_refs" && r.ReasonCode == VerificationProjectTestAssertionNotObservedReasonCode)
+	}
+	return false
+}
+
 // IndependentCommandConfidence keeps genuine test/probe observations for
 // their own refs. A typed invocation requires evidence of another process;
 // ordinary runners produce no such receipt. Default to missing before the
@@ -109,7 +124,7 @@ func IndependentCommandConfidence(plan *ChangePlan, in []VerificationConfidenceR
 		if strings.TrimSpace(r.Category) == "independent_command_observations" {
 			continue
 		}
-		if r.Status == "satisfied" && (VerificationConfidenceRecordIsContractWitness(r) || r.Category == "probe_placement_refs") && len(r.ContractRefs) > 0 {
+		if len(r.ContractRefs) > 0 && ordinaryContractProjection(r) {
 			var kept []string
 			for _, id := range r.ContractRefs {
 				if !bound[strings.TrimSpace(id)] {

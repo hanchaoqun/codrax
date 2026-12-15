@@ -15,6 +15,8 @@ const verificationProofLedgerMaxDisclosures = 256
 // below only for reports persisted before assertion-scoped receipts existed.
 const VerificationProjectTestAssertionNotObservedReasonCode = "project_test_assertion_not_observed"
 
+const VerificationProbeMissingRequiredContractReasonCode = "verification_probe_missing_required_contract_ref"
+
 type VerificationProofStatus string
 
 const (
@@ -1974,7 +1976,7 @@ func allVerificationProofRefsCovered(refs []string, covered map[string]bool) boo
 
 func verificationProofReasonCanBeResolvedByConfidence(code string) bool {
 	switch strings.TrimSpace(code) {
-	case "verification_probe_missing_required_contract_ref",
+	case VerificationProbeMissingRequiredContractReasonCode,
 		"verification_probe_missing_required_placement_ref",
 		"verification_probe_missing_soft_contract_ref",
 		"verification_probe_missing_changed_symbol_ref",
