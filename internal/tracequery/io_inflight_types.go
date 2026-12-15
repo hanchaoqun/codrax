@@ -103,6 +103,7 @@ type IOInFlightOperationRollup struct {
 	EndpointWindowCounts *IOInFlightEndpointWindowCounts `json:"endpoint_window_counts,omitempty"`
 	FullResidenceMs      *IOInFlightResidenceRange       `json:"full_residence_ms,omitempty"`
 	Values               *IOInFlightValues               `json:"values,omitempty"`
+	DepthDuration        *IntervalDepthDuration          `json:"depth_duration,omitempty"`
 }
 
 // IOInFlightMember preserves endpoints from the existing successful matcher.

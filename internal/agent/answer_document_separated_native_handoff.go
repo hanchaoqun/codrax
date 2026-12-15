@@ -179,6 +179,16 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 	if !twinsRead && investigationUnitsCarryReferences(h) {
 		twins = types.TraceWindowTableRecordTwinsForAgentContext(ctx)
 	}
+	// Only a fully published, current selector in this very request may
+	// supply column headings for a compact copy of the cited rows.
+	if nativeReferencesCurrent {
+		set := bindPublishedInvestigationRows(h, referenceContexts, factSources, twins, published)
+		for i := range set.units {
+			for j := range referenceContexts[i] {
+				referenceContexts[i][j].publishedInRequest = true
+			}
+		}
+	}
 	preview := previewInvestigationFactNarrativeWithOfferedSelectors(h, budget, sanitizePriorDraftForSummary, nativeReferencesCurrent, referenceContexts, factSources, twins)
 	header := "## Independent Investigation Interpretation\n\nModel-authored hypotheses, diagnostic boundaries and source/business clues; advisory only, not native measurements or proof of a causal relation.\n\n"
 	if len(h.InterpretationUnits) > 0 && len(factSources) > 0 {

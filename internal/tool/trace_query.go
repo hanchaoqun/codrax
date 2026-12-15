@@ -5816,7 +5816,7 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 				len(stats.StorageLatencyByLayer), stats.StorageLatencyOverflowGroups, stats.StorageLatencyOverflowPairedCount)
 		}
 		if result.WindowStats.IOPressureSummary != nil {
-			writeTraceIOPressure(&b, *result.WindowStats.IOPressureSummary)
+			writeTraceIOPressure(&b, *result.WindowStats.IOPressureSummary, result.WindowStats.StorageLatencyByLayer)
 		}
 		for _, episode := range result.WindowStats.IOBurstEpisodes {
 			fmt.Fprintf(&b, "- io_burst_episode %s chain_relevance=%s root_cause_eligibility=%s signal=%s duration=%.3fms d_state=%.3fms io_wait=%.3fms%s overlap=%.3fms nearest_chain=%s lines=%d-%d confidence=%.2f — %s\n",
@@ -7131,13 +7131,16 @@ func writeTracePageCache(b *strings.Builder, item tracequery.PageCacheSummary) {
 }
 
 func writeTraceStorageLatency(b *strings.Builder, item tracequery.StorageLatencySummary) {
-	detail := item.Summary
+	detail := item.SupplementalSummary()
 	if item.RequestLatencyDistribution != nil {
 		detail = traceQueryIORequestLatencySummary(item.RequestLatencyDistribution)
+	} else if detail == "" {
+		detail = "Request latency distribution unavailable."
 	}
-	fmt.Fprintf(b, "- storage_latency %s name=%s count=%d paired=%d unpaired_start=%d unpaired_done=%d ambiguous_cohorts=%d pairing_suppressed=%d max_latency=%.3fms avg_latency=%.3fms bytes=%d example=%s source=%s lines=%d-%d — %s\n",
+	fmt.Fprintf(b, "- storage_latency %s name=%s %s count=%d paired=%d unpaired_start=%d unpaired_done=%d ambiguous_cohorts=%d pairing_suppressed=%d max_latency=%.3fms avg_latency=%.3fms bytes=%d example=%s source=%s lines=%d-%d — %s\n",
 		traceQueryStorageGroupDisplay(item),
 		sanitizeForBanner(item.EntryName),
+		item.CountBasis(),
 		item.Count,
 		item.PairedCount,
 		item.UnpairedStartCount,
@@ -7242,7 +7245,7 @@ func traceQueryStorageDistributionNotes(item tracequery.StorageLatencySummary, s
 		{"storage_request_group", traceQueryStorageGroupDisplay(item)},
 		{"storage_source_path", item.SourcePath},
 		{types.TraceNoteKeySelectedWindow, traceQuerySelectedWindowNoteValue(stats.Window)},
-		{"io_request_scope", "仅统计本组完整配对请求，且须与查询窗相交；耗时未裁窗，毫秒，线性插值；不是目标阻塞时长或因果证明；勿平均各组分位数"},
+		{"io_request_scope", item.CountBasis() + "；耗时仅统计本组完整配对请求，且须与查询窗相交；耗时未裁窗，毫秒，线性插值；不是目标阻塞时长或因果证明；勿平均各组分位数"},
 		{"storage_group_coverage", fmt.Sprintf("omitted_groups=%d omitted_complete_pairs=%d; displayed groups only", stats.StorageLatencyOverflowGroups, stats.StorageLatencyOverflowPairedCount)},
 	})
 	notes = append(notes, traceQueryTypedKVNotes(traceQueryIORequestLatencyFields(item.RequestLatencyDistribution))...)
@@ -7299,8 +7302,8 @@ func traceQuerySourceBasename(path string) string {
 	return sanitizeForBanner(source)
 }
 
-func writeTraceIOPressure(b *strings.Builder, item tracequery.IOPressureSummary) {
-	fmt.Fprintf(b, "- %s lines=%d-%d — %s\n", traceQueryIOPressureAccountText(item, "io_pressure"), item.LineStart, item.LineEnd, tracequery.IOActivityDurationBoundary)
+func writeTraceIOPressure(b *strings.Builder, item tracequery.IOPressureSummary, groups []tracequery.StorageLatencySummary) {
+	fmt.Fprintf(b, "- %s lines=%d-%d — %s\n", traceQueryIOPressureAccountText(item, "io_pressure", groups), item.LineStart, item.LineEnd, tracequery.IOActivityDurationBoundary)
 }
 
 func writeTraceThreadCPULoad(b *strings.Builder, item tracequery.ThreadCPULoadSummary) {
@@ -14839,7 +14842,7 @@ func traceQueryTypedWindowStatsObservations(stats tracequery.WindowStats, ref ty
 			Object:          pressure.TopInode,
 			Value:           value,
 			Unit:            types.TraceObservationUnitCompositeScore,
-			Summary:         traceQueryTypedIOPressureSummary(*pressure),
+			Summary:         traceQueryIOPressureAccountText(*pressure, "io_pressure_summary", stats.StorageLatencyByLayer),
 			ValueContext:    traceQueryIOActivityValueContext(),
 			RichNotes: traceQueryTypedKVNotes([][2]string{
 				{types.TraceNoteKeyType, "io_pressure"},
@@ -16087,7 +16090,7 @@ func traceQueryTypedStorageLatencySummary(item tracequery.StorageLatencySummary)
 		// while independent rich notes retain every field and group identity.
 		parts = []string{traceQueryIORequestLatencySummary(item.RequestLatencyDistribution), "storage_latency_by_layer"}
 	}
-	parts = append(parts, traceQueryStorageGroupDisplay(item))
+	parts = append(parts, traceQueryStorageGroupDisplay(item), item.CountBasis())
 	for _, kv := range [][2]string{
 		{"count", traceQueryTypedCount(item.Count)},
 		{"paired", traceQueryTypedCount(item.PairedCount)},
@@ -16104,14 +16107,10 @@ func traceQueryTypedStorageLatencySummary(item tracequery.StorageLatencySummary)
 			parts = append(parts, kv[0]+"="+sanitizeForBanner(kv[1]))
 		}
 	}
-	if summary := strings.TrimSpace(item.Summary); summary != "" {
+	if summary := strings.TrimSpace(item.SupplementalSummary()); summary != "" {
 		parts = append(parts, "detail="+sanitizeForBanner(summary))
 	}
 	return strings.Join(parts, " ")
-}
-
-func traceQueryTypedIOPressureSummary(item tracequery.IOPressureSummary) string {
-	return traceQueryIOPressureAccountText(item, "io_pressure_summary")
 }
 
 func traceQueryIOActivityValueContext() []types.ObservationValueContext {
@@ -16122,11 +16121,13 @@ func traceQueryIOActivityValueContext() []types.ObservationValueContext {
 	}}
 }
 
-func traceQueryIOPressureAccountText(item tracequery.IOPressureSummary, label string) string {
+func traceQueryIOPressureAccountText(item tracequery.IOPressureSummary, label string, groups []tracequery.StorageLatencySummary) string {
 	parts := []string{label}
 	for _, kv := range [][2]string{
 		{"io_pressure_signal", item.Signal},
 		{"activity_index", traceQueryTypedFloat(item.Score)},
+		// A short summary may end before the individual operands.
+		{"storage_max_origin", item.StorageMaxOrigin(groups)},
 		{"evidence_quality", item.EvidenceQuality},
 		{"score_caliber", item.ScoreCaliber},
 		{"pressure_conclusion", traceQueryIOPressureConclusion(item.EvidenceQuality)},

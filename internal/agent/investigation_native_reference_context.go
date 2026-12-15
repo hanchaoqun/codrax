@@ -23,7 +23,8 @@ type investigationNativeReferenceContext struct {
 	RowRoles       []string                          `json:"row_roles,omitempty"`
 	ReferenceIndex *int                              `json:"reference_index,omitempty"`
 	Label          string                            `json:"label"`
-	Columns        []string                          `json:"columns"`
+	Columns        []string                          `json:"columns,omitempty"`
+	ColumnsInView  bool                              `json:"columns_in_referenced_view,omitempty"`
 	Grouping       *types.RuntimeMeasurementGrouping `json:"grouping,omitempty"`
 	Rows           [][]string                        `json:"rows,omitempty"`        // in the reference's row_indices order
 	RowNotes       []string                          `json:"row_notes,omitempty"`   // aligned with rows, not display ordinals
@@ -38,6 +39,7 @@ type investigationNativeReferenceContext struct {
 	ThreadTID           int    `json:"tid,omitempty"`
 	ScopeDetailsOmitted bool   `json:"scope_details_omitted,omitempty"`
 	requireCitedRows    bool
+	publishedInRequest  bool
 }
 
 func investigationNativeTableContext(table types.RuntimeMeasurementTable) (investigationNativeReferenceContext, bool) {

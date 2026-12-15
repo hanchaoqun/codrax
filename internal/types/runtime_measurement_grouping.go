@@ -24,7 +24,7 @@ func (t RuntimeMeasurementTable) GroupInterpretationTeaching() string {
 	return IOGroupInterpretationTeaching
 }
 
-const IOGroupInterpretationTeaching = "IO groups: starts are events, not paired or simultaneous requests. Peak and mean count concurrent accepted pairs, not time or device load. Keep each group's interval union separate from its cumulative request time. Use only a published subtotal, if any, for the same layer and device; never add it to details or combine RQ and BIO, even for area. " + IORequestStateBoundary
+const IOGroupInterpretationTeaching = "IO groups: starts are events, not paired or simultaneous requests. Peak/mean count concurrent accepted pairs, not load. Zero contribution = window minus that group's interval union, not time below peak. Keep cumulative request time separate. Use only the published subtotal, if any, for that layer/device; never add details to it or combine RQ and BIO. " + IORequestStateBoundary
 
 func (g *RuntimeMeasurementGrouping) clone() *RuntimeMeasurementGrouping {
 	if g == nil {

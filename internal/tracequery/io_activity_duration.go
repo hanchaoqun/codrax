@@ -11,7 +11,44 @@ import (
 // Scheduler operands sum the admitted state groups, not device or target
 // wall-clock time. The absence of an index operand never proves absence of
 // the underlying phenomenon, even when other operands have positive values.
-const IOActivityDurationBoundary = "Only admitted values contribute to this background index. An unaccounted duration is not a measured zero. These inputs do not establish device queue state, target blocking time or a cause of delay."
+const IOActivityDurationBoundary = "Only admitted values contribute to this background index. An unaccounted duration is not a measured zero. These inputs do not establish device queue state, target blocking time or a cause of delay. storage_max can reuse block data. Do not infer absolute load or rule out queueing."
+
+// StorageMaxOrigin identifies winning layers in the same retained group
+// population used by computeIOPressureSummary. Comparing rounded operands
+// would turn close durations into false ties. Neither result is device time.
+func (item IOPressureSummary) StorageMaxOrigin(groups []StorageLatencySummary) string {
+	maximum := item.StorageMaxLatencyMs
+	if !(maximum > 0) || math.IsInf(maximum, 0) {
+		return ""
+	}
+	var block, other bool
+	for _, g := range groups {
+		if g.MaxLatencyMs > maximum {
+			return ""
+		}
+		if g.MaxLatencyMs != maximum {
+			continue
+		}
+		if g.PairedCount <= 0 || g.Layer == "" {
+			return ""
+		}
+		if g.Layer == "block" {
+			block = true
+		} else {
+			other = true
+		}
+	}
+	switch {
+	case block && other:
+		return "block+non_block"
+	case block:
+		return "block"
+	case other:
+		return "non_block"
+	default:
+		return ""
+	}
+}
 
 // IOActivityDurationContribution returns only an accounted positive input.
 // In this composite a zero Go field is the additive identity, not a separate

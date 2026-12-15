@@ -110,10 +110,16 @@ func ioResidenceNote(r *tracequery.IOInFlightResidenceRange, count int) string {
 // Include only rows in this view: a rollup has no position on the roster.
 func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups bool) []string {
 	var rows []string
-	add := func(i int, r *tracequery.IOInFlightResidenceRange, count int, account ioInFlightEndpointAccount, ok bool) {
+	add := func(i int, r *tracequery.IOInFlightResidenceRange, count int, account ioInFlightEndpointAccount, ok bool, depth *tracequery.IntervalDepthDuration) {
 		note := ioResidenceNote(r, count)
 		if ok {
 			note += account.balanceNote()
+		}
+		// Read from this group's sweep (including the rollup's own sweep),
+		// never from rounded busy time, peak duration or another row.
+		if depth != nil && depth.WindowMs > 0 && !math.IsInf(depth.WindowMs, 0) &&
+			depth.ZeroContributionMs >= 0 && depth.ZeroContributionMs <= depth.WindowMs {
+			note += fmt.Sprintf("本组零贡献 %.12g ms。", depth.ZeroContributionMs)
 		}
 		if note != "" {
 			note = fmt.Sprintf("第 %d 行 %s", i+1, note)
@@ -122,12 +128,12 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 	}
 	for i, g := range stats.Groups {
 		a, ok := ioInFlightGroupEndpoints(stats, g)
-		add(i, g.FullResidenceMs, g.AcceptedPairCount, a, ok)
+		add(i, g.FullResidenceMs, g.AcceptedPairCount, a, ok, g.DepthDuration)
 	}
 	if includeRollups {
 		for i, g := range stats.OperationRollups {
 			a, ok := ioInFlightEndpoints(g.EndpointWindowCounts, g.AcceptedPairCount, g.IssueCount, nil)
-			add(len(stats.Groups)+i, g.FullResidenceMs, g.AcceptedPairCount, a, ok && ioInFlightHasEndpointWindow(stats))
+			add(len(stats.Groups)+i, g.FullResidenceMs, g.AcceptedPairCount, a, ok && ioInFlightHasEndpointWindow(stats), g.DepthDuration)
 		}
 	}
 	return rows

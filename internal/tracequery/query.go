@@ -14207,7 +14207,11 @@ func computeIOPressureSummary(stats WindowStats) *IOPressureSummary {
 		LineStart:           lineStart,
 		LineEnd:             lineEnd,
 	}
-	pressure.Summary = pressure.ActivityIndexSummaryParts().String()
+	parts := pressure.ActivityIndexSummaryParts()
+	if origin := pressure.StorageMaxOrigin(stats.StorageLatencyByLayer); origin != "" {
+		parts.Account += " storage_max_origin=" + origin
+	}
+	pressure.Summary = parts.String()
 	return pressure
 }
 

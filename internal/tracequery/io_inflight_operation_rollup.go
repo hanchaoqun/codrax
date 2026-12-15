@@ -64,6 +64,7 @@ func buildIOInFlightOperationRollups(q Query, groups map[ioInFlightGroupKey]*ioI
 			return false
 		}
 		roll.Values = acc.group.Values
+		roll.DepthDuration = acc.group.DepthDuration
 		out.OperationRollups = append(out.OperationRollups, roll)
 	}
 	sort.Slice(out.OperationRollups, func(i, j int) bool {

@@ -132,6 +132,7 @@ func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeF
 	budget = max(0, budget)
 	var parts []string
 	var bases, compactParts []string
+	referenceBases := make(map[int]string)
 	requiredRowBytes := make(map[int]int)
 	var eligible []bool
 	var deferred []int
@@ -168,6 +169,7 @@ func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeF
 					// Keep the original unit, status and all reference metadata atomic
 					// under the SAME existing narrative budget. No context truncation.
 					base = part
+					referenceBases[i] = part
 					encoded, _ := json.Marshal(investigationNativeReferenceNavigation(context))
 					part += "  native_reference_context=" + string(encoded) + "\n\n"
 					encoded, _ = json.Marshal(compactInvestigationNativeReferenceContexts(context))
@@ -266,6 +268,32 @@ func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeF
 				extra -= fullCost
 			case compactCost <= extra:
 				part = compactParts[i]
+				// Keep aligned producer details ahead of optional source
+				// navigation. Never abbreviate notes or displace a unit.
+				context := contexts[i]
+				rows := compactInvestigationNativeReferenceContexts(context)
+				hasDetails := false
+				for j := range rows {
+					rows[j].RowDetails = context[j].RowDetails
+					hasDetails = hasDetails || len(rows[j].RowDetails) > 0
+				}
+				if hasDetails {
+					for _, shareColumns := range []bool{false, true} {
+						if shareColumns {
+							for j := range rows {
+								if context[j].publishedInRequest {
+									rows[j].Columns, rows[j].ColumnsInView = nil, true
+								}
+							}
+						}
+						encoded, _ := json.Marshal(rows)
+						withDetails := referenceBases[i] + "  native_reference_context=" + string(encoded) + "\n\n"
+						if cost := len(withDetails) - len(bases[i]); cost <= extra {
+							part, compactCost = withDetails, cost
+							break
+						}
+					}
+				}
 				extra -= compactCost
 				out.contextOmittedUnits++
 			default:
