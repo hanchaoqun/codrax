@@ -80,13 +80,14 @@ func explorerSharedRowScopes(rows []explorerNativeRowChoice) ([]explorerNativeRo
 // Reuse the completion roster, rather than inventing a second source catalog.
 // Each whole branch identifies one exact pair and its original row range. This
 // schema-only bound does not reserve or expand any prompt-publication budget.
-func projectExplorerNativeRowReferenceSchema(ctx *types.AgentContext, fields map[string]json.RawMessage, choices []types.AnswerRuntimeMeasurementReceipt) {
+func projectExplorerNativeRowReferenceSchema(ctx *types.AgentContext, fields map[string]json.RawMessage, choices []types.AnswerRuntimeMeasurementReceipt) string {
 	var units, item, properties, refs, refItem map[string]json.RawMessage
 	if json.Unmarshal(fields["interpretation_units"], &units) != nil || json.Unmarshal(units["items"], &item) != nil || json.Unmarshal(item["properties"], &properties) != nil || json.Unmarshal(properties["native_refs"], &refs) != nil || json.Unmarshal(refs["items"], &refItem) != nil {
-		return
+		return ""
 	}
 	view := types.BuildAnswerSemanticViewForAgentContext(ctx)
 	var rows []explorerNativeRowChoice
+	var groupTeaching string
 	if view != nil {
 		for _, receipt := range choices {
 			if !types.BindRuntimeMeasurementReceipt(&receipt, view.RuntimeMeasurementContract) || !receipt.IsBound() || len(receipt.BoundTable.Rows) == 0 {
@@ -94,6 +95,9 @@ func projectExplorerNativeRowReferenceSchema(ctx *types.AgentContext, fields map
 			}
 			if context, current := investigationNativeTableContext(*receipt.BoundTable); current {
 				rows = append(rows, explorerNativeRowChoice{table: receipt.BoundTable, scope: context})
+				if context.Grouping != nil && groupTeaching == "" {
+					groupTeaching = receipt.BoundTable.GroupInterpretationTeaching()
+				}
 			}
 		}
 	}
@@ -107,6 +111,7 @@ func projectExplorerNativeRowReferenceSchema(ctx *types.AgentContext, fields map
 	item["properties"], _ = json.Marshal(properties)
 	units["items"], _ = json.Marshal(item)
 	fields["interpretation_units"], _ = json.Marshal(units)
+	return groupTeaching
 }
 
 func explorerNativeRowItems(base map[string]json.RawMessage, rows []explorerNativeRowChoice, limit int) json.RawMessage {
@@ -148,6 +153,19 @@ func explorerNativeRowItems(base map[string]json.RawMessage, rows []explorerNati
 				retained, branches, encoded = shared, all, compact
 			} else {
 				delete(base, "description")
+			}
+		}
+	}
+	// Group coordinates are navigation, not authority. If they crowd out
+	// any branch, fall back to the original address-first projection.
+	if len(retained) < len(rows) {
+		for _, row := range rows {
+			if row.scope.Grouping != nil {
+				plain := slices.Clone(rows)
+				for i := range plain {
+					plain[i].scope.Grouping = nil
+				}
+				return explorerNativeRowItems(base, plain, limit)
 			}
 		}
 	}

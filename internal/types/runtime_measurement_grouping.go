@@ -11,6 +11,21 @@ type RuntimeMeasurementGrouping struct {
 	SubtotalBy map[string]int `json:"subtotal_by,omitempty"`
 }
 
+// GroupInterpretationTeaching applies to a producer's measurements whether
+// or not the model chooses a native display or a separated interpretation.
+// Grouping by itself says nothing about what a row measures.
+func (t RuntimeMeasurementTable) GroupInterpretationTeaching() string {
+	if t.Grouping == nil || t.nativeSourcePresentation == nil || t.nativeSourcePresentation.referenceUse != runtimeMeasurementReferenceInFlight {
+		return ""
+	}
+	if _, current := t.NativeSourceTitleBasis(); !current {
+		return ""
+	}
+	return IOGroupInterpretationTeaching
+}
+
+const IOGroupInterpretationTeaching = "IO groups: starts are events, not paired or simultaneous requests. Peak and mean count concurrent accepted pairs, not time or device load. Keep each group's interval union separate from its cumulative request time. Use only a published subtotal, if any, for the same layer and device; never add it to details or combine RQ and BIO, even for area. " + IORequestStateBoundary
+
 func (g *RuntimeMeasurementGrouping) clone() *RuntimeMeasurementGrouping {
 	if g == nil {
 		return nil

@@ -38,7 +38,7 @@ func projectExplorerNativeFactHandoffSchema(ctx *types.AgentContext, schemas []l
 		items["enum"], _ = json.Marshal(choices)
 		selections["items"], _ = json.Marshal(items)
 		fields["runtime_measurements"], _ = json.Marshal(selections)
-		projectExplorerNativeRowReferenceSchema(ctx, fields, choices)
+		groupTeaching := projectExplorerNativeRowReferenceSchema(ctx, fields, choices)
 		if len(displayChoices) == 0 {
 			delete(fields, "answer_display")
 		} else {
@@ -87,6 +87,11 @@ func projectExplorerNativeFactHandoffSchema(ctx *types.AgentContext, schemas []l
 		}
 		root["properties"], _ = json.Marshal(properties)
 		out[i].Parameters, _ = json.Marshal(root)
+		if groupTeaching != "" {
+			// Apply once to all narratives, including legacy reason. A row
+			// reference or a display choice does not grant extra authority.
+			out[i].Description += " Where grouping is shown, zero-based row indices below detail_rows are details; later rows are overlapping subtotals. " + groupTeaching
+		}
 	}
 	return out
 }

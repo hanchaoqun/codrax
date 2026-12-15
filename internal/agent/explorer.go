@@ -6464,7 +6464,7 @@ func explorerReadHandoffGuidance() string {
 // Both mixed and source-excluded lanes hand non-source observations to the
 // same closure fields. Excluding source inspection must not erase this route.
 func explorerExternalObservationHandoffGuidance() string {
-	return "Preserve non-source observations (logs/traces, VCS, command/search/index results, external resources) through the completion narrative (`native_fact_handoff.interpretation_units` or legacy `native_fact_handoff.interpretation` when selected or required, otherwise `emit_investigation_complete.reason`) plus `aggregate_facts`; artifact line numbers do not make them current-source citations. "
+	return "Preserve non-source observations (logs/traces, VCS, command/search/index results, external resources) through the completion narrative (`native_fact_handoff.interpretation_units` or legacy `native_fact_handoff.interpretation` when selected or required, otherwise `emit_investigation_complete.reason`) plus `aggregate_facts` for facts not carried by native selections; artifact line numbers do not make them current-source citations. "
 }
 
 func (e *explorerEvaluator) renderCompactReadWithoutEmitHint(prefixFormat string, reads int, scope, recording string) string {

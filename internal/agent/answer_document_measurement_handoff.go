@@ -119,9 +119,17 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 	if len(automatic) > 0 {
 		b.WriteString("- final_display=automatic: already included; do not copy its values into another table. Reserve optional tables for an independent comparison or new information. For different units or populations, use separate columns or label each row, even if counts coincide.\n")
 	}
+	var grouped bool
 	for _, table := range choices {
-		if table.Grouping != nil {
+		if table.Grouping == nil {
+			continue
+		}
+		if !grouped {
 			b.WriteString("- grouping: original rows before detail_rows are details; later rows are overlapping subtotals. detail_by/subtotal_by map dimensions to zero-based columns. Use the same row, population and coverage in prose, tables and diagrams; never add a subtotal to its details.\n")
+			grouped = true
+		}
+		if guide := table.GroupInterpretationTeaching(); guide != "" {
+			b.WriteString("- " + guide + "\n")
 			break
 		}
 	}

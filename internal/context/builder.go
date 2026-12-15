@@ -6209,7 +6209,7 @@ func formatEvidenceOriginBoundaryHint(ac *types.AgentContext) string {
 	}
 	switch ac.Stage {
 	case types.StageExplore:
-		b.WriteString("- During exploration, use the producer tool for the origin (`git_log`/`git_show`/`git_diff`, log/perf triage bundles, `exec_command`, grep negative searches, or repo_map) and hand off the result through `emit_investigation_complete.reason` plus structured `aggregate_facts` when a count, list, scalar, absence, or grouping must be preserved.\n")
+		b.WriteString("- Use each origin's own producer (VCS tools, trace_query, log/perf triage, exec_command, grep or repo_map). Follow the current emit_investigation_complete schema: prefer matching native measurements; use aggregate_facts for independent counts, lists, scalars, absences or groupings.\n")
 		b.WriteString("- Use `emit_evidence` only when you have a real current-checkout source anchor to cite. Old/deleted diff lines, stack-frame coordinates, command output rows, and zero-result searches are not current-source anchors.\n")
 	case types.StageExtract:
 		b.WriteString("- During extraction, preserve the origin label and requested output together. A VCS/diff/log/command aggregate can be principal without becoming an answer-symbol file:line slate.\n")

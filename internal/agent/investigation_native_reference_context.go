@@ -20,13 +20,14 @@ type investigationGroupOwnership struct {
 // The unit still carries its exact observation/query address. Full source path,
 // version and producer notes remain in the native table, not inferred here.
 type investigationNativeReferenceContext struct {
-	RowRoles       []string   `json:"row_roles,omitempty"`
-	ReferenceIndex *int       `json:"reference_index,omitempty"`
-	Label          string     `json:"label"`
-	Columns        []string   `json:"columns"`
-	Rows           [][]string `json:"rows,omitempty"`        // in the reference's row_indices order
-	RowNotes       []string   `json:"row_notes,omitempty"`   // aligned with rows, not display ordinals
-	RowDetails     []string   `json:"row_details,omitempty"` // optional excerpts of the shared note
+	RowRoles       []string                          `json:"row_roles,omitempty"`
+	ReferenceIndex *int                              `json:"reference_index,omitempty"`
+	Label          string                            `json:"label"`
+	Columns        []string                          `json:"columns"`
+	Grouping       *types.RuntimeMeasurementGrouping `json:"grouping,omitempty"`
+	Rows           [][]string                        `json:"rows,omitempty"`        // in the reference's row_indices order
+	RowNotes       []string                          `json:"row_notes,omitempty"`   // aligned with rows, not display ordinals
+	RowDetails     []string                          `json:"row_details,omitempty"` // optional excerpts of the shared note
 	investigationGroupOwnership
 	OriginalSource      string `json:"original_source,omitempty"`
 	QueryWindow         string `json:"query_window,omitempty"`
@@ -45,7 +46,7 @@ func investigationNativeTableContext(table types.RuntimeMeasurementTable) (inves
 		return investigationNativeReferenceContext{}, false
 	}
 	return investigationNativeReferenceContext{
-		Label: table.Label, Columns: append([]string(nil), table.Columns...),
+		Label: table.Label, Columns: append([]string(nil), table.Columns...), Grouping: table.Grouping,
 		OriginalSource: source.OriginalSource, QueryWindow: source.QueryWindow,
 		QuerySelection: source.QuerySelection, Role: source.Role, RoleBasis: source.RoleBasis,
 		UseLimit: source.ReferenceLimit, ThreadTID: source.ReferenceTID,
@@ -130,6 +131,9 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 			}
 			index := j
 			context.ReferenceIndex = &index
+			// A citation can reorder or omit rows. Only its original indices
+			// determine the row roles; never apply the table split to a subset.
+			context.Grouping = nil
 			if table.MemberSet != nil {
 				context.ParentGroup = maps.Clone(table.MemberSet.ParentGroup)
 			}
