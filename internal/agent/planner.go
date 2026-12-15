@@ -454,7 +454,10 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 				fmt.Fprintf(&b, " subject=%s", c.Subject)
 			}
 			if c.Expected != "" {
-				fmt.Fprintf(&b, " expected=%s", c.Expected)
+				fmt.Fprintf(&b, " expected=%s", c.ExpectedForDisplay())
+			}
+			if c.CommandObservation != nil {
+				fmt.Fprintf(&b, " %s", c.CommandObservation.Framing())
 			}
 			if c.Placement != nil {
 				if c.Placement.Surface != "" {
@@ -492,6 +495,17 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 		}
 		requiredIDs := types.RequiredWriteBehaviorContractIDs(generation.Contracts, true)
 		if len(requiredIDs) > 0 {
+			// Keep independently observed outcomes visible, but never suggest
+			// assigning them to ordinary assertion or probe contract_refs.
+			var independent, planningOnly []string
+			for _, contract := range generation.Contracts {
+				if contract.CommandObservation != nil && types.IsHardRequiredWriteBehaviorContract(contract) {
+					independent = append(independent, contract.ID)
+					delete(requiredIDs, contract.ID)
+				} else if types.IsPlanningOnlyWriteBehaviorContract(contract) {
+					planningOnly = append(planningOnly, contract.ID)
+				}
+			}
 			orderedRequired := make([]string, 0, len(requiredIDs))
 			for id := range requiredIDs {
 				if id = strings.TrimSpace(id); id != "" {
@@ -499,21 +513,21 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 				}
 			}
 			sort.Strings(orderedRequired)
-			var planningOnly []string
-			for _, contract := range generation.Contracts {
-				if types.IsPlanningOnlyWriteBehaviorContract(contract) {
-					if id := strings.TrimSpace(contract.ID); id != "" {
-						planningOnly = append(planningOnly, id)
-					}
-				}
-			}
+			independent = dedupSortedPlannerStrings(independent)
 			planningOnly = dedupSortedPlannerStrings(planningOnly)
 			b.WriteString("- verification proof carrier map (typed soft guidance; plan emission may remain partial):\n")
-			fmt.Fprintf(&b, "  - required contract_refs for a verified close: %s\n", strings.Join(orderedRequired, ", "))
+			if len(independent) > 0 {
+				fmt.Fprintf(&b, "  - independent receipt only (not test or probe contract_refs): %s\n", strings.Join(independent, ", "))
+			}
+			if len(orderedRequired) > 0 {
+				fmt.Fprintf(&b, "  - required contract_refs for a verified close: %s\n", strings.Join(orderedRequired, ", "))
+			}
 			if len(planningOnly) > 0 {
 				fmt.Fprintf(&b, "  - planning-only context ids (these refs alone close no required proof): %s\n", strings.Join(planningOnly, ", "))
 			}
-			b.WriteString("  - one exact project assertion or verification probe may reference multiple required ids only when it directly proves each one; partial mappings are legal but leave every omitted required id explicitly unverified.\n")
+			if len(orderedRequired) > 0 {
+				b.WriteString("  - one exact project assertion or verification probe may reference multiple required ids only when it directly proves each one; partial mappings are legal but leave every omitted required id explicitly unverified.\n")
+			}
 		}
 	}
 	return b.String()

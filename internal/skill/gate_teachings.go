@@ -1,5 +1,7 @@
 package skill
 
+import "github.com/hanchaoqun/codrax/internal/types"
+
 // gate_teachings.go — EVALFIX-2A (Class 1: gate-hint / initial-prompt
 // teaching parity, design: docs/design/evalfix2_class_designs_20260730.md
 // CLASS 1). A hard gate's reject hint that teaches the gate's typed
@@ -47,10 +49,10 @@ type GateTeaching struct {
 var GateTeachingWriteExactContractGrounding = GateTeaching{
 	Key:       "write_exact_contract_grounding",
 	SkillName: "write-analysis-skill",
-	Text: "Choose exactly one grounding lane before emitting each required expected-behavior contract: " +
+	Text: types.WriteCommandReportTeaching + " Choose exactly one grounding lane for ordinary behavior or requested comparisons: " +
 		"(1) when the exact expected value appears verbatim in raw_request, a hard operator may use it; " +
 		"(2) when the exact value comes from inspected evidence, use a hard operator only with a contract/placement evidence_ref naming where it was observed, or with a comparator whose expected value is grounded by raw_request or its own evidence_ref; " +
-		"(3) when no exact value is grounded, do not invent an exact command result, output, status, or exception. Omit behavior_contracts[] when expected_outcomes[] already states the goal; otherwise use operator=satisfies only for essential soft behavior. " +
+		"(3) when no exact value is grounded, do not invent an exact command result, output, status, or exception. For ordinary behavior only: Omit behavior_contracts[] when expected_outcomes[] already states the goal; otherwise use operator=satisfies only for essential soft behavior. " +
 		"Hard operators are equals, not_equals, contains, not_contains, exists, not_exists, raises, not_raises, and returns. A value read during repository inspection counts only when its typed evidence_ref is emitted; the validator cannot read your reasoning history.",
 }
 
