@@ -1365,6 +1365,9 @@ func (e *plannerEvaluator) FilterToolSchemas(ctx *types.AgentContext, schemas []
 	if e == nil || len(schemas) == 0 {
 		return schemas
 	}
+	if !e.proofFollowupMaterializationOnly {
+		schemas = withWriteMethodNavigation(ctx, schemas, "emit_change_plan")
+	}
 	requiresReplacementPatch := plannerContextRequiresReplacementPatch(ctx)
 	if requiresReplacementPatch {
 		schemas = filterOutPlannerToolSchema(schemas, "run_tests")

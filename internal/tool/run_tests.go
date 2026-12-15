@@ -432,10 +432,11 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 		report.TestSurface = &surfaceCopy
 		report.ExecutedCommands = append([]types.ExecutedCommand(nil), executedCmds...)
 		report.ExistingTestExecutions = append([]types.ExistingTestExecutionReceipt(nil), existingTestExecutions...)
-		// Registered native assertions use the full current-execution receipt
+		// Native method citations use the full current-execution receipt
 		// join while building confidence, before the usual final channel stamp.
 		// Do not relabel dry-run probes or a report owned by another channel.
-		if !dryRunProbe && report.Channel == "" && types.IsPersistedNativeTestRegistrationPlan(authorityPlan) {
+		if !dryRunProbe && report.Channel == "" &&
+			(types.IsPersistedNativeTestRegistrationPlan(authorityPlan) || len(report.ExistingTestExecutions) != 0) {
 			report.Channel = types.ChangeReportChannelPostApplyVerify
 		}
 		report.VerificationDiagnostics = mergeVerificationDiagnostics(
@@ -3887,7 +3888,7 @@ func projectTestObservationConfidenceRecords(plan *types.ChangePlan, report *typ
 		})
 	}
 	if refs := sortedStringSet(subtractStringSet(declared, observed)); len(refs) > 0 {
-		detail := "declared project-test observations did not have both a successful exact typed candidate execution and the same passed assertion-scoped result identity"
+		detail := "declared project-test observations lacked a successful exact candidate, the same passed assertion identity, or applicable cited test-method evidence"
 		if plan.NativeTestRegistration != nil || plan.PersistenceKind == types.PlanPersistenceNativeTestRegistration {
 			detail = "registered test observations lacked a successful exact candidate, the same passed assertion identity, or applicable cited test-method evidence"
 		}
