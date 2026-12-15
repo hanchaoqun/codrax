@@ -6350,7 +6350,9 @@ def defs_for(tbl):
             out.add(sym.get_name())
     return out
 
-module_defs = defs_for(table)
+# Preflight checks a file-backed module. Its loader sets __file__ in module
+# globals; the -c interpreter running this checker has no such builtin.
+module_defs = defs_for(table) | {"__file__"}
 issues = []
 
 def walk(tbl, visible, qualname):
