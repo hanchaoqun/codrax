@@ -24,9 +24,10 @@ func completionNativeFactHandoffSelection(ctx *types.BusContext, p *completionNa
 		}
 		return nil, nil
 	}
+	var rows types.InvestigationNativeRowRepairs
 	fail := func(issues ...nativeFactHandoffViolation) (*types.InvestigationNativeFactHandoff, error) {
 		choices := NativeFactHandoffChoices(ctx)
-		return nil, managedDeliveryNativeHandoffError{required: required, violations: issues, choices: choices, displayChoices: NativeFactAnswerDisplayChoices(ctx), coordinates: nativeFactHandoffCoordinateRepairs(p.RuntimeMeasurements, issues, choices)}
+		return nil, managedDeliveryNativeHandoffError{required: required, violations: issues, choices: choices, displayChoices: NativeFactAnswerDisplayChoices(ctx), coordinates: nativeFactHandoffCoordinateRepairs(p.RuntimeMeasurements, issues, choices), rows: rows}
 	}
 	// Presence is not content: omitted legacy text is valid when units carry
 	// the interpretation, but an explicitly wrong scalar must not disappear
@@ -48,7 +49,15 @@ func completionNativeFactHandoffSelection(ctx *types.BusContext, p *completionNa
 			unitIssues = append(unitIssues, nativeFactHandoffViolation{fmt.Sprintf("native_fact_handoff.interpretation_units[%d]", i), "invalid_unit_shape"})
 		}
 	}
+	h := &types.InvestigationNativeFactHandoff{RuntimeMeasurements: p.RuntimeMeasurements, AnswerDisplay: p.AnswerDisplay, Interpretation: interpretation, InterpretationRole: p.InterpretationRole, InterpretationUnits: p.InterpretationUnits}
 	if len(unitIssues) > 0 {
+		// Preserve shape-error precedence (including repeated or negative
+		// indices) but locate malformed addresses with the same row binder.
+		if len(p.InterpretationUnits) <= types.MaxInvestigationInterpretationUnits && ctx != nil && ctx.Mutable != nil {
+			if view := types.BuildAnswerSemanticViewForBusContext(ctx); view != nil {
+				rows, _ = types.SealInvestigationNativeRowReferencesWithRepairs(h, view.RuntimeMeasurementContract)
+			}
+		}
 		return fail(unitIssues...)
 	}
 	if len(legacy) == 0 && len(p.InterpretationUnits) == 0 {
@@ -57,15 +66,15 @@ func completionNativeFactHandoffSelection(ctx *types.BusContext, p *completionNa
 	if ctx == nil || ctx.Mutable == nil {
 		return fail(nativeFactHandoffViolation{"native_fact_handoff.runtime_measurements", "no_current_contract"})
 	}
-	h := &types.InvestigationNativeFactHandoff{RuntimeMeasurements: p.RuntimeMeasurements, AnswerDisplay: p.AnswerDisplay, Interpretation: interpretation, InterpretationRole: p.InterpretationRole, InterpretationUnits: p.InterpretationUnits}
 	view := types.BuildAnswerSemanticViewForBusContext(ctx)
 	if view == nil {
 		return fail(nativeFactHandoffViolation{"native_fact_handoff.runtime_measurements", "no_current_contract"})
 	}
-	if _, ok := types.BindInvestigationNativeFactHandoff(h, view.RuntimeMeasurementContract); !ok {
-		return fail(nativeFactHandoffSelectionViolations(h, view.RuntimeMeasurementContract)...)
-	}
-	if !types.SealInvestigationNativeRowReferences(h, view.RuntimeMeasurementContract) {
+	rows, ok := types.SealInvestigationNativeRowReferencesWithRepairs(h, view.RuntimeMeasurementContract)
+	if !ok {
+		if _, bound := types.BindInvestigationNativeFactHandoff(h, view.RuntimeMeasurementContract); !bound {
+			return fail(nativeFactHandoffSelectionViolations(h, view.RuntimeMeasurementContract)...)
+		}
 		return fail(nativeFactHandoffViolation{"native_fact_handoff.interpretation_units.native_refs", "not_current_selected_native_row_address"})
 	}
 	if len(h.AnswerDisplay) > 0 && contextFromBus(ctx).Err() != nil || !types.SealInvestigationNativeAnswerDisplay(h, nativeAnswerDisplayRequest(ctx), view.RuntimeMeasurementContract) {

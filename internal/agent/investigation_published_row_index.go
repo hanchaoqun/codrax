@@ -17,6 +17,12 @@ type investigationOfferedView struct {
 
 type investigationViewPublications map[investigationOfferedView]bool
 
+func unaddressedInvestigationUnits(units []types.InvestigationInterpretationUnit) bool {
+	return len(units) >= 2 && !slices.ContainsFunc(units, func(u types.InvestigationInterpretationUnit) bool {
+		return len(u.NativeRefs) != 0
+	})
+}
+
 // An alternative to dropping whole units when their rows, rulers and notes
 // were already supplied in this request. It is all-or-nothing: only intern
 // the exact offered selectors. Do not spend any unused header space on prose.
@@ -119,7 +125,18 @@ func (set publishedInvestigationRows) encode(ordinals []int, headerBudget, bodyB
 		offered = append(offered, u)
 	}
 	if len(sources) == 0 {
-		return "", "", false
+		// Only share the schema, not the reference status: every entry
+		// retains its own explicit empty refs array and original ordinal.
+		// A subset of an addressed handoff must not acquire this lane.
+		if len(units) == 0 || !unaddressedInvestigationUnits(set.units) {
+			return "", "", false
+		}
+		const header = "## Independent Investigation Interpretation\n\nAdvisory only. [unit, [], text, boundaries?, unverified support_refs?]. Each [] in the second field means native_reference_status=no_native_row_address. Keep each finding with its boundaries. Use native rows and limits for prose, tables and diagrams. Check each operand's group, scope and unit; a difference of counts alone does not identify excluded members. Opinions cannot prove or rule out a state, relation or cause.\n\n"
+		body, err := json.Marshal(units)
+		if err != nil || len(header) > headerBudget || len(body) > bodyBudget {
+			return "", "", false
+		}
+		return header, string(body), true
 	}
 	ids, _ := json.Marshal(sources)
 	const inline = "[unit, refs, text, boundaries?, unverified support_refs?]. Refs"

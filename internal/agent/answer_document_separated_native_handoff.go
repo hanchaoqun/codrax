@@ -189,7 +189,12 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 	// In a bounded fact set only cited views are dependencies of the row
 	// index. Keep the full selection check for other lanes (including
 	// causal questions), and the publication diagnostic for every lane.
-	if preview.partial && !preview.sanitized && nativeReferencesCurrent && (projection.nativeViewsComplete() || boundedInvestigationFactScope(ctx)) {
+	// A wholly unaddressed handoff has no row binding to validate. Only
+	// compact it for a current, bounded native fact set; never treat a
+	// stale or partly bound handoff as an unaddressed one.
+	rowIndex := nativeReferencesCurrent && (projection.nativeViewsComplete() || boundedInvestigationFactScope(ctx))
+	advisoryIndex := len(factSources) > 0 && projection.independentUnits && unaddressedInvestigationUnits(h.InterpretationUnits)
+	if preview.partial && !preview.sanitized && (rowIndex || advisoryIndex) {
 		if lead, body, ok := investigationPublishedRowIndex(h, referenceContexts, factSources, twins, published, len(header), budget); ok {
 			header, preview.text, preview.publishedBytes = lead, body, len(body)
 		} else if lead, extended := extendInvestigationPreview(preview, h, referenceContexts, factSources, twins, published, len(header), budget); lead != "" {
