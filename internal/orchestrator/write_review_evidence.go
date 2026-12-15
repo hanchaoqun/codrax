@@ -10,19 +10,18 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
-// A cumulative diff is not an execution plan. Resolve only the missing
-// command rows against their original owner; never rebind the report to the
-// synthetic ID, transfer a receipt, or replace unrelated cumulative findings.
-func (o *Orchestrator) reconcileCumulativeCommandRows(run *types.WriteWorkflowRun, view *types.ChangePlan, report *types.ChangeReport, items []impactRepairQueueItem) []impactRepairQueueItem {
-	source := o.busCtx.Mutable.ChangePlan()
-	if source == nil || report == nil || report.IndependentExecution == nil || source.ID != report.PlanID ||
+// Return the durable owner of this exact physical delivery and latest report.
+// The original verification passed; a later verify-only attempt can have a
+// passing report but be unverified because assertion evidence is incomplete.
+func (o *Orchestrator) reviewSourceOwner(run *types.WriteWorkflowRun, source *types.ChangePlan, report *types.ChangeReport, status string) *types.ChangePlan {
+	if source == nil || report == nil || source.ID != report.PlanID ||
 		!report.Passed || types.BehaviorContractVerificationStateConflict(source, report) {
-		return items
+		return nil
 	}
 	// A valid seal alone does not identify the active attempt after a retry.
 	active, ok := activeWorkflowBatch(run)
 	if !ok || !isExactReportRef(active.VerifyRef) {
-		return items
+		return nil
 	}
 	var attempt types.WriteWorkflowAttempt
 	for i := len(active.Attempts) - 1; i >= 0; i-- {
@@ -31,27 +30,37 @@ func (o *Orchestrator) reconcileCumulativeCommandRows(run *types.WriteWorkflowRu
 			break
 		}
 	}
-	if attempt.PlanID != source.ID || attempt.ReportID != active.VerifyRef || attempt.Status != "passed" {
-		return items
+	if attempt.PlanID != source.ID || attempt.ReportID != active.VerifyRef || attempt.Status != status {
+		return nil
 	}
 	receipt, _ := o.loadWorkflowAttemptReceipt(attempt)
 	if !reportartifact.ReceiptMatchesReport(receipt, report) {
-		return items
+		return nil
 	}
 	d, ok := types.ResolveVerificationDelivery(source)
 	ids := o.writeFinalReportAppliedPlanIDs(run)
 	root := verificationPhysicalRoot(o.busCtx.WorktreePath)
 	if !ok || !d.Valid() || len(ids) != 1 || ids[0] != d.SourcePlanID || root == "" ||
 		verificationPhysicalRoot(source.WorktreePath) != root || verificationPhysicalRoot(o.busCtx.RepoRoot) != root {
-		return items
+		return nil
 	}
 	applied := o.loadDurablePlanArtifact(d.SourcePlanID)
 	durable, ok := verificationSourcePlanDelivery(applied)
 	if !ok || !verificationDeliveriesEqual(d, durable) || verificationPhysicalRoot(applied.WorktreePath) != root ||
 		!tool.CurrentVerificationDeliveryMatches(o.busCtx, source.ID, d) {
+		return nil
+	}
+	return applied
+}
+
+// A cumulative diff is not an execution plan. Resolve only the missing
+// command rows against their original owner; never rebind the report to the
+// synthetic ID, transfer a receipt, or replace unrelated cumulative findings.
+func (o *Orchestrator) reconcileCumulativeCommandRows(run *types.WriteWorkflowRun, view *types.ChangePlan, report *types.ChangeReport, items []impactRepairQueueItem) []impactRepairQueueItem {
+	source := o.busCtx.Mutable.ChangePlan()
+	if report == nil || report.IndependentExecution == nil || o.reviewSourceOwner(run, source, report, "passed") == nil {
 		return items
 	}
-
 	owners := map[string]types.WriteBehaviorContract{}
 	for _, c := range types.ChangePlanVerificationBehaviorContracts(source) {
 		if c.CommandObservation != nil && types.IsHardRequiredWriteBehaviorContract(c) {

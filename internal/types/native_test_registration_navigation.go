@@ -8,10 +8,11 @@ import (
 // Method locations are navigation for the retained dispatch, never fields
 // on a selector, declaration or read receipt. Charge only spare snapshot bytes.
 type nativeMethodHint struct {
-	Ref     string   `json:"assertion_ref"`
-	File    string   `json:"file"`
-	Lines   [2]int   `json:"lines"`
-	InRange []string `json:"in_range"`
+	Ref               string   `json:"assertion_ref"`
+	File              string   `json:"file"`
+	Lines             [2]int   `json:"lines"`
+	InRange           []string `json:"in_range"`
+	ComparatorInRange []string `json:"comparator_in_range,omitempty"`
 }
 
 func (g *NativeTestRegistrationAuthorization) appendMethodHints(report *ChangeReport) {
@@ -19,13 +20,17 @@ func (g *NativeTestRegistrationAuthorization) appendMethodHints(report *ChangeRe
 		return
 	}
 	type anchor struct {
-		id  string
-		loc AnswerSourceLocationSurface
+		id         string
+		loc        AnswerSourceLocationSurface
+		comparison bool
 	}
 	anchors := map[string][]anchor{}
 	for _, c := range g.Contracts {
 		if loc, ok := ParseAnswerSourceLocationSurface(c.EvidenceRef); ok && c.CommandObservation == nil {
-			anchors[loc.File] = append(anchors[loc.File], anchor{c.ID, loc})
+			anchors[loc.File] = append(anchors[loc.File], anchor{id: c.ID, loc: loc})
+		}
+		if loc, ok := nativeMethodComparison(c); ok {
+			anchors[loc.File] = append(anchors[loc.File], anchor{id: c.ID, loc: loc, comparison: true})
 		}
 	}
 	if len(anchors) == 0 {
@@ -36,7 +41,7 @@ func (g *NativeTestRegistrationAuthorization) appendMethodHints(report *ChangeRe
 	receipts := g.historicalMethodReceipts(report, index)
 
 	// No positional zip: selectors may be deduplicated, filtered or reordered.
-	const guide = "Historical method lines (inclusive). in_range lists only contract IDs with source references wholly inside that method, not proof. For a referenced test location, re-read the file and check both containment and behavior; leave unsupported claims open.\n"
+	const guide = "Historical method lines (inclusive). in_range: behavior sources inside the method; comparator_in_range: matching comparison sources. These are contract IDs, not proof. Re-read the whole file; map only assertions checking the required inputs and result.\n"
 	var hints []nativeMethodHint
 	for _, choice := range g.identityChoices {
 		row := -1
@@ -67,7 +72,11 @@ func (g *NativeTestRegistrationAuthorization) appendMethodHints(report *ChangeRe
 			hint := nativeMethodHint{Ref: choice.Ref, File: r.TestPath, Lines: [2]int{span.LineStart, span.LineEnd}, InRange: []string{}}
 			for _, a := range anchors[r.TestPath] {
 				if span.contains(r.TestPath, a.loc) {
-					hint.InRange = append(hint.InRange, a.id)
+					if a.comparison {
+						hint.ComparatorInRange = append(hint.ComparatorInRange, a.id)
+					} else {
+						hint.InRange = append(hint.InRange, a.id)
+					}
 				}
 			}
 			hints = append(hints, hint)

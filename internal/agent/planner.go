@@ -527,6 +527,7 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 			}
 			if len(orderedRequired) > 0 {
 				b.WriteString("  - one exact project assertion or verification probe may reference multiple required ids only when it directly proves each one; partial mappings are legal but leave every omitted required id explicitly unverified.\n")
+				b.WriteString("  - For Python, map an exact caller example to the project method asserting that input and result, including parameterized cases. Include its specific contract id, not just the general rule. A plain Python probe shows execution only; retain a separately requested direct call.\n")
 			}
 		}
 	}

@@ -128,7 +128,14 @@ func (o *Orchestrator) verificationProofPlanningFollowupDecision(run *types.Writ
 			registrationAvailable = types.NativeTestRegistrationSourceIdentitiesAvailable(delivery.SourcePlanID, report)
 		}
 	}
-	return verificationProofProbePlanningFollowupDecisionWithCapability(run, plan, report, func(language string) bool {
+	next, ok := verificationProofProbePlanningFollowupDecisionWithCapability(run, plan, report, func(language string) bool {
 		return plan != nil && tool.VerificationProbeRuntimeAvailable(language, plan.WorktreePath)
 	}, registrationAvailable)
+	if ok && o != nil && o.busCtx != nil && o.busCtx.Mutable != nil {
+		next.SuccessCriteria = o.remainingReviewCriteria(run, plan, report, next)
+		if len(next.SuccessCriteria) == 0 {
+			return nil, false
+		}
+	}
+	return next, ok
 }

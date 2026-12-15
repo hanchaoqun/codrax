@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -66,10 +67,11 @@ func (v *plannerProofPresentation) criterion(row string) string {
 			}
 			// Older criteria use evidence_ref as the obligation ID. Only
 			// the current grant can supply the actual source coordinate.
+			ledger := !criterion.Legacy && slices.Contains(fields, "source=verification_proof_ledger")
 			if _, ok := types.ParseAnswerSourceLocationSurface(contract.EvidenceRef); ok {
 				out := fields[:0]
 				for _, f := range fields {
-					if f != "evidence_ref="+id {
+					if f != "evidence_ref="+id && !(ledger && f == "evidence_ref=change_plan_behavior_contract") {
 						out = append(out, f)
 					}
 				}
@@ -77,6 +79,18 @@ func (v *plannerProofPresentation) criterion(row string) string {
 					out = append(out, "contract_ref="+id)
 				}
 				fields = append(out, "source_ref="+contract.EvidenceRef)
+			}
+			if c := contract.Comparator; contract.CommandObservation == nil && c != nil && c.Relation == types.WriteBehaviorComparatorSameAs && c.EvidenceRef != contract.EvidenceRef {
+				if _, ok := types.ParseAnswerSourceLocationSurface(c.EvidenceRef); ok {
+					fields = append(fields, "comparison_ref="+c.EvidenceRef)
+				}
+			}
+			if ledger {
+				for i, f := range fields {
+					if strings.HasPrefix(f, "impact_obligation=verification-proof-ledger:") {
+						fields[i] = strings.ReplaceAll(f, "\x00", `\u0000`)
+					}
+				}
 			}
 			return strings.Join(fields, " ")
 		}

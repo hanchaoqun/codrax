@@ -218,7 +218,7 @@ func (t *EmitChangePlan) Parameters() json.RawMessage {
                 "expected_stdout": {
                   "type": "array",
                   "items": {"type": "string"},
-                  "description": "Optional exact substrings that must appear in stdout for the probe to pass."
+                  "description": "Optional exact substrings that must appear in stdout for the probe to pass. Use strings even for numbers, e.g. [\"42\"]. Omit for silent assertions."
                 },
                 "contract_refs": {
                   "type": "array",
@@ -288,7 +288,7 @@ func (t *EmitChangePlan) Parameters() json.RawMessage {
           "expected_stdout": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "Optional exact substrings that must appear in stdout for the probe to pass."
+            "description": "Optional exact substrings that must appear in stdout for the probe to pass. Use strings even for numbers, e.g. [\"42\"]. Omit for silent assertions."
           },
           "contract_refs": {
             "type": "array",

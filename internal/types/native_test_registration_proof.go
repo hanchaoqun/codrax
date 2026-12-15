@@ -168,6 +168,16 @@ func (span ExistingTestAssertionSourceRange) contains(file string, loc AnswerSou
 		loc.LineStart >= span.LineStart && loc.LineEnd <= span.LineEnd
 }
 
+// An exact equality reference can identify the test supplying the expected
+// behavior even when the primary evidence points to production code. Other
+// comparison relations may cite a contrast or context, not this assertion.
+func nativeMethodComparison(c WriteBehaviorContract) (AnswerSourceLocationSurface, bool) {
+	if c.CommandObservation != nil || c.Comparator == nil || c.Comparator.Relation != WriteBehaviorComparatorSameAs {
+		return AnswerSourceLocationSurface{}, false
+	}
+	return ParseAnswerSourceLocationSurface(c.Comparator.EvidenceRef)
+}
+
 // NativeTestRegistrationContractRefs keeps the exact execution identity and
 // contract applicability distinct. When the active contract names a line in
 // a registered test file, only the same physical method range can witness it.
@@ -202,6 +212,13 @@ func NativeTestRegistrationContractRefs(plan *ChangePlan, report *ChangeReport, 
 			continue
 		}
 		if loc, ok := ParseAnswerSourceLocationSurface(contract.EvidenceRef); ok && nativeTestRegistrationFileSHA(plan, loc.File) != "" {
+			if !span.contains(receipt.TestPath, loc) {
+				continue
+			}
+		}
+		if loc, ok := nativeMethodComparison(contract); ok && nativeTestRegistrationFileSHA(plan, loc.File) != "" {
+			// Never transfer a passing sibling's result to the referenced
+			// method. This is necessary scope, not evidence by itself.
 			if !span.contains(receipt.TestPath, loc) {
 				continue
 			}
