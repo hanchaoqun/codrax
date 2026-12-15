@@ -123,6 +123,7 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 	nativeReferencesCurrent := false
 	var factSources boundedInvestigationFactSources
 	var referenceContexts map[int][]investigationNativeReferenceContext
+	var published investigationViewPublications
 	// §391 B1: the units are printed with the selectors this request lists,
 	// through the one window-table twin decision (the offer's). A current
 	// handoff reads it from the contract it binds to; a restored one from the
@@ -140,7 +141,7 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 				projection.ownsCurrentNarrative = true
 				nativeReferencesCurrent = types.InvestigationNativeRowReferencesCurrent(h, view.RuntimeMeasurementContract)
 				referenceContexts = investigationNativeReferenceContexts(h, view.RuntimeMeasurementContract)
-				counted := map[string]bool{}
+				published = make(investigationViewPublications, len(selected))
 				for _, r := range selected {
 					// §391 B1: presence and completeness are the offered
 					// view's: a later witness of a typed table identity is
@@ -149,14 +150,14 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 					if offered, bound := view.RuntimeMeasurementContract.OfferedReceipt(r); bound {
 						r = offered
 					}
-					key := r.ObservationID + "\x00" + string(r.View)
-					if counted[key] {
+					key := investigationOfferedView{r.ObservationID, r.View}
+					if _, counted := published[key]; counted {
 						continue
 					}
-					counted[key] = true
 					projection.selectedViews++
 					detail := p.measurementViewPresentation(*r.BoundTable)
-					if detail.rowsComplete && detail.notesComplete && p.measurementViews[nativeFactHandoffViewKey(*r.BoundTable)] {
+					published[key] = detail.rowsComplete && detail.notesComplete && p.measurementViews[nativeFactHandoffViewKey(*r.BoundTable)]
+					if published[key] {
 						projection.completeViews++
 					}
 					if detail.rowsComplete {
@@ -185,8 +186,11 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 	} else if len(h.InterpretationUnits) > 0 {
 		header += "Read each unit together with all its boundaries. Its support_refs are proposed locators, not verified evidence. Completion acceptance and delivery do not verify the unit's claims; if a unit conflicts with source-bound native facts or typed causal boundaries, use those facts/boundaries and do not promote the unit into a fact, ordered relation or root cause.\n\n"
 	}
-	if preview.partial && !preview.sanitized && nativeReferencesCurrent && projection.nativeViewsComplete() {
-		if lead, body, ok := investigationPublishedRowIndex(h, referenceContexts, factSources, twins, len(header), budget); ok {
+	// In a bounded fact set only cited views are dependencies of the row
+	// index. Keep the full selection check for other lanes (including
+	// causal questions), and the publication diagnostic for every lane.
+	if preview.partial && !preview.sanitized && nativeReferencesCurrent && (projection.nativeViewsComplete() || boundedInvestigationFactScope(ctx)) {
+		if lead, body, ok := investigationPublishedRowIndex(h, referenceContexts, factSources, twins, published, len(header), budget); ok {
 			header, preview.text, preview.publishedBytes = lead, body, len(body)
 		}
 	}

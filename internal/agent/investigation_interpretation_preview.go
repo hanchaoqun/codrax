@@ -38,10 +38,17 @@ func previewInvestigationInterpretationWithReferenceContexts(h *types.Investigat
 // questions and for restored, stale, and legacy handoffs.
 type boundedInvestigationFactSources map[string]bool
 
-func investigationFactSources(ctx *types.AgentContext, selected []types.AnswerRuntimeMeasurementReceipt) boundedInvestigationFactSources {
+// Scope comes from the request, not the number of native fact producers.
+// Raw measurements can have exact, published row addresses without acquiring
+// the authority of a native fact set.
+func boundedInvestigationFactScope(ctx *types.AgentContext) bool {
 	request := answerDocRequestModel(ctx)
 	profile := request.RuntimeQuestionProfile
-	if !profile.BoundedFactSet() || profile.RequestsFrameCausality() || types.RuntimeWorkRelationRequested(request) {
+	return profile.BoundedFactSet() && !profile.RequestsFrameCausality() && !types.RuntimeWorkRelationRequested(request)
+}
+
+func investigationFactSources(ctx *types.AgentContext, selected []types.AnswerRuntimeMeasurementReceipt) boundedInvestigationFactSources {
+	if !boundedInvestigationFactScope(ctx) {
 		return nil
 	}
 	sources := boundedInvestigationFactSources{}

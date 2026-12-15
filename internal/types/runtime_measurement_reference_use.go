@@ -17,6 +17,8 @@ const (
 	runtimeMeasurementReferenceEndpoints
 	runtimeMeasurementReferenceInFlight
 	runtimeMeasurementReferenceDNS
+	runtimeMeasurementReferenceInventory
+	runtimeMeasurementReferenceFlows
 )
 
 func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementReferenceUse {
@@ -31,6 +33,10 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 		return runtimeMeasurementReferenceEndpoints
 	case "io_inflight", RuntimeIOInFlightGroupsPredicate:
 		return runtimeMeasurementReferenceInFlight
+	case "packet_inventory_observation":
+		return runtimeMeasurementReferenceInventory
+	case "packet_flows_observation":
+		return runtimeMeasurementReferenceFlows
 	case "packet_dns_observation":
 		return runtimeMeasurementReferenceDNS
 	default:
@@ -38,21 +44,40 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 	}
 }
 
-func (u runtimeMeasurementReferenceUse) limit() string {
+// The producer owns both the interpretation limit and the row-address
+// requirement. A single observation can expose different counting units.
+func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (limit string, citeRows bool) {
 	switch u {
+	case runtimeMeasurementReferenceInventory:
+		switch view {
+		case RuntimeMeasurementSummary:
+			return "Whole capture totals only. Cite distribution rows for category counts, not this total or the preview.", true
+		case RuntimeMeasurementDistribution:
+			return "Each dimension partitions the whole capture. Sum within one dimension only; never add protocol, decode and direction totals together.", true
+		case RuntimeMeasurementMembers:
+			return "Record preview only. Absence here does not establish absence from the capture.", true
+		}
+	case runtimeMeasurementReferenceFlows:
+		switch view {
+		case RuntimeMeasurementSummary:
+			return "For a target, matched + nonmatching + unresolved = scanned. Grouped + ungrouped = in-scope records. Empty scope has zero frame byte sums but no times. Groups are not sessions.", true
+		case RuntimeMeasurementMembers:
+			return "Directions belong to one displayed endpoint group, not distinct connections. A/B do not establish client/server roles.", true
+		case RuntimeMeasurementDistribution:
+			return "Reasons partition ungrouped in-scope records, not address misses or omitted groups.", true
+		}
 	case runtimeMeasurementReferenceDNS:
-		return "Percentiles use all uniquely timed pairs, not the preview. No observed reply does not prove timeout or loss. Capture intervals are not server, app or thread time."
+		return "Percentiles use all uniquely timed pairs, not the preview. No observed reply does not prove timeout or loss. Capture intervals are not server, app or thread time.", true
 	case runtimeMeasurementReferenceSchedulerPopulation:
-		return "Closed system-wide intervals; runnable is not running. Zero contribution is not absence. Peak or busy time does not prove sustained saturation or a thread cause."
+		return "Closed system-wide intervals; runnable is not running. Zero contribution is not absence. Peak or busy time does not prove sustained saturation or a thread cause.", false
 	case runtimeMeasurementReferenceThreadStates:
-		return "Only this thread's observed states. Running, runnable (waiting for CPU), sleep, D and I/O wait are distinct; zero in one cannot rule out another. Wakeup is not execution."
+		return "Only this thread's observed states. Running, runnable (waiting for CPU), sleep, D and I/O wait are distinct; zero in one cannot rule out another. Wakeup is not execution.", false
 	case runtimeMeasurementReferenceSamples:
-		return "Only recorded sample points and weights. Unknown sample type does not establish running; no sample is not inactivity. Samples do not prove duration, a call, or a cause."
+		return "Only recorded sample points and weights. Unknown sample type does not establish running; no sample is not inactivity. Samples do not prove duration, a call, or a cause.", false
 	case runtimeMeasurementReferenceEndpoints:
-		return "Use the selected endpoint phase and group, not search hits. Direction rows partition the total; directions can span operations. Starts and completions are events, not pairs. " + IORequestStateBoundary
+		return "Use the selected endpoint phase and group, not search hits. Direction rows partition the total; directions can span operations. Starts and completions are events, not pairs. " + IORequestStateBoundary, true
 	case runtimeMeasurementReferenceInFlight:
-		return "Separate detail/subtotals, paired/raw events and full residence/window union/summed request time. " + IORequestStateBoundary
-	default:
-		return ""
+		return "Separate detail/subtotals, paired/raw events and full residence/window union/summed request time. " + IORequestStateBoundary, true
 	}
+	return "", false
 }

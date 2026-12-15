@@ -95,11 +95,12 @@ func (t RuntimeMeasurementTable) NativeSourceTitleBasis() (RuntimeMeasurementSou
 		return RuntimeMeasurementSourceTitleBasis{}, false
 	}
 	p := t.nativeSourcePresentation
+	limit, citeRows := p.referenceUse.policy(t.View)
 	return RuntimeMeasurementSourceTitleBasis{
 		OriginalSource: p.original, QuerySource: p.queryPath, QuerySourceVersion: p.generation,
 		Role: p.role, RoleBasis: p.roleBasis, QueryWindow: p.window.format(""), QuerySelection: p.selection,
-		ReferenceLimit: p.referenceUse.limit(), ReferenceTID: p.referenceTID,
-		RequireCitedRows: p.referenceUse == runtimeMeasurementReferenceEndpoints || p.referenceUse == runtimeMeasurementReferenceInFlight || p.referenceUse == runtimeMeasurementReferenceDNS,
+		ReferenceLimit: limit, ReferenceTID: p.referenceTID,
+		RequireCitedRows: citeRows,
 	}, true
 }
 

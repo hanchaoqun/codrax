@@ -7,12 +7,24 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+// Keys refer to offered selectors in one dispatch, not every witnessing
+// call. Presence means selected; true requires the exact bound table, all
+// retained rows and all notes to have been supplied in this same request.
+type investigationOfferedView struct {
+	observation string
+	view        types.RuntimeMeasurementView
+}
+
+type investigationViewPublications map[investigationOfferedView]bool
+
 // An alternative to dropping whole units when their rows, rulers and notes
 // were already supplied in this request. It is all-or-nothing: only intern
 // the exact offered selectors. Do not spend any unused header space on prose.
-func investigationPublishedRowIndex(h *types.InvestigationNativeFactHandoff, contexts map[int][]investigationNativeReferenceContext, facts boundedInvestigationFactSources, twins map[string]string, headerBudget, bodyBudget int) (string, string, bool) {
+func investigationPublishedRowIndex(h *types.InvestigationNativeFactHandoff, contexts map[int][]investigationNativeReferenceContext, facts boundedInvestigationFactSources, twins map[string]string, published investigationViewPublications, headerBudget, bodyBudget int) (string, string, bool) {
 	var sources []string
 	var units [][]any
+	var addresses [][][]any
+	var offered []types.InvestigationInterpretationUnit
 	for i, unit := range h.InterpretationUnits {
 		if !unit.Valid() || facts.wholeViewOnly(unit) || len(contexts[i]) != len(unit.NativeRefs) {
 			return "", "", false
@@ -21,7 +33,8 @@ func investigationPublishedRowIndex(h *types.InvestigationNativeFactHandoff, con
 		refs := [][]any{}
 		for j, r := range u.NativeRefs {
 			c := contexts[i][j]
-			if !c.requireCitedRows || c.UseLimit == "" || len(c.Rows) != len(r.RowIndices) {
+			if !published[investigationOfferedView{r.ObservationID, r.View}] ||
+				!c.requireCitedRows || c.UseLimit == "" || len(c.Rows) != len(r.RowIndices) {
 				return "", "", false
 			}
 			index := slices.Index(sources, r.ObservationID)
@@ -40,6 +53,8 @@ func investigationPublishedRowIndex(h *types.InvestigationNativeFactHandoff, con
 			entry = append(entry, u.Boundaries, u.SupportRefs)
 		}
 		units = append(units, entry)
+		addresses = append(addresses, refs)
+		offered = append(offered, u)
 	}
 	if len(sources) == 0 {
 		return "", "", false
@@ -55,8 +70,32 @@ func investigationPublishedRowIndex(h *types.InvestigationNativeFactHandoff, con
 	} else {
 		body = dictionary + body
 	}
-	if err != nil || len(lead) > headerBudget || len(body) > bodyBudget {
+	if err == nil && len(lead) <= headerBudget && len(body) <= bodyBudget {
+		return lead, body, true
+	}
+
+	// Keep the same validated coordinates, including group ownership. If
+	// inline references do not fit, transpose only the navigation into
+	// the header. Both arrays are total and aligned by original ordinal.
+	return investigationColumnarIndex(offered, ids, addresses, headerBudget, bodyBudget)
+}
+
+func investigationColumnarIndex(units []types.InvestigationInterpretationUnit, ids []byte, addresses [][][]any, headerBudget, bodyBudget int) (string, string, bool) {
+	refs, err := json.Marshal(addresses)
+	header := "## Independent Investigation Interpretation\n\nAdvisory [text, unverified support_refs, boundaries?] in unit_refs order. [source,view,rows,group?] zero-based; [] unaddressed. Table limits apply. No proof of claims or causes.\nobservation_ids=" + string(ids) + "\nunit_refs=" + string(refs) + "\n\n"
+	if err != nil || len(header) > headerBudget || len(addresses) != len(units) {
 		return "", "", false
 	}
-	return lead, body, true
+	content := make([][]any, len(units))
+	for i, u := range units {
+		content[i] = []any{u.Text, u.SupportRefs}
+		if len(u.Boundaries) > 0 {
+			content[i] = append(content[i], u.Boundaries)
+		}
+	}
+	body, err := json.Marshal(content)
+	if err != nil || len(body) > bodyBudget {
+		return "", "", false
+	}
+	return header, string(body), true
 }
