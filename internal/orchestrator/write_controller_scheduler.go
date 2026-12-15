@@ -3690,9 +3690,7 @@ func (o *Orchestrator) syncMutablePlanStatusAfterVerify(report *types.ChangeRepo
 		plan.Status = types.PlanStatusApplied
 		plan.AppliedAt = &now
 	}
-	if o.busCtx.WorktreePath != "" {
-		plan.WorktreePath = o.busCtx.WorktreePath
-	}
+	o.recordPlanWorktreePath(plan)
 	applyVerifyCoverageToChangePlan(plan, report, err)
 	o.busCtx.Mutable.SetChangePlan(plan)
 	o.persistCurrentChangePlanSnapshot()
@@ -4265,9 +4263,7 @@ func (o *Orchestrator) markActivePlanUnverifiedAfterVerifyInfra(reason string) {
 	now := time.Now()
 	plan.Status = types.PlanStatusUnverified
 	plan.AppliedAt = &now
-	if o.busCtx.WorktreePath != "" {
-		plan.WorktreePath = o.busCtx.WorktreePath
-	}
+	o.recordPlanWorktreePath(plan)
 	o.busCtx.Mutable.SetChangePlan(plan)
 	o.persistPlanStatus(types.PlanStatusUnverified, &now)
 	logging.Info("[orchestrator] verify infra unavailable for plan %s (%s); marked unverified", plan.ID, strings.TrimSpace(reason))
@@ -4284,9 +4280,7 @@ func (o *Orchestrator) syncMutablePlanStatusAfterSkippedVerify() {
 	now := time.Now()
 	plan.Status = types.PlanStatusApplied
 	plan.AppliedAt = &now
-	if o.busCtx.WorktreePath != "" {
-		plan.WorktreePath = o.busCtx.WorktreePath
-	}
+	o.recordPlanWorktreePath(plan)
 	o.busCtx.Mutable.SetChangePlan(plan)
 }
 

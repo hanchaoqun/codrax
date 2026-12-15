@@ -222,7 +222,10 @@ func observeReviewedCommand(ctx *types.BusContext, plan *types.ChangePlan, repor
 	if _, err := b.currentCommit(ctx, true); err != nil {
 		return
 	}
-	if a.used.Load() {
+	// Only the applied source can consume the one-shot authorization.
+	// A follow-up can review its retained observation, never create the
+	// missing original by starting a process under another plan ID.
+	if b.snapshot.SourcePlanID != plan.ID || a.used.Load() {
 		if held := a.held.Load(); held != nil && held.root == dir {
 			held.receipt.AttachToFollowup(ctx.Context(), plan, report)
 		}

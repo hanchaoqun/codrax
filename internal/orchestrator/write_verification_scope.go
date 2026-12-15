@@ -174,6 +174,11 @@ func (o *Orchestrator) stampCumulativeVerificationScope(plan *types.ChangePlan, 
 		retained := byID[planID]
 		if retained == nil {
 			retained = o.loadDurablePlanArtifact(planID)
+			if retained != nil {
+				// Use the same durable generation for metadata, ownership and
+				// worktree binding. Do not resolve the alias again below.
+				candidates = append(candidates, retained)
+			}
 		}
 		if retained == nil {
 			continue
@@ -226,6 +231,7 @@ func (o *Orchestrator) stampCumulativeVerificationScope(plan *types.ChangePlan, 
 	// independently even when the older metadata already supplied that ID.
 	scope.AppliedSources = o.verificationAppliedSources(run, scope.SourcePlanIDs, trustedScopes, candidates)
 	plan.CumulativeVerificationScope = &scope
+	o.bindProofWorktree(plan, run, candidates)
 }
 
 func cumulativeScopeContainsSourcePlanID(values []string, want string) bool {
