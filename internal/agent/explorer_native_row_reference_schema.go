@@ -101,7 +101,7 @@ func projectExplorerNativeRowReferenceSchema(ctx *types.AgentContext, fields map
 			}
 		}
 	}
-	encoded := explorerNativeRowItems(refItem, rows, nativePresentationNavigationByteLimit)
+	encoded := explorerNativeRowItemsWithScope(refItem, rows, nativePresentationNavigationByteLimit, &groupTeaching)
 	if len(encoded) == 0 {
 		delete(properties, "native_refs")
 	} else {
@@ -115,6 +115,10 @@ func projectExplorerNativeRowReferenceSchema(ctx *types.AgentContext, fields map
 }
 
 func explorerNativeRowItems(base map[string]json.RawMessage, rows []explorerNativeRowChoice, limit int) json.RawMessage {
+	return explorerNativeRowItemsWithScope(base, rows, limit, nil)
+}
+
+func explorerNativeRowItemsWithScope(base map[string]json.RawMessage, rows []explorerNativeRowChoice, limit int, teaching *string) json.RawMessage {
 	branch := func(row explorerNativeRowChoice) map[string]any {
 		return map[string]any{
 			"description": row.description(explorerNativeRowNotes{}),
@@ -171,6 +175,7 @@ func explorerNativeRowItems(base map[string]json.RawMessage, rows []explorerNati
 	}
 	// Only spare bytes can buy a whole table's navigation. Never displace a
 	// later address, move a surviving note into a gap or add a model field.
+	visible := make([]int, len(retained))
 	for i, row := range retained {
 		try := func(extra explorerNativeRowNotes) bool {
 			old := branches[i]["description"]
@@ -190,11 +195,17 @@ func explorerNativeRowItems(base map[string]json.RawMessage, rows []explorerNati
 			}
 		}
 		if len(notes) > 0 && try(explorerNativeRowNotes{Notes: notes}) {
+			visible[i] = len(notes)
 			continue
 		}
-		if len(row.table.RowLabels) > 0 {
-			try(explorerNativeRowNotes{Labels: row.table.RowLabels})
+		if len(row.table.RowLabels) > 0 && try(explorerNativeRowNotes{Labels: row.table.RowLabels}) && !slices.Contains(row.table.RowLabels, "") {
+			visible[i] = len(row.table.RowLabels)
 		}
+	}
+	// The exact per-row schema is an existing wire contract. Spend only
+	// bytes left over after its final notes on an optional teaching legend.
+	if teaching != nil && *teaching != "" {
+		*teaching += explorerGroupLegend(retained, visible, limit-len(encoded))
 	}
 	return encoded
 }

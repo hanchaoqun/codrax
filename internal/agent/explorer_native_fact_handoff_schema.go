@@ -90,7 +90,7 @@ func projectExplorerNativeFactHandoffSchema(ctx *types.AgentContext, schemas []l
 		if groupTeaching != "" {
 			// Apply once to all narratives, including legacy reason. A row
 			// reference or a display choice does not grant extra authority.
-			out[i].Description += " Where grouping is shown, zero-based row indices below detail_rows are details; later rows are overlapping subtotals. " + groupTeaching
+			out[i].Description += " " + investigationGroupScopeTeaching + " " + groupTeaching
 		}
 	}
 	return out
