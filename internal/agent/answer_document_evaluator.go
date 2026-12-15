@@ -8823,7 +8823,9 @@ func renderAnswerDocRequestedAnswerDimensions(ctx *types.AgentContext) string {
 			fmt.Fprintf(&b, " — source quote: %q", dim.SourceQuote)
 		}
 		b.WriteString("\n")
-		b.WriteString(groupCountBindingInstruction(dim, lang == "zh"))
+		if dim.RuntimeGroupMetric != nil && groupCountSingleWindow(ctx) {
+			b.WriteString(groupCountBindingInstruction(dim, lang == "zh"))
+		}
 		if dim.Required && dim.Role == types.RequestedAnswerDimensionMemberSet {
 			if instruction := nativeDisplayDimensionBindingInstruction(ctx, dim.Index, lang == "zh"); instruction != "" {
 				b.WriteString(instruction)
@@ -16635,6 +16637,11 @@ func requestedAnswerDimensionOrderViolationInDocument(ctx *types.AgentContext, d
 	}
 	seats := make([]requestedAnswerDimensionBlockSeat, 0, len(dims))
 	for _, dim := range dims {
+		// A group count is a column on its parent's table, not an
+		// independent scalar seat. Let the roster own the layout.
+		if dim.Role == types.RequestedAnswerDimensionCount && dim.RuntimeGroupMetric != nil {
+			continue
+		}
 		if dim.Index <= 0 || indexCount[dim.Index] != 1 || roleCount[dim.Role] != 1 {
 			continue
 		}
@@ -17880,6 +17887,14 @@ func answerDocumentV2VisibleTextForDimensionCoverage(doc *types.AnswerDocumentV2
 	return b.String()
 }
 
+func groupCountSingleWindow(ctx *types.AgentContext) bool {
+	if ctx == nil || ctx.AnalysisIR == nil {
+		return false
+	}
+	scope := ctx.AnalysisIR.RequestModel.RuntimeArtifactScopeProfile
+	return scope != nil && scope.Comparison == nil && len(scope.ExplicitTimeWindows()) == 1
+}
+
 func groupCountBindingInstruction(dim types.RequestedAnswerDimension, zh bool) string {
 	if dim.Role != types.RequestedAnswerDimensionCount || dim.RuntimeGroupMetric == nil {
 		return ""
@@ -17892,6 +17907,16 @@ func groupCountBindingInstruction(dim types.RequestedAnswerDimension, zh bool) s
 
 func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []types.RequestedAnswerDimension, lang string) string {
 	missing = requestedDimensionsSortedForHint(missing)
+	// Keep missing evidence visible to the coverage check. Suppress only
+	// retries that cannot bind a single-window column in this scope.
+	if !groupCountSingleWindow(ctx) {
+		missing = slices.DeleteFunc(missing, func(dim types.RequestedAnswerDimension) bool {
+			return dim.Role == types.RequestedAnswerDimensionCount && dim.RuntimeGroupMetric != nil
+		})
+		if len(missing) == 0 {
+			return ""
+		}
+	}
 	zh := !strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "en")
 	memberLocationsRequired := answerDocumentRelationMemberSetRequestsVisibleLocations(ctx)
 	sourceInventoryMemberRoster := answerDocRequestedMemberSetUsesExactSourceInventoryRows(ctx)

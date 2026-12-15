@@ -26,7 +26,7 @@ func (g *NativeTestRegistrationAuthorization) appendMethodHints(report *ChangeRe
 	}
 	anchors := map[string][]anchor{}
 	for _, c := range g.Contracts {
-		if loc, ok := ParseAnswerSourceLocationSurface(c.EvidenceRef); ok && c.CommandObservation == nil {
+		if loc, ok := nativeMethodLocation(c.EvidenceRef); ok && c.CommandObservation == nil {
 			anchors[loc.File] = append(anchors[loc.File], anchor{id: c.ID, loc: loc})
 		}
 		if loc, ok := nativeMethodComparison(c); ok {
@@ -65,7 +65,7 @@ func (g *NativeTestRegistrationAuthorization) appendMethodHints(report *ChangeRe
 			if !slices.Contains(r.AssertionDigests, digest) {
 				continue
 			}
-			span := r.methodRange(digest)
+			span := r.methodRange(digest, report.ExecutedCommands[j].InvocationID)
 			if span.LineStart <= 0 || span.LineEnd < span.LineStart {
 				continue
 			}

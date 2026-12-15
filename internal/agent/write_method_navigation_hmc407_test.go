@@ -55,5 +55,13 @@ func TestHMC407ReadMethodNavigation(t *testing.T) {
 		if hint() != "base" {
 			t.Fatal("old file version")
 		}
+		shadowed := src + "    @unittest.skip('disabled')\n    def test_values(self): pass\n"
+		if err := os.WriteFile(path, []byte(shadowed), 0600); err != nil {
+			t.Fatal(err)
+		}
+		read(0, 100)
+		if hint() != "base" {
+			t.Fatal("shadowed declaration offered as the active method")
+		}
 	}
 }

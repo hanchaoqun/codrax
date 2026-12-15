@@ -47,6 +47,7 @@ type ExistingTestExecutionReceipt struct {
 	AssertionDigests             []string `json:"assertion_digests"`
 	// Source ranges are assertion-method coordinates in the exact file/version
 	// above. Optional absence does not erase the native execution result.
+	AssertionSourceSHA256 string                             `json:"assertion_source_sha256,omitempty"`
 	AssertionSourceRanges []ExistingTestAssertionSourceRange `json:"assertion_source_ranges,omitempty"`
 }
 
@@ -54,6 +55,19 @@ type ExistingTestAssertionSourceRange struct {
 	AssertionDigest string `json:"assertion_digest"`
 	LineStart       int    `json:"line_start"`
 	LineEnd         int    `json:"line_end"`
+}
+
+// MethodSourceDigest binds coordinates to their invocation, file version
+// and delivery, independent of command indices rebased when reports merge.
+// This detects accidental rebinding in persisted reports. It is not a
+// signature, execution authorization, or a substitute for the runner join.
+func (r ExistingTestExecutionReceipt) MethodSourceDigest(invocationID string) string {
+	if invocationID == "" || len(r.AssertionSourceRanges) == 0 || len(r.AssertionSourceRanges) > MaxExistingTestExecutionAssertions {
+		return ""
+	}
+	return nativeRegistrationHash([]any{"method-source/v1", invocationID, r.PlanID, r.SourcePlanID, r.AppliedCommitSHA,
+		r.PatchEffectID, r.DiffFingerprint, r.NativeTestRegistrationDigest, r.TestPath, r.TestFileSHA256,
+		r.CommandSHA256, r.AssertionSourceRanges})
 }
 
 // RequiredExistingTestPaths reads only the pinned analyzer snapshot, never a

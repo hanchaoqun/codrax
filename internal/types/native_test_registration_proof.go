@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/hanchaoqun/codrax/internal/canonpath"
 )
 
 // RegisteredSourceFile identifies a successful, file-selected invocation.
@@ -159,9 +161,9 @@ func nativeMethodSuiteMatches(plan *ChangePlan, observed, declared string) bool 
 
 // A method span describes a source location, not its semantic coverage. Use
 // identical containment for historical navigation and current verification.
-func (r ExistingTestExecutionReceipt) methodRange(digest string) ExistingTestAssertionSourceRange {
+func (r ExistingTestExecutionReceipt) methodRange(digest, invocationID string) ExistingTestAssertionSourceRange {
 	var span ExistingTestAssertionSourceRange
-	if len(r.AssertionSourceRanges) > r.AssertionCount {
+	if len(r.AssertionSourceRanges) > r.AssertionCount || r.AssertionSourceSHA256 == "" || r.AssertionSourceSHA256 != r.MethodSourceDigest(invocationID) {
 		return span
 	}
 	for _, current := range r.AssertionSourceRanges {
@@ -180,6 +182,17 @@ func (span ExistingTestAssertionSourceRange) contains(file string, loc AnswerSou
 		loc.LineStart >= span.LineStart && loc.LineEnd <= span.LineEnd
 }
 
+// Match repository-relative source aliases equally during navigation and
+// proof. Never infer a test from a basename or resolve a parent traversal.
+func nativeMethodLocation(raw string) (AnswerSourceLocationSurface, bool) {
+	loc, ok := parseRawSourceLocationSurface(raw)
+	if !ok {
+		return loc, false
+	}
+	loc.File, ok = canonpath.CanonicalRepoRelativeIdentity(loc.File)
+	return loc, ok
+}
+
 // An exact equality reference can identify the test supplying the expected
 // behavior even when the primary evidence points to production code. Other
 // comparison relations may cite a contrast or context, not this assertion.
@@ -187,7 +200,7 @@ func nativeMethodComparison(c WriteBehaviorContract) (AnswerSourceLocationSurfac
 	if c.CommandObservation != nil || c.Comparator == nil || c.Comparator.Relation != WriteBehaviorComparatorSameAs {
 		return AnswerSourceLocationSurface{}, false
 	}
-	return ParseAnswerSourceLocationSurface(c.Comparator.EvidenceRef)
+	return nativeMethodLocation(c.Comparator.EvidenceRef)
 }
 
 // Only file-selected unittest has a physical assertion-range protocol. Use
@@ -226,7 +239,7 @@ func nativeMethodAnchors(plan *ChangePlan, report *ChangeReport) map[string][]An
 	anchors := map[string][]AnswerSourceLocationSurface{}
 	for _, c := range ChangePlanVerificationBehaviorContracts(plan) {
 		id := strings.TrimSpace(c.ID)
-		if loc, ok := ParseAnswerSourceLocationSurface(c.EvidenceRef); ok && files[loc.File] {
+		if loc, ok := nativeMethodLocation(c.EvidenceRef); ok && files[loc.File] {
 			anchors[id] = append(anchors[id], loc)
 		}
 		if loc, ok := nativeMethodComparison(c); ok && files[loc.File] {
@@ -258,7 +271,7 @@ func nativeMethodContractRefs(plan *ChangePlan, report *ChangeReport, observatio
 	}
 	var span ExistingTestAssertionSourceRange
 	if unique {
-		span = receipt.methodRange(ExistingTestAssertionDigest(report.TestResults[resultIndex]))
+		span = receipt.methodRange(ExistingTestAssertionDigest(report.TestResults[resultIndex]), report.ExecutedCommands[commandIndex].InvocationID)
 	}
 	var out []string
 	for _, ref := range observation.ContractRefs {

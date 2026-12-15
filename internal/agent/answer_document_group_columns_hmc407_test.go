@@ -3,11 +3,45 @@ package agent
 import (
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hanchaoqun/codrax/internal/tool"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
+
+func TestHMC407GroupColumnAdvisoryScope(t *testing.T) {
+	count := types.RequestedAnswerDimension{Index: 1, Label: "starts", Required: true, Role: types.RequestedAnswerDimensionCount,
+		RuntimeGroupMetric: &types.RuntimeGroupMetricRequest{RosterIndex: 2, Metric: types.RuntimeIssueCount}}
+	roster := types.RequestedAnswerDimension{Index: 2, Label: "rows", Required: true, Role: types.RequestedAnswerDimensionMemberSet,
+		RuntimeRoster: &types.RuntimeRosterRequest{Level: "query_groups", PopulationID: types.RuntimeIOInFlightGroupsPredicate}}
+	start, end := 1.0, 2.0
+	window := types.RuntimeArtifactTimeWindow{TimeStart: &start, TimeEnd: &end, SourceQuote: "1..2"}
+	for name, scope := range map[string]*types.RuntimeArtifactScopeProfile{
+		"none":       nil,
+		"full":       {RequestedScope: types.RuntimeArtifactScopeFullArtifact},
+		"multiple":   {RequestedScope: types.RuntimeArtifactScopeExplicitWindow, TimeWindows: []types.RuntimeArtifactTimeWindow{window, window}},
+		"comparison": {RequestedScope: types.RuntimeArtifactScopeExplicitWindow, TimeWindows: []types.RuntimeArtifactTimeWindow{window}, Comparison: &types.RuntimeArtifactComparisonScope{}},
+		"single":     {RequestedScope: types.RuntimeArtifactScopeExplicitWindow, TimeWindows: []types.RuntimeArtifactTimeWindow{window}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := &types.AgentContext{Language: "en", AnalysisIR: &types.AnalysisIR{RequestModel: types.RequestModel{
+				RuntimeArtifactScopeProfile: scope,
+				RequestedAnswerDimensions:   &types.RequestedAnswerDimensionProfile{IsDimensionedAnswer: true, Dimensions: []types.RequestedAnswerDimension{count, roster}},
+			}}}
+			want := name == "single"
+			if got := renderAnswerDocRequestedAnswerDimensions(ctx); !strings.Contains(got, "starts") || strings.Contains(got, "same-window") != want {
+				t.Error("retain the request without offering an inapplicable single-window binding")
+			}
+			if hint := requestedAnswerDimensionCoverageHint(ctx, []types.RequestedAnswerDimension{count}, "en"); (hint != "") != want {
+				t.Errorf("inapplicable patch: %s", hint)
+			}
+			if hint := requestedAnswerDimensionCoverageHint(ctx, []types.RequestedAnswerDimension{count, roster}, "en"); !strings.Contains(hint, "rows") {
+				t.Error("lost independent roster obligation")
+			}
+		})
+	}
+}
 
 func TestHMC407GroupColumnRequiresCurrentParent(t *testing.T) {
 	file, err := filepath.Abs("../../eval/fixtures/hmosperf_io_inflight/events.systrace")
@@ -101,6 +135,16 @@ func TestHMC407GroupColumnRequiresCurrentParent(t *testing.T) {
 				t.Fatal("native columns still request a redundant rewrite")
 			}
 			if want {
+				block.ID = "groups"
+				orderRM := rm
+				orderRM.RequestedAnswerDimensions = &types.RequestedAnswerDimensionProfile{IsDimensionedAnswer: true, Confidence: 1,
+					Dimensions: []types.RequestedAnswerDimension{counts, roster, {Index: 7, Label: "limit", Role: types.RequestedAnswerDimensionBoundary, Required: true}}}
+				orderCtx := &types.AgentContext{AnalysisIR: &types.AnalysisIR{RequestModel: orderRM}}
+				ordered := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{block,
+					{ID: "limit", Kind: types.BlockCaveat, Text: "limit"}, {ID: "unrelated", Kind: types.BlockScalar, Text: "7"}}}
+				if v, ok := requestedAnswerDimensionOrderViolationInDocument(orderCtx, ordered); ok {
+					t.Errorf("unrelated scalar is not a group count: %+v", v)
+				}
 				column, ok := c.Clone().GroupCountColumn(&rm, counts, block)
 				expected := 9 // 0-based: starts, not paired starts or completions.
 				if mode == "pairs" {

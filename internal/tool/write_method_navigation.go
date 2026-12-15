@@ -108,7 +108,13 @@ func unittestDeclarationLocations(src []byte) []writeMethodLocation {
 		seen := make(map[string]bool)
 		for j := 0; j < int(body.NamedChildCount()); j++ {
 			fn := body.NamedChild(j)
-			if fn.Type() != "function_definition" {
+			// A decorated declaration may shadow a plain method of
+			// the same name. Keep the class out of the hint on ambiguity.
+			decorated := fn.Type() == "decorated_definition"
+			if decorated {
+				fn = fn.ChildByFieldName("definition")
+			}
+			if fn == nil || fn.Type() != "function_definition" {
 				continue
 			}
 			id := fn.ChildByFieldName("name")
@@ -120,6 +126,9 @@ func unittestDeclarationLocations(src []byte) []writeMethodLocation {
 				return nil
 			}
 			seen[method] = true
+			if decorated {
+				continue
+			}
 			out = append(out, writeMethodLocation{Class: key, Method: method, Lines: [2]int{int(fn.StartPoint().Row) + 1, int(fn.EndPoint().Row) + 1}})
 		}
 	}
