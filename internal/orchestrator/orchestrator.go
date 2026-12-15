@@ -2870,11 +2870,15 @@ func (o *Orchestrator) runWriteAnalyzePhase() (int, error) {
 	const maxAttempts = 2
 	var lastErr error
 	used := 0
+	var pendingCommands writeAnalysisCommandGaps
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		rejectedIR, started := (*types.WriteAnalysisIR)(nil), time.Now()
 		used++
 		o.emitStageRetryAttempt = attempt
 		out, err := o.dispatchStage(types.StageWriteAnalyze)
+		if out != nil {
+			pendingCommands.collect(out.ToolResults)
+		}
 		elapsed := time.Since(started)
 		if err == nil && (out == nil || out.Error == "") {
 			if ir := o.busCtx.Mutable.WriteAnalysisIR(); ir != nil {
@@ -2935,6 +2939,7 @@ func (o *Orchestrator) runWriteAnalyzePhase() (int, error) {
 	}
 	if o.busCtx != nil && o.busCtx.Mutable != nil && o.busCtx.Mutable.WriteAnalysisIR() == nil {
 		ir := fallbackWriteAnalysisIR(o.busCtx.Mutable.Objective(), o.busCtx.AnalysisIR, lastErr)
+		pendingCommands.attach(&ir.Request)
 		o.busCtx.Mutable.SetWriteAnalysisIR(ir)
 		logging.Warning("[orchestrator] write_analyze degraded; installed fallback WriteAnalysisIR (kind=%s scope=%s anchors=%d): %v",
 			ir.Request.Task.Kind, ir.Request.Task.Scope, len(ir.Request.ScopeAnchors), lastErr)

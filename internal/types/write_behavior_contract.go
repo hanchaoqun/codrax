@@ -265,6 +265,9 @@ func IsKnownWriteRenderedTextRelation(v string) bool {
 	}
 }
 
+// MaxWriteBehaviorContracts is the retained roster budget, including fallback obligations.
+const MaxWriteBehaviorContracts = 12
+
 // NormalizeWriteBehaviorContracts validates and normalizes analyzer-emitted
 // contract atoms. When no structured atoms are emitted but expected_outcomes
 // exist, it creates generic observable atoms that preserve the outcome text
@@ -368,9 +371,8 @@ func normalizeWriteBehaviorContractsReserving(in []WriteBehaviorContract, expect
 				WriteBehaviorContractSourcePlanningOnlyUngrounded,
 		})
 	}
-	const maxContracts = 12
-	if len(out) > maxContracts {
-		out = out[:maxContracts]
+	if len(out) > MaxWriteBehaviorContracts {
+		out = out[:MaxWriteBehaviorContracts]
 	}
 	return out
 }

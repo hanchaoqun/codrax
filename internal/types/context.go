@@ -8259,6 +8259,10 @@ type ToolEnumerationAuthority struct {
 }
 
 type ToolResult struct {
+	// Current write-analysis dispatch only. These exact objective fragments
+	// carry unresolved review debt, never an invocation, result or grant.
+	UnresolvedCommandMentions []string `json:"-"`
+
 	ToolName            string                      `json:"tool_name"`
 	Summary             string                      `json:"summary"`
 	Repair              *ToolRepair                 `json:"repair,omitempty"`

@@ -261,6 +261,14 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 	if err := bindWriteRequestedInvocations(p.BehaviorContracts, invocations); err != nil {
 		return errResult(t.Name(), "emit_write_analysis rejected: "+err.Error()), nil
 	}
+	// A later rejection (including a sibling declaration) invalidates the
+	// whole proposal. Preserve only independently anchored mentions for
+	// conservative accounting if the stage ultimately has to fall back.
+	defer func() {
+		if !result.Success {
+			result.UnresolvedCommandMentions = unboundCommandMentions(currentObjective, invocations, constraints)
+		}
+	}()
 	pending, err := bindWriteCommandOrigins(currentObjective, existingTests, invocations, constraints, p.BehaviorContracts)
 	if err != nil {
 		return errResult(t.Name(), "emit_write_analysis rejected: "+err.Error()), nil

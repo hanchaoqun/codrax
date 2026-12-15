@@ -55,13 +55,15 @@ func fixedArgvSpelled(fragment string, argv []string) bool {
 	return fragment == ""
 }
 
-// Older mixed declarations have no nominated excerpt. Only recognize a
-// complete canonical vector in a code span or with a self-delimited last
-// argument. This confirms lexical mention only: it cannot establish request
-// intent, authenticate an executable or attribute any directory in the prose.
 func legacyCommandMention(raw string, argv []string) bool {
+	return canonicalCommandMention(raw, argv) != ""
+}
+
+// Verify one exact canonical spelling of a supplied vector. A mention
+// cannot establish request intent, grant execution or attest a directory.
+func canonicalCommandMention(raw string, argv []string) string {
 	if len(argv) == 0 {
-		return false
+		return ""
 	}
 	words := make([]string, len(argv))
 	for i, arg := range argv {
@@ -72,37 +74,52 @@ func legacyCommandMention(raw string, argv []string) bool {
 		}
 	}
 	text := strings.Join(words, " ")
-	if strings.TrimSpace(raw) == text || strings.Count(raw, "\x60"+text+"\x60") == 1 {
-		return true
+	left, right, unique := commandFragmentBounds(raw, text)
+	if !unique {
+		return ""
 	}
-	if len(words) < 2 || !strings.HasSuffix(words[len(words)-1], "'") || strings.Count(raw, text) != 1 {
-		return false
+	if strings.TrimSpace(raw) == text || commandCodeSpan(left, text, right) {
+		return text
+	}
+	if len(words) < 2 || !strings.HasSuffix(words[len(words)-1], "'") {
+		return ""
 	}
 	// Avoid a partial program/quoted operand within a longer shell word.
-	i := strings.Index(raw, text)
-	end := i + len(text)
-	before, _ := utf8.DecodeLastRuneInString(raw[:i])
-	after, _ := utf8.DecodeRuneInString(raw[end:])
+	before, _ := utf8.DecodeLastRuneInString(left)
+	after, _ := utf8.DecodeRuneInString(right)
 	// Whitespace following the last argument could introduce MORE argv.
 	// Never consume it as a prose boundary. Other spellings can use an
 	// explicitly selected request fragment; no program-name heuristics.
-	return (i == 0 || unicode.IsSpace(before)) && (end == len(raw) || after > unicode.MaxASCII && unicode.IsPunct(after))
+	if (left == "" || unicode.IsSpace(before)) && (right == "" || after > unicode.MaxASCII && unicode.IsPunct(after)) {
+		return text
+	}
+	return ""
 }
 
 const writeConstraintCommandLiteral = "command_request_literal"
+
+func commandFragmentBounds(raw, fragment string) (left, right string, unique bool) {
+	if fragment == "" {
+		return "", "", false
+	}
+	left, right, found := strings.Cut(raw, fragment)
+	return left, right, found && !strings.Contains(right, fragment)
+}
+
+func commandCodeSpan(left, fragment, right string) bool {
+	return strings.HasSuffix(left, "`") && !strings.HasSuffix(left, "``") && strings.HasPrefix(right, "`") && !strings.HasPrefix(right, "``") && !strings.Contains(fragment, "`")
+}
 
 // A model-selected substring is not necessarily the complete command: it
 // may cut off an operand or start in the middle of a larger word. Accept a
 // complete inline-code span or a standalone source line. Arbitrary prose
 // boundaries have no reliable shell meaning and do not prove a vector.
 func completeCommandFragment(raw, fragment string) bool {
-	if fragment == "" || strings.Count(raw, fragment) != 1 {
+	left, right, unique := commandFragmentBounds(raw, fragment)
+	if !unique {
 		return false
 	}
-	i := strings.Index(raw, fragment)
-	end := i + len(fragment)
-	left, right := raw[:i], raw[end:]
-	if strings.HasSuffix(left, "`") && !strings.HasSuffix(left, "``") && strings.HasPrefix(right, "`") && !strings.HasPrefix(right, "``") && !strings.Contains(fragment, "`") {
+	if commandCodeSpan(left, fragment, right) {
 		return true
 	}
 	if j := strings.LastIndexByte(left, '\n'); j >= 0 {
@@ -115,14 +132,21 @@ func completeCommandFragment(raw, fragment string) bool {
 // Optional note selects exactly one span from the CURRENT objective. With
 // "cd <dir> && <argv>", both fields are in that same span. Otherwise cwd
 // remains a proposal; never borrow a path from elsewhere in the request.
-func mixedInvocationOrigin(raw string, spec writeRequestedInvocation, constraints []types.WriteConstraint) (string, error) {
-	origin := ""
+func mixedInvocationOrigin(raw string, spec writeRequestedInvocation, constraints []types.WriteConstraint) (origin, quote string, err error) {
 	for _, c := range constraints {
 		if c.Kind != writeConstraintCommandLiteral || c.Target != spec.StdoutRef && c.Target != spec.ExitCodeRef {
 			continue
 		}
-		if origin != "" || c.Target == "" || c.Note == "" || len(c.Note) > 16384 || !completeCommandFragment(raw, c.Note) {
-			return "", fmt.Errorf("command_request_literal needs one complete current-request code span or standalone command line and a channel reference from exactly one invocation; when the vector is unclear keep the outcome as an unresolved_command_request")
+		if origin != "" || c.Target == "" || c.Note == "" || len(c.Note) > 16384 {
+			return "", "", fmt.Errorf("command_request_literal needs one nonempty citation for one channel of the invocation (up to 16384 bytes)")
+		}
+		quote = c.Note
+		if !completeCommandFragment(raw, c.Note) {
+			if canonicalCommandMention(raw, spec.Argv) != c.Note {
+				return "", "", fmt.Errorf("command_request_literal must cite one complete command in the current request, without added arguments or directory; if argv is unclear keep the outcome as an unresolved_command_request")
+			}
+			origin = types.WriteCommandArgvMention
+			continue
 		}
 		if fixedArgvSpelled(c.Note, spec.Argv) {
 			origin = types.WriteCommandArgvMention
@@ -133,12 +157,15 @@ func mixedInvocationOrigin(raw string, spec writeRequestedInvocation, constraint
 			origin = types.WriteCommandScopedMention
 			continue
 		}
-		return "", fmt.Errorf("command_request_literal must exactly spell the proposed arguments; a directory can be cited only in the same cd-and-command fragment")
+		return "", "", fmt.Errorf("command_request_literal must exactly spell the proposed arguments; a directory can be cited only in the same cd-and-command fragment")
 	}
-	if origin == "" && legacyCommandMention(raw, spec.Argv) {
-		origin = types.WriteCommandArgvMention
+	if origin == "" {
+		quote = canonicalCommandMention(raw, spec.Argv)
+		if quote != "" {
+			origin = types.WriteCommandArgvMention
+		}
 	}
-	return origin, nil
+	return origin, quote, nil
 }
 
 // File-selected testing may coexist with a separate command. In that mixed
@@ -171,12 +198,12 @@ func bindWriteCommandOrigins(raw string, existingTests int, specs []writeRequest
 		if existingTests == 0 && !explicitOrigin {
 			continue
 		}
-		origin, e := mixedInvocationOrigin(raw, s, constraints)
+		origin, _, e := mixedInvocationOrigin(raw, s, constraints)
 		if e != nil {
 			return false, e
 		}
 		if origin == "" {
-			return false, fmt.Errorf("command_invocations[%d]: distinguish the existing test run from a separate user request. Keep run_existing_test; omit the runner you chose and only its command-only outcomes. For an independently named command, use constraint kind=command_request_literal, target=one channel's contract ID, note=its complete inline code or standalone command line. If the separate outcome is requested but argv/cwd is unclear, keep its contract with kind=%s, target=contract ID, note=one exact excerpt describing that outcome. No guessed command or rerun is needed", i, types.WriteConstraintUnresolvedCommand)
+			return false, fmt.Errorf("command_invocations[%d]: keep run_existing_test and any caller behavior; do not invent a process for a function call or declare your chosen test runner. For a separately named command, command_request_literal is optional (target=one channel contract ID, note=the entire verbatim command). If a separate process outcome is requested but argv/cwd is unclear, keep its contract with kind=%s, target=contract ID, note=one exact excerpt describing that outcome", i, types.WriteConstraintUnresolvedCommand)
 		}
 		for j := range contracts {
 			c := &contracts[j]
@@ -216,6 +243,23 @@ func bindWriteCommandOrigins(raw string, existingTests int, specs []writeRequest
 		pending = true
 	}
 	return pending, nil
+}
+
+// Only called after typed argv and channel binding. Keep the same literal
+// boundary and unresolved-quote budget as a normal declaration. No cwd,
+// channel, expected output or identifiers survive a failed proposal.
+func unboundCommandMentions(raw string, specs []writeRequestedInvocation, constraints []types.WriteConstraint) []string {
+	var mentions []string
+	for _, spec := range specs {
+		_, quote, err := mixedInvocationOrigin(raw, spec, constraints)
+		if err != nil {
+			continue
+		}
+		if quote != "" && len(quote) <= 2048 {
+			mentions = append(mentions, quote)
+		}
+	}
+	return mentions
 }
 
 func pendingCommandRepresentable(c types.WriteBehaviorContract, constraints []types.WriteConstraint) bool {
