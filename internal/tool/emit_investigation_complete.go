@@ -1987,7 +1987,14 @@ func completionAggregateFactIsCountKind(kind types.AnswerAggregateKind) bool {
 func decodeEmitInvestigationCompleteParamsStrict(ctx *types.BusContext, name string, params json.RawMessage, schema json.RawMessage) (emitInvestigationCompleteParams, *types.ToolResult, error) {
 	normalized := applyStructuredPayloadCompat(name, params, schema)
 	var raw emitInvestigationCompleteRawParams
-	if _, decodeFailure, err := decodeStrictNormalizedToolParams(name, normalized, &raw, nil); err != nil {
+	// Resolve the current offer lazily, only on a misplaced key. An omitted
+	// handoff or display selector cannot be taught from the static schema.
+	available := sync.OnceValue(func() bool { return len(NativeFactHandoffChoices(ctx)) > 0 })
+	placement := strictDecodePlacement{schema: schema, offered: func(container, key string) bool {
+		return container == "native_fact_handoff" && available() &&
+			(key != "answer_display" || len(NativeFactAnswerDisplayChoices(ctx)) > 0)
+	}}
+	if _, decodeFailure, err := decodeStrictNormalizedToolParams(name, normalized, &raw, nil, placement); err != nil {
 		return emitInvestigationCompleteParams{}, decodeFailure, err
 	}
 	var p emitInvestigationCompleteParams

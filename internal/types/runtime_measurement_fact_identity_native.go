@@ -51,8 +51,11 @@ func qualifyRuntimeMeasurementEquivalentFact(p *RuntimeMeasurementPublication, r
 			p.Tables[i].nativeDisplayDataIdentity = ""
 		}
 	}
+	// Group-column witnesses qualify a particular requested count only. They
+	// must never participate in whole-measurement equivalence, even when the
+	// producer omits the optional distribution view.
 	w := r.runtimeMeasurementFactIdentity
-	if p == nil || w == nil || original == "" || w.native == "" || w.record != runtimeSamplingDigest(r) ||
+	if p == nil || r.Predicate == RuntimeIOInFlightGroupsPredicate || w == nil || original == "" || w.native == "" || w.record != runtimeSamplingDigest(r) ||
 		w.projection != runtimeRawProjectionDigest(r, *p) {
 		return
 	}

@@ -155,12 +155,13 @@ func NormalizeRequestedAnswerDimensionRole(s string) RequestedAnswerDimensionRol
 // "diff 线索", "当前关键代码", "作用", or "影响". The label is user-facing and
 // may be any language; Role is the small typed carrier downstream can rank.
 type RequestedAnswerDimension struct {
-	RuntimeRoster *RuntimeRosterRequest        `json:"runtime_roster,omitempty"`
-	Label         string                       `json:"label"`
-	Role          RequestedAnswerDimensionRole `json:"role,omitempty"`
-	SourceQuote   string                       `json:"source_quote,omitempty"`
-	Required      bool                         `json:"required,omitempty"`
-	Index         int                          `json:"index,omitempty"`
+	RuntimeGroupMetric *RuntimeGroupMetricRequest   `json:"runtime_group_metric,omitempty"`
+	RuntimeRoster      *RuntimeRosterRequest        `json:"runtime_roster,omitempty"`
+	Label              string                       `json:"label"`
+	Role               RequestedAnswerDimensionRole `json:"role,omitempty"`
+	SourceQuote        string                       `json:"source_quote,omitempty"`
+	Required           bool                         `json:"required,omitempty"`
+	Index              int                          `json:"index,omitempty"`
 }
 
 // CurrentSourceObligationSignalKind records why a source-lane obligation had
@@ -392,6 +393,8 @@ func NormalizeRequestedAnswerDimensionProfile(raw string, in *RequestedAnswerDim
 		key := axisKey{role: role, label: strings.ToLower(label)}
 		if role == RequestedAnswerDimensionMemberSet {
 			key.scope = dim.RuntimeRoster.dimensionIdentity()
+		} else if role == RequestedAnswerDimensionCount && dim.RuntimeGroupMetric != nil {
+			key.scope = dim.RuntimeGroupMetric.identity()
 		}
 		pos, duplicate := seen[key]
 		if duplicate && (key.scope == "" || out[pos].Required || !dim.Required) {
@@ -404,6 +407,10 @@ func NormalizeRequestedAnswerDimensionProfile(raw string, in *RequestedAnswerDim
 			SourceQuote:   quote,
 			Required:      dim.Required,
 			Index:         dim.Index,
+		}
+		if dim.RuntimeGroupMetric != nil {
+			m := *dim.RuntimeGroupMetric
+			row.RuntimeGroupMetric = &m
 		}
 		if duplicate {
 			// Same typed population, now explicitly required. Keep the

@@ -131,8 +131,9 @@ func DecodeRuntimeMeasurementPublication(r ObservationRecord) (RuntimeMeasuremen
 // coalesced; conflicting publications withhold all views of that observation.
 // No values are merged across queries or sources.
 func BuildRuntimeMeasurementContract(input ObservationLedgerInput) *RuntimeMeasurementContract {
-	publications := collectRuntimeMeasurementPublications(input)
-	out := RuntimeMeasurementContract{Tables: coalesceRuntimeMeasurementPublications(publications)}
+	var out RuntimeMeasurementContract
+	publications := collectRuntimeMeasurementDisplayPublications(input, &out)
+	out.Tables = coalesceRuntimeMeasurementPublications(publications)
 	qualifyRuntimeMeasurementSourcePresentations(&out, publications)
 	out.answerDisplayIdentities = nativeAnswerDisplayPublicationIdentities(publications)
 	qualifyNativeMeasurementFacts(&out, publications)
@@ -148,6 +149,10 @@ func BuildRuntimeMeasurementContract(input ObservationLedgerInput) *RuntimeMeasu
 }
 
 func collectRuntimeMeasurementPublications(input ObservationLedgerInput) []RuntimeMeasurementPublication {
+	return collectRuntimeMeasurementDisplayPublications(input, nil)
+}
+
+func collectRuntimeMeasurementDisplayPublications(input ObservationLedgerInput, display *RuntimeMeasurementContract) []RuntimeMeasurementPublication {
 	var publications []RuntimeMeasurementPublication
 	for _, results := range [][]ToolResult{input.ToolResults, input.SystemTraceSupplementResults} {
 		for _, result := range results {
@@ -229,6 +234,7 @@ func collectRuntimeMeasurementPublications(input ObservationLedgerInput) []Runti
 						boundOriginal, replay := runtimeMeasurementOriginalSourceReplay(input, result, r.SourceRef)
 						if boundOriginal == original {
 							qualifyCurrentNativeMeasurementDisplay(&p, r.Predicate, original, replay, requested, result.TraceViewCancellation != nil)
+							display.qualifyGroupColumns(p, r)
 						}
 					}
 				}

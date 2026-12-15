@@ -173,7 +173,8 @@ func (t RuntimeMeasurementTable) Clone() RuntimeMeasurementTable {
 }
 
 type RuntimeMeasurementContract struct {
-	Tables []RuntimeMeasurementTable
+	groupColumns map[string]groupCountColumns
+	Tables       []RuntimeMeasurementTable
 	// Only current request-owned native display dimensions. Not persisted in
 	// provider publications and never used by investigation completion.
 	displayDimensionIndices []int
@@ -268,6 +269,12 @@ func (c *RuntimeMeasurementContract) Clone() *RuntimeMeasurementContract {
 	out := &RuntimeMeasurementContract{Tables: make([]RuntimeMeasurementTable, len(c.Tables)), eventRowListing: c.eventRowListing, listedEventRows: c.listedEventRows,
 		integrityCaveatForms: c.integrityCaveatForms, windowTableTwins: c.windowTableTwins}
 	out.displayDimensionIndices = append([]int(nil), c.displayDimensionIndices...)
+	if c.groupColumns != nil {
+		out.groupColumns = make(map[string]groupCountColumns, len(c.groupColumns))
+		for k, v := range c.groupColumns {
+			out.groupColumns[k] = v
+		}
+	}
 	out.nativeBusinessDiagramAnnotations = cloneNativeBusinessDiagramAnnotations(c.nativeBusinessDiagramAnnotations)
 	if c.answerDisplayIdentities != nil {
 		out.answerDisplayIdentities = make(map[string]string, len(c.answerDisplayIdentities))

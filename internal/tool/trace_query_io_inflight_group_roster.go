@@ -66,5 +66,5 @@ func traceQueryIOInFlightGroupRoster(stats *tracequery.IOInFlightStats, ref type
 	if stats.Window != nil {
 		r = types.PublishRuntimeMeasurementQueryWindow(r, stats.Window.StartTs, stats.Window.EndTs, false)
 	}
-	return r, true
+	return types.PublishIOGroupCountColumns(r, len(columns)-1, len(columns)-2), true
 }

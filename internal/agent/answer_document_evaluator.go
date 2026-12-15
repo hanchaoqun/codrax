@@ -8823,6 +8823,7 @@ func renderAnswerDocRequestedAnswerDimensions(ctx *types.AgentContext) string {
 			fmt.Fprintf(&b, " — source quote: %q", dim.SourceQuote)
 		}
 		b.WriteString("\n")
+		b.WriteString(groupCountBindingInstruction(dim, lang == "zh"))
 		if dim.Required && dim.Role == types.RequestedAnswerDimensionMemberSet {
 			if instruction := nativeDisplayDimensionBindingInstruction(ctx, dim.Index, lang == "zh"); instruction != "" {
 				b.WriteString(instruction)
@@ -13640,11 +13641,7 @@ func truncateAnswerDocPromptText(s string, max int) string {
 	if max <= 0 || len(s) <= max {
 		return s
 	}
-	trimmed := s[:max]
-	for len(trimmed) > 0 && !utf8.RuneStart(trimmed[len(trimmed)-1]) {
-		trimmed = trimmed[:len(trimmed)-1]
-	}
-	return strings.TrimSpace(trimmed) + "…[truncated]"
+	return strings.TrimSpace(types.CutPrefixRuneSafe(s, max)) + "…[truncated]"
 }
 
 // renderAnswerDocReferencedArtifactLines reminds the finalizer to keep
@@ -16788,7 +16785,8 @@ func missingRequestedAnswerDimensionsInDocument(ctx *types.AgentContext, doc *ty
 		// requested label. The model chooses the owning block by declaring the
 		// typed marker; the system neither reads answer wording nor chooses or
 		// writes members on the model's behalf.
-		if dim.Role == types.RequestedAnswerDimensionMemberSet ||
+		if dim.Role == types.RequestedAnswerDimensionCount && dim.RuntimeGroupMetric != nil ||
+			dim.Role == types.RequestedAnswerDimensionMemberSet ||
 			dim.Role == types.RequestedAnswerDimensionRelationPath ||
 			dim.Role == types.RequestedAnswerDimensionRuntimeWorkRelation ||
 			dim.Role == types.RequestedAnswerDimensionConceptualTerminalResolution {
@@ -16809,6 +16807,20 @@ func requestedDimensionCoveredByTypedDocumentShape(ctx *types.AgentContext, dim 
 	}
 	switch dim.Role {
 	case types.RequestedAnswerDimensionCount:
+		if dim.RuntimeGroupMetric != nil {
+			if ctx.AnalysisIR == nil {
+				return false
+			}
+			view := types.BuildAnswerSemanticViewForAgentContext(ctx)
+			if view != nil {
+				for _, block := range doc.Blocks {
+					if _, ok := view.RuntimeMeasurementContract.GroupCountColumn(&ctx.AnalysisIR.RequestModel, dim, block); ok {
+						return true
+					}
+				}
+			}
+			return false
+		}
 		return answerDocumentHasScalarPayload(doc)
 	case types.RequestedAnswerDimensionMemberSet:
 		if answerDocumentNativeDisplayDimensionCovered(ctx, doc, dim.Index) {
@@ -17868,6 +17880,16 @@ func answerDocumentV2VisibleTextForDimensionCoverage(doc *types.AnswerDocumentV2
 	return b.String()
 }
 
+func groupCountBindingInstruction(dim types.RequestedAnswerDimension, zh bool) string {
+	if dim.Role != types.RequestedAnswerDimensionCount || dim.RuntimeGroupMetric == nil {
+		return ""
+	}
+	if zh {
+		return fmt.Sprintf("  - 此项按第 %d 维逐组列出；完整同窗原生表只绑定那一维。无凭证时说明范围，不要改写为总数。\n", dim.RuntimeGroupMetric.RosterIndex)
+	}
+	return fmt.Sprintf("  - This count belongs to each row of dimension %d. Bind only that parent on the complete same-window native table. Without evidence state the limit, not a total.\n", dim.RuntimeGroupMetric.RosterIndex)
+}
+
 func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []types.RequestedAnswerDimension, lang string) string {
 	missing = requestedDimensionsSortedForHint(missing)
 	zh := !strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "en")
@@ -17898,6 +17920,7 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 			}
 			b.WriteString(requestedAnswerDimensionDisplayRow(index, requestedAnswerDimensionHintLabel(dim, true), true))
 			b.WriteByte('\n')
+			b.WriteString(groupCountBindingInstruction(dim, true))
 			if dim.Role == types.RequestedAnswerDimensionMemberSet {
 				if instruction := nativeDisplayDimensionBindingInstruction(ctx, dim.Index, true); instruction != "" {
 					b.WriteString(instruction)
@@ -17944,6 +17967,7 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 		}
 		b.WriteString(requestedAnswerDimensionDisplayRow(index, requestedAnswerDimensionHintLabel(dim, false), false))
 		b.WriteByte('\n')
+		b.WriteString(groupCountBindingInstruction(dim, false))
 		if dim.Role == types.RequestedAnswerDimensionMemberSet {
 			if instruction := nativeDisplayDimensionBindingInstruction(ctx, dim.Index, false); instruction != "" {
 				b.WriteString(instruction)
