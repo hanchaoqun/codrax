@@ -43,19 +43,11 @@ func (o *Orchestrator) remainingReviewCriteria(run *types.WriteWorkflowRun, plan
 	// checked-out delivery, never a similarly named pre-edit declaration.
 	var entries []repomap.FileEntry
 	for _, path := range scope {
-		if !filepath.IsLocal(path) || filepath.Ext(path) != ".py" {
+		entry, ok := reviewSourceEntry(owner, path)
+		if !ok {
 			return rows
 		}
-		full := filepath.Join(owner.WorktreePath, path)
-		physical, err := filepath.EvalSymlinks(full)
-		if err != nil || physical != full {
-			return rows
-		}
-		info, err := os.Stat(full)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > 2<<20 {
-			return rows
-		}
-		entries = append(entries, repomap.FileEntry{AbsPath: full, RelPath: path, Language: repomap.LangPython, Size: info.Size()})
+		entries = append(entries, entry)
 	}
 	files := repomap.ParseFiles(entries, owner.WorktreePath)
 	if len(files) != len(entries) {
@@ -135,9 +127,11 @@ func activeCumulativeReview(run *types.WriteWorkflowRun, active types.WriteWorkf
 // have exhausted every historical seat. Keep other diagnostic work intact.
 func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active types.WriteWorkflowBatch, plan *types.ChangePlan, report *types.ChangeReport, ledger types.VerificationProofLedger, rows []string) []string {
 	if !activeCumulativeReview(run, active) ||
-		len(plan.VerificationProbes) == 0 || plan.PatchReview == nil || plan.PatchReview.HardBlock ||
-		plan.PatchEffect == nil || plan.PatchReview.PatchEffectID != plan.PatchEffect.RecordID ||
-		plan.PatchReview.PlanID != plan.ID || plan.PatchReview.DiffFingerprint != plan.PatchEffect.DiffFingerprint {
+		len(plan.VerificationProbes) == 0 || plan.PatchEffect == nil {
+		return rows
+	}
+	if r := plan.PatchReview; r != nil && (r.HardBlock || r.PatchEffectID != plan.PatchEffect.RecordID ||
+		r.PlanID != plan.ID || r.DiffFingerprint != plan.PatchEffect.DiffFingerprint) {
 		return rows
 	}
 	scope := planSourceRepairPaths(plan, 0)
@@ -145,19 +139,40 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 		return rows
 	}
 	missing := map[string]bool{}
+	covered := map[string]bool{}
 	for _, x := range ledger.Obligations {
-		if x.Status == types.VerificationProofLedgerItemMissing && x.Kind == "changed_symbol" &&
-			x.Source == "verification_probe" && x.Category == "probe_changed_symbol" &&
-			x.ReportPlanID == plan.ID && x.ReasonCode == "verification_probe_target_execution_unobserved" &&
-			x.Path == "" && x.RelatedPath == "" && x.Symbol != "" {
+		if x.Kind != "changed_symbol" || x.Source != "verification_probe" || x.Category != "probe_changed_symbol" ||
+			x.ReportPlanID != plan.ID || x.Path != "" || x.RelatedPath != "" || x.Symbol == "" {
+			continue
+		}
+		if x.Status == types.VerificationProofLedgerItemMissing && x.ReasonCode == "verification_probe_target_execution_unobserved" {
 			missing[x.Symbol] = true
 		}
+		if x.Status == types.VerificationProofLedgerItemCovered && x.ReasonCode == "verification_probe_changed_symbol_coupled" {
+			if path, ok := strings.CutPrefix(x.Symbol, "path:"); ok && slices.Contains(scope, path) {
+				covered[x.Symbol] = true
+			}
+		}
 	}
-	if len(missing) == 0 {
+	if len(missing) == 0 && len(covered) == 0 {
 		return rows
 	}
 	owner := o.reviewSourceOwner(run, plan, report, "unverified")
 	if owner == nil || owner.ID != plan.ID || !sameReviewDeclarations(owner, plan) {
+		return rows
+	}
+	// A synthetic review may have no equivalent source PatchReview. Only
+	// retire its exact provisional file request, never a graph or behavior
+	// obligation, and never use the file as evidence for a named callable.
+	if len(covered) > 0 {
+		paths := reviewPathCriteria(run, owner, report, scope)
+		rows = slices.DeleteFunc(slices.Clone(rows), func(row string) bool {
+			ref := paths[row]
+			return covered[ref] && !missing[ref] &&
+				reviewExecutedTarget(owner, report, ref, strings.TrimPrefix(ref, "path:"), "", "") != nil
+		})
+	}
+	if plan.PatchReview == nil || len(missing) == 0 {
 		return rows
 	}
 	declared := map[string]int{}
@@ -190,6 +205,24 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 	return out
 }
 
+// Replay only the dispatch projection, without rebuilding the cumulative
+// diff or saving a second convention graph. The producer owns the entire
+// criterion, including its ledger ID. This view can never grant evidence.
+func reviewPathCriteria(run *types.WriteWorkflowRun, owner *types.ChangePlan, report *types.ChangeReport, scope []string) map[string]string {
+	view := &types.ChangePlan{
+		ID: "plan-cumulative-" + sanitizeWorkflowArtifactID(run.RunID), TargetPaths: scope,
+		VerificationProbes: types.ChangePlanVerificationProbes(owner),
+	}
+	refs := map[string]string{}
+	for _, item := range verificationProofLedgerRepairQueueItems(view, report) {
+		if item.Kind == "changed_symbol" && item.Code == "python_target_execution_unobserved" &&
+			item.EvidenceRef == "verification_probe:probe_changed_symbol" {
+			refs[impactRepairSuccessCriteria([]impactRepairQueueItem{item})[0]] = item.Symbol
+		}
+	}
+	return refs
+}
+
 // A file-level pass or another callable in the same file cannot close a
 // named request. Require a unique declaration, unique referring probe and
 // execution of the changed code owner with exactly that declaration span.
@@ -206,28 +239,66 @@ func reviewSymbolExecuted(owner *types.ChangePlan, report *types.ChangeReport, f
 			}
 		}
 	}
-	var probe types.VerificationProbe
-	for _, p := range owner.VerificationProbes {
-		if slices.Contains(p.ChangedSymbolRefs, name) {
-			if probe.ID != "" || !slices.Contains(p.ChangedSymbolRefs, "path:"+match.File) {
-				return false
-			}
-			probe = p
+	if match.Name == "" || hash == "" {
+		return false
+	}
+	target := reviewExecutedTarget(owner, report, name, match.File, probeID, hash)
+	if target == nil {
+		return false
+	}
+	for _, fn := range target.Owners {
+		if (fn.Kind == "function" || fn.Kind == "async_function") && fn.FirstLine == match.Line &&
+			fn.LastLine == match.EndLine && len(fn.ExecutedLines) > 0 {
+			return true
 		}
 	}
-	if match.Name == "" || probe.ID == "" || probeID != "" && probeID != probe.ID ||
-		!slices.Contains(types.ResolveVerificationProbeTargetExecution(owner, probe, report).Paths, match.File) {
-		return false
+	return false
+}
+
+func reviewSourceEntry(owner *types.ChangePlan, path string) (repomap.FileEntry, bool) {
+	if !filepath.IsLocal(path) || filepath.Ext(path) != ".py" {
+		return repomap.FileEntry{}, false
+	}
+	full := filepath.Join(owner.WorktreePath, path)
+	if physical, err := filepath.EvalSymlinks(full); err != nil || physical != full {
+		return repomap.FileEntry{}, false
+	}
+	info, err := os.Stat(full)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 2<<20 {
+		return repomap.FileEntry{}, false
+	}
+	return repomap.FileEntry{AbsPath: full, RelPath: path, Language: repomap.LangPython, Size: info.Size()}, true
+}
+
+func reviewExecutedTarget(owner *types.ChangePlan, report *types.ChangeReport, ref, path, probeID, hash string) *types.VerificationProbeTargetExecutionTarget {
+	var probe types.VerificationProbe
+	for _, p := range owner.VerificationProbes {
+		for _, declared := range p.ChangedSymbolRefs {
+			if declared == ref {
+				if probe.ID != "" || p.ID == "" || !slices.Contains(p.ChangedSymbolRefs, "path:"+path) {
+					return nil
+				}
+				probe = p
+			}
+		}
+	}
+	if probe.ID == "" || probeID != "" && probeID != probe.ID ||
+		!slices.Contains(types.ResolveVerificationProbeTargetExecution(owner, probe, report).Paths, path) {
+		return nil
 	}
 	// Repomap's hash is a cache prefix; require the full execution digest too.
-	body, err := os.ReadFile(filepath.Join(owner.WorktreePath, match.File))
+	entry, ok := reviewSourceEntry(owner, path)
+	if !ok {
+		return nil
+	}
+	body, err := os.ReadFile(entry.AbsPath)
 	if err != nil {
-		return false
+		return nil
 	}
 	digest := sha256.Sum256(body)
 	sha := hex.EncodeToString(digest[:])
-	if hash == "" || !strings.HasPrefix(sha, hash) {
-		return false
+	if !strings.HasPrefix(sha, hash) {
+		return nil
 	}
 	for _, cmd := range report.ExecutedCommands {
 		if cmd.Runner != "verification_probe" || cmd.Framework != "python" || cmd.ProbeExecution == nil ||
@@ -238,17 +309,11 @@ func reviewSymbolExecuted(owner *types.ChangePlan, report *types.ChangeReport, f
 		if r == nil || r.ProbeID != probe.ID || r.SourceCommitSHA != owner.AppliedCommitSHA {
 			continue
 		}
-		for _, target := range r.Targets {
-			if target.Path != match.File || target.SourceSHA256 != sha {
-				continue
-			}
-			for _, fn := range target.Owners {
-				if (fn.Kind == "function" || fn.Kind == "async_function") && fn.FirstLine == match.Line &&
-					fn.LastLine == match.EndLine && len(fn.ExecutedLines) > 0 {
-					return true
-				}
+		for i, target := range r.Targets {
+			if target.Path == path && target.SourceSHA256 == sha {
+				return &r.Targets[i]
 			}
 		}
 	}
-	return false
+	return nil
 }
