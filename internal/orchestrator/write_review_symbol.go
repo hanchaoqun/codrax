@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -36,7 +35,7 @@ func (o *Orchestrator) remainingReviewCriteria(run *types.WriteWorkflowRun, plan
 		return rows
 	}
 	owner := o.reviewSourceOwner(run, plan, report, "unverified")
-	if owner == nil || owner.ID != plan.ID || !reflect.DeepEqual(owner.VerificationProbes, plan.VerificationProbes) ||
+	if owner == nil || owner.ID != plan.ID || !sameReviewProbes(owner.VerificationProbes, plan.VerificationProbes) ||
 		!slices.Equal(scope, planSourceRepairPaths(owner, 0)) {
 		return rows
 	}

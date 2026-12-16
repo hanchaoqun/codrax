@@ -53,13 +53,35 @@ func (o *Orchestrator) reviewSourceOwner(run *types.WriteWorkflowRun, source *ty
 	return applied
 }
 
+// Empty optional lists disappear on persistence, including expected_stdout
+// for an assertion-only probe. Compare copies so neither declaration changes.
+// Keep order, bytes and every other field (including future fields) exact.
+func sameReviewProbes(a, b []types.VerificationProbe) bool {
+	optional := func(values []string) []string {
+		if len(values) == 0 {
+			return nil
+		}
+		return values
+	}
+	wire := func(p types.VerificationProbe) types.VerificationProbe {
+		p.ExpectedStdout = optional(p.ExpectedStdout)
+		p.ContractRefs = optional(p.ContractRefs)
+		p.PlacementRefs = optional(p.PlacementRefs)
+		p.ChangedSymbolRefs = optional(p.ChangedSymbolRefs)
+		return p
+	}
+	return slices.EqualFunc(a, b, func(x, y types.VerificationProbe) bool {
+		return reflect.DeepEqual(wire(x), wire(y))
+	})
+}
+
 // A synthetic plan has no native assertion receipts. Compare the complete
 // verification declarations, not just behavior IDs or passing test names.
 func sameReviewDeclarations(owner, plan *types.ChangePlan) bool {
 	return owner != nil && plan != nil &&
 		reflect.DeepEqual(types.ChangePlanVerificationBehaviorContracts(owner), types.ChangePlanVerificationBehaviorContracts(plan)) &&
 		reflect.DeepEqual(types.ChangePlanVerificationProjectTestObservations(owner), types.ChangePlanVerificationProjectTestObservations(plan)) &&
-		reflect.DeepEqual(owner.VerificationProbes, plan.VerificationProbes) &&
+		sameReviewProbes(owner.VerificationProbes, plan.VerificationProbes) &&
 		slices.Equal(planSourceRepairPaths(owner, 0), planSourceRepairPaths(plan, 0))
 }
 
