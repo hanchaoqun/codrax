@@ -3014,58 +3014,15 @@ func traceQueryBuildIndex(ctx context.Context, path string, p traceQueryParams, 
 	}
 	opts := traceQueryWindowedIndexOptions(p, timeStart, timeEnd)
 	if info.Size() < traceQueryWindowedIndexMinBytes {
-		// Preserve the small-file full-index fast path. Byte size is not an
-		// event-density guarantee: only a typed event-budget refusal authorizes
-		// a retry against the request's already explicit window. Capture the
-		// complete source universe before either read, including bundle leaves.
-		version, versionErr := tracequery.CaptureTraceSourceVersionContext(ctx, path)
-		idx, buildErr := tracequery.BuildIndex(ctx, path)
-		limitErr := traceQuerySoleIndexLimit(buildErr)
-		if limitErr == nil || limitErr.MaxEvents <= 0 {
-			return idx, buildErr
-		}
-		if versionErr != nil {
-			return nil, versionErr
-		}
-		if err := version.ValidateContext(ctx, path); err != nil {
-			return nil, err
-		}
-		// The legacy large-file scoped byte budget remains unchanged below.
-		// This new recovery must not acquire that larger budget merely because
-		// a small file happened to be dense. Every retry inherits the refused
-		// build's actual cap, including relation/padding fallbacks.
-		opts.MaxEvents = limitErr.MaxEvents
-		idx, buildErr = traceQueryBuildWindowedIndex(ctx, path, p, timeStart, timeEnd, opts)
-		if err := version.ValidateContext(ctx, path); err != nil {
-			return nil, err
-		}
-		return idx, buildErr
+		return tracequery.BuildIndexFullFirst(ctx, path, 0, opts, func(retry tracequery.BuildOptions) (*tracequery.Index, error) {
+			return traceQueryBuildWindowedIndex(ctx, path, p, timeStart, timeEnd, retry)
+		})
 	}
 	return traceQueryBuildWindowedIndex(ctx, path, p, timeStart, timeEnd, opts)
 }
 
-// A joined physical/close/cancellation failure must not become a recoverable
-// density error. Accept only a single, bounded unwrap chain; no error-text
-// matching, and no traversal of cyclic or multi-cause error graphs.
 func traceQuerySoleIndexLimit(err error) *tracequery.IndexEventLimitError {
-	for depth := 0; err != nil && depth < 32; depth++ {
-		if limit, ok := err.(*tracequery.IndexEventLimitError); ok {
-			return limit
-		}
-		switch wrapped := err.(type) {
-		case interface{ Unwrap() []error }:
-			causes := wrapped.Unwrap()
-			if len(causes) != 1 {
-				return nil
-			}
-			err = causes[0]
-		case interface{ Unwrap() error }:
-			err = wrapped.Unwrap()
-		default:
-			return nil
-		}
-	}
-	return nil
+	return tracequery.SoleIndexLimit(err)
 }
 
 func traceQueryBuildWindowedIndex(ctx context.Context, path string, p traceQueryParams, timeStart, timeEnd float64, opts tracequery.BuildOptions) (*tracequery.Index, error) {
