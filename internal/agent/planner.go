@@ -1846,6 +1846,25 @@ func plannerProbeRepairAdvice(ctx *types.AgentContext) string {
 				t.InvocationBindingSHA256 == types.VerificationProbeTargetInvocationSHA256(cmd.ProbeExecution) {
 				child = true
 			}
+		case types.ExecutedCommandOutcomeSyntheticNoTests,
+			types.ExecutedCommandOutcomeSyntaxCheckFallback,
+			types.ExecutedCommandOutcomeSyntaxPreflight,
+			types.ExecutedCommandOutcomeSuiteSkipped,
+			types.ExecutedCommandOutcomeSuiteContinued,
+			types.ExecutedCommandOutcomeRunnerMissing,
+			types.ExecutedCommandOutcomeTimeout,
+			types.ExecutedCommandOutcomeOOM,
+			types.ExecutedCommandOutcomeCPULimit,
+			types.ExecutedCommandOutcomeParserError,
+			types.ExecutedCommandOutcomeZeroTests,
+			types.ExecutedCommandOutcomeNotConfigured,
+			types.ExecutedCommandOutcomeProbeConfigError,
+			types.ExecutedCommandOutcomeExpectedFailureObserved,
+			types.ExecutedCommandOutcomeExpectedFailureNotObserved,
+			types.ExecutedCommandOutcomeBaselineUnavailable,
+			types.ExecutedCommandOutcomeFailed:
+			// No invocation advice for unrelated or unavailable outcomes.
+			continue
 		}
 	}
 	var advice []string

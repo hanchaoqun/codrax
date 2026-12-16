@@ -85,6 +85,7 @@ var registeredOutcomeSwitches = []outcomeSwitchRegistration{
 	{dir: "internal/tracecatalog", file: "execution_navigation.go", fn: "NavigationQueries", domain: outcomeDomainCatalog},
 	{dir: "internal/tracecatalog", file: "execution_navigation.go", fn: "SpecificationGroups", domain: outcomeDomainCatalog},
 	{dir: "internal/types", file: "runtime_measurement_acquisition_status.go", fn: "runtimeMeasurementAcquisitionSide", domain: outcomeDomainCatalog},
+	{dir: "internal/agent", file: "planner.go", fn: "plannerProbeRepairAdvice", domain: outcomeDomainCommand},
 	{dir: "internal/types", file: "change_plan.go", fn: "executedCommandUnavailableReasonCode"},
 	{dir: "internal/types", file: "change_plan.go", fn: "executedCommandFailed"},
 	{dir: "internal/types", file: "verification_proof_profile.go", fn: "verificationProofCommandUnavailableReasonCode"},
