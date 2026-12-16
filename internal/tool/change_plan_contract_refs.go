@@ -40,15 +40,11 @@ func validatePlanBehaviorContractRefs(plan *types.ChangePlan) (rej string, reaso
 		return "", "", nil
 	}
 	res := resolveBehaviorContractIDs(plan)
-	active := res.ActiveIDs()
+	allowed := res.ProbeAndTestRefIDs()
 	placementIDs := types.PlacementRequiredWriteBehaviorContractIDs(res.Contracts)
-	// Active and eligible as a probe or test reference are different sets.
-	// A command observation has its own executor even when planning-only.
-	// Use the same generation for admission and for the suggested repairs.
-	for _, c := range res.Contracts {
-		if c.CommandObservation != nil {
-			delete(active, strings.TrimSpace(c.ID))
-			delete(placementIDs, strings.TrimSpace(c.ID))
+	for id := range placementIDs {
+		if _, ok := allowed[id]; !ok {
+			delete(placementIDs, id)
 		}
 	}
 	hasContractDomain := len(res.Contracts) > 0 || len(res.Tombstones) > 0
@@ -58,13 +54,13 @@ func validatePlanBehaviorContractRefs(plan *types.ChangePlan) (rej string, reaso
 	if hasContractDomain {
 		for i, probe := range plan.VerificationProbes {
 			for _, ref := range probe.ContractRefs {
-				if msg, retired := behaviorContractRefRejection(res, active, ref, fmt.Sprintf("verification_probes[%d].contract_refs", i)); msg != "" {
+				if msg, retired := behaviorContractRefRejection(res, allowed, ref, fmt.Sprintf("verification_probes[%d].contract_refs", i)); msg != "" {
 					return msg, probeContractRefReason(retired), []string{"$.verification_probes[].contract_refs", "$.changes[].verification_probes[].contract_refs"}
 				}
 			}
 			for _, ref := range probe.PlacementRefs {
 				field := fmt.Sprintf("verification_probes[%d].placement_refs", i)
-				if msg, retired := behaviorContractRefRejection(res, active, ref, field); msg != "" {
+				if msg, retired := behaviorContractRefRejection(res, allowed, ref, field); msg != "" {
 					return msg, probeContractRefReason(retired), []string{"$.verification_probes[].placement_refs", "$.changes[].verification_probes[].placement_refs"}
 				}
 				if _, ok := placementIDs[strings.TrimSpace(ref)]; !ok {
@@ -82,7 +78,7 @@ func validatePlanBehaviorContractRefs(plan *types.ChangePlan) (rej string, reaso
 	}
 	for i, observation := range plan.ProjectTestObservations {
 		for _, ref := range observation.ContractRefs {
-			if msg, retired := behaviorContractRefRejection(res, active, ref, fmt.Sprintf("project_test_observations[%d].contract_refs", i)); msg != "" {
+			if msg, retired := behaviorContractRefRejection(res, allowed, ref, fmt.Sprintf("project_test_observations[%d].contract_refs", i)); msg != "" {
 				reason := projectTestObservationContractRefsFailedReason
 				if retired {
 					reason = projectTestObservationContractRefRetiredReason
@@ -126,19 +122,19 @@ func probeContractRefReason(retired bool) string {
 // behaviorContractRefRejection words the rejection by resolved status. The
 // retired wording names the failed attempt and its evidence so the planner
 // can see why the id is closed instead of guessing at a typo.
-func behaviorContractRefRejection(res types.WriteBehaviorContractResolution, active map[string]struct{}, ref, field string) (string, bool) {
+func behaviorContractRefRejection(res types.WriteBehaviorContractResolution, allowed map[string]struct{}, ref, field string) (string, bool) {
 	status, tombstone := res.Lookup(ref)
 	switch status {
 	case types.WriteBehaviorContractIDActive:
-		if _, eligible := active[strings.TrimSpace(ref)]; !eligible {
-			return fmt.Sprintf("%s: %q belongs to an independent command. Remove this reference; do not reproduce the command in a probe. Use only matching behavior IDs from %s. Omit observations with no matching behavior; keep direct in-process checks for changed targets.", field, ref, formatStringSet(active)), false
+		if _, eligible := allowed[strings.TrimSpace(ref)]; !eligible {
+			return fmt.Sprintf("%s: %q belongs to an independent command. Remove this reference; do not reproduce the command in a probe. Use only matching behavior IDs from %s. Omit observations with no matching behavior; keep direct in-process checks for changed targets.", field, ref, formatStringSet(allowed)), false
 		}
 		return "", false
 	case types.WriteBehaviorContractIDRetired:
 		return fmt.Sprintf("%s contains behavior_contract id %q which %s and can no longer be verified; use one of %s",
-			field, ref, describeBehaviorContractTombstone(tombstone), formatStringSet(active)), true
+			field, ref, describeBehaviorContractTombstone(tombstone), formatStringSet(allowed)), true
 	default:
-		return fmt.Sprintf("%s contains unknown behavior_contract id %q; use one of %s", field, ref, formatStringSet(active)), false
+		return fmt.Sprintf("%s contains unknown behavior_contract id %q; use one of %s", field, ref, formatStringSet(allowed)), false
 	}
 }
 

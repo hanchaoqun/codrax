@@ -8505,16 +8505,12 @@ func lineLooksLikeCommentOnly(text string) bool {
 }
 
 func proofFollowupContractRefsFromCriteria(criteria []string, plan *types.ChangePlan) []string {
-	if len(criteria) == 0 || plan == nil || len(plan.BehaviorContracts) == 0 {
+	if len(criteria) == 0 || plan == nil {
 		return nil
 	}
-	valid := map[string]bool{}
-	for _, contract := range plan.BehaviorContracts {
-		id := strings.TrimSpace(contract.ID)
-		if id != "" {
-			valid[id] = true
-		}
-	}
+	// Durable criteria can predate retirement or command separation.
+	// Authorize additions against the same generation as the public emitter.
+	valid := types.ResolveChangePlanBehaviorContractIDs(plan).ProbeAndTestRefIDs()
 	var refs []string
 	for _, row := range criteria {
 		for _, field := range strings.Fields(row) {
@@ -8524,7 +8520,7 @@ func proofFollowupContractRefsFromCriteria(criteria []string, plan *types.Change
 			}
 			for _, raw := range strings.Split(value, ",") {
 				ref := strings.TrimSpace(raw)
-				if ref != "" && valid[ref] {
+				if _, ok := valid[ref]; ok {
 					refs = append(refs, ref)
 				}
 			}

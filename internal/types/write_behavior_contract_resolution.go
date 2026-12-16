@@ -51,11 +51,24 @@ func (r WriteBehaviorContractResolution) Lookup(id string) (WriteBehaviorContrac
 	return WriteBehaviorContractIDUnknown, nil
 }
 
-// ActiveIDs is the set of ids a contract_refs entry may name.
+// ActiveIDs includes every current obligation, regardless of its executor.
 func (r WriteBehaviorContractResolution) ActiveIDs() map[string]struct{} {
 	ids := writeBehaviorContractIDs(r.Contracts)
 	for _, tombstone := range r.Tombstones {
 		delete(ids, strings.TrimSpace(tombstone.ID))
+	}
+	return ids
+}
+
+// ProbeAndTestRefIDs is the shared admission set for explicit references and
+// controller completion. Independent commands retain their own executor even
+// when planning-only. Exclude the whole ID if a legacy snapshot repeats it.
+func (r WriteBehaviorContractResolution) ProbeAndTestRefIDs() map[string]struct{} {
+	ids := r.ActiveIDs()
+	for _, c := range r.Contracts {
+		if c.CommandObservation != nil {
+			delete(ids, strings.TrimSpace(c.ID))
+		}
 	}
 	return ids
 }
