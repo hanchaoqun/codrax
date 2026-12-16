@@ -29,7 +29,8 @@ func writeRequestedInvocationsSchema() map[string]any {
 	channel := func(comparison string) map[string]any {
 		return map[string]any{
 			"type":        []string{"string", "object"},
-			"description": "Report only: {\"report_as\":\"new-id\"}. For a comparison: " + comparison,
+			"minLength":   1, // Empty strings are reserved for omitted channels after decoding.
+			"description": "Omit unused channels. Report only: {\"report_as\":\"new-id\"}. For a comparison: " + comparison,
 			"required":    []string{"report_as"}, "additionalProperties": false,
 			"properties": map[string]any{"report_as": map[string]any{"type": "string", "minLength": 1}},
 		}
