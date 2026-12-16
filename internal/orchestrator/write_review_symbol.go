@@ -183,6 +183,7 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 	}
 	exact := map[string]string{}
 	var order []string
+	missingPath := false
 	for _, item := range verificationConfidenceRepairQueueItems(plan, report) {
 		if item.Kind != "changed_symbol" || item.EvidenceRef != "verification_probe:probe_changed_symbol" ||
 			item.Code != "verification_probe_target_execution_unobserved" || !missing[item.Symbol] ||
@@ -191,8 +192,19 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 		}
 		exact[item.Symbol] = impactRepairSuccessCriteria([]impactRepairQueueItem{item})[0]
 		order = append(order, item.Symbol)
+		missingPath = missingPath || strings.HasPrefix(item.Symbol, "path:")
 	}
 	aliases := reviewSymbolAliases(plan, scope, rows)
+	// A retry that merely imported the module cannot reproduce the old
+	// provisional row from its own report. Recover that dispatch identity
+	// from the original snapshot, but use only the current missing verdict.
+	if missingPath {
+		for row, prior := range o.originalReviewPaths(run, owner, scope) {
+			if exact[prior] != "" && !covered[prior] {
+				aliases[row] = reviewSymbolRequest{name: prior}
+			}
+		}
+	}
 	out := slices.Clone(rows)
 	for i, row := range out {
 		if canonical := exact[aliases[row].name]; canonical != "" {
@@ -200,9 +212,37 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 		}
 	}
 	for _, symbol := range order {
-		out = append(out, exact[symbol])
+		if !slices.Contains(out, exact[symbol]) {
+			out = append(out, exact[symbol])
+		}
 	}
 	return out
+}
+
+// The selected source attempt minted the cumulative criteria. A historical
+// execution may identify a provisional row, never satisfy the current check.
+func (o *Orchestrator) originalReviewPaths(run *types.WriteWorkflowRun, owner *types.ChangePlan, scope []string) map[string]string {
+	source := workflowReportOwningBatch(run, owner.ID)
+	if source == nil || source.ID == "" || source.ID == run.ActiveBatchID ||
+		workflowProgressReasonCount(run, source.ID, "cumulative_actual_diff_review_followup_requested") != 1 {
+		return nil
+	}
+	attempt, ok := selectedWorkflowReportAttempt(run, owner.ID)
+	if !ok || attempt.Kind != "verify" || attempt.Status != "passed" || !isExactReportRef(attempt.ReportID) || attempt.ReportID != source.VerifyRef {
+		return nil
+	}
+	first, _ := o.loadWorkflowAttemptReport(attempt)
+	if first == nil || !first.Passed || first.PlanID != owner.ID {
+		return nil
+	}
+	paths := reviewPathCriteria(run, owner, first, scope)
+	for row, ref := range paths {
+		path, ok := strings.CutPrefix(ref, "path:")
+		if !ok || !slices.Contains(scope, path) || reviewExecutedTarget(owner, first, ref, path, "", "") == nil {
+			delete(paths, row)
+		}
+	}
+	return paths
 }
 
 // Replay only the dispatch projection, without rebuilding the cumulative
