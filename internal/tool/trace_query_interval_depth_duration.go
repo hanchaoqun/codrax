@@ -8,6 +8,15 @@ import (
 	"github.com/hanchaoqun/codrax/internal/tracequery"
 )
 
+// A duration is not a run length when the same peak recurs. Do not
+// count spans from a possibly truncated timeline or infer them from gaps.
+func disjointPeakDuration(d *tracequery.IntervalDepthDuration) string {
+	if d == nil || d.PeakSpans < 2 || d.PeakDepth <= 0 || !(d.PeakDurationMs > 0 && d.PeakDurationMs <= d.WindowMs) {
+		return ""
+	}
+	return fmt.Sprintf("峰值分 %d 段，合计 %.12g ms。", d.PeakSpans, d.PeakDurationMs)
+}
+
 // These are display values from the same group/window as the other native
 // scalars. Keep one formatting path for the tool head, investigation/final
 // context and source-bound table notes; nil must not become a printed zero.
@@ -40,6 +49,10 @@ func writeTraceIntervalDepthDurationHead(b *strings.Builder, stats *tracequery.W
 		value := traceQueryIntervalDepthDuration(d)
 		if value == "" {
 			return false
+		}
+		if spans := disjointPeakDuration(d); spans != "" {
+			value = fmt.Sprintf("同时 %d 个，%s占全窗 %.12g%%（分母 %.12g ms）；本组零贡献 %.12g ms。",
+				d.PeakDepth, spans, d.PeakDurationMs/d.WindowMs*100, d.WindowMs, d.ZeroContributionMs)
 		}
 		if !basisWritten {
 			b.WriteString("- 峰值持续时间与非零覆盖时长口径不同；各组仅含已确认区间，不证明系统或设备饱和、空闲或响应根因。\n")

@@ -193,6 +193,8 @@ func capabilityMetricDescriptors() []MetricCapability {
 			o("window_stats.io_inflight.operation_rollups.values", "peak_requests mean_requests", "requests", "peak and time-weighted mean recomputed on the full merged timeline"),
 			o("window_stats.io_inflight.groups.depth_duration", "peak_duration_ms zero_contribution_ms window_ms", "ms", "time at peak depth, time with no admitted contribution, and full selected width; exact before display caps, not hardware saturation or idle"),
 			o("window_stats.io_inflight.groups.depth_duration", "peak_depth", "requests", "the maximum simultaneous paired requests in this group, not hardware capacity"),
+			o("window_stats.io_inflight.groups.depth_duration", "peak_spans", "count", "disjoint spans at peak depth before timeline truncation; peak duration sums these spans"),
+			o("window_stats.io_inflight.operation_rollups.depth_duration", "peak_spans", "count", "disjoint peak spans on the merged timeline, not the sum of operation span counts"),
 			o("window_stats.io_inflight.groups.values", "request_ms", "request·ms", "integral of depth; not elapsed response time"),
 			o("window_stats.io_inflight.groups.segments", "start_ts end_ts", "seconds", "bounded prefix of constant-depth half-open intervals on the trace axis"),
 			o("window_stats.io_inflight.groups.segments", "requests", "requests", "simultaneous admitted complete requests in that interval"),

@@ -54,6 +54,12 @@ func (a ioInFlightEndpointAccount) cells() []string {
 	return []string{strconv.Itoa(a.BothInside), strconv.Itoa(a.IssueOnly), strconv.Itoa(a.CompleteOnly), strconv.Itoa(a.NeitherInside)}
 }
 
+// A roster row has no endpoint columns. Keep the validated partition
+// alongside that row, independently of a distribution or subtotal selector.
+func (a ioInFlightEndpointAccount) partitionNote() string {
+	return fmt.Sprintf("已配对请求：两端在窗 %d、仅发起 %d、仅完成 %d、两端在窗外 %d。", a.BothInside, a.IssueOnly, a.CompleteOnly, a.NeitherInside)
+}
+
 func (a ioInFlightEndpointAccount) countsNote(layer, family, dev, op string) string {
 	return fmt.Sprintf("%s/%s %s %s：窗内发起事件 %d；已配对请求中，发起在窗内 %d，完成在窗内 %d，两端均在窗内 %d。",
 		sanitizeForBanner(layer), sanitizeForBanner(family), sanitizeForBanner(dev), sanitizeForBanner(op), a.issues, a.pairedStarts(), a.pairedCompletions(), a.BothInside)
@@ -114,12 +120,16 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 		note := ioResidenceNote(r, count)
 		if ok {
 			note += account.balanceNote()
+			if !includeRollups { // distribution rows already contain all four cells
+				note += account.partitionNote()
+			}
 		}
 		// Read from this group's sweep (including the rollup's own sweep),
 		// never from rounded busy time, peak duration or another row.
 		if depth != nil && depth.WindowMs > 0 && !math.IsInf(depth.WindowMs, 0) &&
 			depth.ZeroContributionMs >= 0 && depth.ZeroContributionMs <= depth.WindowMs {
 			note += fmt.Sprintf("本组零贡献 %.12g ms。", depth.ZeroContributionMs)
+			note += disjointPeakDuration(depth)
 		}
 		if note != "" {
 			note = fmt.Sprintf("第 %d 行 %s", i+1, note)
@@ -146,7 +156,7 @@ func ioInFlightRollupSummary(g tracequery.IOInFlightOperationRollup) string {
 	}
 	v := ioInFlightValueCells(g.Values)
 	return a.countsNote(g.Layer, g.EndpointFamily, g.Dev, fmt.Sprintf("同层同设备 %d 种操作合并", g.OperationCount)) +
-		ioResidenceNote(g.FullResidenceMs, g.AcceptedPairCount) + a.balanceNote() +
+		ioResidenceNote(g.FullResidenceMs, g.AcceptedPairCount) + a.balanceNote() + disjointPeakDuration(g.DepthDuration) +
 		fmt.Sprintf("配对 %d；均在窗内 %d，仅发起 %d，仅完成 %d，两端均在窗外 %d；在途并集 %s ms，累计 %s 请求·ms，峰值 %s 请求，平均 %s 请求。不能据此判断设备排队。",
 			g.AcceptedPairCount, a.BothInside, a.IssueOnly, a.CompleteOnly, a.NeitherInside, v[2], v[3], v[0], v[1])
 }
