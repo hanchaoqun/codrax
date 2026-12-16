@@ -215,6 +215,11 @@ func bindWriteCommandOrigins(raw string, existingTests int, specs []writeRequest
 			// argv, contract IDs or assertions as new evidence.
 			channel := c.CommandObservation.Channel
 			field := prefix + "." + channel + "_contract_ref"
+			if s.inlineReports[channel] {
+				repair.Fields = append(repair.Fields, field)
+				links = append(links, channel+"→"+field)
+				continue
+			}
 			target := fmt.Sprintf("behavior_contracts[%d]", j)
 			if repair.Metadata == nil {
 				repair.Metadata = make(map[string]string)

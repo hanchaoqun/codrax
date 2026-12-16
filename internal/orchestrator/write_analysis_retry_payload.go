@@ -2,7 +2,6 @@ package orchestrator
 
 import (
 	"encoding/json"
-	"slices"
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/tool"
@@ -19,22 +18,21 @@ func renderWriteAnalysisRetryPayload(ir *types.WriteAnalysisIR) string {
 	if ir == nil {
 		return ""
 	}
-	contracts := slices.Clone(ir.Request.BehaviorContracts)
-	invocations, err := tool.UnbindWriteRequestedInvocationsForRetry(contracts, ir.Request.Constraints...)
+	contracts, invocations, err := tool.WriteAnalysisRetryFields(ir.Request.BehaviorContracts, ir.Request.Constraints...)
 	if err != nil {
 		return "" // There is no lossless public repair template for this IR.
 	}
 	payload := struct {
-		RawRequest         string                        `json:"raw_request"`
-		Task               types.WriteTask               `json:"task"`
-		Risk               types.WriteRiskProfile        `json:"risk"`
-		ScopeAnchors       []string                      `json:"scope_anchors,omitempty"`
-		Constraints        []types.WriteConstraint       `json:"constraints,omitempty"`
-		ExpectedOutcomes   []string                      `json:"expected_outcomes,omitempty"`
-		BehaviorContracts  []types.WriteBehaviorContract `json:"behavior_contracts,omitempty"`
-		CommandInvocations json.RawMessage               `json:"command_invocations,omitempty"`
-		PhaseProposal      types.PhaseProposal           `json:"phase_proposal,omitempty"`
-		ApplicablePitfalls []string                      `json:"applicable_pitfalls,omitempty"`
+		RawRequest         string                  `json:"raw_request"`
+		Task               types.WriteTask         `json:"task"`
+		Risk               types.WriteRiskProfile  `json:"risk"`
+		ScopeAnchors       []string                `json:"scope_anchors,omitempty"`
+		Constraints        []types.WriteConstraint `json:"constraints,omitempty"`
+		ExpectedOutcomes   []string                `json:"expected_outcomes,omitempty"`
+		BehaviorContracts  []any                   `json:"behavior_contracts,omitempty"`
+		CommandInvocations json.RawMessage         `json:"command_invocations,omitempty"`
+		PhaseProposal      types.PhaseProposal     `json:"phase_proposal,omitempty"`
+		ApplicablePitfalls []string                `json:"applicable_pitfalls,omitempty"`
 	}{
 		RawRequest:         ir.Request.RawRequest,
 		Task:               ir.Request.Task,

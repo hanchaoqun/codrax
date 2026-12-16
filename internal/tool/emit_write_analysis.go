@@ -254,7 +254,7 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 	if msg := validateWriteBehaviorContractEnums(p.BehaviorContracts); msg != "" {
 		return errResult(t.Name(), msg), nil
 	}
-	invocations, err := decodeWriteRequestedInvocations(p.CommandInvocations)
+	invocations, err := decodeWriteRequestedInvocations(p.CommandInvocations, &p.BehaviorContracts)
 	if err != nil {
 		return errResult(t.Name(), "emit_write_analysis rejected: "+err.Error()), nil
 	}
@@ -515,7 +515,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 						},
 						"expected": map[string]any{
 							"type":        "string",
-							"description": `For each report-only command_invocations channel use "operator":"satisfies","expected":"" and put the description in subject. A nonempty satisfies operand on a command remains unverified. For ordinary satisfies, describe the behavior. For comparisons supply the operand, not an explanation: contains/not_contains take the literal substring; equals/not_equals take the observable value.`,
+							"description": "For report-only channels use report_as in command_invocations instead of a behavior contract. A nonempty satisfies operand on a command remains unverified. For ordinary satisfies, describe the behavior. For comparisons supply the literal operand, not an explanation.",
 						},
 						"transition": map[string]any{
 							"type": "object",
