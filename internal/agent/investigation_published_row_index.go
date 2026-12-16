@@ -17,6 +17,8 @@ type investigationOfferedView struct {
 
 type investigationViewPublications map[investigationOfferedView]bool
 
+const investigationIndexLimits = "Use table groups, units and limits; a difference of counts alone does not identify excluded members. Opinions cannot prove or rule out states or causes."
+
 func unaddressedInvestigationUnits(units []types.InvestigationInterpretationUnit) bool {
 	return len(units) >= 2 && !slices.ContainsFunc(units, func(u types.InvestigationInterpretationUnit) bool {
 		return len(u.NativeRefs) != 0
@@ -80,30 +82,94 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 		omitted -= p.unitBytes[i]
 	}
 	var header string
+	try := func(at, i int, reuseGroups bool) {
+		next := slices.Insert(slices.Clone(ordinals), at, i)
+		var notice string
+		if len(next) < n {
+			notice = "\n" + investigationOmissionNotice("declared units", n, next, omitted-p.unitBytes[i])
+		}
+		lead, body, ok := set.encodeRows(next, min(headerBudget, overhead-len(notice)), bodyBudget, reuseGroups)
+		if ok {
+			header, ordinals = lead, next
+			omitted -= p.unitBytes[i]
+			p.shown, p.text, p.publishedBytes, p.contextOmittedUnits = ordinals, body+notice, len(body), 0
+			p.partial = len(next) < n
+		}
+	}
 	for _, addressed := range []bool{true, false} {
 		for i, unit := range set.units {
 			at, already := slices.BinarySearch(ordinals, i)
 			if already || addressed != (len(unit.NativeRefs) > 0) || len(unit.Text) > bodyBudget {
 				continue
 			}
-			next := slices.Insert(slices.Clone(ordinals), at, i)
-			notice := "\n" + investigationOmissionNotice("declared units", n, next, omitted-p.unitBytes[i])
-			lead, body, ok := set.encode(next, min(headerBudget, overhead-len(notice)), bodyBudget)
-			if ok {
-				header, ordinals = lead, next
-				omitted -= p.unitBytes[i]
-				p.shown, p.text, p.publishedBytes, p.contextOmittedUnits = ordinals, body+notice, len(body), 0
-			}
+			try(at, i, false)
+		}
+	}
+	// Only extend the successful selection. Favor new published rows over
+	// another explanation of the same operands, never inspecting the prose.
+	// Stable ties and final output both follow original source order.
+	if len(set.units) == n && len(ordinals) < n {
+		for _, i := range set.additionalRowOrder(ordinals, bodyBudget) {
+			at, _ := slices.BinarySearch(ordinals, i)
+			try(at, i, true)
 		}
 	}
 	return header, p
 }
 
+func (set publishedInvestigationRows) additionalRowOrder(shown []int, budget int) []int {
+	type row struct {
+		investigationOfferedView
+		index int
+	}
+	grouped := false
+	seen := map[row]bool{}
+	collect := func(i int, dst map[row]bool) {
+		for j, r := range set.units[i].NativeRefs {
+			c := set.contexts[i][j]
+			grouped = grouped || c.publishedInRequest && len(c.RowGroups) != 0
+			for _, index := range r.RowIndices {
+				key := row{investigationOfferedView{r.ObservationID, r.View}, index}
+				if !seen[key] {
+					dst[key] = true
+				}
+			}
+		}
+	}
+	for _, i := range shown {
+		collect(i, seen)
+	}
+	var order []int
+	coverage := make([]int, len(set.units))
+	for i, u := range set.units {
+		if _, present := slices.BinarySearch(shown, i); present || len(u.Text) > budget {
+			continue
+		}
+		more := map[row]bool{}
+		collect(i, more)
+		coverage[i] = len(more)
+		if len(u.NativeRefs) == 0 {
+			coverage[i] = -1 // addressed findings first, as above
+		}
+		order = append(order, i)
+	}
+	if !grouped {
+		return nil
+	}
+	slices.SortStableFunc(order, func(i, j int) int { return coverage[j] - coverage[i] })
+	return order
+}
+
 func (set publishedInvestigationRows) encode(ordinals []int, headerBudget, bodyBudget int) (string, string, bool) {
+	return set.encodeRows(ordinals, headerBudget, bodyBudget, false)
+}
+
+func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, bodyBudget int, reuseGroups bool) (string, string, bool) {
 	var sources []string
 	var units [][]any
 	var addresses [][][]any
 	var offered []types.InvestigationInterpretationUnit
+	reused := false
 	for _, i := range ordinals {
 		u := set.units[i]
 		refs := [][]any{}
@@ -115,7 +181,24 @@ func (set publishedInvestigationRows) encode(ordinals []int, headerBudget, bodyB
 				sources = append(sources, r.ObservationID)
 			}
 			ref := []any{index, r.View, r.RowIndices}
-			if len(c.ParentGroup) != 0 || len(c.RowGroups) != 0 {
+			if reuseGroups && len(c.RowGroups) > 0 {
+				// The exact table already supplies the group columns and
+				// values. Keep each cited row's role in citation order, not
+				// a split at the original table's detail count.
+				if !c.publishedInRequest || len(r.RowIndices) != len(c.RowGroups) {
+					return "", "", false
+				}
+				roles := make([]string, len(c.RowGroups))
+				for k, g := range c.RowGroups {
+					roles[k] = g.Role
+				}
+				group := map[string]any{"row_roles": roles}
+				if len(c.ParentGroup) > 0 {
+					group["parent_group"] = c.ParentGroup
+				}
+				ref = append(ref, group)
+				reused = true
+			} else if len(c.ParentGroup) != 0 || len(c.RowGroups) != 0 {
 				ref = append(ref, c.investigationGroupOwnership)
 			}
 			refs = append(refs, ref)
@@ -123,6 +206,18 @@ func (set publishedInvestigationRows) encode(ordinals []int, headerBudget, bodyB
 		units = append(units, investigationIndexedUnit(i, refs, u))
 		addresses = append(addresses, refs)
 		offered = append(offered, u)
+	}
+	if reuseGroups {
+		if !reused {
+			return "", "", false
+		}
+		const header = "## Independent Investigation Interpretation\n\nAdvisory [unit,refs,text,boundaries?,unverified support_refs?]. Refs [source,view,rows,group?] index supplied tables (zero-based); [] unaddressed. observation_ids="
+		entries := map[string]any{
+			"limits": investigationIndexLimits,
+			"units":  units,
+		}
+		ids, _ := json.Marshal(sources)
+		return investigationIndexPayload(header, ids, entries, headerBudget, bodyBudget)
 	}
 	if len(sources) == 0 {
 		// Only share the schema, not the reference status: every entry
@@ -154,7 +249,11 @@ func (set publishedInvestigationRows) encode(ordinals []int, headerBudget, bodyB
 }
 
 func investigationInlineIndex(schema string, ids []byte, entries any, headerBudget, bodyBudget int) (string, string, bool) {
-	header := "## Independent Investigation Interpretation\n\nAdvisory only. " + schema + " [source, view, rows, group?] index supplied tables (zero-based); [] has no native address. Use each table's limits, groups and units; a difference of counts alone does not identify excluded members. Addresses do not verify claims or causes. observation_ids="
+	header := "## Independent Investigation Interpretation\n\nAdvisory only. " + schema + " [source, view, rows, group?] index supplied tables (zero-based); [] is unaddressed. " + investigationIndexLimits + " observation_ids="
+	return investigationIndexPayload(header, ids, entries, headerBudget, bodyBudget)
+}
+
+func investigationIndexPayload(header string, ids []byte, entries any, headerBudget, bodyBudget int) (string, string, bool) {
 	encoded, err := json.Marshal(entries)
 	body := string(encoded)
 	dictionary := string(ids) + "\n\n"
