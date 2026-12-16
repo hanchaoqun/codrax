@@ -16,7 +16,7 @@ func ioFamilyWindowNote(c tracequery.IOInFlightPairingCoverage) string {
 		(c.Status != tracequery.IOInFlightCoverageAvailable && c.Status != tracequery.IOInFlightCoveragePartial) {
 		return ""
 	}
-	return fmt.Sprintf("全族窗内发起事件 %d，其中获配 %d；相交配对 %d（含窗外发起 %d）。按端点计，非去重请求数。", s.IssueCount, s.PairedStartsInWindow, c.AcceptedPairCount, c.AcceptedPairCount-s.PairedStartsInWindow)
+	return fmt.Sprintf("全族窗内发起事件 %d，其中获配 %d；相交配对 %d（含窗外发起 %d）。按端点计，非去重请求数；仅触边或零时长不贡献在途时间。", s.IssueCount, s.PairedStartsInWindow, c.AcceptedPairCount, c.AcceptedPairCount-s.PairedStartsInWindow)
 }
 
 // Groups select which query-wide diagnostics to disclose, never how to
@@ -24,18 +24,31 @@ func ioFamilyWindowNote(c tracequery.IOInFlightPairingCoverage) string {
 // neither displayed rows nor the intersection of starts and pairs can
 // recover its exclusions. Keep these notes outside row annotations.
 func ioInFlightCoverageNote(stats *tracequery.IOInFlightStats, groups ...tracequery.IOInFlightGroup) string {
+	return strings.Join(ioInFlightCoverageNotes(stats, groups, nil), "")
+}
+
+// Keep the complete diagnostic as a standalone note for child tables.
+// Roster and distribution tables join these notes in their scope footer.
+// A subtotal may be the only surviving row of its layer after truncation.
+func ioInFlightCoverageNotes(stats *tracequery.IOInFlightStats, groups []tracequery.IOInFlightGroup, rollups []tracequery.IOInFlightOperationRollup) []string {
 	var block, storage bool
-	for _, g := range groups {
-		switch g.Layer {
-		case "":
-			continue
+	include := func(layer string) {
+		switch layer {
 		case "block":
 			block = true
+		case "":
+			return
 		default:
 			storage = true
 		}
 	}
-	var b strings.Builder
+	for _, g := range groups {
+		include(g.Layer)
+	}
+	for _, g := range rollups {
+		include(g.Layer)
+	}
+	var notes []string
 	for _, c := range stats.Coverage {
 		var family string
 		switch {
@@ -57,15 +70,17 @@ func ioInFlightCoverageNote(stats *tracequery.IOInFlightStats, groups ...tracequ
 		default:
 			// An absent status cannot distinguish missing counters from
 			// a real zero. Preserve the unknown, not default Go values.
-			fmt.Fprintf(&b, "%s全族配对可用性未知，不能确定排除数量。", family)
+			notes = append(notes, family+"全族配对可用性未知，不能确定排除数量。")
 			continue
 		}
-		fmt.Fprintf(&b, "%s全族配对（%s，不限于单设备或窗内发起）：已配对 %d，未配对发起 %d、完成 %d，配对歧义 %d 组，抑制配对 %d 次，拒收 %d 行，来源未明 %d。采集完整性未知。",
-			family, status, c.AcceptedPairCount, c.UnpairedStartCount, c.UnpairedDoneCount,
-			c.AmbiguousCohortCount, c.PairingSuppressedCount, c.RejectedEndpointRows, c.UnresolvedSources)
 		if ioInFlightHasEndpointWindow(stats) {
-			b.WriteString(ioFamilyWindowNote(c))
+			if note := ioFamilyWindowNote(c); note != "" {
+				notes = append(notes, family+note)
+			}
 		}
+		notes = append(notes, fmt.Sprintf("%s全族配对（%s，不限于单设备或窗内发起）：已配对 %d，未配对发起 %d、完成 %d，配对歧义 %d 组，抑制配对 %d 次，拒收 %d 行，来源未明 %d。采集完整性未知。",
+			family, status, c.AcceptedPairCount, c.UnpairedStartCount, c.UnpairedDoneCount,
+			c.AmbiguousCohortCount, c.PairingSuppressedCount, c.RejectedEndpointRows, c.UnresolvedSources))
 	}
-	return b.String()
+	return notes
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/tracequery"
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -235,6 +236,7 @@ func ioInFlightEndpointDistribution(r types.ObservationRecord, stats *tracequery
 	// limited model previews, just as for the original distribution.
 	t.AppendRowDetails(fmt.Sprintf("完整配对后再限展示：单项操作共 %d 组，省略 %d 组；合并行省略 %d 组。合并行从该域的完整时间轴得出，不能再与明细相加。", stats.GroupCount, stats.OmittedGroups, stats.OmittedOperationRollups), ioInFlightRowMeasures(stats, true))
 	t.Notes = append(t.Notes,
-		"窗内发起事件还可能未配对；配对内完成数不是所有完成事件数。"+ioDepthBoundary+ioInFlightCoverageNote(stats, stats.Groups...))
+		"窗内发起事件还可能未配对；配对内完成数不是所有完成事件数。"+ioDepthBoundary+
+			strings.Join(ioInFlightCoverageNotes(stats, stats.Groups, stats.OperationRollups), ""))
 	return t, len(t.Rows) != 0
 }

@@ -68,9 +68,11 @@ func traceQueryIOInFlightBasis(stats *tracequery.IOInFlightStats) string {
 }
 
 func traceQueryIOInFlightCoverageSummary(c tracequery.IOInFlightPairingCoverage) string {
-	return fmt.Sprintf("%s %s: pairs=%d unpaired_start=%d unpaired_done=%d ambiguous_cohorts=%d pairing_suppressed=%d rejected=%d unresolved=%d; capture unknown",
-		c.Family, c.Status, c.AcceptedPairCount, c.UnpairedStartCount, c.UnpairedDoneCount,
-		c.AmbiguousCohortCount, c.PairingSuppressedCount, c.RejectedEndpointRows, c.UnresolvedSources) + ioFamilyWindowNote(c)
+	// The reviewer sees a bounded prefix. Keep the cohort definition intact
+	// and retain the same diagnostic keys on every observation surface.
+	return fmt.Sprintf("%s %s: %spairs=%d unpaired_start=%d ambiguous_cohorts=%d pairing_suppressed=%d unpaired_done=%d rejected=%d unresolved=%d; capture unknown",
+		c.Family, c.Status, ioFamilyWindowNote(c), c.AcceptedPairCount, c.UnpairedStartCount,
+		c.AmbiguousCohortCount, c.PairingSuppressedCount, c.UnpairedDoneCount, c.RejectedEndpointRows, c.UnresolvedSources)
 }
 
 func traceQueryIOInFlightGroupCoverage(stats *tracequery.IOInFlightStats, group tracequery.IOInFlightGroup) string {

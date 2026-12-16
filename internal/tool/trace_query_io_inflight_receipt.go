@@ -50,9 +50,7 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	if stats.LineStart > 0 || stats.LineEnd > 0 {
 		notes = append(notes, fmt.Sprintf("Query line range: %d–%d; line selection takes precedence over time parameters.", stats.LineStart, stats.LineEnd))
 	}
-	if coverage := ioInFlightCoverageNote(stats, group); coverage != "" {
-		notes = append(notes, coverage)
-	}
+	notes = append(notes, ioInFlightCoverageNotes(stats, []tracequery.IOInFlightGroup{group}, nil)...)
 	table := func(view types.RuntimeMeasurementView, columns []string, rows [][]string, extra ...string) types.RuntimeMeasurementTable {
 		return types.RuntimeMeasurementTable{ObservationID: r.ID, View: view, Label: label,
 			Columns: columns, Rows: rows, Notes: append(append([]string(nil), notes...), extra...)}
