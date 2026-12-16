@@ -88,11 +88,10 @@ func repairWriteAnalysisIRQualityInRun(bus *types.BusContext, ir *types.WriteAna
 	return repaired, repairs
 }
 
-// Only a live, independently reviewed invocation can corroborate a simple
-// observation without a known operand. Retain any exact comparison verbatim
-// as an additional check: the authorized result is still shown on mismatch,
-// but independentComparison cannot sign it. Neither a digit in argv nor a
-// predicted value is evidence that the comparison passed.
+// The live review corroborates the obligation to observe this channel, not
+// the analyzer's proposed operand. Preserve it verbatim: independentComparison
+// can verify exact equality or an empty report-only satisfies, but a nonempty
+// satisfies stays unverified even when it happens to match the result.
 func reviewedReportContract(bus *types.BusContext, raw string, c types.WriteBehaviorContract) bool {
 	o := c.CommandObservation
 	if o == nil || c.Source != "write_analyzer" || !types.IsHardRequiredWriteBehaviorContract(c) ||
@@ -102,16 +101,11 @@ func reviewedReportContract(bus *types.BusContext, raw string, c types.WriteBeha
 		return false
 	}
 	switch c.Operator {
-	case types.WriteBehaviorOpSatisfies:
-		if c.Expected != "" {
-			return false
-		}
-	case types.WriteBehaviorOpEquals:
-		// The existing receipt verifier compares the exact channel bytes.
+	case types.WriteBehaviorOpSatisfies, types.WriteBehaviorOpEquals:
+		return tool.ReviewedCommandReportRequested(bus, raw, o)
 	default:
 		return false
 	}
-	return tool.ReviewedCommandReportRequested(bus, raw, o)
 }
 
 func ungroundedExactOperand(c types.WriteBehaviorContract, raw string) bool {

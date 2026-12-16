@@ -42,6 +42,15 @@ func validatePlanBehaviorContractRefs(plan *types.ChangePlan) (rej string, reaso
 	res := resolveBehaviorContractIDs(plan)
 	active := res.ActiveIDs()
 	placementIDs := types.PlacementRequiredWriteBehaviorContractIDs(res.Contracts)
+	// Active and eligible as a probe or test reference are different sets.
+	// A command observation has its own executor even when planning-only.
+	// Use the same generation for admission and for the suggested repairs.
+	for _, c := range res.Contracts {
+		if c.CommandObservation != nil {
+			delete(active, strings.TrimSpace(c.ID))
+			delete(placementIDs, strings.TrimSpace(c.ID))
+		}
+	}
 	hasContractDomain := len(res.Contracts) > 0 || len(res.Tombstones) > 0
 	// A plan without any typed contract domain cannot resolve probe refs at
 	// all; the refs stay advisory there (unchanged behaviour of the former
@@ -121,6 +130,9 @@ func behaviorContractRefRejection(res types.WriteBehaviorContractResolution, act
 	status, tombstone := res.Lookup(ref)
 	switch status {
 	case types.WriteBehaviorContractIDActive:
+		if _, eligible := active[strings.TrimSpace(ref)]; !eligible {
+			return fmt.Sprintf("%s: %q belongs to an independent command. Remove this reference; do not reproduce the command in a probe. Use only matching behavior IDs from %s. Omit observations with no matching behavior; keep direct in-process checks for changed targets.", field, ref, formatStringSet(active)), false
+		}
 		return "", false
 	case types.WriteBehaviorContractIDRetired:
 		return fmt.Sprintf("%s contains behavior_contract id %q which %s and can no longer be verified; use one of %s",

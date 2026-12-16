@@ -515,7 +515,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 						},
 						"expected": map[string]any{
 							"type":        "string",
-							"description": "The operand, not the reason for checking it: contains/not_contains take the literal substring; equals/not_equals take the observable value. For ordinary satisfies, describe the behavior. For a command_invocations observation with no requested comparison, set expected to the empty string and describe the channel in subject.",
+							"description": `For each report-only command_invocations channel use "operator":"satisfies","expected":"" and put the description in subject. A nonempty satisfies operand on a command remains unverified. For ordinary satisfies, describe the behavior. For comparisons supply the operand, not an explanation: contains/not_contains take the literal substring; equals/not_equals take the observable value.`,
 						},
 						"transition": map[string]any{
 							"type": "object",

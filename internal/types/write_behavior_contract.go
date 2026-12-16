@@ -325,7 +325,9 @@ func normalizeWriteBehaviorContractsReserving(in []WriteBehaviorContract, expect
 			c.Operator = WriteBehaviorOpSatisfies
 		}
 		c.Subject = strings.TrimSpace(c.Subject)
-		if c.CommandObservation == nil || c.CommandObservation.Channel == WriteCommandExitCode {
+		// An empty command satisfies means "report only". Trimming a
+		// nonempty operand to "" would silently discharge an assertion.
+		if c.CommandObservation == nil || (c.CommandObservation.Channel == WriteCommandExitCode && c.Operator != WriteBehaviorOpSatisfies) {
 			c.Expected = strings.TrimSpace(c.Expected)
 		}
 		c.Transition = NormalizeWriteBehaviorTransition(c.Transition)
