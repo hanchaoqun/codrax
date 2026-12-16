@@ -244,11 +244,17 @@ func (e *plannerEvaluator) BuildInitialInstruction(ctx *types.AgentContext, sk *
 	if observations := buildWriteProbeExecutionObservationSection(ctx, types.WriteConsumerPlanner); observations != "" {
 		sections = append(sections, observations)
 	}
+	if advice := plannerProbeRepairAdvice(ctx); advice != "" {
+		sections = append(sections, advice)
+	}
 	if identities := buildWriteNativeTestIdentitySnapshot(ctx); identities != "" {
 		sections = append(sections, identities)
 	}
 	if framing := e.buildTaskFramingSection(ctx); framing != "" {
 		sections = append(sections, framing)
+	}
+	if advice := plannerIndependentCommandAdvice(ctx); advice != "" {
+		sections = append(sections, advice)
 	}
 	if boundary := e.buildBehaviorDomainPreservationSection(ctx); boundary != "" {
 		sections = append(sections, boundary)
@@ -1773,6 +1779,83 @@ func plannerContextHasVerifyFailureRepairMaterial(ctx *types.AgentContext) bool 
 		return false
 	}
 	return ctx.Mutable.VerifyFailureHandoff() != nil
+}
+
+// On a follow-up the controller can carry contracts not present in the
+// analyzer's original snapshot. Describe ownership once, not per channel.
+func plannerIndependentCommandAdvice(ctx *types.AgentContext) string {
+	if ctx == nil || ctx.Mutable == nil || !ctx.Mode.IsWrite() {
+		return ""
+	}
+	var contracts []types.WriteBehaviorContract
+	if proof := currentPlannerProofPresentation(ctx, ctx.Mutable.WriteWorkflowRun()); proof != nil && proof.grant != nil {
+		contracts = proof.grant.Contracts
+	} else {
+		contracts = ctx.Mutable.ProjectBehaviorContractGeneration(nil, nil).Contracts
+	}
+	for _, c := range contracts {
+		cmd := c.CommandObservation
+		if cmd != nil && cmd.UnresolvedRequestQuote == "" && len(cmd.Argv) > 0 && cmd.WorkingDir != "" && types.IsHardRequiredWriteBehaviorContract(c) {
+			return "Do not repeat the independent command in a probe, even via an equivalent subprocess. Keep caller checks in-process; exclude command output from expected_stdout. Leave independent execution to the verifier and its authorization checks. Report stdout and exit status from its own receipt or leave them unverified."
+		}
+	}
+	return ""
+}
+
+// A passing process can still have an unobserved target. Offer repair advice
+// for the current verification only; never turn it into proof or a rerun.
+func plannerProbeRepairAdvice(ctx *types.AgentContext) string {
+	if ctx == nil || ctx.Mutable == nil || !ctx.Mode.IsWrite() {
+		return ""
+	}
+	var current string
+	if plan := ctx.Mutable.ChangePlan(); plan != nil {
+		current = plan.ID
+	} else if batch := currentWriteBatch(ctx.Mutable.WriteWorkflowRun()); batch != nil {
+		current = batch.PlanID
+	}
+	var planID string
+	var commands []types.ExecutedCommand
+	if report := ctx.Mutable.ChangeReport(); report != nil {
+		if current == "" || report.Channel != types.ChangeReportChannelPostApplyVerify {
+			return ""
+		}
+		planID, commands = report.PlanID, report.ExecutedCommands
+	} else if h := ctx.Mutable.VerifyFailureHandoff(); h != nil && h.ReportEvidenceStatus == types.VerifyFailureReportEvidenceAvailable && plannerContextHasCurrentVerifyFailureHandoff(ctx) {
+		// The current batch's handoff survives the per-round plan reset.
+		planID, commands = h.PlanID, h.Executed
+	}
+	if planID == "" || (current != "" && current != planID) {
+		return ""
+	}
+	var child, missing bool
+	for _, cmd := range commands {
+		if cmd.Runner != "verification_probe" {
+			continue
+		}
+		switch cmd.Outcome {
+		case types.ExecutedCommandOutcomeExpectedStdoutMissing:
+			missing = true
+		case types.ExecutedCommandOutcomeExecuted:
+			if cmd.Framework != "python" || cmd.ProbeExecution == nil {
+				continue
+			}
+			t := cmd.ProbeExecution.TargetExecution
+			if t != nil && t.PlanID == planID && t.ProbeID != "" && t.Status == "unknown" &&
+				t.ReasonCode == "unsupported_child_execution" && t.InvocationBindingSHA256 != "" &&
+				t.InvocationBindingSHA256 == types.VerificationProbeTargetInvocationSHA256(cmd.ProbeExecution) {
+				child = true
+			}
+		}
+	}
+	var advice []string
+	if child {
+		advice = append(advice, "Python target execution unknown: Replace the child process with an in-process import and direct call when that preserves the required behavior. If a child is essential, leave target execution unverified. Do not change production just to obtain evidence.")
+	}
+	if missing {
+		advice = append(advice, "Check expected_stdout against this probe's own prints and the required behavior. Preserve supported expectations; a missing fragment alone does not prove a production defect.")
+	}
+	return strings.Join(advice, "\n")
 }
 
 func plannerContextHasCurrentVerifyFailureHandoff(ctx *types.AgentContext) bool {

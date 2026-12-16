@@ -120,6 +120,8 @@ func verificationProbeLanguageEnumJSON() string {
 }
 
 func injectVerificationProbeLanguageSchema(schema string) json.RawMessage {
+	stdout, _ := json.Marshal(types.VerificationProbeExpectedStdoutTeaching)
+	schema = strings.ReplaceAll(schema, "__VERIFICATION_PROBE_STDOUT_DESCRIPTION__", string(stdout))
 	checklist, _ := json.Marshal(types.AcceptanceTestsPlanningTeaching)
 	schema = strings.ReplaceAll(schema, "__ACCEPTANCE_TESTS_PLANNING_DESCRIPTION__", string(checklist))
 	bindings, _ := json.Marshal("Optional exact bindings from one concrete project-test assertion to behavior_contract ids. Authority requires a successful exact test-surface candidate plus the same passed assertion_suite/assertion_id from an assertion-scoped runner result; aggregate runner rows do not qualify. " + types.NativeProjectTestObservationBindingTeaching)

@@ -269,7 +269,7 @@ func (t *RunTests) Parameters() json.RawMessage {
         "working_dir": {"type": "string", "description": "Repo-relative working directory. Empty or . means repo root."},
         "code": {"type": "string", "description": "Inline probe code. Raise AssertionError or a non-zero SystemExit for an expected behaviour failure."},
         "timeout_seconds": {"type": "integer", "description": "Probe timeout in seconds, capped by the executor."},
-        "expected_stdout": {"type": "array", "items": {"type": "string"}, "description": "Optional stdout fragments that must be present for the probe to pass."},
+        "expected_stdout": {"type": "array", "items": {"type": "string"}, "description": __VERIFICATION_PROBE_STDOUT_DESCRIPTION__},
         "contract_refs": {"type": "array", "items": {"type": "string"}, "description": "Optional behavior contract ids this probe intends to check; declaration alone is not assertion proof."},
         "placement_refs": {"type": "array", "items": {"type": "string"}, "description": "` + types.WritePlacementRefsTeaching + `"},
         "changed_symbol_refs": {"type": "array", "items": {"type": "string"}, "description": "Optional changed identities exercised by this probe. Use a language-level symbol name for symbols and path:<repo-relative-file> for files/modules."}

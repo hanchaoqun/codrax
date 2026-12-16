@@ -66,10 +66,15 @@ func planStringArrayRepair(err error, dst any) *types.ToolRepair {
 	} else if mismatch.Type != t {
 		return nil
 	}
+	advice := "; keep every intended entry and quote each string, including numeric text"
+	switch path {
+	case "$.verification_probes[].expected_stdout", "$.changes[].verification_probes[].expected_stdout":
+		advice = ". " + types.VerificationProbeExpectedStdoutTeaching
+	}
 	return &types.ToolRepair{
 		Code:   "plan_string_array_shape",
 		Fields: []string{path},
-		Hint:   path + " must be a native JSON array of strings. Invalid " + part + "; keep every intended entry and quote each string, including numeric text",
+		Hint:   path + " must be a native JSON array of strings. Invalid " + part + advice,
 	}
 }
 
