@@ -262,6 +262,9 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 	if !buildIOInFlightOperationRollups(q, groups, out) {
 		return nil
 	}
+	// Count only original operation groups. Subtotals repeat their members
+	// and the retained prefix can omit even a whole endpoint family.
+	var blockStarts, storageStarts ioStartCensus
 	for _, acc := range groups {
 		if q.runCancel.tick() {
 			return nil
@@ -269,6 +272,11 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 		if c := acc.group.EndpointWindowCounts; c != nil {
 			pairedStarts := c.BothInside + c.IssueOnly
 			acc.group.PairedStartsInWindow = &pairedStarts
+			if acc.group.Layer == "block" {
+				blockStarts.add(acc.group, pairedStarts)
+			} else {
+				storageStarts.add(acc.group, pairedStarts)
+			}
 		}
 		if out.Window != nil && acc.group.AcceptedPairCount > 0 {
 			if !finishIOInFlightGroup(q, acc, *out.Window, true) {
@@ -280,6 +288,15 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 			acc.group.ValuesUnavailableReason = "no_accepted_complete_pairs"
 		}
 		out.Groups = append(out.Groups, acc.group)
+	}
+	for i := range out.Coverage {
+		c := &out.Coverage[i]
+		switch c.Family {
+		case "block":
+			blockStarts.publish(c)
+		case "storage":
+			storageStarts.publish(c)
+		}
 	}
 	sort.Slice(out.Groups, func(i, j int) bool { return ioInFlightGroupLess(out.Groups[i], out.Groups[j]) })
 	if q.runCancel.sample() {
@@ -298,6 +315,31 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 		out.Groups = out.Groups[:ioInFlightGroupLimit]
 	}
 	return out
+}
+
+type ioStartCensus struct {
+	starts        IOInFlightWindowStarts
+	pairs         int
+	source        string
+	seen, invalid bool
+}
+
+func (s *ioStartCensus) add(g IOInFlightGroup, matched int) {
+	if (s.seen && s.source != g.SourcePath) || matched > g.IssueCount || matched > g.AcceptedPairCount {
+		s.invalid = true
+		return
+	}
+	s.seen, s.source = true, g.SourcePath
+	s.starts.IssueCount += g.IssueCount
+	s.starts.PairedStartsInWindow += matched
+	s.pairs += g.AcceptedPairCount
+}
+
+func (s ioStartCensus) publish(c *IOInFlightPairingCoverage) {
+	if s.seen && !s.invalid && s.pairs == c.AcceptedPairCount &&
+		(c.Status == IOInFlightCoverageAvailable || c.Status == IOInFlightCoveragePartial) {
+		c.WindowStarts = &s.starts
+	}
 }
 
 func ioInFlightHasPairingEvidence(coverage []IOInFlightPairingCoverage) bool {

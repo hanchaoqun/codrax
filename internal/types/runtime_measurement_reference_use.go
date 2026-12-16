@@ -77,7 +77,7 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 	case runtimeMeasurementReferenceEndpoints:
 		return "Use the selected endpoint phase and group, not search hits. Direction rows partition the total; directions can span operations. Starts and completions are events, not pairs. " + IORequestStateBoundary, true
 	case runtimeMeasurementReferenceInFlight:
-		return "Separate detail/subtotals, paired/raw events and full residence/window union/summed request time. " + IORequestStateBoundary, true
+		return "Separate detail/subtotal; starts/paired starts/pairs; residence/union/area. " + IORequestStateBoundary, true
 	}
 	return "", false
 }

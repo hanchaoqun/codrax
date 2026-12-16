@@ -47,7 +47,7 @@ func traceQueryIOInFlightGroupRoster(stats *tracequery.IOInFlightStats, ref type
 		Columns: append(columns, "Starts inside query with complete pairs"), Rows: rows,
 		MemberSet: &types.RuntimeMeasurementMemberSet{PopulationID: predicate, RowIDs: groupKeys, TotalRows: stats.GroupCount, Complete: stats.OmittedGroups == 0},
 		Notes: []string{r.Summary, "Source: " + ref.Path,
-			"All issuing threads. Concurrency, interval union and area use accepted complete pairs; starts inside the query can also include ambiguous or unpaired requests. Neither time measure is device or thread state. RQ and BIO can describe the same request: no cross-layer total. " + types.IORequestStateBoundary + ioInFlightCoverageNote(stats, stats.Groups...)},
+			"All issuing threads. Concurrency, interval union and area use accepted complete pairs; starts inside the query can also include ambiguous or unpaired requests. RQ and BIO can describe the same request: no cross-layer total. " + types.IORequestStateBoundary + ioDepthBoundary + ioInFlightCoverageNote(stats, stats.Groups...)},
 	}
 	table.Grouping = ioInFlightGrouping(len(rows), 3, false)
 	table.AppendRowDetails("", ioInFlightRowMeasures(stats, false))

@@ -9,7 +9,7 @@ import (
 const (
 	RuntimeIssueCount          = "issue_count"
 	RuntimeAcceptedPairCount   = "accepted_pair_count"
-	RuntimeGroupMetricTeaching = "Only on a required count per IO group in a single explicit window. Give both dimensions unique positive indices. roster_index points to a required member_set with runtime_roster query_groups/io_inflight_groups. Use issue_count for start events in the query, accepted_pair_count for accepted complete pairs. Omit for totals, concurrency, completions or unknown scope."
+	RuntimeGroupMetricTeaching = "Required count per IO group, one explicit window: {\"roster_index\":1,\"metric\":\"issue_count\"} for starts. Use accepted_pair_count for intersecting complete pairs. Both dimensions need unique positive indices; 1 here is the required member_set with runtime_roster query_groups/io_inflight_groups. Omit for totals, concurrency, completions or unknown scope."
 )
 
 type RuntimeGroupMetricRequest struct {

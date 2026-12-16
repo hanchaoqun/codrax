@@ -25,7 +25,11 @@ func traceQueryIntervalDepthDuration(d *tracequery.IntervalDepthDuration) string
 		return ""
 	}
 	f := func(v float64) string { return strconv.FormatFloat(v, 'g', 12, 64) }
-	return fmt.Sprintf("峰值持续时间：%s ms（同时 %d 个，占全窗 %s%%，分母 %s ms）；本组零贡献 %s ms。",
+	prefix := ""
+	if d.PeakSpans > 1 {
+		prefix = fmt.Sprintf("分%d段合计，", d.PeakSpans)
+	}
+	return prefix + fmt.Sprintf("峰值持续时间：%s ms（同时 %d 个，占全窗 %s%%，分母 %s ms）；本组零贡献 %s ms。",
 		f(d.PeakDurationMs), d.PeakDepth, f(d.PeakDurationMs/d.WindowMs*100), f(d.WindowMs), f(d.ZeroContributionMs))
 }
 

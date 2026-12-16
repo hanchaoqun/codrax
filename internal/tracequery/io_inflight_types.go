@@ -148,19 +148,28 @@ type IOInFlightSegment struct {
 	Requests int     `json:"requests"`
 }
 
+// IOInFlightWindowStarts counts endpoint events, not distinct physical IOs.
+// PairedStartsInWindow is the intersection, not all accepted pairs. A nil
+// account means no comparable time/source scope, never a measured zero.
+type IOInFlightWindowStarts struct {
+	IssueCount           int `json:"issue_count"`
+	PairedStartsInWindow int `json:"paired_starts_in_window"`
+}
+
 // Coverage belongs to the block or non-block pairing family, not an inferred
 // device group. These typed counters describe the existing pairing query
 // cohort; zero exclusions never prove that capture enabled every IO event.
 type IOInFlightPairingCoverage struct {
-	Family                 string   `json:"family"`
-	Status                 string   `json:"status"`
-	TopologyComplete       bool     `json:"topology_complete"`
-	AcceptedPairCount      int      `json:"accepted_pair_count"`
-	UnpairedStartCount     int      `json:"unpaired_start_count"`
-	UnpairedDoneCount      int      `json:"unpaired_done_count"`
-	AmbiguousCohortCount   int      `json:"ambiguous_cohort_count"`
-	PairingSuppressedCount int      `json:"pairing_suppressed_count"`
-	RejectedEndpointRows   int      `json:"rejected_endpoint_rows"`
-	UnresolvedSources      int      `json:"unresolved_sources"`
-	Reasons                []string `json:"reasons,omitempty"`
+	WindowStarts           *IOInFlightWindowStarts `json:"window_starts,omitempty"`
+	Family                 string                  `json:"family"`
+	Status                 string                  `json:"status"`
+	TopologyComplete       bool                    `json:"topology_complete"`
+	AcceptedPairCount      int                     `json:"accepted_pair_count"`
+	UnpairedStartCount     int                     `json:"unpaired_start_count"`
+	UnpairedDoneCount      int                     `json:"unpaired_done_count"`
+	AmbiguousCohortCount   int                     `json:"ambiguous_cohort_count"`
+	PairingSuppressedCount int                     `json:"pairing_suppressed_count"`
+	RejectedEndpointRows   int                     `json:"rejected_endpoint_rows"`
+	UnresolvedSources      int                     `json:"unresolved_sources"`
+	Reasons                []string                `json:"reasons,omitempty"`
 }

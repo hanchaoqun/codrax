@@ -21,11 +21,15 @@ func traceQueryIOInFlightGroup(group tracequery.IOInFlightGroup) string {
 }
 
 func traceQueryIOInFlightSummary(group tracequery.IOInFlightGroup) string {
-	if v := group.Values; v != nil {
-		return fmt.Sprintf("IO在途 peak_requests=%d mean_requests=%.9g (requests); busy_ms=%.9g ms request_ms=%.9g request·ms; 完整配对请求=%d 范围内发起=%d; 非完成次数/覆盖率；非目标等待/因果",
-			v.PeakRequests, v.MeanRequests, v.BusyMs, v.RequestMs, group.AcceptedPairCount, group.IssueCount)
+	counts := fmt.Sprintf("完整配对请求=%d 范围内发起=%d", group.AcceptedPairCount, group.IssueCount)
+	if matched, ok := traceQueryIOInFlightPairedStarts(group); ok {
+		counts = fmt.Sprintf("范围内发起=%d，其中获配=%d；相交完整配对请求=%d", group.IssueCount, matched, group.AcceptedPairCount)
 	}
-	return fmt.Sprintf("IO在途未测量 / unavailable (%s); 完整配对请求=%d 范围内发起=%d; 非完成次数/覆盖率；not measured zero or causal proof", group.ValuesUnavailableReason, group.AcceptedPairCount, group.IssueCount)
+	if v := group.Values; v != nil {
+		return fmt.Sprintf("peak_requests=%d mean_requests=%.12g requests;并集 busy_ms=%.12g ms;面积 request_ms=%.12g request·ms;%s；非完成次数/覆盖率",
+			v.PeakRequests, v.MeanRequests, v.BusyMs, v.RequestMs, counts)
+	}
+	return fmt.Sprintf("IO在途未测量 / unavailable (%s); %s; 非完成次数/覆盖率；not measured zero or causal proof", group.ValuesUnavailableReason, counts)
 }
 
 // Keep source counts and their measured intersection distinct on both
@@ -66,7 +70,7 @@ func traceQueryIOInFlightBasis(stats *tracequery.IOInFlightStats) string {
 func traceQueryIOInFlightCoverageSummary(c tracequery.IOInFlightPairingCoverage) string {
 	return fmt.Sprintf("%s %s: pairs=%d unpaired_start=%d unpaired_done=%d ambiguous_cohorts=%d pairing_suppressed=%d rejected=%d unresolved=%d; capture unknown",
 		c.Family, c.Status, c.AcceptedPairCount, c.UnpairedStartCount, c.UnpairedDoneCount,
-		c.AmbiguousCohortCount, c.PairingSuppressedCount, c.RejectedEndpointRows, c.UnresolvedSources)
+		c.AmbiguousCohortCount, c.PairingSuppressedCount, c.RejectedEndpointRows, c.UnresolvedSources) + ioFamilyWindowNote(c)
 }
 
 func traceQueryIOInFlightGroupCoverage(stats *tracequery.IOInFlightStats, group tracequery.IOInFlightGroup) string {

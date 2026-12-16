@@ -78,7 +78,7 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 		summary.Notes = append(summary.Notes, note)
 	}
 	if peak := traceQueryIntervalDepthDuration(group.DepthDuration); peak != "" {
-		summary.Notes = append(summary.Notes, peak)
+		summary.Notes = append(summary.Notes, peak+ioAreaNote(group.Values, group.DepthDuration))
 	}
 	if group.Values == nil {
 		if stats.Window == nil {

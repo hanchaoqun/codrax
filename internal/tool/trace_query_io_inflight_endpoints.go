@@ -112,11 +112,24 @@ func ioResidenceNote(r *tracequery.IOInFlightResidenceRange, count int) string {
 	return fmt.Sprintf("完整驻留 %.12g–%.12g ms（未裁窗）；", r.Min, r.Max)
 }
 
+const ioDepthBoundary = "面积逐笔累计，并集只计一次。峰值不代表设备排队深度；不能据此判断设备排队与否、忙闲或线程等待。"
+
+// Explain the measured ratio, not a synthetic request or a device state.
+// Use the sweep's own denominator, even if the table shows only one group.
+func ioAreaNote(v *tracequery.IOInFlightValues, d *tracequery.IntervalDepthDuration) string {
+	if v == nil || d == nil || !(d.WindowMs > 0) || math.IsInf(d.WindowMs, 0) ||
+		!(v.RequestMs >= 0 && v.MeanRequests >= 0) || math.IsInf(v.RequestMs, 0) || math.IsInf(v.MeanRequests, 0) ||
+		v.RequestMs/d.WindowMs != v.MeanRequests {
+		return ""
+	}
+	return fmt.Sprintf("%.12g 请求·ms ÷ %.12g ms ≈ %.12g 个。", v.RequestMs, d.WindowMs, v.MeanRequests)
+}
+
 // Native notes use one-based display positions like the endpoint margins.
 // Include only rows in this view: a rollup has no position on the roster.
 func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups bool) []string {
 	var rows []string
-	add := func(i int, r *tracequery.IOInFlightResidenceRange, count int, account ioInFlightEndpointAccount, ok bool, depth *tracequery.IntervalDepthDuration) {
+	add := func(i int, r *tracequery.IOInFlightResidenceRange, count int, account ioInFlightEndpointAccount, ok bool, values *tracequery.IOInFlightValues, depth *tracequery.IntervalDepthDuration) {
 		note := ioResidenceNote(r, count)
 		if ok {
 			note += account.balanceNote()
@@ -130,6 +143,7 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 			depth.ZeroContributionMs >= 0 && depth.ZeroContributionMs <= depth.WindowMs {
 			note += fmt.Sprintf("本组零贡献 %.12g ms。", depth.ZeroContributionMs)
 			note += disjointPeakDuration(depth)
+			note += ioAreaNote(values, depth)
 		}
 		if note != "" {
 			note = fmt.Sprintf("第 %d 行 %s", i+1, note)
@@ -138,12 +152,12 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 	}
 	for i, g := range stats.Groups {
 		a, ok := ioInFlightGroupEndpoints(stats, g)
-		add(i, g.FullResidenceMs, g.AcceptedPairCount, a, ok, g.DepthDuration)
+		add(i, g.FullResidenceMs, g.AcceptedPairCount, a, ok, g.Values, g.DepthDuration)
 	}
 	if includeRollups {
 		for i, g := range stats.OperationRollups {
 			a, ok := ioInFlightEndpoints(g.EndpointWindowCounts, g.AcceptedPairCount, g.IssueCount, nil)
-			add(len(stats.Groups)+i, g.FullResidenceMs, g.AcceptedPairCount, a, ok && ioInFlightHasEndpointWindow(stats), g.DepthDuration)
+			add(len(stats.Groups)+i, g.FullResidenceMs, g.AcceptedPairCount, a, ok && ioInFlightHasEndpointWindow(stats), g.Values, g.DepthDuration)
 		}
 	}
 	return rows
@@ -221,6 +235,6 @@ func ioInFlightEndpointDistribution(r types.ObservationRecord, stats *tracequery
 	// limited model previews, just as for the original distribution.
 	t.AppendRowDetails(fmt.Sprintf("完整配对后再限展示：单项操作共 %d 组，省略 %d 组；合并行省略 %d 组。合并行从该域的完整时间轴得出，不能再与明细相加。", stats.GroupCount, stats.OmittedGroups, stats.OmittedOperationRollups), ioInFlightRowMeasures(stats, true))
 	t.Notes = append(t.Notes,
-		"同一时刻，多笔在途请求只为区间并集计时一次，累计请求时间则逐笔计时。窗内发起事件还可能未配对；配对内完成数不是所有完成事件数。配对请求的在途时间不代表设备排队、硬件忙闲或线程等待，也不能排除这些情况。"+ioInFlightCoverageNote(stats, stats.Groups...))
+		"窗内发起事件还可能未配对；配对内完成数不是所有完成事件数。"+ioDepthBoundary+ioInFlightCoverageNote(stats, stats.Groups...))
 	return t, len(t.Rows) != 0
 }
