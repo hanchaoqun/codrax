@@ -53,6 +53,51 @@ func (o *Orchestrator) reviewSourceOwner(run *types.WriteWorkflowRun, source *ty
 	return applied
 }
 
+// A synthetic plan has no native assertion receipts. Compare the complete
+// verification declarations, not just behavior IDs or passing test names.
+func sameReviewDeclarations(owner, plan *types.ChangePlan) bool {
+	return owner != nil && plan != nil &&
+		reflect.DeepEqual(types.ChangePlanVerificationBehaviorContracts(owner), types.ChangePlanVerificationBehaviorContracts(plan)) &&
+		reflect.DeepEqual(types.ChangePlanVerificationProjectTestObservations(owner), types.ChangePlanVerificationProjectTestObservations(plan)) &&
+		reflect.DeepEqual(owner.VerificationProbes, plan.VerificationProbes) &&
+		slices.Equal(planSourceRepairPaths(owner, 0), planSourceRepairPaths(plan, 0))
+}
+
+func (o *Orchestrator) cumulativeReviewWork(run *types.WriteWorkflowRun, view *types.ChangePlan, report *types.ChangeReport, items []impactRepairQueueItem) []impactRepairQueueItem {
+	source := o.busCtx.Mutable.ChangePlan()
+	if len(types.ChangePlanVerificationProjectTestObservations(source)) == 0 {
+		return o.reconcileCumulativeCommandRows(run, view, report, items)
+	}
+	owner := o.reviewSourceOwner(run, source, report, "passed")
+	if owner == nil {
+		return items
+	}
+	if report.IndependentExecution != nil {
+		items = reconcileCommandWork(source, view, report, items)
+	}
+	if owner.ID != source.ID || !sameReviewDeclarations(owner, source) || !sameReviewDeclarations(source, view) {
+		return items
+	}
+	refs := types.NativeAssertionReviewRefs(source, report)
+	if len(refs) == 0 {
+		return items
+	}
+	scope := planSourceRepairPaths(view, 4)
+	return slices.DeleteFunc(slices.Clone(items), func(item impactRepairQueueItem) bool {
+		if item.CoverageStatus != impactCoverageUnverified {
+			return false
+		}
+		// The synthetic view may also lose a cited method's join. This
+		// producer is not interchangeable with a missing command or probe.
+		if item.Code == types.VerificationProjectTestAssertionNotObservedReasonCode &&
+			(item.Source == "verification_proof_ledger" || item.Source == "verification_confidence") &&
+			item.EvidenceRef == "project_test_observation:project_test_contract_refs" {
+			return reviewContractScope(item, scope) && refs[item.ContractRef]
+		}
+		return refs[reviewBehaviorRef(item, scope)]
+	})
+}
+
 // A cumulative diff is not an execution plan. Resolve only the missing
 // command rows against their original owner; never rebind the report to the
 // synthetic ID, transfer a receipt, or replace unrelated cumulative findings.
@@ -61,6 +106,10 @@ func (o *Orchestrator) reconcileCumulativeCommandRows(run *types.WriteWorkflowRu
 	if report == nil || report.IndependentExecution == nil || o.reviewSourceOwner(run, source, report, "passed") == nil {
 		return items
 	}
+	return reconcileCommandWork(source, view, report, items)
+}
+
+func reconcileCommandWork(source, view *types.ChangePlan, report *types.ChangeReport, items []impactRepairQueueItem) []impactRepairQueueItem {
 	owners := map[string]types.WriteBehaviorContract{}
 	for _, c := range types.ChangePlanVerificationBehaviorContracts(source) {
 		if c.CommandObservation != nil && types.IsHardRequiredWriteBehaviorContract(c) {
@@ -102,10 +151,14 @@ func (o *Orchestrator) reconcileCumulativeCommandRows(run *types.WriteWorkflowRu
 // Only the contract-level coverage producers use these wire shapes. In
 // particular EvidenceRef is NOT a general fallback for a missing ContractRef.
 // Preserve path/symbol/probe-specific findings and unfamiliar diagnostics.
+func reviewContractScope(item impactRepairQueueItem, scope []string) bool {
+	return item.Kind == "behavior_contract" && item.Path == "" && item.RelatedPath == "" &&
+		item.Symbol == "" && item.ProbeLanguage == "" &&
+		(len(item.Paths) == 0 || slices.Equal(item.Paths, scope))
+}
+
 func reviewBehaviorRef(item impactRepairQueueItem, scope []string) string {
-	if item.Kind != "behavior_contract" || item.Path != "" || item.RelatedPath != "" ||
-		item.Symbol != "" || item.ProbeLanguage != "" ||
-		len(item.Paths) > 0 && !slices.Equal(item.Paths, scope) {
+	if !reviewContractScope(item, scope) {
 		return ""
 	}
 	if item.Code == types.VerificationProbeMissingRequiredContractReasonCode &&

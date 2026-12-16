@@ -260,6 +260,55 @@ func NativeTestRegistrationContractRefs(plan *ChangePlan, report *ChangeReport, 
 	return nativeMethodContractRefs(plan, report, observation, commandIndex, resultIndex, nativeMethodAnchors(plan, report))
 }
 
+// NativeAssertionReviewRefs is a subset of current project-test proof.
+// A cumulative diff cannot own executions. To omit redundant review work
+// require both a contract witness and a unique physical assertion receipt,
+// including for contracts without a test-line citation.
+func NativeAssertionReviewRefs(plan *ChangePlan, report *ChangeReport) map[string]bool {
+	if plan == nil || report == nil || plan.ID == "" || report.PlanID != plan.ID ||
+		!report.Passed || BehaviorContractVerificationStateConflict(plan, report) {
+		return nil
+	}
+	anchors := nativeMethodAnchors(plan, report)
+	bound := map[string]bool{}
+	for _, obs := range ChangePlanVerificationProjectTestObservations(plan) {
+		for ri, row := range report.TestResults {
+			if !row.Passed || row.AssertionID != obs.AssertionID || !nativeMethodSuiteMatches(plan, row.Suite, obs.AssertionSuite) {
+				continue
+			}
+			for ci, cmd := range report.ExecutedCommands {
+				if row.InvocationID == "" || cmd.InvocationID != row.InvocationID {
+					continue
+				}
+				receipt, unique := nativeMethodAssertionReceipt(plan, report, obs, ci, ri)
+				if unique {
+					for _, ref := range methodBoundRefs(obs, anchors, receipt, row, cmd.InvocationID) {
+						bound[ref] = true
+					}
+				}
+			}
+		}
+	}
+	if len(bound) == 0 {
+		return nil
+	}
+	out := map[string]bool{}
+	contracts := ChangePlanVerificationBehaviorContracts(plan)
+	for _, r := range EffectiveVerificationConfidence(plan, report) {
+		if r.Source != "project_test_observation" || r.Category != "project_test_contract_refs" ||
+			r.Status != "satisfied" || r.ReasonCode != "project_test_contract_ref_observed" {
+			continue
+		}
+		for _, c := range contracts {
+			if bound[c.ID] && c.CommandObservation == nil && !IsPlanningOnlyWriteBehaviorContract(c) &&
+				VerificationConfidenceRecordCoversContract(r, c) {
+				out[c.ID] = true
+			}
+		}
+	}
+	return out
+}
+
 func nativeMethodContractRefs(plan *ChangePlan, report *ChangeReport, observation ProjectTestObservation, commandIndex, resultIndex int, anchors map[string][]AnswerSourceLocationSurface) []string {
 	registered := nativeTestRegistrationProofScope(plan, report)
 	if !registered && len(anchors) == 0 {
@@ -269,14 +318,21 @@ func nativeMethodContractRefs(plan *ChangePlan, report *ChangeReport, observatio
 	if registered && receipt == nil {
 		return nil
 	}
+	if !unique {
+		return methodBoundRefs(observation, anchors, nil, TestResult{}, "")
+	}
+	return methodBoundRefs(observation, anchors, receipt, report.TestResults[resultIndex], report.ExecutedCommands[commandIndex].InvocationID)
+}
+
+func methodBoundRefs(observation ProjectTestObservation, anchors map[string][]AnswerSourceLocationSurface, receipt *ExistingTestExecutionReceipt, row TestResult, invocation string) []string {
 	var span ExistingTestAssertionSourceRange
-	if unique {
-		span = receipt.methodRange(ExistingTestAssertionDigest(report.TestResults[resultIndex]), report.ExecutedCommands[commandIndex].InvocationID)
+	if receipt != nil {
+		span = receipt.methodRange(ExistingTestAssertionDigest(row), invocation)
 	}
 	var out []string
 	for _, ref := range observation.ContractRefs {
 		if slices.ContainsFunc(anchors[strings.TrimSpace(ref)], func(loc AnswerSourceLocationSurface) bool {
-			return !unique || !span.contains(receipt.TestPath, loc)
+			return receipt == nil || !span.contains(receipt.TestPath, loc)
 		}) {
 			continue
 		}

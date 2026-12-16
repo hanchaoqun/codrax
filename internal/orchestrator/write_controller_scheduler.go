@@ -2942,7 +2942,7 @@ func (o *Orchestrator) appendCumulativePatchReviewFollowupIfNeeded(run *types.Wr
 		return true, nil
 	}
 	items := selectImpactRepairQueueItems(plan, report, 0)
-	items = o.reconcileCumulativeCommandRows(run, plan, report, items)
+	items = o.cumulativeReviewWork(run, plan, report, items)
 	items = filterPassedVerifyGraphTelemetryItems(run, run.ActiveBatchID, items, nativeTestFileRetryCandidates(o.busCtx.Mutable.ChangePlan(), report))
 	items = filterPassedVerifyAdvisoryProofTelemetryItems(report, items)
 	if len(items) == 0 {
@@ -9337,7 +9337,7 @@ func verificationProofProbePlanningFollowupDecisionWithRuntimeAvailability(
 	report *types.ChangeReport,
 	runtimeAvailable func(string) bool,
 ) (*writeflow.WriteBatchPlan, bool) {
-	return verificationProofProbePlanningFollowupDecisionWithCapability(run, plan, report, runtimeAvailable, false)
+	return verificationProofProbePlanningFollowupDecisionWithCapability(run, plan, report, runtimeAvailable, false, nil)
 }
 
 func verificationProofProbePlanningFollowupDecisionWithCapability(
@@ -9346,6 +9346,7 @@ func verificationProofProbePlanningFollowupDecisionWithCapability(
 	report *types.ChangeReport,
 	runtimeAvailable func(string) bool,
 	registrationAvailable bool,
+	reviewer *Orchestrator,
 ) (*writeflow.WriteBatchPlan, bool) {
 	if run == nil || plan == nil || report == nil ||
 		workflowProgressReasonCount(run, "", "verification_proof_probe_plan_requested") > 0 ||
@@ -9415,16 +9416,8 @@ func verificationProofProbePlanningFollowupDecisionWithCapability(
 			}
 		}
 	}
-	criteria = dedupTrimControllerStrings(criteria)
-	if len(criteria) == 0 {
-		return nil, false
-	}
-	if len(criteria) > 4 {
-		criteria = criteria[:4]
-	}
-
 	id := nextRepairBatchID(run, active.ID, "proof-probe-plan")
-	return &writeflow.WriteBatchPlan{
+	next := &writeflow.WriteBatchPlan{
 		ID:                   id,
 		Goal:                 "Obtain fresh executable verification evidence for the remaining typed proof obligations against the already-applied worktree, using the verification plan shapes authorized for this dispatch; keep changes empty unless a later typed verification failure proves a production repair is needed.",
 		Purpose:              "verification_proof_followup",
@@ -9434,7 +9427,21 @@ func verificationProofProbePlanningFollowupDecisionWithCapability(
 		ExpectedPaths:        append([]string(nil), active.ExpectedPaths...),
 		SuccessCriteria:      criteria,
 		DependsOn:            []string{active.ID},
-	}, true
+	}
+	// Reconcile only after every execution guard and before the empty-queue
+	// decision or cap. Never mutate the completed batch.
+	if reviewer != nil && reviewer.busCtx != nil && reviewer.busCtx.Mutable != nil {
+		next.SuccessCriteria = reviewer.remainingReviewCriteria(run, plan, report, next)
+		next.SuccessCriteria = reviewer.refillReviewTargets(run, active, plan, report, ledger, next.SuccessCriteria)
+	}
+	next.SuccessCriteria = dedupTrimControllerStrings(next.SuccessCriteria)
+	if len(next.SuccessCriteria) == 0 {
+		return nil, false
+	}
+	if len(next.SuccessCriteria) > 4 {
+		next.SuccessCriteria = next.SuccessCriteria[:4]
+	}
+	return next, true
 }
 
 // verificationProofFailuresAreOnlyNonAuthoritativeProbeCommands recognizes a
