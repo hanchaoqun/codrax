@@ -70,6 +70,14 @@ type AnswerDocumentV2 struct {
 	// V2 doc carries at least one Summary block).
 	Blocks []AnswerBlock `json:"blocks"`
 
+	// FrameComparisonLead is set only on the revalidated render snapshot.
+	FrameComparisonLead     *TraceComparisonFact          `json:"-"`
+	VerifiedTraceComparison *TraceFrameComparisonEvidence `json:"-"`
+	VerifiedFrameJoint      *TraceFrameJointAnalysis      `json:"-"`
+	VerifiedFrameBlocking   *TraceBlockingDiagnosis       `json:"-"`
+	HideFrameIntakeReview   bool                          `json:"-"`
+	FrameMeasurements       *AnswerFrameMeasurements      `json:"-"`
+
 	// Citations is the shared zero-based pool. Each block / item
 	// references citations by integer index (or -1 for "no cite").
 	// Reused as-is from V1 (B3 does NOT redefine the Citation type;
@@ -256,6 +264,9 @@ type AnswerMissingRequestedRole struct {
 // reviewers reason about WHAT semantic role the block plays without
 // inferring from prose.
 type AnswerBlock struct {
+	// FrameSelectionTable keeps an opted-in ranking linked across selector patches.
+	FrameSelectionTable bool `json:"-"`
+
 	// ID is a non-empty stable identifier the LLM assigns. Used
 	// internally for cross-block reference and validator messages.
 	// Empty ID is rejected by the V2 schema validator.
@@ -321,6 +332,7 @@ type AnswerBlock struct {
 	// only on a table without competing text/items/columns or a work-relation
 	// receipt; interpretation belongs in separate blocks. It grants no causal authority.
 	RuntimeMeasurement *AnswerRuntimeMeasurementReceipt `json:"runtime_measurement,omitempty"`
+	RuntimeComparison  *AnswerRuntimeComparisonReceipt  `json:"runtime_comparison,omitempty"`
 	// RequestedDimensionIndices binds an exact native table to model-selected
 	// requested display dimensions. It grants neither completion nor cause.
 	RequestedDimensionIndices []int `json:"requested_dimension_indices,omitempty"`

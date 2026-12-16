@@ -11,9 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode"
 
 	"github.com/hanchaoqun/codrax/internal/attachment"
+	"github.com/hanchaoqun/codrax/internal/logging"
 	"github.com/hanchaoqun/codrax/internal/tracefence"
 	"github.com/hanchaoqun/codrax/internal/tracewire"
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -300,7 +302,26 @@ func Run(idx *Index, q Query) Result {
 			return ChainResult{}
 		}
 		if !cachedChainOK {
-			cachedChain = buildWakeupChainWithCache(idx, q, getChainQueryCache())
+			var memo *indexLimitMemo
+			status := "built"
+			started := time.Now()
+			if cancel != nil {
+				memo, _ = cancel.ctx.Value(activeIndexLimitMemoKey{}).(*indexLimitMemo)
+			}
+			if memo != nil && q.View == "wakeup_chain" {
+				cachedChain, cachedChainOK = memo.loadFrameChain(idx, frameChainSelector(q))
+			}
+			if cachedChainOK {
+				status = "reused"
+			} else {
+				cachedChain = buildWakeupChainWithCache(idx, q, getChainQueryCache())
+				if memo != nil && q.View == "root_cause_rank" && !cancel.sample() {
+					memo.storeFrameChain(idx, frameChainSelector(q), cachedChain)
+				}
+			}
+			if cancel != nil {
+				logging.TraceTiming(cancel.ctx, "phase=wakeup_chain_compute view=%q status=%q elapsed=%s", q.View, status, time.Since(started))
+			}
 			cachedChainOK = true
 		}
 		return cachedChain
@@ -666,6 +687,7 @@ func Run(idx *Index, q Query) Result {
 			break
 		}
 		res.FrameRootCauseBundle = &bundle
+		res.nativeTargetTimeline = bundle.nativeTargetTimeline
 		if bundle.WakeupChain != nil {
 			res.WakeupChain = bundle.WakeupChain
 			res.EvidencePack = append(res.EvidencePack, evidenceFromChain(*bundle.WakeupChain)...)
@@ -687,6 +709,9 @@ func Run(idx *Index, q Query) Result {
 			res.RootCauseRank = bundle.RootCauseRank
 			res.EvidencePack = append(res.EvidencePack, evidenceFromRootCauseRank(*bundle.RootCauseRank)...)
 		}
+		if bundle.WakeupChain != nil {
+			res.EvidencePack = append(res.EvidencePack, evidenceFromIPCGraph(IPCGraphResult{Edges: bundle.WakeupChain.IPCEdges})...)
+		}
 		if bundle.windowStats != nil {
 			res.WindowStats = bundle.windowStats
 			res.windowFaces = res.windowFaces.withStats(bundle.windowFaces)
@@ -700,6 +725,11 @@ func Run(idx *Index, q Query) Result {
 				res.WindowStats = &stats
 				res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 			}
+		}
+		if res.WindowStats != nil {
+			statsFacts := evidenceFromStats(*res.WindowStats)
+			res.EvidencePack = append(res.EvidencePack, statsFacts...)
+			res.BundleWindowStatsEvidenceCount = len(statsFacts)
 		}
 	case "trace_perf_bundle":
 		// RSPA-HYG 件② residual (§29.83 续档, 2026-07-14): the bundle's rank
@@ -2218,7 +2248,7 @@ func perfSampleHasTypedThreadIdentity(ev Event) bool {
 func ThreadTimeline(idx *Index, q Query) TimelineResult {
 	q = ensureQueryFlavor(idx, q)
 	resolution := resolveThreadSelection(idx, q)
-	res := threadTimelineForTarget(idx, q, resolution.Thread, nil, nil, false)
+	res := threadTimelineForTarget(idx, q, resolution.Thread, nil, nil, false, false)
 	if caveat := threadResolutionCaveat(idx, q); caveat != "" {
 		res.Caveats = append([]string{caveat}, res.Caveats...)
 	}
@@ -2251,7 +2281,7 @@ func schedulerArtifactTailCaveat(q Query, artifactEnd float64) string {
 		q.TimeEnd, artifactEnd, (q.TimeEnd-artifactEnd)*1000)
 }
 
-func threadTimelineForTarget(idx *Index, q Query, target ThreadRef, eventIDs []int, blockedReasonIDs []int, useIndexedEvents bool) TimelineResult {
+func threadTimelineForTarget(idx *Index, q Query, target ThreadRef, eventIDs []int, blockedReasonIDs []int, useIndexedEvents, schedulerWindowAudited bool) TimelineResult {
 	q = withSchedulerWakeCompletions(idx, q, target.PID, eventIDs, useIndexedEvents)
 	res := TimelineResult{
 		Thread: target,
@@ -2267,21 +2297,23 @@ func threadTimelineForTarget(idx *Index, q Query, target ThreadRef, eventIDs []i
 	}
 	res.Caveats = append(res.Caveats, blockedReasonIntegrityCaveats(idx, q, target.PID)...)
 	res.Caveats = append(res.Caveats, blockedReasonHeadCarryCaveats(idx, q, target.PID)...)
-	if conflict := threadIncarnationConflictForQuery(idx, q, target.PID); conflict != nil {
-		res.IntegrityFailure = "thread_incarnation_conflict"
-		if q.TimeStart > 0 && q.LineStart == 0 && q.LineEnd == 0 {
-			res.HeadState = &TimelineHeadState{Status: "unknown", BoundaryTs: q.TimeStart, Reason: "thread_selector_spans_incarnations"}
+	if !schedulerWindowAudited {
+		if conflict := threadIncarnationConflictForQuery(idx, q, target.PID); conflict != nil {
+			res.IntegrityFailure = "thread_incarnation_conflict"
+			if q.TimeStart > 0 && q.LineStart == 0 && q.LineEnd == 0 {
+				res.HeadState = &TimelineHeadState{Status: "unknown", BoundaryTs: q.TimeStart, Reason: "thread_selector_spans_incarnations"}
+			}
+			res.Caveats = append(res.Caveats, "thread_identity_fail_closed=true; "+conflict.reason()+"; one numeric TID denotes multiple tasks inside the selected window, so target intervals are omitted; split the query at boundary_ts/boundary_line")
+			return res
 		}
-		res.Caveats = append(res.Caveats, "thread_identity_fail_closed=true; "+conflict.reason()+"; one numeric TID denotes multiple tasks inside the selected window, so target intervals are omitted; split the query at boundary_ts/boundary_line")
-		return res
-	}
-	if failure := schedulerStateIntegrityFailureForQuery(idx, q, target.PID); failure != nil {
-		res.IntegrityFailure = failure.code
-		if q.TimeStart > 0 && q.LineStart == 0 && q.LineEnd == 0 {
-			res.HeadState = &TimelineHeadState{Status: "unknown", BoundaryTs: q.TimeStart, Reason: failure.code}
+		if failure := schedulerStateIntegrityFailureForQuery(idx, q, target.PID); failure != nil {
+			res.IntegrityFailure = failure.code
+			if q.TimeStart > 0 && q.LineStart == 0 && q.LineEnd == 0 {
+				res.HeadState = &TimelineHeadState{Status: "unknown", BoundaryTs: q.TimeStart, Reason: failure.code}
+			}
+			res.Caveats = append(res.Caveats, "scheduler_duration_fail_closed=true; "+failure.reason()+"; elapsed thread-state intervals are omitted because scheduler input completeness and same-lane ordering are not provable")
+			return res
 		}
-		res.Caveats = append(res.Caveats, "scheduler_duration_fail_closed=true; "+failure.reason()+"; elapsed thread-state intervals are omitted because scheduler input completeness and same-lane ordering are not provable")
-		return res
 	}
 	var runningStart float64
 	var runningOpen bool
@@ -2860,6 +2892,7 @@ func ComputeWindowStats(idx *Index, q Query) WindowStats {
 	stats.Caveats = append(stats.Caveats, cpuInputIntegrityCaveats(idx, q)...)
 	stats.Caveats = append(stats.Caveats, traceMarkIntegrityCaveats(idx, q)...)
 	stats.Caveats = append(stats.Caveats, blockedReasonIntegrityCaveats(idx, q, 0)...)
+	q.statsSchedulerHead = schedulerHeadForQuery(idx, q)
 	stats.Caveats = append(stats.Caveats, blockedReasonHeadCarryCaveats(idx, q, 0)...)
 	schedulerFailure := schedulerStateIntegrityFailureForQuery(idx, q, 0)
 	identityConflict := threadIncarnationConflictForQuery(idx, q, 0)
@@ -3741,6 +3774,7 @@ func ComputeWindowStats(idx *Index, q Query) WindowStats {
 			// field under the same fail-closed gate as the bounded view; sole
 			// consumer is the advisory business-span mention face.
 			stats.traceSpanFullInventory = traceSpanInventory
+			stats.BufferWait = collectBufferWaits(idx, q, traceSpanInventory)
 			traceMarkCaveats = candidateCaveats
 		}
 		counterDeltas, counterQuality := computeCounterDeltas(idx, q, 8)
@@ -11329,12 +11363,13 @@ func semanticSeatBoundInfo(pools ...semanticSeatPoolBound) traceMarkSemanticBoun
 
 func traceSpanFromEvents(start, end Event, kind, source string) TraceSpanSummary {
 	span := TraceSpanSummary{
-		SourcePath: source,
-		Thread:     threadRefFromEvent(start),
-		CPU:        start.CPU,
-		CPUKnown:   true,
-		Kind:       kind,
-		Name:       start.SpanName,
+		openingHiTraceMetadata: kind == "sync" && start.SpanValue != "",
+		SourcePath:             source,
+		Thread:                 threadRefFromEvent(start),
+		CPU:                    start.CPU,
+		CPUKnown:               true,
+		Kind:                   kind,
+		Name:                   start.SpanName,
 		// LCK-2 (§18.E): the opening B row's payload pid — the emitter's OWN
 		// pid-namespace process id — travels with the span so the rung-②
 		// ns-span owner derivation can key a contention span to its container.
@@ -11886,6 +11921,10 @@ type interruptPairingLane struct {
 }
 
 func computeInterruptActivity(idx *Index, q Query, typ EventType, coreByCPU map[int]string, max int) ([]InterruptActivity, []string) {
+	return computeInterruptActivityWithPairs(idx, q, typ, coreByCPU, max, nil)
+}
+
+func computeInterruptActivityWithPairs(idx *Index, q Query, typ EventType, coreByCPU map[int]string, max int, onPair func(Event, Event, float64, float64)) ([]InterruptActivity, []string) {
 	if idx == nil {
 		return nil, nil
 	}
@@ -12024,6 +12063,9 @@ func computeInterruptActivity(idx *Index, q Query, typ EventType, coreByCPU map[
 			// unrelated future window.
 			if interruptPairHasValidationFailure(idx, interruptDurationFamily(typ), start.Ts, ev.Ts, start.Line, ev.Line) {
 				continue
+			}
+			if onPair != nil {
+				onPair(start, ev, clipStart, clipEnd)
 			}
 			if item == nil {
 				item = ensure(start, baseName, key, source)
@@ -14722,6 +14764,7 @@ func buildWakeupChainWithCache(idx *Index, q Query, cache *chainQueryCache) Chai
 			return res
 		}
 		res.AggregatedImpacts = aggregateWakeupCausalImpacts(&res)
+		res.DependencyWait = dependencyWaitAccount(q, cache, &res, targetTimeline.Intervals)
 		// WAKE-CENSUS-D 2A (§29.58.4): window-total raw-inventory count over
 		// the final wakee population — after every expansion pass (the node
 		// set is complete); never sourced from res.Edges.
@@ -14746,6 +14789,7 @@ func buildWakeupChainWithCache(idx *Index, q Query, cache *chainQueryCache) Chai
 		return res
 	}
 	res.AggregatedImpacts = aggregateWakeupCausalImpacts(&res)
+	res.DependencyWait = dependencyWaitAccount(q, cache, &res, targetTimeline.Intervals)
 	// WAKE-CENSUS-D 2A (§29.58.4): window-total raw-inventory count over the
 	// final wakee population — after the via-immune pass (its rollbacks
 	// already removed non-kept node expansions); never sourced from res.Edges.
@@ -17057,7 +17101,18 @@ func buildRootCauseRankFromWithCache(idx *Index, q Query, chain ChainResult, sta
 	// single-span constructor prices the wait row of that member).
 	semanticConsumed := map[int]bool{}
 	semanticItemsStart := len(items)
-	semanticFamilies := SemanticSpanFamiliesForStats(&chain, &stats)
+	var reviewed reviewedExecutionGroups
+	semanticStats := stats
+	if q.TargetScope != TargetScopeProcess {
+		closed := completePhysicalThreadMarkers(idx, chain.Target.PID, stats.traceSpanFullInventory, nil)
+		reviewed = reviewedExecutionMarkers(closed)
+		gc := gcCollectionMarkers(closed)
+		semanticStats = withoutGCCollectionSpans(reviewed.withoutLegacySpans(stats), gc)
+		for _, marker := range gc {
+			markSemanticSpanConsumed(semanticConsumed, stats.TraceSpans, marker)
+		}
+	}
+	semanticFamilies := SemanticSpanFamiliesForStats(&chain, &semanticStats)
 	for _, fam := range semanticFamilies {
 		if len(fam.Members) == 1 && !fam.ownWorkSplit {
 			if item, ok := rootCauseItemFromSemanticTraceSpan(q, chain, fam.Members[0], hasCausalChain); ok {
@@ -17093,6 +17148,23 @@ func buildRootCauseRankFromWithCache(idx *Index, q Query, chain ChainResult, sta
 		}
 	}
 	stampOwnWorkOnCPU(items[semanticItemsStart:], chain.Target, targetRunningIntervalsForRank(idx, q, chain, cache))
+	if item, ok := measureARTAppImageUpdate(idx, q, chain.Target, stats.traceSpanFullInventory, cache); ok {
+		items = append(items, item)
+	}
+	items = append(items, measureKnownMarkerCPUWork(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
+	items = append(items, measureNetworkMechanisms(idx, q, chain.Target, stats, cache)...)
+	items = append(items, measureRuntimeMemoryMechanisms(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
+	items = append(items, measureReviewedExecution(q, chain.Target, reviewed, cache)...)
+	items = append(items, measureNativeAPIRunning(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
+	items = append(items, measureSupplementaryCPUWork(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
+	items = append(items, measureDatabaseMechanisms(idx, q, chain.Target, stats, cache)...)
+	items = append(items, measureRenderMechanisms(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
+	items = append(items, measureAOSPApplicationMechanisms(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
+	items = append(items, measureDependencyMechanisms(idx, q, chain, stats, cache)...)
+	items = append(items, measureSchedulerMechanisms(idx, q, chain.Target, cache, len(stats.IRQActivity)+len(stats.SoftIRQActivity) > 0, len(stats.CPUConstraints) > 0)...)
+	if item, ok := measureStorageSync(idx, q, chain.Target, stats, cache); ok {
+		items = append(items, item)
+	}
 	for i, span := range stats.TraceSpans {
 		if semanticConsumed[i] {
 			continue
@@ -20361,7 +20433,7 @@ func rootCauseItemFromSemanticTraceSpan(q Query, chain ChainResult, span TraceSp
 	// row (披露≠清零), never a pricing input.
 	publishedEffectiveMs := projection.ImpactMs
 	sortBoostedMs := 0.0
-	if publishedEffectiveMs > 0 {
+	if publishedEffectiveMs > 0 && span.Subcategory != "shader_cache_hit" {
 		sortBoostedMs = semanticTraceSpanEffectiveImpactMs(work, projection, span)
 	}
 	// DCS E4: a boundary-straddling span was minted from its window-clipped
@@ -21324,6 +21396,9 @@ func rootCauseItemCanBeDirectOnChain(item RootCauseRankItem) bool {
 }
 
 func rootCauseTypeCanBeDirectOnChain(typ string) bool {
+	if types.TraceMeasuredMarkerMechanism(typ) {
+		return true
+	}
 	switch typ {
 	case "runnable_wait", "scheduler_latency", "priority_inversion_runnable_wait", "fragmented_runnable_wait",
 		"running", "fragmented_running",
@@ -21745,6 +21820,9 @@ func rootCauseItemIsRelationOnlySemantic(item RootCauseRankItem) bool {
 // (SELF-ALL §29.61.2 needs the token form on faces that carry no rank item —
 // one list, two shapes; extracted verbatim, zero behavior change).
 func rootCauseTypeIsSemanticSpanWork(typ string) bool {
+	if types.TraceMeasuredMarkerMechanism(typ) && !types.TraceMeasuredMarkerWallClockMechanism(typ) {
+		return true
+	}
 	switch typ {
 	case "jit_compile", "class_verification", "shader_compile", "runtime_compile", "texture_upload", "gc_pause":
 		return true
@@ -21791,6 +21869,11 @@ func stampRootCauseRankAnalysisTargetSubject(items []RootCauseRankItem, target T
 // into actionable system causes (调度压力 / 算力供给 / IO阻塞 / D状态), not a
 // counterpart's behavior. Unregistered tokens compete (absence never demotes).
 func rootCauseItemIsTargetWaitSymptomType(item RootCauseRankItem) bool {
+	// These rows own the issuer's measured waits within an identified call.
+	// Generic Sleep rows only describe the waiting state.
+	if types.TraceMeasuredMarkerWallClockMechanism(item.Type) {
+		return false
+	}
 	spec, ok := CausalTokenSpecFor(strings.TrimSpace(item.Type))
 	if !ok {
 		return false
@@ -22454,7 +22537,7 @@ func BuildFrameRootCauseBundle(idx *Index, q Query) FrameRootCauseBundle {
 		windowStats:           &stats,
 	}
 	if chainPtr != nil {
-		bundle.IOBurstEpisodes = enrichIOBurstEpisodesWithChainContext(*chainPtr, bundle.IOBurstEpisodes)
+		bundle.IOBurstEpisodes = enrichIOBurstEpisodesWithChainContext(*chainPtr, append([]IOBurstEpisodeSummary(nil), bundle.IOBurstEpisodes...))
 	}
 	// RCX③ (§12.3-1 ③): the typed model-facing causal skeleton, built from the
 	// components above so the head region carries a structured spine the model
@@ -22469,6 +22552,9 @@ func BuildFrameRootCauseBundle(idx *Index, q Query) FrameRootCauseBundle {
 		return bundle
 	}
 	targetTimeline, targetTimelineOK := targetWindowTimeline(idx, analysisQ, target, bundle.Window)
+	if targetTimelineOK && targetTimeline.IntegrityFailure == "" && len(targetTimeline.Intervals) > 0 {
+		bundle.nativeTargetTimeline = &targetTimeline
+	}
 	bundle.TargetWindowStates = buildTargetWindowStateAccount(idx, targetTimeline, targetTimelineOK, target, bundle.Window, &stats)
 	stampTargetWindowRunningWorkScope(bundle.TargetWindowStates, idx, analysisQ)
 	stampTargetWindowCPURepresentativeFrequencies(bundle.TargetWindowStates, idx, analysisQ, &stats)
@@ -26536,7 +26622,7 @@ func (c *chainQueryCache) timeline(q Query, thread ThreadRef) TimelineResult {
 	}
 	eventIDs, eventIndexed := c.eventsForThread(thread)
 	blockedIDs, blockedIndexed := c.blockedReasonsForThread(thread)
-	tl := threadTimelineForTarget(c.idx, q, thread, eventIDs, blockedIDs, eventIndexed && blockedIndexed)
+	tl := threadTimelineForTarget(c.idx, q, thread, eventIDs, blockedIDs, eventIndexed && blockedIndexed, false)
 	c.timelineByKey[key] = cloneTimelineResult(tl)
 	return tl
 }
@@ -27111,11 +27197,12 @@ func expandChain(idx *Index, q Query, cache *chainQueryCache, thread ThreadRef, 
 
 func summarizeWakeupCausalImpact(idx *Index, q Query, cache *chainQueryCache, thread ThreadRef, intervals []Interval, start, end float64, depth int, targetBlockedMs float64, target ThreadRef, consumers []ThreadRef) WakeupCausalImpact {
 	item := WakeupCausalImpact{
-		Thread:          thread,
-		Window:          TimeWindow{StartTs: start, EndTs: end},
-		ChainDepth:      depth,
-		OnChain:         true,
-		TargetBlockedMs: targetBlockedMs,
+		projectedIntervals: intervals,
+		Thread:             thread,
+		Window:             TimeWindow{StartTs: start, EndTs: end},
+		ChainDepth:         depth,
+		OnChain:            true,
+		TargetBlockedMs:    targetBlockedMs,
 	}
 	var segments []float64
 	for _, it := range intervals {

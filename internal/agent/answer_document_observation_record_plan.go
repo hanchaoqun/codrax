@@ -13,6 +13,8 @@ import (
 type answerDocObservationRecordPlan struct {
 	record               types.ObservationPromptRecord
 	prefix, source, tail string
+	metadataEnd          int
+	scopeStart, scopeEnd int
 }
 
 func planAnswerDocObservationRecord(record types.ObservationPromptRecord, windowRole, queryScope string) answerDocObservationRecordPlan {
@@ -26,15 +28,18 @@ func planAnswerDocObservationRecord(record types.ObservationPromptRecord, window
 	if record.ClaimAuthority.IsValid() {
 		fmt.Fprintf(&b, "; claim_authority=`%s`", record.ClaimAuthority)
 	}
+	plan.metadataEnd = b.Len()
 	if span := strings.TrimSpace(record.Span); span != "" {
 		fmt.Fprintf(&b, "; span=%s", span)
 		if windowRole != "" {
 			fmt.Fprintf(&b, "; span_role=%s (not a continuous state interval)", windowRole)
 		}
 	}
+	plan.scopeStart = b.Len()
 	if queryScope != "" {
 		fmt.Fprintf(&b, "; query_scope=%q", queryScope)
 	}
+	plan.scopeEnd = b.Len()
 	if claim := strings.TrimSpace(record.Claim); claim != "" {
 		fmt.Fprintf(&b, "; claim=%q", claim)
 	}
@@ -94,6 +99,7 @@ type answerDocGenericPublicationUnit struct {
 
 type answerDocGenericPublicationPlan struct {
 	aliasRoster string
+	columns     string
 	units       []answerDocGenericPublicationUnit
 	// identity is the request's identity table: render commits what each row
 	// it writes used of it, and uses says the same for either alternative.
@@ -108,6 +114,12 @@ func (g *answerDocNativeDeferredGroups) planGeneric(principal types.ObservationL
 	aliases, roster := traceEventInventoryPromptSourceAliases(records, traceEventInventorySourceReferences(principal.Records, g.publishedMetadata))
 	plan := answerDocGenericPublicationPlan{aliasRoster: roster}
 	mirrors := p.samplingMirrorReferences(principal)
+	// Factor only producer-owned columns common to rows that stand in
+	// both inventory alternatives. On a bound frame the source and scope
+	// also have to match exactly. Spans and evidence stay per observation.
+	groups := map[string][]int{}
+	var order []string
+	labels := make([]string, len(g.generic))
 	for _, unit := range g.generic {
 		planned := answerDocGenericPublicationUnit{record: unit, sourceAlias: aliases[unit.record.ID],
 			inventoryMetadata: g.publishedMetadata[unit.record.ID] && unit.record.Claim == types.TraceEventSearchInventoryPredicate}
@@ -117,13 +129,52 @@ func (g *answerDocNativeDeferredGroups) planGeneric(principal types.ObservationL
 				planned.mirror = navigation.String()
 			}
 		}
+		if planned.mirror == "" && planned.sourceAlias == "" {
+			r := &planned.record.record
+			id := g.identity.FrameObservationLabel(r.ID, &r.SourceUses)
+			if id != r.ID {
+				planned.record.prefix = fmt.Sprintf("- `%s`: origin=`%s`; producer=`%s`; source=`", id, r.Origin, r.Producer)
+			}
+			if g.identity.FramePresentationEnabled() && !planned.inventoryMetadata && unit.metadataEnd > 0 {
+				key := fmt.Sprintf("origin=`%s`; producer=`%s`%s", r.Origin, r.Producer, unit.tail[1:unit.metadataEnd])
+				if g.singleFrame {
+					key += fmt.Sprintf("; source=%q", unit.source) + unit.tail[unit.scopeStart:unit.scopeEnd]
+				}
+				if groups[key] == nil {
+					order = append(order, key)
+				}
+				labels[len(plan.units)] = id
+				groups[key] = append(groups[key], len(plan.units))
+			}
+		}
 		plan.units = append(plan.units, planned)
 	}
+	var columns strings.Builder
+	for i, key := range order {
+		rows := groups[key]
+		if len(rows) < 2 {
+			continue
+		}
+		tag := fmt.Sprintf("L%d", i+1)
+		fmt.Fprintf(&columns, "- Ledger columns %s: %s\n", tag, key)
+		for _, idx := range rows {
+			row := &plan.units[idx].record
+			if g.singleFrame {
+				row.prefix = fmt.Sprintf("- `%s` [%s]", labels[idx], tag)
+				row.source = ""
+				row.tail = row.tail[row.metadataEnd:row.scopeStart] + row.tail[row.scopeEnd:]
+			} else {
+				row.prefix = fmt.Sprintf("- `%s` [%s]: source=`", labels[idx], tag)
+				row.tail = "`" + row.tail[row.metadataEnd:]
+			}
+		}
+	}
+	plan.columns = columns.String()
 	return plan
 }
 
 func (p answerDocGenericPublicationPlan) bytes(withInventory bool) int {
-	n := 0
+	n := len(p.columns)
 	if withInventory {
 		n += len(p.aliasRoster)
 	}
@@ -144,6 +195,7 @@ func (p answerDocGenericPublicationPlan) bytes(withInventory bool) int {
 
 func (p answerDocGenericPublicationPlan) render(withInventory bool) string {
 	var out strings.Builder
+	out.WriteString(p.columns)
 	if withInventory {
 		out.WriteString(p.aliasRoster)
 	}

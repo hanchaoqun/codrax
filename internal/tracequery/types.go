@@ -1118,6 +1118,7 @@ type Index struct {
 }
 
 type Query struct {
+	CollectPairedFrameSpans bool
 	// Current prepared original only. Native programmatic calls without it
 	// can read derived samples but cannot publish original record positions.
 	rawPerfRecordBinding *attachment.RawPerfRecordBinding
@@ -1233,6 +1234,8 @@ type Query struct {
 	// nil (tracediag lane, direct builder calls, tests) keeps every scan
 	// byte-identical.
 	runCancel *runCancelState
+	// Immutable head for this stats build's window, shared by its subviews.
+	statsSchedulerHead *schedulerHeadSnapshot
 	// schedulerWakeCompletions is a query-local, non-serialized index of
 	// precisely paired waking/completed-wake metadata. It never moves a
 	// measured state boundary or grants a new causal edge.
@@ -1274,9 +1277,12 @@ type Result struct {
 	// by it.
 	IntegrityCaveatForms []types.TraceIntegrityCaveatForm `json:"-"`
 
-	PacketDNS       *pcapinput.DNSResult             `json:"packet_dns,omitempty"`
-	PacketFlows     *tracewire.PacketFlowsResult     `json:"packet_flows,omitempty"`
-	PacketInventory *tracewire.PacketInventoryResult `json:"packet_inventory,omitempty"`
+	PacketDNS              *pcapinput.DNSResult             `json:"packet_dns,omitempty"`
+	PacketFlows            *tracewire.PacketFlowsResult     `json:"packet_flows,omitempty"`
+	PacketInventory        *tracewire.PacketInventoryResult `json:"packet_inventory,omitempty"`
+	FrameFunctionBreakdown *WorkbenchQueryFunctionBreakdown `json:"frame_function_breakdown,omitempty"`
+	FrameJoint             *types.TraceFrameJointAnalysis   `json:"frame_joint_analysis,omitempty"`
+	FrameDelay             []types.TraceFrameDelaySection   `json:"declared_frame_delay_sections,omitempty"`
 
 	filteredPerfPopulation      *perfFilteredPopulationWitness
 	PerfSamplingTree            *PerfSamplingTreeResult `json:"perf_sampling_tree,omitempty"`
@@ -1311,33 +1317,34 @@ type Result struct {
 	// from the matched/emitted row domain. TimeStart/TimeEnd remain the
 	// backward-compatible query/result window; callers that need artifact
 	// duration or exhaustive match counts must consume this typed account.
-	EventSearchCoverage   *EventSearchCoverage        `json:"event_search_coverage,omitempty"`
-	TargetScope           string                      `json:"target_scope,omitempty"`
-	ThreadSelection       *ThreadSelectorResolution   `json:"thread_selection,omitempty"`
-	LifecycleSuppressions []TraceLifecycleSuppression `json:"lifecycle_suppressions,omitempty"`
-	Events                []EventView                 `json:"events,omitempty"`
-	Timeline              *TimelineResult             `json:"timeline,omitempty"`
-	nativeTargetTimeline  *TimelineResult             // retained measured partition; display only, not a second wire/causal face
-	windowFaces           WindowTableFaces            // §391 T1: typed keys of the window-scoped faces; never serialized
-	ProcessProfile        *ProcessProfile             `json:"process_profile,omitempty"`
-	CPUStateFrequency     *CPUStateFrequencyResult    `json:"cpu_state_frequency,omitempty"`
-	ProcessMeasurements   *ProcessMeasurementsResult  `json:"process_measurements,omitempty"`
-	Measurements          *MeasurementsResult         `json:"measurements,omitempty"`
-	PreferredFrameRate    *PreferredFrameRateResult   `json:"preferred_frame_rate,omitempty"`
-	TransactionHandoffs   *TransactionHandoffsResult  `json:"transaction_handoffs,omitempty"`
-	ResourceStack         *ResourceStackResult        `json:"resource_stack,omitempty"`
-	RenderingCandidates   *RenderingCandidatesResult  `json:"rendering_candidates,omitempty"`
-	LaunchInstances       *LaunchInstancesResult      `json:"launch_instances,omitempty"`
-	WindowStats           *WindowStats                `json:"window_stats,omitempty"`
-	SchedulerLatency      *SchedulerLatencyResult     `json:"scheduler_latency_stats,omitempty"`
-	IPCGraph              *IPCGraphResult             `json:"ipc_graph,omitempty"`
-	WakeupChain           *ChainResult                `json:"wakeup_chain,omitempty"`
-	SpanWindows           []TraceSpanSummary          `json:"span_windows,omitempty"`
-	FramePipeline         *FramePipelineResult        `json:"frame_pipeline,omitempty"`
-	FrameTimeline         *FrameTimelineResult        `json:"frame_timeline,omitempty"`
-	CriticalBlocking      *CriticalBlockingResult     `json:"critical_blocking_calls,omitempty"`
-	RootCauseRank         *RootCauseRankResult        `json:"root_cause_rank,omitempty"`
-	FrameRootCauseBundle  *FrameRootCauseBundle       `json:"frame_root_cause_bundle,omitempty"`
+	EventSearchCoverage    *EventSearchCoverage          `json:"event_search_coverage,omitempty"`
+	TargetScope            string                        `json:"target_scope,omitempty"`
+	ThreadSelection        *ThreadSelectorResolution     `json:"thread_selection,omitempty"`
+	LifecycleSuppressions  []TraceLifecycleSuppression   `json:"lifecycle_suppressions,omitempty"`
+	Events                 []EventView                   `json:"events,omitempty"`
+	Timeline               *TimelineResult               `json:"timeline,omitempty"`
+	nativeTargetTimeline   *TimelineResult               // retained measured partition; display only, not a second wire/causal face
+	windowFaces            WindowTableFaces              // §391 T1: typed keys of the window-scoped faces; never serialized
+	ProcessProfile         *ProcessProfile               `json:"process_profile,omitempty"`
+	CPUStateFrequency      *CPUStateFrequencyResult      `json:"cpu_state_frequency,omitempty"`
+	ProcessMeasurements    *ProcessMeasurementsResult    `json:"process_measurements,omitempty"`
+	Measurements           *MeasurementsResult           `json:"measurements,omitempty"`
+	PreferredFrameRate     *PreferredFrameRateResult     `json:"preferred_frame_rate,omitempty"`
+	TransactionHandoffs    *TransactionHandoffsResult    `json:"transaction_handoffs,omitempty"`
+	ResourceStack          *ResourceStackResult          `json:"resource_stack,omitempty"`
+	RenderingCandidates    *RenderingCandidatesResult    `json:"rendering_candidates,omitempty"`
+	LaunchInstances        *LaunchInstancesResult        `json:"launch_instances,omitempty"`
+	WindowStats            *WindowStats                  `json:"window_stats,omitempty"`
+	SchedulerLatency       *SchedulerLatencyResult       `json:"scheduler_latency_stats,omitempty"`
+	IPCGraph               *IPCGraphResult               `json:"ipc_graph,omitempty"`
+	WakeupChain            *ChainResult                  `json:"wakeup_chain,omitempty"`
+	SpanWindows            []TraceSpanSummary            `json:"span_windows,omitempty"`
+	FramePipeline          *FramePipelineResult          `json:"frame_pipeline,omitempty"`
+	FrameTimeline          *FrameTimelineResult          `json:"frame_timeline,omitempty"`
+	CriticalBlocking       *CriticalBlockingResult       `json:"critical_blocking_calls,omitempty"`
+	RootCauseRank          *RootCauseRankResult          `json:"root_cause_rank,omitempty"`
+	FrameRootCauseBundle   *FrameRootCauseBundle         `json:"frame_root_cause_bundle,omitempty"`
+	FrameBlockingDiagnosis *types.TraceBlockingDiagnosis `json:"frame_blocking_diagnosis,omitempty"`
 	// TargetWindowStates (§29.27② 常态发布, SMR-1 修复轮 引擎件① 2026-07-13;
 	// 冷读 F-0 放大器: the 40422 non-bundle run had NO four-state account, so
 	// the prose「全程 s_sleep」inversion had no typed counter-face): the
@@ -1372,6 +1379,9 @@ type Result struct {
 	// result references whose recorded names differ: the display name all
 	// typed thread fields carry and every other recorded name with its rows.
 	ThreadIdentities []ThreadDisplayIdentity `json:"thread_identities,omitempty"`
+	// BundleWindowStatsEvidenceCount is the number of trailing evidence facts
+	// produced by the window-stats view within a frame bundle.
+	BundleWindowStatsEvidenceCount int `json:"-"`
 	// ViewCancellation (SUPP-CANCEL, 2026-07-14) is the typed in-view
 	// cooperative-cancellation record: non-nil only when the run's context
 	// fired at a sampling point inside this view. Faces present on this
@@ -1643,8 +1653,10 @@ func (w TimeWindow) StartsAtDeterminedZero() bool {
 }
 
 type WindowStats struct {
-	Window      TimeWindow        `json:"window"`
-	EventCounts map[EventType]int `json:"event_counts,omitempty"`
+	BufferWait   *types.TraceBufferWaitAccount   `json:"buffer_wait_account,omitempty"`
+	FrameRunning *types.TraceFrameRunningAccount `json:"frame_running_account,omitempty"`
+	Window       TimeWindow                      `json:"window"`
+	EventCounts  map[EventType]int               `json:"event_counts,omitempty"`
 	// WakeupTargetCPUIntegrity is an advisory integrity observation for the
 	// scheduler wakeup target_cpu field in this exact query window.  The
 	// all-zero/multi-emitter shape is deterministic, but its converter-cause
@@ -3688,6 +3700,7 @@ type TraceSpanSummary struct {
 	// seatedByVocabularyOnly marks a span the duration bound would have left out
 	// had the platform vocabulary not classified it. Never on the wire.
 	seatedByVocabularyOnly bool
+	openingHiTraceMetadata bool
 
 	SourcePath string    `json:"source_path,omitempty"`
 	Thread     ThreadRef `json:"thread"`
@@ -5770,7 +5783,8 @@ type FrameRootCauseBundle struct {
 	TargetWindowStates *TargetWindowStateAccount `json:"target_window_states,omitempty"`
 	Caveats            []string                  `json:"caveats,omitempty"`
 
-	windowStats *WindowStats `json:"-"`
+	windowStats          *WindowStats `json:"-"`
+	nativeTargetTimeline *TimelineResult
 	// windowFaces keys windowStats and TargetWindowStates (§391 T1).
 	windowFaces WindowTableFaces `json:"-"`
 }
@@ -6433,12 +6447,13 @@ type RecipeResult struct {
 }
 
 type ChainResult struct {
-	Target            ThreadRef               `json:"target"`
-	Window            TimeWindow              `json:"window"`
-	Nodes             []ChainNode             `json:"nodes"`
-	Edges             []WakeupEdge            `json:"edges,omitempty"`
-	CausalImpacts     []WakeupCausalImpact    `json:"causal_impacts,omitempty"`
-	AggregatedImpacts []WakeupCausalAggregate `json:"aggregated_impacts,omitempty"`
+	DependencyWait    *types.TraceDependencyWaitAccount `json:"dependency_wait_account,omitempty"`
+	Target            ThreadRef                         `json:"target"`
+	Window            TimeWindow                        `json:"window"`
+	Nodes             []ChainNode                       `json:"nodes"`
+	Edges             []WakeupEdge                      `json:"edges,omitempty"`
+	CausalImpacts     []WakeupCausalImpact              `json:"causal_impacts,omitempty"`
+	AggregatedImpacts []WakeupCausalAggregate           `json:"aggregated_impacts,omitempty"`
 	// AggregatedImpactsFold is the PTS-2 (#69 用户条件裁定 2026-07-06) bounded
 	// synthetic fold member for the aggregate top-8 trim: the rank>8 overflow
 	// groups fold into this ONE O(1) summary (count + min–max DominantImpactMs
@@ -6747,9 +6762,12 @@ type WakeupEdgeCensusPair struct {
 	OtherExitCount int     `json:"other_or_unclassified_exit_count,omitempty"`
 	FirstTs        float64 `json:"first_ts,omitempty"`
 	LastTs         float64 `json:"last_ts,omitempty"`
+	FirstLine      int     `json:"first_line,omitempty"`
+	LastLine       int     `json:"last_line,omitempty"`
 }
 
 type WakeupCausalImpact struct {
+	projectedIntervals []Interval
 	// References the actual local timeline used by this occurrence, not the
 	// parent query's full-window account or a claim of value equivalence.
 	MeasurementSources *types.TraceSchedulerMeasurementSources `json:"measurement_sources,omitempty"`

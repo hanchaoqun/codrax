@@ -409,7 +409,96 @@ func buildTargetWindowStateAccount(idx *Index, tl TimelineResult, ok bool, targe
 	account.DeterministicRunningStatus = types.TraceRunningWorkNotMeasured
 	if stats != nil && stats.Window == window && stats.traceSpanMeasurementEvaluated && len(running) > 0 {
 		account.DeterministicRunningStatus = types.TraceRunningWorkMeasured
-		account.DeterministicRunningMs = targetSemanticRunningMs(stats, target, window, running)
+		appImageMarkers := artAppImageUpdateMarkers(idx, target.PID, stats.traceSpanFullInventory)
+		decode, parse, ffrt, children := findKnownMarkerCPUWork(idx, target.PID, stats.traceSpanFullInventory)
+		var markedWork []foldInterval
+		for _, marker := range append(append(appImageMarkers, decode...), ffrt...) {
+			markedWork = append(markedWork, foldInterval{start: marker.StartTs, end: marker.EndTs})
+		}
+		for _, marker := range completePhysicalThreadMarkers(idx, target.PID, stats.traceSpanFullInventory, networkHTTPCallbackMarker.MatchString) {
+			markedWork = append(markedWork, foldInterval{start: marker.StartTs, end: marker.EndTs})
+		}
+		closed := completePhysicalThreadMarkers(idx, target.PID, stats.traceSpanFullInventory, nil)
+		basicStages := harmonyRenderMarkers(closed)
+		basicChildren := harmonyRenderChildIntervals(closed, basicStages)
+		for _, markers := range basicStages {
+			for _, marker := range markers {
+				work := []foldInterval{{start: marker.StartTs, end: marker.EndTs}}
+				markedWork = append(markedWork, foldIntervalSubtract(work, basicChildren[marker.StartLine])...)
+			}
+		}
+		for _, marker := range completePhysicalThreadMarkers(idx, target.PID, stats.traceSpanFullInventory, func(name string) bool {
+			return databaseQueryMarker.MatchString(name) || databaseCommitMarker.MatchString(name)
+		}) {
+			markedWork = append(markedWork, foldInterval{start: marker.StartTs, end: marker.EndTs})
+		}
+		renderScope := Query{TimeStart: window.StartTs, TimeEnd: window.EndTs}
+		aosp, aospChildren := aospApplicationMarkerGroups(idx, renderScope, target, closed)
+		for _, stage := range aospApplicationCPUTokens {
+			for _, marker := range aosp[stage] {
+				work := []foldInterval{{start: marker.StartTs, end: marker.EndTs}}
+				markedWork = append(markedWork, foldIntervalSubtract(work, aospChildren[marker.StartLine])...)
+			}
+		}
+		fine, fineChildren, _ := harmonyFineRenderMarkers(idx, renderScope, target, closed, tl)
+		for stage, markers := range fine {
+			if types.TraceMeasuredMarkerWaitMechanism(stage) {
+				continue
+			}
+			for _, marker := range markers {
+				work := []foldInterval{{start: marker.StartTs, end: marker.EndTs}}
+				if stage != types.TraceOHDirtyLayout && stage != types.TraceOHActiveAnimation {
+					work = foldIntervalSubtract(work, fineChildren[marker.StartLine])
+				}
+				markedWork = append(markedWork, work...)
+			}
+		}
+		_, linked := linkedAOSPRenderMarkers(idx, renderScope, target, closed, false)
+		for _, marker := range linked {
+			markedWork = append(markedWork, foldInterval{start: marker.StartTs, end: marker.EndTs})
+		}
+		supplementary, supplementaryChildren := supplementaryCPUMarkers(closed)
+		for _, markers := range supplementary {
+			for _, marker := range markers {
+				work := []foldInterval{{start: marker.StartTs, end: marker.EndTs}}
+				markedWork = append(markedWork, foldIntervalSubtract(work, supplementaryChildren[marker.StartLine])...)
+			}
+		}
+		gc := gcCollectionMarkers(closed)
+		if len(gc) > 0 {
+			gcChildren := markerChildIntervals(closed, gc)
+			for _, marker := range gc {
+				work := []foldInterval{{start: marker.StartTs, end: marker.EndTs}}
+				markedWork = append(markedWork, foldIntervalSubtract(work, gcChildren[marker.StartLine])...)
+			}
+		}
+		memory := runtimeMemoryMarkerGroups(closed)
+		for _, markers := range [][]TraceSpanSummary{memory.pageFault, memory.directReclaim} {
+			for _, marker := range markers {
+				work := []foldInterval{{start: marker.StartTs, end: marker.EndTs}}
+				markedWork = append(markedWork, foldIntervalSubtract(work, memory.children[marker.StartLine])...)
+			}
+		}
+		nativeAPI, nativeAPIChildren := nativeAPIRunningMarkers(closed)
+		for _, markers := range nativeAPI {
+			for _, marker := range markers {
+				work := []foldInterval{{start: marker.StartTs, end: marker.EndTs}}
+				markedWork = append(markedWork, foldIntervalSubtract(work, nativeAPIChildren[marker.StartLine])...)
+			}
+		}
+		for _, marker := range parse {
+			work := []foldInterval{{start: marker.StartTs, end: marker.EndTs}}
+			markedWork = append(markedWork, foldIntervalSubtract(work, children[marker.StartLine])...)
+		}
+		reviewed := reviewedExecutionMarkers(closed)
+		for _, markers := range [][]TraceSpanSummary{reviewed.jit, reviewed.nativeUpload, reviewed.frameUpload} {
+			for _, marker := range markers {
+				work := []foldInterval{{start: marker.StartTs, end: marker.EndTs}}
+				markedWork = append(markedWork, foldIntervalSubtract(work, reviewed.children[marker.StartLine])...)
+			}
+		}
+		semanticStats := withoutGCCollectionSpans(reviewed.withoutLegacySpans(*stats), gc)
+		account.DeterministicRunningMs = targetSemanticRunningMs(&semanticStats, target, window, running, markedWork...)
 	}
 	stampWindowStateBoundaryFolds(account, tl)
 	account.SleepInventory = buildTargetWindowSleepInventory(tl, window)
@@ -573,7 +662,7 @@ func targetWindowWaitOccurrences(intervals []Interval) []TargetWindowStateOccurr
 // the running partition. Same pairwise-intersection-then-union algebra as
 // semanticTraceSpanChainIntersectionProjection (§29.26③-1 交集机械). A marker
 // that records a wait names no work the target ran, so it adds nothing here.
-func targetSemanticRunningMs(stats *WindowStats, target ThreadRef, window TimeWindow, running []foldInterval) float64 {
+func targetSemanticRunningMs(stats *WindowStats, target ThreadRef, window TimeWindow, running []foldInterval, markedWork ...foldInterval) float64 {
 	if stats == nil || len(running) == 0 {
 		return 0
 	}
@@ -598,6 +687,7 @@ func targetSemanticRunningMs(stats *WindowStats, target ThreadRef, window TimeWi
 		}
 		members = append(members, foldInterval{start: start, end: end})
 	}
+	members = append(members, markedWork...)
 	if len(members) == 0 {
 		return 0
 	}

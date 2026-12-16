@@ -161,6 +161,32 @@ func newSizingCapture(windows, outputs []int) *sizingCapture {
 		windows: windows, outputs: outputs}
 }
 
+func TestFinalizerExplicitFrameFirstRequestReceiptIncludesEvidenceAndLanguageTail(t *testing.T) {
+	ctx, _ := hmc320BusinessFinalizer(t)
+	ctx.Language = "zh"
+	ctx.Objective = "分析目标帧的根因"
+	capture := newSizingCapture([]int{2000000}, []int{8192})
+	registry := tool.NewRegistry()
+	registry.Register(&tool.EmitAnswerDocument{})
+	var observed FinalizerRequest
+	finalizer := NewFinalizerAgent(&Dependencies{LLM: capture, Tools: registry, MaxIterations: 1,
+		AgentSettings:            types.AgentSettings{FinalizerRequestBytePolicy: types.FinalizerRequestByteEnforce},
+		FinalizerRequestObserver: func(request FinalizerRequest) { observed = request }})
+	cards := []llm.Message{{Role: "system", Content: "Use the supplied frame evidence."}, {Role: "user", Content: "Frame 42 waited 6 ms."}}
+	_, err := finalizer.(*BaseAgent).execute(ctx, traceTeachingSkill(t, "answer-document-skill"), func() ([]llm.Message, []llm.ToolSchema, error) {
+		return cards, []llm.ToolSchema{{Name: "emit_answer_document", Parameters: json.RawMessage(`{"type":"object"}`)}}, nil
+	})
+	if !errors.Is(err, capture.stop) || capture.calls != 1 || len(capture.messages) <= len(cards) {
+		t.Fatalf("expected one captured request with its language tail: calls=%d messages=%d err=%v", capture.calls, len(capture.messages), err)
+	}
+	receipt := decodeFirstRequestReceipt(t, observed.Receipt)
+	sent := llm.EstimateRequestBytes(capture.messages, capture.tools)
+	if receipt.StaticBytes != llm.EstimateMessagesBytes(cards) || receipt.TailBytes != llm.EstimateMessagesBytes(capture.messages[len(cards):]) ||
+		intField(t, "planned_request_bytes", receipt.PlannedRequestBytes) != sent || intField(t, "guard_request_bytes", receipt.GuardRequestBytes) != sent {
+		t.Fatalf("planned frame evidence and tails must account for all %d sent bytes: %s", sent, observed.Receipt)
+	}
+}
+
 // I1, I2 and the sizing: the guard measures the request the plan planned,
 // with the schema the plan charged, and the receipt is written once.
 func TestFinalizerFirstRequestReceiptClosesAtTheGuardOnThePlannedRequest(t *testing.T) {

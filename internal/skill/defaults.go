@@ -94,7 +94,7 @@ func RegisterDefaults(r *Registry) {
 		},
 	})
 
-	r.Register(&Config{
+	explorer := &Config{
 		Name: "explore-skill",
 		Goal: "Investigate the user's question by collecting grounded evidence from the active lanes (source, runtime trace/log, VCS, command output, or external observations) and handing a well-supported evidence record to answer synthesis.",
 		Workflow: []string{
@@ -310,7 +310,7 @@ func RegisterDefaults(r *Registry) {
 				// (typed RequiresTraceComparison, zero new hard gates); closes
 				// the loop with the answer-side "same-caliber causal sampling
 				// (wakeup_chain/root_cause_rank)" next-step rows.
-				Body:      "TRACE COMPARISON: when the typed dispatch carries TWO or more runtime trace artifacts for a comparison-shaped question (the same operation captured twice — e.g. two versions, two devices, or two scenarios), resolve the comparison target PER TRACE before comparing any numbers. In EACH trace, first locate the user-named target span itself with `trace_query(view=\"event_search\", pattern=\"<exact span label>\")` or `view=\"span_window\"` with `span_name`, and record which thread/process owns it (tid/pid) plus its precise start/end timestamps — do NOT anchor the analysis on an unrelated thread that merely looks busy in the same window. Then run the SAME view with the SAME parameters over each trace's own span-aligned window (that trace's `time_start`/`time_end` from its own span boundaries) so both sides measure the same thing over the same caliber of window. Cross-trace ratios of window aggregates (CPU/supply pressure totals, per-CPU runnable wait sums, IO pressure) are only comparable after dividing each side's value by its own window length: report the normalized densities together with both window lengths next to any cross-trace ratio — unequal windows otherwise inflate or mask the real difference. The reliable per-trace sequence is: locate the target span with a bare `event_search` pattern first (no `event_types` filter, so unusual marker forms still match), turn it into that trace's own window with `span_window`, run `window_stats` / `root_cause_rank` over each trace's own window — following any `state_drilldown` row that reports `chain_required=true` with `wakeup_chain` in that same trace's window — and only then compare, after normalizing each window aggregate by its own window length as above. Causal drilldown must stay same-caliber across the two sides: if one trace received a causal drilldown view (`wakeup_chain` or `critical_blocking_calls`), run the SAME drilldown view with the SAME parameters over the other trace's own span-aligned window before drawing any comparative root-cause conclusion — a chain present on only one side after such mirrored sampling is a real difference, while a chain missing merely because that side was never drilled is a sampling gap, not evidence.",
+				Body:      traceComparisonFrameSelectionTeaching + "TRACE COMPARISON: when the typed dispatch carries TWO or more runtime trace artifacts for a comparison-shaped question (the same operation captured twice — e.g. two versions, two devices, or two scenarios), resolve the comparison target PER TRACE before comparing any numbers. In EACH trace, first locate the user-named target span itself with `trace_query(view=\"event_search\", pattern=\"<exact span label>\")` or `view=\"span_window\"` with `span_name`, and record which thread/process owns it (tid/pid) plus its precise start/end timestamps — do NOT anchor the analysis on an unrelated thread that merely looks busy in the same window. Then run the SAME view with the SAME parameters over each trace's own span-aligned window (that trace's `time_start`/`time_end` from its own span boundaries) so both sides measure the same thing over the same caliber of window. Cross-trace ratios of window aggregates (CPU/supply pressure totals, per-CPU runnable wait sums, IO pressure) are only comparable after dividing each side's value by its own window length: report the normalized densities together with both window lengths next to any cross-trace ratio — unequal windows otherwise inflate or mask the real difference. The reliable per-trace sequence is: locate the target span with a bare `event_search` pattern first (no `event_types` filter, so unusual marker forms still match), turn it into that trace's own window with `span_window`, run `window_stats` / `root_cause_rank` over each trace's own window — following any `state_drilldown` row that reports `chain_required=true` with `wakeup_chain` in that same trace's window — and only then compare, after normalizing each window aggregate by its own window length as above. Causal drilldown must stay same-caliber across the two sides: if one trace received a causal drilldown view (`wakeup_chain` or `critical_blocking_calls`), run the SAME drilldown view with the SAME parameters over the other trace's own span-aligned window before drawing any comparative root-cause conclusion — a chain present on only one side after such mirrored sampling is a real difference, while a chain missing merely because that side was never drilled is a sampling gap, not evidence.",
 				AppliesTo: AppliesToFilter{RequiresTraceComparison: true},
 			},
 			{
@@ -367,7 +367,7 @@ Preferred behavior per turn:
 - Optional assistant text between tool calls should be 1-3 short working notes about what the last read established.
 - Do NOT use narrative labels such as "Answer:", "Evidence:", "Summary:", or "Caveat:" in those notes.
 - After reading a file, call emit_evidence(items=[...]) with the grounded facts you learned from that file.
-- When you truly have enough evidence, call emit_investigation_complete(reason, confidence, result_kind). That tool call — not your prose — is the completion signal.
+- When you truly have enough evidence, call emit_investigation_complete using its current schema. That tool call — not your prose — is the completion signal.
 
 Working-note examples (illustrative shape only — use generic abstract names, not literal identifiers from the code under investigation):
 - "fnA" first checks a cached state, then falls back to a fresh computation when the cache is stale.
@@ -384,7 +384,10 @@ Keep any prose brief and operational; save the final user-facing answer for late
 			"repo_map / source_inventory rows are verified navigation facts: existing scopes, files, candidate symbols/routes/config keys, languages, counts, and candidate-universe membership. They are not semantic source-code citations. Bracketed origin/confidence tags on relation rows grade edge strength only: a low-confidence edge is still a legitimate navigation lead to verify, not an error. Use them to choose and bound what to verify next, then use read_file or targeted grep for selected behavior / implementation claims before citing source text. list_files is also valid navigation evidence for real directory membership.",
 			"do not invent short codename labels (short alphanumeric tokens like `S1` / `F2` / `Stage-N`) in evidence summaries unless the exact token literally appears in the cited line range. These labels are source-level identifiers — verify by reading the anchored lines, do NOT extrapolate from an existing label by pattern (seeing `Fallback S1` in the code does NOT imply `S2`, `S3` exist)",
 		},
-	})
+	}
+	digest := builtinTeachingDigest(explorer)
+	explorer.explorerTeaching = &digest
+	r.Register(explorer)
 
 	// The structured-finalizer skill. Holds the complete declarative
 	// contract for the emit_answer_document tool channel: shape

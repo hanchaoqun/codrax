@@ -5,6 +5,7 @@ import (
 
 	"github.com/hanchaoqun/codrax/internal/attachment"
 	"github.com/hanchaoqun/codrax/internal/traceinput"
+	"github.com/hanchaoqun/codrax/internal/types"
 )
 
 // SetAttachedHitrace replaces the sticky trace preview. A new plain-text
@@ -22,6 +23,10 @@ func (o *Orchestrator) AttachedHitraceSource() string          { return o.attach
 // immutable preview and all physical generations before any investigation.
 func (o *Orchestrator) SetAttachedTraceMaterial(material *attachment.TraceMaterial) {
 	o.attachedTraceMaterial = material
+}
+
+func (o *Orchestrator) SetWorkbenchFrame(selection *types.NativeFrameSelection) {
+	o.workbenchFrame = selection
 }
 func (o *Orchestrator) AttachedTraceMaterial() *attachment.TraceMaterial {
 	return o.attachedTraceMaterial

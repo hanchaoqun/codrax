@@ -181,3 +181,21 @@ func TestBuildSeatFrameCausalityIndexKeysOnlyFrameUnprovenTraceResults(t *testin
 		t.Fatalf("membership must be any-of over the seat's ids and empty index must be false")
 	}
 }
+
+func TestPairedSeatFrameCausalityRequiresMechanismEvidence(t *testing.T) {
+	authority := SeatFrameCausalityAuthority{Applicable: true, Paired: true, Index: SeatFrameCausalityIndex{"absent": true}}
+	for _, tc := range []struct {
+		name string
+		node types.TraceCausalProjectionNode
+		want string
+	}{
+		{"wakeup", types.TraceCausalProjectionNode{Causality: "on_wakeup_chain"}, types.TraceCausalQualifierFrameUnproven},
+		{"overlap", types.TraceCausalProjectionNode{TypeToken: "priority_inversion_runnable_wait", Causality: "proven"}, types.TraceCausalQualifierFrameUnproven},
+		{"missing flow", types.TraceCausalProjectionNode{EvidenceID: "absent", Causality: "proven"}, types.TraceCausalQualifierFrameUnproven},
+		{"explicit mechanism", types.TraceCausalProjectionNode{Causality: "proven"}, types.TraceCausalQualifierProven},
+	} {
+		if got := authority.NodeQualifier(tc.node); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

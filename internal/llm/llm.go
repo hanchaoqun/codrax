@@ -32,12 +32,14 @@ type ToolCall struct {
 	// call prevents a broader registry schema from laundering a dynamic-schema
 	// violation before execution. It is never serialized to providers/history.
 	ParamSchemaValidationError string `json:"-"`
+	ParamSchemaValidationPath  string `json:"-"`
 }
 
 // TokenUsage tracks token consumption.
 type TokenUsage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
+	InputTokens       int  `json:"input_tokens"`
+	OutputTokens      int  `json:"output_tokens"`
+	CachedInputTokens *int `json:"cached_input_tokens,omitempty"`
 }
 
 // Message represents a conversation message.
@@ -67,6 +69,12 @@ type Response struct {
 	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
 	StopReason       string     `json:"stop_reason"`
 	Usage            TokenUsage `json:"usage"`
+}
+
+// OutputTruncated reports the normalized token-limit stop used by the
+// adapters and the raw finish reason returned by compatible clients.
+func (r Response) OutputTruncated() bool {
+	return r.StopReason == "max_tokens" || r.StopReason == "length"
 }
 
 // ChatOptions carries per-call controls that are orthogonal to the

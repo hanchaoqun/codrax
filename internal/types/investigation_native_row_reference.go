@@ -50,11 +50,17 @@ func (r InvestigationNativeRowReference) rowIssues(base InvestigationNativeRowIs
 	return issues
 }
 
+type InvalidInvestigationNativeRow struct {
+	Unit int `json:"unit"`
+	Ref  int `json:"ref"`
+}
+
 // InvestigationNativeRowRepairs carries only bounded, zero-based positions
 // and checked view names. Never replay a submitted ID, row payload or prose.
 type InvestigationNativeRowRepairs struct {
-	Entries []InvestigationNativeRowIssue `json:"entries"`
-	Omitted int                           `json:"omitted"`
+	InvalidRows []InvalidInvestigationNativeRow `json:"-"`
+	Entries     []InvestigationNativeRowIssue   `json:"entries"`
+	Omitted     int                             `json:"omitted"`
 }
 
 type InvestigationNativeRowIssue struct {
@@ -145,6 +151,7 @@ func investigationNativeRowBindings(h *InvestigationNativeFactHandoff, c *Runtim
 				if repairs == nil {
 					return nil, false
 				}
+				repairs.InvalidRows = append(repairs.InvalidRows, InvalidInvestigationNativeRow{Unit: i, Ref: j})
 				if issue.Code != "" {
 					repairs.add(issue)
 				}

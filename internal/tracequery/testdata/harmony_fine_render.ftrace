@@ -1,0 +1,42 @@
+ app-100 (100) [001] .... 4.999000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=100 next_prio=120
+ render_service-300 (300) [002] .... 4.999000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=render_service next_pid=300 next_prio=120
+ UniRender-301 (300) [003] .... 4.999000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=UniRender next_pid=301 next_prio=120
+ app-100 (100) [001] .... 5.001000: tracing_mark_write: B|100|H:UIVsyncTask[timestamp:5000000000][vsyncID:99][instanceID:6]
+ render_service-300 (300) [002] .... 5.001000: tracing_mark_write: B|300|H:RSMainThread::DoComposition
+ app-100 (100) [001] .... 5.002000: tracing_mark_write: B|100|H:Build[Example]
+ render_service-300 (300) [002] .... 5.002000: tracing_mark_write: B|300|H:Animate [nodeSize, totalAnimationSize] is [1, 2]
+ app-100 (100) [001] .... 5.003000: tracing_mark_write: B|100|H:CustomNode:BuildItem Example
+ render_service-300 (300) [002] .... 5.004000: tracing_mark_write: E|300
+ render_service-300 (300) [002] .... 5.004000: tracing_mark_write: B|300|H:RSMainThread::CalcOcclusion
+ app-100 (100) [001] .... 5.005000: tracing_mark_write: E|100
+ app-100 (100) [001] .... 5.006000: tracing_mark_write: B|100|H:UnclassifiedUIChild
+ render_service-300 (300) [002] .... 5.006000: tracing_mark_write: E|300
+ render_service-300 (300) [002] .... 5.006000: tracing_mark_write: B|300|H:QuickPrepareSurfaceRenderNode nodeId[42]
+ app-100 (100) [001] .... 5.007000: tracing_mark_write: E|100
+ render_service-300 (300) [002] .... 5.007000: tracing_mark_write: B|300|H:QuickPrepareCanvasRenderNode nodeId[41]
+ app-100 (100) [001] .... 5.008000: tracing_mark_write: E|100
+ render_service-300 (300) [002] .... 5.009000: tracing_mark_write: E|300
+ render_service-300 (300) [002] .... 5.009000: tracing_mark_write: B|300|H:UnclassifiedPrepareChild
+ app-100 (100) [001] .... 5.010000: tracing_mark_write: B|100|H:FlushAnimationClosure
+ render_service-300 (300) [002] .... 5.010000: tracing_mark_write: E|300
+ render_service-300 (300) [002] .... 5.010500: sched_switch: prev_comm=render_service prev_pid=300 prev_prio=120 prev_state=S ==> next_comm=worker next_pid=302 next_prio=120
+ app-100 (100) [001] .... 5.011000: sched_switch: prev_comm=app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=worker next_pid=101 next_prio=120
+ worker-302 (302) [002] .... 5.011000: sched_wakeup: comm=render_service pid=300 prio=120 target_cpu=002
+ worker-302 (302) [002] .... 5.011500: sched_switch: prev_comm=worker prev_pid=302 prev_prio=120 prev_state=S ==> next_comm=render_service next_pid=300 next_prio=120
+ render_service-300 (300) [002] .... 5.012000: tracing_mark_write: E|300
+ UniRender-301 (300) [003] .... 5.012000: tracing_mark_write: B|300|H:Render vsyncId: 99
+ worker-101 (101) [001] .... 5.013000: sched_wakeup: comm=app pid=100 prio=120 target_cpu=001
+ UniRender-301 (300) [003] .... 5.013000: tracing_mark_write: B|300|H:RSSurfaceRenderNodeDrawable::OnDraw[app](0, 0, 2, 2)
+ worker-101 (101) [001] .... 5.014000: sched_switch: prev_comm=worker prev_pid=101 prev_prio=120 prev_state=S ==> next_comm=app next_pid=100 next_prio=120
+ UniRender-301 (300) [003] .... 5.014000: tracing_mark_write: B|300|H:RSSurfaceRenderNodeDrawable::OnDraw[hidden] occlusion skip
+ UniRender-301 (300) [003] .... 5.016000: tracing_mark_write: E
+ app-100 (100) [001] .... 5.017000: tracing_mark_write: E|100
+ UniRender-301 (300) [003] .... 5.017000: tracing_mark_write: B|300|H:UnclassifiedDrawChild
+ UniRender-301 (300) [003] .... 5.017500: tracing_mark_write: E
+ UniRender-301 (300) [003] .... 5.018000: tracing_mark_write: E
+ app-100 (100) [001] .... 5.019000: tracing_mark_write: E|100
+ UniRender-301 (300) [003] .... 5.019000: tracing_mark_write: E
+ render_service-300 (300) [002] .... 5.019500: tracing_mark_write: E|300
+ app-100 (100) [001] .... 5.021000: sched_switch: prev_comm=app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120
+ render_service-300 (300) [002] .... 5.021000: sched_switch: prev_comm=render_service prev_pid=300 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120
+ UniRender-301 (300) [003] .... 5.021000: sched_switch: prev_comm=UniRender prev_pid=301 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120

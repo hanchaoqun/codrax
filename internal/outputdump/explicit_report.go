@@ -35,6 +35,7 @@ type ExplicitReport struct {
 	// selection is available; that state is represented by a typed unavailable
 	// envelope instead of a missing file or a fabricated empty conclusion.
 	RootCauseJSONPath string
+	WorkbenchFrame    *types.WorkbenchFrameResult
 	// SuppressDefaultDir skips every write into Args.Dir (no MkdirAll, no
 	// prune, no dump files) while the explicit paths above still write.
 	// cmd sets it when output_dump_enabled=false but explicit report
@@ -69,9 +70,12 @@ const (
 // outside the report prevents a missing model selection from being serialized
 // as root_causes=[] and misread as a model conclusion that no cause exists.
 type ExplicitRootCauseArtifact struct {
+	WorkbenchFrame        *types.WorkbenchFrameResult   `json:"workbench_frame,omitempty"`
 	ArtifactSchemaVersion int                           `json:"artifact_schema_version"`
 	Status                string                        `json:"status"`
+	AssessmentStatus      string                        `json:"assessment_status"`
 	TraceRootCauses       *types.TraceRootCauseReportV2 `json:"trace_root_causes,omitempty"`
+	ComparisonReport      *types.TraceComparisonReport  `json:"comparison_report,omitempty"`
 	ReasonCode            string                        `json:"reason_code,omitempty"`
 }
 
@@ -151,13 +155,13 @@ func recordExplicitReportWrite(r ExplicitReport, w ExplicitReportWrite) {
 // are logged at WARN with the offending path and recorded for the CLI
 // status surface — like the default dump, they must never alter answer
 // delivery.
-func writeExplicitReportCopies(r ExplicitReport, body string, rootCauses *types.TraceRootCauseReportV2, unavailableReason string) string {
+func writeExplicitReportCopies(r ExplicitReport, body string, render func(string) (string, error), rootCauses *types.TraceRootCauseReportV2, unavailableReason string, comparison *types.TraceComparisonReport) string {
 	if p := strings.TrimSpace(r.MarkdownPath); p != "" {
 		recordExplicitReportWrite(r, publishExplicitReport(context.Background(), r, "markdown", p, []byte(body)))
 	}
 	p := strings.TrimSpace(r.HTMLPath)
 	if p != "" {
-		htmlBody, err := BuildHTML(filepath.Base(p), body)
+		htmlBody, err := render(filepath.Base(p))
 		if err != nil {
 			logging.Warning("[output_dump] render html for explicit report %s failed: %v", p, err)
 			recordExplicitReportWrite(r, ExplicitReportWrite{Kind: "html", Path: p, Err: err})
@@ -165,7 +169,7 @@ func writeExplicitReportCopies(r ExplicitReport, body string, rootCauses *types.
 			recordExplicitReportWrite(r, publishExplicitReport(context.Background(), r, "html", p, []byte(htmlBody)))
 		}
 	}
-	write := writeExplicitRootCauseArtifact(r, rootCauses, unavailableReason)
+	write := writeExplicitRootCauseArtifact(r, rootCauses, unavailableReason, comparison)
 	if write.Err == nil {
 		return write.Path
 	}
@@ -182,7 +186,7 @@ func EnsureExplicitRootCauseArtifact(unavailableReason string) {
 	if strings.TrimSpace(r.RootCauseJSONPath) == "" || explicitRootCauseWriteRecorded() {
 		return
 	}
-	writeExplicitRootCauseArtifact(r, nil, unavailableReason)
+	writeExplicitRootCauseArtifact(r, nil, unavailableReason, nil)
 }
 
 func explicitRootCauseWriteRecorded() bool {
@@ -196,15 +200,21 @@ func explicitRootCauseWriteRecorded() bool {
 	return false
 }
 
-func writeExplicitRootCauseArtifact(r ExplicitReport, report *types.TraceRootCauseReportV2, unavailableReason string) ExplicitReportWrite {
+func writeExplicitRootCauseArtifact(r ExplicitReport, report *types.TraceRootCauseReportV2, unavailableReason string, comparison *types.TraceComparisonReport) ExplicitReportWrite {
+	if r.WorkbenchFrame != nil {
+		comparison = nil // The versioned Workbench result owns wide-window differences.
+	}
 	p := strings.TrimSpace(r.RootCauseJSONPath)
 	if p == "" {
 		return ExplicitReportWrite{}
 	}
 	artifact := ExplicitRootCauseArtifact{
+		WorkbenchFrame:        r.WorkbenchFrame,
 		ArtifactSchemaVersion: ExplicitRootCauseArtifactSchemaVersion,
 		Status:                ExplicitRootCauseStatusAvailable,
+		AssessmentStatus:      rootCauseAssessmentStatus(report, unavailableReason),
 		TraceRootCauses:       report,
+		ComparisonReport:      comparison,
 	}
 	if report == nil {
 		artifact.Status = ExplicitRootCauseStatusUnavailable

@@ -195,10 +195,11 @@ type MutableState struct {
 	// to carry prior-conversation scaffolding. This is run-scoped state: do not
 	// read a reused Orchestrator's cross-turn setter directly when writing
 	// artifacts.
-	outputTranscriptRequest string
-	requestModel            *RequestModel
-	multiRepoFocusDecision  *MultiRepoFocusDecision
-	emittedEvidence         []EvidenceItem
+	outputTranscriptRequest      string
+	requestModel                 *RequestModel
+	preparedNativeFrameSelection *NativeFrameSelection
+	multiRepoFocusDecision       *MultiRepoFocusDecision
+	emittedEvidence              []EvidenceItem
 	// emittedEvidenceSuperseded* are per-fork mutation events, not a second
 	// evidence store. They let MergeExploreFork apply explicit model-owned
 	// wrong-fact replacements to the parent before unioning the fork snapshot;
@@ -343,7 +344,9 @@ type MutableState struct {
 	// appends to this buffer on every successful result, and
 	// ResetDispatchToolResults clears it at loop entry so cross-
 	// dispatch leakage is impossible.
-	dispatchToolResults []ToolResult
+	dispatchToolResults    []ToolResult
+	completionRepairDraft  []byte
+	completionRepairFields []string
 	// Immutable native facts have a separate bounded run-local lifetime. A
 	// fork shares storage capacity, but only inherits its parent's visible
 	// handles; siblings become visible only through an explicit merge.
@@ -3048,6 +3051,8 @@ func (m *MutableState) TraceQueryBlobRefs() []string {
 // NUL, so distinct (tool, memoKey) pairs can never collide.
 func toolResultMemoKey(tool, key string) string { return tool + "\x00" + key }
 
+const TraceFrameCatalogMemoPrefix = "frame_catalog\x00"
+
 // ToolResultMemo reports whether an identical pure call (same tool, same
 // purity fingerprint) already executed during the current task, returning
 // a copy of the stored result on a hit. Callers own the returned value —
@@ -3122,11 +3127,24 @@ func (m *MutableState) ResetDispatchToolResults() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.dispatchToolResults = nil
+	m.completionRepairDraft, m.completionRepairFields = nil, nil
 	m.dispatchRepositoryFileReads = nil
 	m.dispatchRepositoryFileReadVersions = nil
 	m.dispatchRepositoryDeliveredReadVersions = nil
 	m.dispatchRepositoryFileReadGeneration++
 	m.dispatchToolResultsRevision++
+}
+
+func (m *MutableState) InvestigationCompletionDraft() ([]byte, []string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return append([]byte(nil), m.completionRepairDraft...), append([]string(nil), m.completionRepairFields...)
+}
+
+func (m *MutableState) SetInvestigationCompletionDraft(draft []byte, fields []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.completionRepairDraft, m.completionRepairFields = append([]byte(nil), draft...), append([]string(nil), fields...)
 }
 
 // Result returns the finalizer's final answer recorded for this run.
@@ -4523,6 +4541,7 @@ func cloneAnswerDocumentV2(in *AnswerDocumentV2) *AnswerDocumentV2 {
 		out.Blocks = make([]AnswerBlock, len(in.Blocks))
 		for i, b := range in.Blocks {
 			cloned := AnswerBlock{
+				FrameSelectionTable:       b.FrameSelectionTable,
 				ID:                        b.ID,
 				Kind:                      b.Kind,
 				Title:                     b.Title,
@@ -4594,6 +4613,7 @@ func cloneAnswerDocumentV2(in *AnswerDocumentV2) *AnswerDocumentV2 {
 				cloned.RelationClaims = CloneAnswerRelationClaims(b.RelationClaims)
 			}
 			cloned.RuntimeMeasurement = b.RuntimeMeasurement.Clone()
+			cloned.RuntimeComparison = b.RuntimeComparison.Clone()
 			if b.RuntimeWorkRelation != nil {
 				receipt := *b.RuntimeWorkRelation
 				receipt.BoundRow.AllowedConclusions = append([]RuntimeWorkRelationConclusion(nil), b.RuntimeWorkRelation.BoundRow.AllowedConclusions...)
@@ -5831,7 +5851,13 @@ func (m *MutableState) ResetTurnAArtifacts() {
 	m.artifactReadNavigationGeneration = &artifactReadNavigationGeneration{}
 	m.artifactReadNavigationPublished = nil
 	m.artifactReadNavigation = nil
-	m.toolResultMemo = nil
+	// A frame catalog is a pure artifact, keyed by file version and effective
+	// selector. Its blob carries no native measurement or observation authority.
+	for key := range m.toolResultMemo {
+		if !strings.HasPrefix(key, toolResultMemoKey("trace_query", TraceFrameCatalogMemoPrefix)) {
+			delete(m.toolResultMemo, key)
+		}
+	}
 	m.preReadSourceLines = nil
 	m.preReadSourceRevision++
 	m.traceQueryCallWindows = nil
@@ -8263,18 +8289,19 @@ type ToolResult struct {
 	// carry unresolved review debt, never an invocation, result or grant.
 	UnresolvedCommandMentions []string `json:"-"`
 
-	ToolName            string                      `json:"tool_name"`
-	Summary             string                      `json:"summary"`
-	Repair              *ToolRepair                 `json:"repair,omitempty"`
-	Refinement          *ToolRefinementHint         `json:"refinement,omitempty"`
-	Handoff             *ToolHandoffCarrier         `json:"handoff,omitempty"`
-	RawRef              string                      `json:"raw_ref,omitempty"`
-	PathDiscovery       *ToolPathDiscovery          `json:"path_discovery,omitempty"`
-	CommandMeasurement  *ToolCommandMeasurement     `json:"command_measurement,omitempty"`
-	VCSHistory          *ToolVCSHistory             `json:"vcs_history,omitempty"`
-	ReadCoverage        *ToolReadCoverage           `json:"read_coverage,omitempty"`
-	RuntimeArtifactRead *ToolRuntimeArtifactRead    `json:"runtime_artifact_read,omitempty"`
-	SourceInventory     *SourceInventoryObservation `json:"source_inventory,omitempty"`
+	NativeFrameSelection *NativeFrameSelection       `json:"-"`
+	ToolName             string                      `json:"tool_name"`
+	Summary              string                      `json:"summary"`
+	Repair               *ToolRepair                 `json:"repair,omitempty"`
+	Refinement           *ToolRefinementHint         `json:"refinement,omitempty"`
+	Handoff              *ToolHandoffCarrier         `json:"handoff,omitempty"`
+	RawRef               string                      `json:"raw_ref,omitempty"`
+	PathDiscovery        *ToolPathDiscovery          `json:"path_discovery,omitempty"`
+	CommandMeasurement   *ToolCommandMeasurement     `json:"command_measurement,omitempty"`
+	VCSHistory           *ToolVCSHistory             `json:"vcs_history,omitempty"`
+	ReadCoverage         *ToolReadCoverage           `json:"read_coverage,omitempty"`
+	RuntimeArtifactRead  *ToolRuntimeArtifactRead    `json:"runtime_artifact_read,omitempty"`
+	SourceInventory      *SourceInventoryObservation `json:"source_inventory,omitempty"`
 
 	// Run-local producer navigation only. Historical JSON/replay snapshots
 	// intentionally lose this ticket rather than reconstructing authority.
@@ -8284,6 +8311,14 @@ type ToolResult struct {
 	// Current native effective parameters for bounded same-source window repair.
 	// Historical JSON never grants permission to repeat an old query.
 	TraceQueryWindowReplay TraceQueryWindowReplayRef `json:"-"`
+	// Exact-window view families supplied by a current native frame bundle.
+	TraceFrameBundleCoveredViews []string `json:"-"`
+	TraceFrameBundleReview       string   `json:"-"`
+	frameWindowStatsOnly         bool
+	TraceFrameSpanSamples        []TraceFrameSpanSample   `json:"-"`
+	TraceFrameLockWork           []TraceLockWorkWindow    `json:"-"`
+	TraceFrameWaitEvidence       *TraceFrameWaitEvidence  `json:"-"`
+	TraceFrameDelay              []TraceFrameDelaySection `json:"-"`
 	// Investigation-local native execution/repair identity; never model-restorable.
 	TraceEventSelectionAcquisition TraceEventSelectionAcquisitionRef `json:"-"`
 	// Native statistical availability, not answer completeness or source rights.
@@ -8767,6 +8802,8 @@ type BusContext struct {
 	// Run-scoped preparation for explicitly selected physical trace paths.
 	// This in-process service is not persisted or exposed in model JSON.
 	TraceInputPreparer TraceInputPreparer `json:"-"`
+	// Respect the run operator's serial setting inside a paired Trace read.
+	PipelineMaxParallelism int `json:"-"`
 
 	// AttachedHitraceSource preserves the user's attachment spelling or
 	// source hint for the perf trace channel. Values are advisory
@@ -9011,6 +9048,14 @@ type AgentContext struct {
 	// finalizer's dispatch sets it when it plans its first request; it is nil
 	// for every other stage, and with nil every producer writes today's text.
 	AnswerRequestIdentity *AnswerRequestIdentity `json:"-"`
+
+	// FinalizerPromptLedger is the evidence snapshot used while building one
+	// initial Finalizer request. Renderers treat its contents as read-only.
+	FinalizerPromptLedger *ObservationLedger `json:"-"`
+	// These snapshots live only while rendering a read-only frame request.
+	// Never reuse them for tool execution, repair, or a narrowed ledger.
+	FinalizerPromptView        *AnswerSemanticView       `json:"-"`
+	FinalizerPromptProjections *TraceCausalProjectionSet `json:"-"`
 
 	// traceWindowTableTwins is the open request scope of the §391 T2 twin
 	// decision (DecideTraceWindowTableTwinsOncePerRequest); nil outside one.
@@ -9413,6 +9458,8 @@ type AgentContext struct {
 	AttachedTraceExcerpt *attachment.TraceExcerpt `json:"-"`
 	// Same Run-owned handle as BusContext; never serialized into prompts.
 	TraceInputPreparer TraceInputPreparer `json:"-"`
+	// Respect the run operator's serial setting inside a paired Trace read.
+	PipelineMaxParallelism int `json:"-"`
 
 	// AttachedHitraceSource mirrors BusContext.AttachedHitraceSource
 	// for tools that need producer/flavor hints without inspecting

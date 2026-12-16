@@ -124,11 +124,11 @@ func runtimeTraceNextStepDirectionActionFor(section runtimeTraceProjElimSection,
 			body = fmt.Sprintf("evaluate improving %s's running %s (boost / migrate) (modeled headroom %s versus the stated ideal basis)", subject, runtimeTraceRootCauseTypeENLabel("compute_supply"), value)
 		}
 	case "self_workload":
-		verb := fmt.Sprintf("评估削减 %s 的确定性工作(%s "+tracefence.OptimizationPotentialZH+")", subject, value)
-		if !zh {
-			verb = fmt.Sprintf("consider reducing %s's deterministic work (%s "+tracefence.OptimizationPotentialEN+")", subject, value)
+		if zh {
+			body = fmt.Sprintf("核查 %s 的工作能否复用或移出关键路径（%s %s，实际收益待验证）", subject, tracefence.OptimizationPotentialZH, value)
+		} else {
+			body = fmt.Sprintf("check whether %s's work can be reused or moved off the critical path (%s %s, savings unverified)", subject, tracefence.OptimizationPotentialEN, value)
 		}
-		body = verb
 	default:
 		// A token inside FixDirectionWord's closed set but without an action
 		// template would silently vanish — fail open with the generic

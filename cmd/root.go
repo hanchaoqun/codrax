@@ -587,6 +587,9 @@ then fails loud.`,
 }
 
 func rootPreRun(cmd *cobra.Command, args []string) error {
+	if flagWorkbenchFrame != "" && (flagTraceDiag != "" || flagWriteAudit != "") {
+		return fmt.Errorf("--workbench-frame requires read analysis mode")
+	}
 	if strings.TrimSpace(flagTraceDiag) != "" {
 		// tracediag is pure-read and zero-LLM: skip initApp entirely (no
 		// providers.yaml, no log/memory/cache dirs, no orchestrator).
@@ -722,6 +725,8 @@ var versionCmd = &cobra.Command{
 	},
 }
 
+var cliProcessStarted = time.Now()
+
 // Execute runs the root command.
 func Execute() error {
 	return ExecuteArgs(os.Args[1:])
@@ -845,6 +850,38 @@ func rootRun(cmd *cobra.Command, args []string) error {
 	if request == "" && len(args) > 0 {
 		request = args[0]
 	}
+	var workbenchFrame *types.WorkbenchFrameResult
+	if flagWorkbenchFrame != "" {
+		if app.userMode == repl.UserModeWrite {
+			return fmt.Errorf("--workbench-frame requires read analysis mode")
+		}
+		req, err := readWorkbenchFrame(flagWorkbenchFrame)
+		if err != nil {
+			return err
+		}
+		if request == "" {
+			request = req.Request
+			if strings.TrimSpace(request) == "" {
+				request = "分析目标帧丢帧的原因，给出证据和仍待确认的问题。"
+				if req.Baseline != nil {
+					request = "比较目标帧和基准帧，解释丢帧差异、证据和仍待确认的问题。"
+				}
+			}
+		}
+		selection, err := tool.PrepareWorkbenchFrame(cmd.Context(), req)
+		if err != nil {
+			return err
+		}
+		app.orch.SetWorkbenchFrame(selection)
+		workbenchFrame = selection.Workbench
+	}
+	if request != "" && logging.IsDebug() {
+		started := time.Now()
+		logging.Debug("[trace_timing] phase=request_start request_pid=%d startup_elapsed=%s", os.Getpid(), started.Sub(cliProcessStarted))
+		defer func() {
+			logging.Debug("[trace_timing] phase=request_done request_pid=%d elapsed=%s", os.Getpid(), time.Since(started))
+		}()
+	}
 	if cmd.Flags().Changed("observe-command") {
 		if request == "" || flagMode != "write" || !app.writeEnabled || app.writePhase != types.ModeApply || flagPlanFile != "" {
 			return fmt.Errorf("--observe-command requires a new single-shot --mode=write apply request")
@@ -862,15 +899,19 @@ func rootRun(cmd *cobra.Command, args []string) error {
 	if request != "" {
 		printCLIAttachmentReadPlan(flagLang)
 	}
+	logStarted := time.Now()
 	preparedLog, err := loadPreparedAttachedLog(cmd.Context())
+	logging.TraceTiming(cmd.Context(), "phase=cli_log_attachment preview_bytes=%d success=%t elapsed=%s", len(preparedLog.body), err == nil, time.Since(logStarted))
 	if err != nil {
 		return err
 	}
 	// Prepare both inputs before publishing either attachment. A failed or
 	// canceled trace conversion must not leave partially updated run state.
+	traceStarted := time.Now()
 	preparedTrace, err := loadPreparedAttachedTrace(cmd.Context(), func(event hitraceconv.ProgressEvent) {
 		printCLIStatusLines([]string{traceConvertProgressLine(flagLang, event)})
 	})
+	logging.TraceTiming(cmd.Context(), "phase=cli_trace_attachment preview_bytes=%d success=%t elapsed=%s", len(preparedTrace.body), err == nil, time.Since(traceStarted))
 	if err != nil {
 		return err
 	}
@@ -930,7 +971,7 @@ func rootRun(cmd *cobra.Command, args []string) error {
 	// here, and so the orchestrator dump hook is armed even when
 	// output_dump_enabled=false (explicit CLI path overrides the default
 	// dump gate without re-enabling the default dump).
-	if err := configureExplicitReportOutputs(request); err != nil {
+	if err := configureExplicitReportOutputs(request, workbenchFrame); err != nil {
 		return err
 	}
 
@@ -1446,7 +1487,11 @@ func runSingleShot(_ *cobra.Command, request string) (runErr error) {
 	configureSingleShotColor()
 	app.renderer.SetOutput(os.Stderr)
 	routePolicy, routePolicyOK := explicitSingleShotRoutePolicy()
-	if !routePolicyOK {
+	if flagWorkbenchFrame != "" {
+		routePolicy, routePolicyOK = repl.TurnPolicy{Route: repl.RouteRepo, Operation: "investigate",
+			WriteIntent: "analysis_only", CurrentSourceEvidenceMode: types.TurnRouteCurrentSourceEvidenceOptional,
+			Confidence: 1}, true
+	} else if !routePolicyOK {
 		routePolicy, routePolicyOK = classifySingleShotRoutePolicy(request)
 	}
 	// Single-shot CLI: ship mermaid source as-is in the default
@@ -2623,10 +2668,7 @@ func initApp(cmd *cobra.Command, args []string) error {
 	// off (output_dump_enabled: false); the orchestrator no-ops when
 	// it sees an empty dir. Failures here only WARN — the dump must
 	// never block startup.
-	outputDumpEnabled := defaultOutputDumpOn
-	if rs != nil && rs.OutputDumpEnabled != nil {
-		outputDumpEnabled = *rs.OutputDumpEnabled
-	}
+	outputDumpEnabled := runtimeOutputDumpEnabled(rs)
 	outputMaxFiles := defaultOutputMaxFiles
 	if rs != nil && rs.OutputMaxFiles != nil && *rs.OutputMaxFiles > 0 {
 		outputMaxFiles = *rs.OutputMaxFiles
@@ -2800,7 +2842,8 @@ func initApp(cmd *cobra.Command, args []string) error {
 		logging.Info("[multi-repo] CLI override: enabled=%t (--multi-repo flag)", flagMultiRepoEnabled)
 	}
 	parentSlug := repomapindex.CacheDirSlug(flagRepo)
-	finishTopoNotice := startTopologyStartupNotice(strings.TrimSpace(flagRequest) == "" && len(args) == 0, flagLang)
+	interactiveStartup := strings.TrimSpace(flagRequest) == "" && len(args) == 0 && flagWorkbenchFrame == ""
+	finishTopoNotice := startTopologyStartupNotice(interactiveStartup, flagLang)
 	topoStart := time.Now()
 	topo, topoErr := topology.LoadOrDiscover(flagRepo, runtimeAnchor, topoOpts, parentSlug)
 	finishTopoNotice(topo, topoErr, time.Since(topoStart))
@@ -3022,7 +3065,6 @@ func initApp(cmd *cobra.Command, args []string) error {
 	anchorProviderTLSCAFiles(providersCfg, configAnchor)
 	anchorProviderOAuthCacheFiles(providersCfg, configAnchor)
 	llm.SetDisplayLanguage(flagLang)
-	interactiveStartup := strings.TrimSpace(flagRequest) == "" && len(args) == 0
 	installLLMStartupUXHooks(interactiveStartup)
 	app.defaultLLM, err = createDefaultAdapter(providersCfg, flagProviders)
 	if err != nil {
@@ -3168,7 +3210,7 @@ func initApp(cmd *cobra.Command, args []string) error {
 		logging.Info("[render] dock disabled because --log-stdout writes to the same stream")
 	}
 	app.renderer = renderer
-	if strings.TrimSpace(flagRequest) == "" && len(args) == 0 {
+	if interactiveStartup {
 		printMCPRegistryStartupNotice(mcpRegistry, flagLang)
 	}
 
@@ -3446,7 +3488,7 @@ func initApp(cmd *cobra.Command, args []string) error {
 	// rootRun stores it in the local request variable. Count both so
 	// write-mode validation and startup-only REPL notices do not
 	// accidentally treat positional single-shot CLI as interactive.
-	hasRequest := strings.TrimSpace(flagRequest) != "" || len(args) > 0
+	hasRequest := !interactiveStartup
 	modeInputs := modeResolutionInputs{
 		CLIFlagMode:         flagMode,
 		CLIWritePhase:       flagWritePhase,

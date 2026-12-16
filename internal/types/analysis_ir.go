@@ -194,6 +194,7 @@ type RequestModel struct {
 	// performed before full-artifact or explicit-window values may become
 	// deterministic routing authority.
 	RuntimeArtifactScopeProfile *RuntimeArtifactScopeProfile `json:"runtime_artifact_scope_profile,omitempty"`
+	NativeFrameSelection        *NativeFrameSelection        `json:"-"`
 	// RuntimeArtifactWorkProfile preserves an explicit per-specification artifact
 	// work budget independently of answer cardinality and code-path selection.
 	RuntimeArtifactWorkProfile *RuntimeArtifactWorkProfile `json:"runtime_artifact_work_profile,omitempty"`
@@ -1213,8 +1214,9 @@ type Ambiguity struct {
 // emit_analysis. The compiler maps each SubTopic to a dedicated evidence
 // DAG node so the scheduler tracks per-topic investigation progress.
 type SubTopic struct {
-	Summary  string   `json:"summary"`
-	Entities []string `json:"entities,omitempty"`
+	Summary       string   `json:"summary"`
+	Entities      []string `json:"entities,omitempty"`
+	FramePairRole string   `json:"frame_pair_role,omitempty"`
 	// Scopes is the per-sub-topic typed sub-repo-name lane parallel
 	// to Entities. Same projection rule as AnalyzerHints.PrimaryScopes:
 	// any SubTopic.Entities surface that matches an active sub-repo's
@@ -1292,9 +1294,10 @@ type TaskGraph struct {
 }
 
 type TaskNode struct {
-	ID        string       `json:"id"`
-	Type      TaskNodeType `json:"type"`
-	Objective string       `json:"objective"`
+	ID             string       `json:"id"`
+	Type           TaskNodeType `json:"type"`
+	Objective      string       `json:"objective"`
+	TraceFramePair bool         `json:"trace_frame_pair,omitempty"`
 
 	// declared input artifact type slots for the per-node typed data-flow
 	// contract. Runtime consumers must read them through TaskArtifactContract

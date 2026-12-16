@@ -172,9 +172,11 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 	}
 	budget := 900
 	if projection.ownsCurrentNarrative {
-		// Reuse the former interpretation + lifecycle-synthesis slots. This
-		// does not enlarge the total narrative budget or independent note slots.
 		budget += 900
+	}
+	frameDraft := projection.ownsCurrentNarrative && projection.independentUnits && !ctx.Mode.IsWrite() && frameAnalysisRequest(requestModelFromContext(ctx))
+	if frameDraft && p != nil && p.promptBudget != nil {
+		budget = min(8*1024, budget+p.promptBudget.frameInterpretationSpare)
 	}
 	if !twinsRead && investigationUnitsCarryReferences(h) {
 		twins = types.TraceWindowTableRecordTwinsForAgentContext(ctx)
@@ -209,6 +211,21 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 			header, preview.text, preview.publishedBytes = lead, body, len(body)
 		} else if lead, extended := extendInvestigationPreview(preview, h, referenceContexts, factSources, twins, published, len(header), budget); lead != "" {
 			header, preview = lead, extended
+		}
+	}
+	if frameDraft && p != nil {
+		p.frameUnits = make(map[int]string, len(preview.shown))
+		for _, i := range preview.shown {
+			unit := h.InterpretationUnits[i]
+			if len(unit.NativeRefs) > 0 && !nativeReferencesCurrent {
+				continue
+			}
+			// The frame renderer can move later paragraphs to the appendix.
+			// Reuse only a single paragraph so no limitation travels separately.
+			body := strings.Join(append([]string{unit.Text}, unit.Boundaries...), " ")
+			if !strings.ContainsAny(body, "\r\n") {
+				p.frameUnits[i] = body
+			}
 		}
 	}
 	projection.sanitized = preview.sanitized

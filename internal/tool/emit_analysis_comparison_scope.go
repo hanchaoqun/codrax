@@ -130,7 +130,7 @@ func runtimeComparisonQuoteHasPath(quote, path string) bool {
 		before, after := i == 0, i+len(path) == len(quote)
 		if !before {
 			r, _ := utf8.DecodeLastRuneInString(quote[:i])
-			before = boundary(r)
+			before = boundary(r) || r == '：'
 		}
 		if !after {
 			r, _ := utf8.DecodeRuneInString(quote[i+len(path):])

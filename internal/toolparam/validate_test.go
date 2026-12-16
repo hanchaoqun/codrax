@@ -6,6 +6,18 @@ import (
 	"testing"
 )
 
+func TestExactObservationViewBindingRequiresUniqueCurrentChoice(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{"refs":{"type":"array","items":{
+		"type":"string","enum":["obs-a|summary","obs-b|summary","obs-b|timeline"],
+		"x-codrax-bind-observation-view":true
+	}}}}`)
+	raw := json.RawMessage(`{"refs":["obs-a","obs-b","obs-c","obs-a|timeline"]}`)
+	normalized, report := Normalize(raw, schema, repairPolicy)
+	if len(report.Repairs) != 1 || string(normalized) != `{"refs":["obs-a|summary","obs-b","obs-c","obs-a|timeline"]}` {
+		t.Fatalf("unexpected identity binding: %s, %+v", normalized, report)
+	}
+}
+
 func TestValidateRejectsNestedEnumAfterStringArrayNormalization(t *testing.T) {
 	schema := json.RawMessage(`{
 	  "type":"object",

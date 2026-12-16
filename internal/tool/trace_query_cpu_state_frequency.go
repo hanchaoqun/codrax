@@ -152,12 +152,25 @@ func DecodeTraceCPUStateFrequency(r types.ObservationRecord) (tracequery.CPUStat
 }
 
 func TraceCPUStateFrequencyText(p tracequery.CPUStateFrequencyResult, limit int) string {
+	return traceCPUStateFrequencyText(p, limit, false)
+}
+
+// TraceCPUStateFrequencyFramePrompt shares column labels across cores without
+// changing the report, the stored observation or the preview limits.
+func TraceCPUStateFrequencyFramePrompt(p tracequery.CPUStateFrequencyResult, limit int) string {
+	return traceCPUStateFrequencyText(p, limit, len(p.CPUs) >= 3 && limit >= 3)
+}
+
+func traceCPUStateFrequencyText(p tracequery.CPUStateFrequencyResult, limit int, shared bool) string {
 	var b strings.Builder
 	if p.Status == "unavailable" {
 		fmt.Fprintf(&b, "CPU状态与频率联合区间无法计量：reason=%s；窗口=[%.9f, %.9f)秒。覆盖率、驻留时长均未知，不能按零处理。\n", p.Reason, p.Window.StartTs, p.Window.EndTs)
 		return b.String()
 	}
 	fmt.Fprintf(&b, "窗口=[%.9f, %.9f)秒；墙钟=%.9gms；观测CPU数=%d；全部核时间=%.9g CPU-ms；状态和频率均已知=%.9g CPU-ms，联合未知=%.9g CPU-ms。\n", p.Window.StartTs, p.Window.EndTs, p.WindowWallMs, p.CPUCount, p.CPUTimeMs, p.KnownJointMs, p.UnknownJointMs)
+	if shared {
+		b.WriteString("各核共用列名\n|状态|频率(kHz)|持续(ms)|每核完整窗占比(%)|\n区间|[开始,结束)秒|状态|频率(kHz)|持续(ms)|状态行|频率行|\n")
+	}
 	shown := 0
 	for _, cpu := range p.CPUs {
 		if shown >= limit {
@@ -168,13 +181,19 @@ func TraceCPUStateFrequencyText(p tracequery.CPUStateFrequencyResult, limit int)
 		if cpu.IdleUnavailable != "" || cpu.FrequencyUnavailable != "" {
 			fmt.Fprintf(&b, "状态不可计量原因=%q；频率不可计量原因=%q。\n", cpu.IdleUnavailable, cpu.FrequencyUnavailable)
 		}
-		b.WriteString("|状态|频率(kHz)|持续(ms)|每核完整窗占比(%)|\n|---|---:|---:|---:|\n")
+		if !shared {
+			b.WriteString("|状态|频率(kHz)|持续(ms)|每核完整窗占比(%)|\n|---|---:|---:|---:|\n")
+		}
 		for _, group := range cpu.Groups {
 			state, freq := cpuStateFrequencyLabels(group.CPUStateFrequencyValue)
 			fmt.Fprintf(&b, "|%s|%s|%.9g|%.9g|\n", state, freq, group.DurationMs, group.WindowPct)
 		}
 		for _, interval := range cpu.Intervals {
 			state, freq := cpuStateFrequencyLabels(interval.CPUStateFrequencyValue)
+			if shared {
+				fmt.Fprintf(&b, "区间|[%.9f,%.9f)|%s|%s|%.9g|%d|%d|\n", interval.StartTs, interval.EndTs, state, freq, interval.DurationMs, interval.IdleLine, interval.FrequencyLine)
+				continue
+			}
 			fmt.Fprintf(&b, "- [%.9f,%.9f)秒：%s，%skHz，%.9gms；状态行=%d，频率行=%d\n", interval.StartTs, interval.EndTs, state, freq, interval.DurationMs, interval.IdleLine, interval.FrequencyLine)
 		}
 		fmt.Fprintf(&b, "组合数=%d，省略=%d；区间数=%d，省略=%d。\n", cpu.GroupCount, cpu.OmittedGroups, cpu.TotalIntervals, cpu.OmittedIntervals)

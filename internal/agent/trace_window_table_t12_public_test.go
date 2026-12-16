@@ -1186,7 +1186,11 @@ func TestT12RepairedAnswerArgumentsCheckTwinSelectorsAsOffered(t *testing.T) {
 			return base.normalizeToolCallParamsWithContext(ctx, []llm.ToolCall{c}, tools)[0]
 		},
 		"registry": func(c llm.ToolCall) llm.ToolCall {
-			out, _ := base.normalizeToolCallParamsFromRegistry(ctx, c)
+			schema, ok := base.toolParamSchemaFromRegistry(ctx, c.Name)
+			if !ok {
+				t.Fatalf("missing registry schema for %s", c.Name)
+			}
+			out, _ := base.normalizeToolCallParamsForSchema(ctx, c, schema)
 			return out
 		},
 	}

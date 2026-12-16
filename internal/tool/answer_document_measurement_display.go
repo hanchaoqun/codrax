@@ -28,6 +28,12 @@ func TraceMeasurementTypeDisplayLabel(token, ioValueCaliber string, zh bool) str
 // for a token read from one projection node: a blocking_span token speaks the
 // node's own typed blocking kind (HMC377 D2), every other token is unchanged.
 func TraceMeasurementNodeTypeDisplayLabel(token string, node types.TraceCausalProjectionNode, zh bool) string {
+	if token == "shader_compile" && node.SpanSubcategory == "shader_cache_hit" {
+		if zh {
+			return "着色器处理（含缓存命中）"
+		}
+		return "shader processing with cache hit"
+	}
 	if runtimeTraceCausalProjectionCanonicalNode(token) == "blocking_span" {
 		return TraceBlockingRowDisplayLabel(node.BlockingKind, node.BlockingValueBasis, node.BlockingSubjectIsHolder, zh)
 	}

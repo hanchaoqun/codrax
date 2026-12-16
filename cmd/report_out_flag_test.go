@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hanchaoqun/codrax/internal/config"
 	"github.com/hanchaoqun/codrax/internal/orchestrator"
 	"github.com/hanchaoqun/codrax/internal/outputdump"
 )
@@ -252,20 +253,38 @@ func TestArmExplicitReportOutputsInactiveNoop(t *testing.T) {
 func TestConfigureExplicitReportOutputsInstallsSink(t *testing.T) {
 	tmp := t.TempDir()
 	mdPath := filepath.Join(tmp, "wired.md")
+	htmlPath := filepath.Join(tmp, "wired.html")
+	rootPath := filepath.Join(tmp, "wired.json")
+	dumpDir := filepath.Join(tmp, ".codrax", "output")
+	enabled := true
+	settings := &config.RuntimeSettings{OutputDumpEnabled: &enabled}
+	t.Setenv("CODRAX_DISABLE_OUTPUT_DUMP", "")
+	if !runtimeOutputDumpEnabled(settings) {
+		t.Fatal("standalone CLI must honor its configured default dump")
+	}
+	t.Setenv("CODRAX_DISABLE_OUTPUT_DUMP", "1")
+	if runtimeOutputDumpEnabled(settings) {
+		t.Fatal("workbench invocation must suppress the default dump")
+	}
 	oldMD, oldHTML, oldRoot, oldDir, oldMax := flagReportMD, flagReportHTML, flagRootCausesOut, app.outputDumpDir, app.outputDumpMax
 	t.Cleanup(func() {
 		flagReportMD, flagReportHTML, flagRootCausesOut, app.outputDumpDir, app.outputDumpMax = oldMD, oldHTML, oldRoot, oldDir, oldMax
 		outputdump.SetExplicitReport(outputdump.ExplicitReport{})
 	})
-	flagReportMD, flagReportHTML, flagRootCausesOut = mdPath, "", ""
-	app.outputDumpDir, app.outputDumpMax = "", 10 // output_dump_enabled=false shape
+	flagReportMD, flagReportHTML, flagRootCausesOut = mdPath, htmlPath, rootPath
+	app.outputDumpDir, app.outputDumpMax = "", 10
 
 	if err := configureExplicitReportOutputs("some request"); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
-	outputdump.WriteResult(outputdump.Args{Request: "q", Answer: "a"})
-	if _, err := os.Stat(mdPath); err != nil {
-		t.Fatalf("configured sink must write the explicit copy on WriteResult: %v", err)
+	outputdump.WriteResult(outputdump.Args{Request: "q", Answer: "a", Dir: dumpDir})
+	for _, path := range []string{mdPath, htmlPath, rootPath} {
+		if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+			t.Fatalf("explicit report missing or empty at %s: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(dumpDir); !os.IsNotExist(err) {
+		t.Fatalf("default dump directory should stay absent: %v", err)
 	}
 }
 

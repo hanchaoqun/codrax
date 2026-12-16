@@ -96,6 +96,24 @@ func TestDefaultTraceRootCauseSidecarAlwaysWrites(t *testing.T) {
 	}
 }
 
+func TestRootCauseAssessmentStates(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		report *types.TraceRootCauseReportV2
+		want   string
+	}{
+		{RootCauseReasonContractNotActive, nil, "not_evaluated"},
+		{RootCauseReasonNoSelectableCandidates, nil, "insufficient_evidence"},
+		{RootCauseReasonValidSelectionUnavailable, nil, "candidates_unselected"},
+		{"", &types.TraceRootCauseReportV2{}, "candidates_unselected"},
+		{"", &types.TraceRootCauseReportV2{RootCauses: []*types.TraceRootCauseItemV2{{}}}, "candidates_selected"},
+	} {
+		if got := defaultRootCauseArtifact(tc.report, tc.reason).AssessmentStatus; got != tc.want {
+			t.Errorf("assessment for reason %q = %q, want %q", tc.reason, got, tc.want)
+		}
+	}
+}
+
 func floatPointerForSidecarTest(v float64) *float64 { return &v }
 
 func TestDefaultTraceRootCauseSidecarIndependentOfMarkdownFailure(t *testing.T) {

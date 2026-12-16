@@ -82,6 +82,7 @@ var projectionTypedSignalFields = []string{
 	"AttachedLogCatalog",
 	"AttachedLog",
 	"TraceInputPreparer",
+	"PipelineMaxParallelism",
 	"DeliveryRoot",
 	"PipelineExports",
 	"AttachedHitrace",
@@ -127,6 +128,7 @@ func ToolBusContext(ctx *AgentContext, activeName AgentName) *BusContext {
 	bc := &BusContext{
 		Mutable:                ctx.Mutable,
 		PipelineStage:          ctx.Stage,
+		ExploreDispatchKind:    ctx.ExploreDispatchKind,
 		ActiveAgent:            activeName,
 		RepoRoot:               ctx.RepoRoot,
 		Branch:                 ctx.Branch,
@@ -146,6 +148,7 @@ func ToolBusContext(ctx *AgentContext, activeName AgentName) *BusContext {
 		AttachedTraceMaterial:  ctx.AttachedTraceMaterial,
 		AttachedTraceExcerpt:   ctx.AttachedTraceExcerpt,
 		TraceInputPreparer:     ctx.TraceInputPreparer,
+		PipelineMaxParallelism: ctx.PipelineMaxParallelism,
 		AttachedHitraceSource:  ctx.AttachedHitraceSource,
 		Language:               ctx.Language,
 		Preferences:            ctx.Preferences,
@@ -246,13 +249,14 @@ func SubAgentContext(bus *BusContext, req *SubAgentRequest) *AgentContext {
 		Language: bus.Language,
 		// Preferences rides with Language (A4): the other half of the same
 		// one-sided-fold omission.
-		Preferences:           bus.Preferences,
-		AttachedTraceMaterial: bus.AttachedTraceMaterial,
-		AttachedLog:           bus.AttachedLog,
-		AttachedLogCatalog:    bus.AttachedLogCatalog,
-		TraceInputPreparer:    bus.TraceInputPreparer,
-		AttachedHitrace:       bus.AttachedHitrace,
-		AttachedHitraceSource: bus.AttachedHitraceSource,
+		Preferences:            bus.Preferences,
+		AttachedTraceMaterial:  bus.AttachedTraceMaterial,
+		AttachedLog:            bus.AttachedLog,
+		AttachedLogCatalog:     bus.AttachedLogCatalog,
+		TraceInputPreparer:     bus.TraceInputPreparer,
+		PipelineMaxParallelism: bus.PipelineMaxParallelism,
+		AttachedHitrace:        bus.AttachedHitrace,
+		AttachedHitraceSource:  bus.AttachedHitraceSource,
 
 		// Typed signals — every entry in projectionTypedSignalFields
 		// must appear here. Adding a new typed signal to BusContext

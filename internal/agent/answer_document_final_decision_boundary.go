@@ -148,6 +148,10 @@ func renderAnswerDocSelectedTerminalImplementationBoundary(ctx *types.AgentConte
 // labels or choose a cause/recommendation. The deterministic system continues
 // to own facts while the model owns the conclusion.
 func renderAnswerDocTraceFinalDecisionBoundary(ctx *types.AgentContext) string {
+	return renderAnswerDocTraceFinalDecisionBoundaryWithRows(ctx, nil)
+}
+
+func renderAnswerDocTraceFinalDecisionBoundaryWithRows(ctx *types.AgentContext, rows frameDecisionRows) string {
 	if ctx == nil {
 		return ""
 	}
@@ -156,7 +160,7 @@ func renderAnswerDocTraceFinalDecisionBoundary(ctx *types.AgentContext) string {
 		return ""
 	}
 	ledger := answerDocObservationLedger(ctx)
-	set := types.CompileTraceCausalProjectionSet(ledger)
+	set := answerDocTraceProjections(ctx, ledger)
 	wakeupTargetCPUIntegrity := types.BuildTraceWakeupTargetCPUIntegrity(ledger)
 	var requestModel *types.RequestModel
 	if ctx.AnalysisIR != nil {
@@ -192,7 +196,7 @@ func renderAnswerDocTraceFinalDecisionBoundary(ctx *types.AgentContext) string {
 	b.WriteString("- trace_value_caliber_authority=`measured_occupancy_vs_effective_attribution`: measured state occupancy/cumulative duration and effective attribution are different axes. Effective attribution is the published ranking value (modeled potential under its stated rules); never call it an actual wait/state duration when a distinct measured occupancy is provided.\n")
 	b.WriteString(renderTraceFinalWakeupCPUTopologyAuthority(ledger, wakeupTargetCPUIntegrity))
 	b.WriteString(renderTraceFinalSemanticRelationOnlyAuthority(set))
-	b.WriteString(renderTraceFinalStateValueAuthority(set, ledger.Records...))
+	b.WriteString(renderTraceFinalStateValueRows(rows, set, ledger.Records...))
 	b.WriteString(renderTraceFinalSupplyFoldValueAuthority(set))
 	switch {
 	case hasActual && hasEliminable:
@@ -981,6 +985,18 @@ func traceFinalReaderSemanticScopeToken(token string) bool {
 // the category or its first occurrence. Unmapped families retain the existing
 // generic typed relation boundary.
 func traceFinalReaderMechanismScope(token string, zh bool) (permitted, unproved string) {
+	if token == types.TraceARTAppImageUpdateCPU {
+		if zh {
+			return "说明被分析线程 AppImage:Updating 内实测的 ART 应用镜像更新 Running 耗时，按需检查实际子调用", "点位本身未证明图片解码、全量类加载、磁盘 I/O、更新成功或帧截止期影响"
+		}
+		return "Describe measured Running CPU time on the analyzed thread during AppImage:Updating and inspect its recorded child calls when needed", "The marker alone establishes no image decoding, total class loading, disk I/O, successful update, or frame deadline impact"
+	}
+	if types.TraceMeasuredMarkerMechanism(token) {
+		if zh {
+			return "保留具体机制、目标线程和已测区间，区分 CPU 执行和同步等待，按该机制记录的口径描述耗时", "点位和调度交集未单独证明掉帧因果、具体文件或设备责任"
+		}
+		return "Preserve the specific mechanism, target thread, and measured interval, keeping CPU work distinct from synchronization wait", "The marker and scheduler overlap alone do not establish frame causality, the affected file, or device ownership"
+	}
 	if traceFinalReaderSemanticScopeToken(token) {
 		if zh {
 			return "陈述 trace 中已观测到的语义工作及其已测占用，并据业务含义提出验证或优化方向；按每条记录的链路位置和依赖凭证区分链上工作、邻近线索与背景", "语义标签或时间邻近本身不赋予链上或根因资格，不证明该工作完成后才唤醒下游，也不自动证明掉帧、截止期或同步阻塞因果"
@@ -1948,8 +1964,7 @@ func renderTraceFinalCompactAuthorityLedgerWithIdentity(set types.TraceCausalPro
 		}
 		sections := tool.TraceAnswerDecisionDirectionSections(projection)
 		fmt.Fprintf(&b, "- compact_authority artifact=`%s`: fix_direction_summary_authority=`exact_typed_subtotal_when_published_else_single_leader`; cross_direction_joint_total_authority=`not_provided`. Do not sum same-direction seats merely because their labels share a direction, and never add direction values across directions without a separate typed carrier.\n", label)
-		traceDecisionWriteRepairDirectionRelationRoster(&b, projection, label, 8)
-		traceDecisionWriteRepairDirectionPresentationPlanWithIdentity(&b, projection, label, 8, 12, request)
+		b.WriteString(traceDirectionInventory(projection, index, label, request))
 		traceFinalWriteBoardPreviewSummary(&b, "compact_direction_preview", groups)
 		for _, group := range groups {
 			if len(group.shown) == 0 {
@@ -2137,6 +2152,10 @@ func renderTraceFinalLeaderMechanismCeilingWithIdentity(set types.TraceCausalPro
 // rewriting its prose. Rows are bounded and deduped by typed identity so
 // exploratory duplicates cannot flood the tail.
 func renderTraceFinalStateValueAuthority(set types.TraceCausalProjectionSet, records ...types.ObservationRecord) string {
+	return renderTraceFinalStateValueRows(nil, set, records...)
+}
+
+func renderTraceFinalStateValueRows(rows frameDecisionRows, set types.TraceCausalProjectionSet, records ...types.ObservationRecord) string {
 	var b strings.Builder
 	for index, projection := range set.Projections {
 		label := strings.TrimSpace(projection.ArtifactLabel)
@@ -2165,22 +2184,29 @@ func renderTraceFinalStateValueAuthority(set types.TraceCausalProjectionSet, rec
 			if stateKind == "" || effective <= 0 || (measuredOK && !measuredDiffersFromEffective && !cumulativeDiffersFromMeasured) {
 				continue
 			}
-			fmt.Fprintf(&b, "- state_value_authority artifact=`%s`; subject=`%s`; state_kind=`%s`; ",
-				traceDecisionPromptScalar(label), traceDecisionPromptScalar(strings.TrimSpace(node.Subject)),
-				traceDecisionPromptScalar(stateKind))
-			if measuredOK {
-				fmt.Fprintf(&b, "measured_state_occupancy=%.3fms", measured)
+			ref := rows.reference(index, node)
+			if ref != "" {
+				fmt.Fprintf(&b, "- state_value_authority same_observation=%s; state_kind=`%s`; effective_attribution=%.3fms; relation=`distinct_do_not_substitute`", ref, traceDecisionPromptScalar(stateKind), effective)
 			} else {
-				b.WriteString("measured_state_occupancy=`unavailable`")
+				fmt.Fprintf(&b, "- state_value_authority artifact=`%s`; subject=`%s`; state_kind=`%s`; ",
+					traceDecisionPromptScalar(label), traceDecisionPromptScalar(strings.TrimSpace(node.Subject)),
+					traceDecisionPromptScalar(stateKind))
+				if measuredOK {
+					fmt.Fprintf(&b, "measured_state_occupancy=%.3fms", measured)
+				} else {
+					b.WriteString("measured_state_occupancy=`unavailable`")
+				}
+				fmt.Fprintf(&b, "; effective_attribution=%.3fms; relation=`distinct_do_not_substitute`; row_identity=`%s`", effective, traceDecisionPromptScalar(identity))
 			}
-			fmt.Fprintf(&b, "; effective_attribution=%.3fms; relation=`distinct_do_not_substitute`; row_identity=`%s`", effective, traceDecisionPromptScalar(identity))
 			if description := tracefinding.RootCauseNodeValueDescription(projection, node, "en"); description != "" {
 				fmt.Fprintf(&b, "; effective_attribution_description=%q", description)
 			}
 			if cumulative > 0 {
 				fmt.Fprintf(&b, "; chain_cumulative=%.3fms; chain_cumulative_role=`node_or_subchain_account_not_state_occupancy`", cumulative)
 			}
-			traceDecisionWriteMeasurementLocator(&b, node, records)
+			if ref == "" || !measuredOK {
+				traceDecisionWriteMeasurementLocator(&b, node, records)
+			}
 			b.WriteString("\n")
 			emitted++
 			if emitted >= 8 {

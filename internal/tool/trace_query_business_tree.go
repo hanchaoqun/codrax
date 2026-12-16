@@ -158,12 +158,7 @@ func traceBusinessTreeAccountText(a *tracequery.TraceMarkerTreeAccount) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%.9g 毫秒；计量分段=", a.DurationMs)
-	for i, s := range a.Segments {
-		if i > 0 {
-			b.WriteString(",")
-		}
-		fmt.Fprintf(&b, "[%s,%s)", traceQueryDisplaySeconds(s.StartTs), traceQueryDisplaySeconds(s.EndTs))
-	}
+	b.WriteString(TraceBusinessTreeSegments(a, 0))
 	fmt.Fprintf(&b, " 秒；未展示分段=%d", a.OmittedSegments)
 	s := a.States
 	if s == nil || s.Values == nil {
@@ -173,6 +168,19 @@ func traceBusinessTreeAccountText(a *tracequery.TraceMarkerTreeAccount) string {
 	v := s.Values
 	fmt.Fprintf(&b, "；状态交集（毫秒）：运行=%.9g、等待调度=%.9g、睡眠=%.9g、%s=%.9g、调度标记IO等待=%.9g、停止=%.9g、退出=%.9g、已计量=%.9g、未知=%.9g；睡眠中IO等待=%.9g（睡眠包含项）",
 		v.RunningMs, v.RunnableMs, v.SleepMs, TraceStateNonIODStateWord(true), v.DStateMs, v.IOWaitMs, v.StoppedMs, v.DeadMs, v.AccountedMs, s.UnknownMs, v.SleepIOWaitMs)
+	return b.String()
+}
+
+// TraceBusinessTreeSegments renders the same producer endpoints for both
+// the initial account and a continuation of that account.
+func TraceBusinessTreeSegments(a *tracequery.TraceMarkerTreeAccount, offset int) string {
+	var b strings.Builder
+	for i, s := range a.Segments[offset:] {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, "[%s,%s)", traceQueryDisplaySeconds(s.StartTs), traceQueryDisplaySeconds(s.EndTs))
+	}
 	return b.String()
 }
 

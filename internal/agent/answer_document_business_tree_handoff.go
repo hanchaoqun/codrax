@@ -268,7 +268,7 @@ func answerDocBusinessQueryInstanceKey(rows []answerDocBusinessAccount) string {
 }
 
 func renderAnswerDocBusinessAccountPlan(plan answerDocBusinessAccountPlan) string {
-	return renderAnswerDocBusinessAccountPlanWithIdentity(plan, nil)
+	return renderAnswerDocBusinessAccountPlanWithIdentity(plan, nil, nil)
 }
 
 // renderAnswerDocBusinessAccountPlanWithIdentity writes the selected
@@ -283,7 +283,7 @@ func renderAnswerDocBusinessAccountPlan(plan answerDocBusinessAccountPlan) strin
 // difference in the body (window, parent status, closure, omitted segments,
 // thread) writes the full body again. Selection happened before rendering:
 // a reference line stands for its account, so every count below is today's.
-func renderAnswerDocBusinessAccountPlanWithIdentity(plan answerDocBusinessAccountPlan, identity *types.AnswerRequestIdentity) string {
+func renderAnswerDocBusinessAccountPlanWithIdentity(plan answerDocBusinessAccountPlan, identity *types.AnswerRequestIdentity, review *frameEvidenceReview) string {
 	var b strings.Builder
 	populations := map[string]string{}
 	bodies := map[string]string{} // instance id + body -> the first account's observation id
@@ -319,6 +319,17 @@ func renderAnswerDocBusinessAccountPlanWithIdentity(plan answerDocBusinessAccoun
 			}
 			bodies[key] = r.ID
 		}
+		// Keep the full account for equivalence above. Inline totals, state
+		// intersections, parentage, closure and window remain per instance.
+		if review != nil && review.optional[r.ID] && fact.Node.Self != nil && len(fact.Node.Self.Segments) > 1 &&
+			review.deferDetail("segments", fmt.Sprintf("- self_continuation observation_id=%q; append_after_segment=1; seconds=%s; remaining_omitted=%d\n", r.ID, tool.TraceBusinessTreeSegments(fact.Node.Self, 1), fact.Node.Self.OmittedSegments)) {
+			node := fact.Node
+			self := *node.Self
+			self.OmittedSegments += len(self.Segments) - 1
+			self.Segments = self.Segments[:1]
+			node.Self = &self
+			body = tool.TraceBusinessTreeNodeText(node) + "；" + tool.TraceBusinessTreeWindowText(fact) + "；自身分段端点可通过 read_frame_evidence 回查，不能用总区间代替"
+		}
 		fmt.Fprintf(&b, "- %s；%s\n", body, fields.String())
 	}
 	if shown := len(plan.accounts); shown > 0 {
@@ -344,7 +355,11 @@ func renderAnswerDocBusinessAccountPlanWithIdentity(plan answerDocBusinessAccoun
 // target, causal relation, or query-completion claim.
 func renderAnswerDocScopedBusinessTreeFacts(ctx *types.AgentContext, ledger, principal types.ObservationLedger, publication *answerDocNativePresentationReceipt) string {
 	plan := planAnswerDocBusinessTreeFacts(ctx, principal)
-	return renderAnswerDocBusinessAccountPlanWithIdentity(plan, ctx.AnswerRequestIdentity) + renderAnswerDocPublishedBusinessAccountsAfter(ctx, ledger, plan.published, publication)
+	var review *frameEvidenceReview
+	if publication != nil && publication.promptBudget != nil {
+		review = publication.promptBudget.frameReview
+	}
+	return renderAnswerDocBusinessAccountPlanWithIdentity(plan, ctx.AnswerRequestIdentity, review) + renderAnswerDocPublishedBusinessAccountsAfter(ctx, ledger, plan.published, publication)
 }
 
 func renderAnswerDocPublishedBusinessAccounts(ctx *types.AgentContext, ledger, principal types.ObservationLedger, publication *answerDocNativePresentationReceipt) string {

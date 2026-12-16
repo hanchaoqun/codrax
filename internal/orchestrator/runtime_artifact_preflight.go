@@ -13,8 +13,9 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
-func runtimeArtifactPreflightProfileForRun(request, repoRoot, attachedLog, attachedTrace string) types.RuntimeArtifactPreflightProfile {
+func runtimeArtifactPreflightProfileForRun(request, repoRoot, attachedLog, attachedTrace string, declared ...outputdump.RuntimeArtifact) types.RuntimeArtifactPreflightProfile {
 	requestArtifacts := mergeRuntimeArtifactPreflightRequestArtifacts(
+		declared,
 		outputdump.RuntimeArtifactsFromRequest(request),
 		runtimeArtifactsFromRequestRepoRoot(request, repoRoot),
 	)
@@ -56,6 +57,22 @@ func runtimeArtifactPreflightProfileForRun(request, repoRoot, attachedLog, attac
 		Artifacts:                items,
 		RepoSourceCensus:         repoSourceCensusForRun(repoRoot),
 	})
+}
+
+func runtimeArtifactsFromWorkbenchFrame(selection *types.NativeFrameSelection) []outputdump.RuntimeArtifact {
+	if selection == nil || selection.Workbench == nil {
+		return nil
+	}
+	frame := selection.Workbench
+	artifacts := []outputdump.RuntimeArtifact{{
+		Kind: "trace", Source: frame.Target.Path, Carrier: outputdump.RuntimeArtifactCarrierDirectRequestPath,
+	}}
+	if frame.Baseline != nil {
+		artifacts = append(artifacts, outputdump.RuntimeArtifact{
+			Kind: "trace", Source: frame.Baseline.Path, Carrier: outputdump.RuntimeArtifactCarrierDirectRequestPath,
+		})
+	}
+	return artifacts
 }
 
 // mergeRuntimeArtifactPreflightRequestArtifacts keeps one typed root per
