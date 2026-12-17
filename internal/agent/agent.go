@@ -2246,6 +2246,7 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 	var frameHistory frameBundleHistory
 	var frameReadPending bool
 	var frameReview *frameEvidenceReview
+	var pairReadStart int
 	if firstFinalizerRequest == nil {
 		// Frame finalization prices the schema inside initialFinalizerBudget and
 		// rebuilds it after the presentation plan. Avoid a discarded third build.
@@ -2305,9 +2306,14 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 			// still use the ungrouped schema and later iterations rebuild it.
 			var wire []llm.ToolSchema
 			firstTools, wire = b.firstRequestToolSchemas(ctx, sk)
+			if e.promptBudget.Policy == types.FinalizerRequestByteEnforce && e.promptBudget.frameReview == nil &&
+				pairedFrameEvidenceRequest(ctx) && len(wire) == 1 && wire[0].Name == "emit_answer_document" &&
+				len(messages) > 0 && messages[len(messages)-1].Content == e.dynamicContext {
+				messages[len(messages)-1].Content = e.planPairEvidence(e.dynamicContext, llm.EstimateToolSchemasBytes(wire))
+			}
 			frameReview = e.promptBudget.frameReview
 			wire = frameReview.projectSchemas(wire)
-			if frameReview != nil && len(frameReview.details) > 0 {
+			if frameReview != nil && (frameReview.pair != nil || len(frameReview.details) > 0) {
 				wire = append(wire, frameReview.readSchema())
 				if len(frameReview.requested) > 0 {
 					p := e.promptBudget
@@ -2699,7 +2705,7 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 		}
 		// A read is a request-local change of presentation, not a new
 		// measurement. Keep the normal tool set for validation and repairs.
-		offerRead := frameReview != nil && len(frameReview.details) > 0 && (requestsSent == 0 || frameReadPending) && i+1 < maxIter && effectiveToolNames["emit_answer_document"]
+		offerRead := frameReview != nil && (frameReview.pair != nil || len(frameReview.details) > 0) && (requestsSent == 0 || frameReadPending) && i+1 < maxIter && effectiveToolNames["emit_answer_document"]
 		frameReadPending = false
 		if frameHistory.restore || (frameHistory.id != "" && requestsSent > 0 && i+1 < maxIter && measurementPatch == nil &&
 			ctx.EmitStageRetryAttempt == 0 && effectiveToolNames[explorerCompletionToolName] && !ctx.CompletionOnlySurface) {
@@ -3061,6 +3067,14 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 			call := ensureToolInvocationID(resp.ToolCalls[0])
 			var content string
 			if frameReview != nil {
+				if frameReview.pair != nil {
+					// Replace just the previous page exchange. Keep all other
+					// messages, including directives added between reads.
+					if pairReadStart > 0 {
+						messages = slices.Delete(messages, pairReadStart, pairReadStart+2)
+					}
+					pairReadStart = len(messages)
+				}
 				content = frameReview.read(&call)
 				frameReadPending = true
 			} else {

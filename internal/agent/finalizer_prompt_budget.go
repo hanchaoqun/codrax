@@ -50,6 +50,8 @@ type finalizerPromptBudget struct {
 	UnitsNotExecuted        []dynamicContextUnitNotExecuted `json:"units_not_executed,omitempty"`
 	EquivalentGroups        int                             `json:"equivalent_groups_compacted,omitempty"`
 	EquivalentSavedBytes    int                             `json:"equivalent_bytes_saved,omitempty"`
+	PairPageCount           int                             `json:"pair_page_count,omitempty"`
+	PairPageSavedBytes      int                             `json:"pair_page_saved_bytes,omitempty"`
 	NativeLedgerPlan        *finalizerNativeLedgerPlan      `json:"native_ledger_plan,omitempty"`
 	// Planned repair frame, enforce policy only (all zero otherwise). The
 	// envelope is what one repair round is planned to add. The dividend is the
@@ -763,7 +765,7 @@ func (p *finalizerPromptBudget) closeFirstRequestWithSchema(size int) {
 	p.PlannedRequestBytes = p.plannedMessageBytes + p.PlannedSchemaBytes
 	// Every unit in its expanded form: the request without the forms phase 5
 	// chose.
-	p.ExpandedRequestBytes = p.PlannedRequestBytes + p.EquivalentSavedBytes
+	p.ExpandedRequestBytes = p.PlannedRequestBytes + p.EquivalentSavedBytes + p.PairPageSavedBytes
 	// Every unit in its smallest registered form, and the floor the batch
 	// gate holds that form to: reporting only, the plan's target is still
 	// the allocation less the planned repair reserve.
@@ -813,6 +815,8 @@ func finalizerUnitAccounts(units []DynamicContextUnit) []finalizerUnitAccount {
 		switch {
 		case unit.NotBuilt:
 			account.Form = finalizerUnitFormNotBuilt
+		case unit.Paged:
+			account.Form, account.ExpandedBytes = "paged", len(unit.Expanded)
 		case unit.Expanded != "":
 			account.Form, account.ExpandedBytes = finalizerUnitFormShorter, len(unit.Expanded)
 		case unit.Text == "":
