@@ -98,6 +98,11 @@ func canonicalCommandMention(raw string, argv []string) string {
 
 const writeConstraintCommandLiteral = "command_request_literal"
 
+// One wire shape for the schema and the repair path. It is a sibling
+// constraint, not a property of a command or its report channel.
+const writeCommandOriginTeaching = `Optional in top-level constraints[], never command_invocations[]: {"kind":"` + writeConstraintCommandLiteral + `","target":"out","note":"whole command verbatim from request"}. Cite one channel ID (including report_as); only a single cd DIR && command span cites cwd. ` +
+	"If argv/cwd is unclear, omit the invocation; use constraints[] kind=" + types.WriteConstraintUnresolvedCommand + ", target=unbound explicit stdout/command_result contract ID, note=unique verbatim current-request excerpt."
+
 func commandFragmentBounds(raw, fragment string) (left, right string, unique bool) {
 	if fragment == "" {
 		return "", "", false
@@ -240,7 +245,7 @@ func bindWriteCommandOrigins(raw string, existingTests int, specs []writeRequest
 		return nil
 	}
 	repair.Code = "write_command_origin_required"
-	repair.Hint = strings.Join(problems, "; ") + ". Keep any run_existing_test, caller behavior and other independent commands with their channel links. If you chose a test runner, omit that invocation, its literal hint and runner-only stdout/exit contracts together; preserve independently required behavior. A direct call needs no invented process. For a named command, optional command_request_literal: target=one channel ID, note=the whole verbatim command. If a separate outcome is requested but argv/cwd is unclear, keep its contract and add a constraint with kind=" + types.WriteConstraintUnresolvedCommand + ", target=contract ID, note=one exact excerpt describing that outcome."
+	repair.Hint = strings.Join(problems, "; ") + ". Fix only flagged entries. Keep run_existing_test, caller behavior and other commands with their channel links. Drop invented processes, their citations and runner-only contracts together. " + writeCommandOriginTeaching
 	return &repair
 }
 

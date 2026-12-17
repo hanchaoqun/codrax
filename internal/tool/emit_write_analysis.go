@@ -472,11 +472,11 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 					"required": []string{"kind"},
 					"properties": map[string]any{
 						"kind":   map[string]any{"type": "string", "description": "Short label like preserve_api / no_external_deps / match_existing_style. Use preserve_regression_test when the user explicitly says an existing regression test, input, fixture, snapshot, or assertion is intentional or must be kept; this protects the existing baseline assertion/oracle rather than authorizing its expected output to be changed to match a new implementation. Pick the closest fit; free string is fine. " + types.WriteExistingTestIntentTeaching},
-						"target": map[string]any{"type": "string", "description": "Path or symbol the constraint applies to. Use '*' when global. " + types.WriteProtectedBaselineTargetTeaching},
+						"target": map[string]any{"type": "string", "description": "Command citations use a channel ID; other constraints use a path, symbol or '*' when global. " + types.WriteProtectedBaselineTargetTeaching},
 						"note":   map[string]any{"type": "string", "description": "Short quote of the user's wording, when applicable."},
 					},
 				},
-				"description": "Must-keep / must-not-touch the user mentioned. Skip when the user did not mention any.",
+				"description": "User constraints and command citations. " + writeCommandOriginTeaching,
 			},
 			"command_invocations": writeRequestedInvocationsSchema(),
 			"expected_outcomes": map[string]any{
