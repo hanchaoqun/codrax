@@ -45,6 +45,8 @@ var traceQueryTraceDiagStepMirror = map[string]string{
 	"event_names":        "event_names",
 	"trace_mark_actions": "trace_mark_actions",
 	"limit":              "max_lines",
+	// HMC396: an exact packet_flows endpoint is replayable on the CLI-selected capture.
+	"packet_target_ip": "packet_target_ip",
 }
 
 // traceQueryToolOnlyParams: schema properties that by design have no script

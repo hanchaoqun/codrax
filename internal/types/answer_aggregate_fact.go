@@ -198,8 +198,11 @@ const (
 	// the emit-side role-priority compaction, the cap rejection routing text,
 	// and the tool-schema cap pre-announcement all quote THIS constant —
 	// never a bare literal, so the three surfaces cannot drift.
-	MaxAnswerAggregateFacts      = 16
-	maxAnswerAggregateDimensions = 8
+	MaxAnswerAggregateFacts = 16
+	// MaxAnswerAggregateDimensions counts distinct nonempty name/value
+	// pairs, not raw JSON elements. The schema must not impose maxItems.
+	MaxAnswerAggregateDimensions = 8
+	maxAnswerAggregateDimensions = MaxAnswerAggregateDimensions
 	maxAnswerAggregateMembers    = 200
 	maxAnswerAggregateTextLen    = 240
 )

@@ -1,0 +1,9 @@
+ID="trace_packet_target_miss"
+NAME="Attached packet capture — exact IP endpoint coverage"
+QUESTION="请核查这份抓包中源或目的地址是 192.0.2.253 的流量。全文件检查了多少条记录，其中命中、明确不匹配和地址无法判定的各有多少条？命中记录里能归成多少个双向 TCP/UDP 端点组合？请说明结论能覆盖到哪里，不要展示其他通信地址、域名或报文内容。"
+: "${CODRAX_HMC_REAL_DNS_PCAP:?set CODRAX_HMC_REAL_DNS_PCAP to the pinned original capture; see trace_packet_target_miss.oracle.md}"
+HTRACE_FILE="$CODRAX_HMC_REAL_DNS_PCAP"
+FIXTURE="eval/fixtures/stub_repo"
+N_DEFAULT=1
+EXPECT_SUCCESSFUL_TOOL_RESULTS="trace_query"
+EXPECT_PRIMARY_MATCHES_TEXT_REGEX="[^[:space:]]"

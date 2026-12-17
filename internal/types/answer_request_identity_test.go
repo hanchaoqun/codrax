@@ -196,6 +196,54 @@ func TestAnswerRequestIdentityStatementStatesExactlyWhatWasUsedInLedgerOrder(t *
 	}
 }
 
+// §391 fix-up X2: a query whose call carries the typed capacity stamp states
+// that call-level fact once, on its own query_record line, with one teaching
+// sentence; a query without the typed stamp — also one whose record carries
+// the same text as content — and a statement naming no stamped query keep
+// their bytes.
+func TestAnswerRequestIdentityStatementStatesACallsCapacityStampOnItsQueryLine(t *testing.T) {
+	statement := func(records []ObservationRecord, row int) string {
+		s := NewAnswerRequestIdentity(records, nil)
+		return s.Statement(s.Record(func() { s.RowRef(records[row].ID, records[row].SourceRef) }))
+	}
+	plain := identityTestLedger()
+	stamped := identityTestLedger()
+	StampTraceQueryCallCapacityTruncated(stamped[:2])
+	content := identityTestLedger()
+	content[0].RichNotes = append(content[0].RichNotes, TraceQueryCallCapacityStampNote)
+	if got, want := statement(stamped, 2), statement(plain, 2); got != want {
+		t.Fatalf("a statement naming no stamped query changed:\n%s\nwant\n%s", got, want)
+	}
+	if got, want := statement(content, 0), statement(plain, 0); got != want {
+		t.Fatalf("a record's own note text was read as the call's stamp:\n%s", got)
+	}
+	got, base := statement(stamped, 0), statement(plain, 0)
+	lineA := "- query_record=`" + identityTestPubA + "`; tool_call_id=`trace_query[0]`; query_scope=`result-a.json:query=1`; payload_ref=`/blob/result-a.json`; raw_ref=`/blob/summary-a.txt`"
+	if !strings.Contains(base, lineA+"\n") {
+		t.Fatalf("fixture: the plain statement:\n%s", base)
+	}
+	want := strings.Replace(base, lineA+"\n", lineA+"; "+TraceQueryCallCapacityStampNote+"\n", 1)
+	want = strings.Replace(want, answerRequestIdentityStatementTeaching, answerRequestIdentityStatementTeaching+answerRequestIdentityStatementCapacityTeaching, 1)
+	if got != want || strings.Count(got, TraceQueryCallCapacityStampNote) != 2 {
+		t.Fatalf("the stamped query's statement:\n%s\nwant\n%s", got, want)
+	}
+	// Any record of the query holds the call's fact: a query whose first
+	// record in the listing carries no typed stamp (a record the producer
+	// appended after stamping, or a listing that starts later) still states
+	// it, once.
+	laterOnly := identityTestLedger()
+	StampTraceQueryCallCapacityTruncated(laterOnly[1:2])
+	if later := statement(laterOnly, 0); later != got {
+		t.Fatalf("a query whose later record carries the stamp:\n%s\nwant\n%s", later, got)
+	}
+	// The sentence's exact bytes (model-facing; prompt red-line checklist):
+	// it names itself the one exception to "locations only and add no fact".
+	if teaching := "- `capacity_truncated=true` on a query_record line is the one exception: it is not a location but that query's own note, stated once here, and it holds for every row of that query, also where a row's shown notes leave it out.\n"; answerRequestIdentityStatementCapacityTeaching != teaching ||
+		!strings.Contains(answerRequestIdentityStatementTeaching, "They are locations only and add no fact") {
+		t.Fatalf("the capacity sentence's bytes moved: %q", answerRequestIdentityStatementCapacityTeaching)
+	}
+}
+
 func TestAnswerRequestIdentityJSONRefKeepsTheBytesOfAnUncompactedSource(t *testing.T) {
 	records := identityTestLedger()
 	other := ObservationSourceRef{Kind: ObservationSourceRuntimeArtifact, Path: "/elsewhere/file.ftrace", PayloadRef: "/blob/x.json"}

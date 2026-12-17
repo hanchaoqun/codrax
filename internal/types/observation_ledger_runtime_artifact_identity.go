@@ -91,7 +91,9 @@ func (index runtimeArtifactPreflightSourceIndex) requalify(record ObservationRec
 		return record
 	}
 	canonicalPath := canonicalRuntimeArtifactIdentityPath(sourcePath, index.repoRoot)
-	artifact, ok := index.byPath[runtimeArtifactIdentityPathKey(canonicalPath)]
+	sourceKey := runtimeArtifactIdentityPathKey(canonicalPath)
+	artifact, directSource := index.byPath[sourceKey]
+	ok := directSource
 	if !ok && index.recordUsesAttachedTraceMaterialization(record, canonicalPath) {
 		artifact, ok = index.attachedTraceSource, true
 	}
@@ -110,6 +112,7 @@ func (index runtimeArtifactPreflightSourceIndex) requalify(record ObservationRec
 	default:
 		return record
 	}
+	original := record
 	record.SourceRef.ArtifactID = artifact.artifactID
 	record.SourceRef.ArtifactKind = artifact.artifactKind
 	record.SourceRef.CaptureIdentityPath = artifact.path
@@ -122,6 +125,13 @@ func (index runtimeArtifactPreflightSourceIndex) requalify(record ObservationRec
 	}
 	record.Origin = AnswerEvidenceOriginRuntimeArtifact
 	record.SourceRef.Kind = ObservationSourceRuntimeArtifact
+	if record.Predicate == "wakeup_chain_edge" {
+		// The fallback can give a virtual carrier a capture name, but
+		// cannot certify that its physical scheduler coordinates agree.
+		exact := directSource && (original.SourceRef.CaptureIdentityPath == "" ||
+			runtimeArtifactIdentityPathKey(canonicalRuntimeArtifactIdentityPath(original.SourceRef.CaptureIdentityPath, index.repoRoot)) == sourceKey)
+		rebindNativeWakeupDispatch(&record, original, exact)
+	}
 	// Keep the producer's existing grounding strength. In particular,
 	// trace_query publishes hard pair-atomic rows; origin enrichment must not
 	// soften those rows and silently remove them from causal projection.

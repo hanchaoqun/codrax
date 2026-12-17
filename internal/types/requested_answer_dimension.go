@@ -155,11 +155,13 @@ func NormalizeRequestedAnswerDimensionRole(s string) RequestedAnswerDimensionRol
 // "diff 线索", "当前关键代码", "作用", or "影响". The label is user-facing and
 // may be any language; Role is the small typed carrier downstream can rank.
 type RequestedAnswerDimension struct {
-	Label       string                       `json:"label"`
-	Role        RequestedAnswerDimensionRole `json:"role,omitempty"`
-	SourceQuote string                       `json:"source_quote,omitempty"`
-	Required    bool                         `json:"required,omitempty"`
-	Index       int                          `json:"index,omitempty"`
+	RuntimeGroupMetric *RuntimeGroupMetricRequest   `json:"runtime_group_metric,omitempty"`
+	RuntimeRoster      *RuntimeRosterRequest        `json:"runtime_roster,omitempty"`
+	Label              string                       `json:"label"`
+	Role               RequestedAnswerDimensionRole `json:"role,omitempty"`
+	SourceQuote        string                       `json:"source_quote,omitempty"`
+	Required           bool                         `json:"required,omitempty"`
+	Index              int                          `json:"index,omitempty"`
 }
 
 // CurrentSourceObligationSignalKind records why a source-lane obligation had
@@ -356,7 +358,14 @@ func NormalizeRequestedAnswerDimensionProfile(raw string, in *RequestedAnswerDim
 	if !in.IsDimensionedAnswer {
 		return nil, warnings
 	}
-	seen := make(map[string]struct{}, len(in.Dimensions))
+	// A label names the visible column; it does not identify the population
+	// whose rows that column owes. Untyped axes retain their legacy key.
+	type axisKey struct {
+		role  RequestedAnswerDimensionRole
+		label string
+		scope string
+	}
+	seen := make(map[axisKey]int, len(in.Dimensions))
 	out := make([]RequestedAnswerDimension, 0, len(in.Dimensions))
 	for _, dim := range in.Dimensions {
 		label := strings.TrimSpace(dim.Label)
@@ -381,18 +390,36 @@ func NormalizeRequestedAnswerDimensionProfile(raw string, in *RequestedAnswerDim
 		if !role.IsValid() || role == RequestedAnswerDimensionUnknown {
 			role = RequestedAnswerDimensionOther
 		}
-		key := strings.ToLower(string(role)) + "\x00" + strings.ToLower(label)
-		if _, ok := seen[key]; ok {
+		key := axisKey{role: role, label: strings.ToLower(label)}
+		if role == RequestedAnswerDimensionMemberSet {
+			key.scope = dim.RuntimeRoster.dimensionIdentity()
+		} else if role == RequestedAnswerDimensionCount && dim.RuntimeGroupMetric != nil {
+			key.scope = dim.RuntimeGroupMetric.identity()
+		}
+		pos, duplicate := seen[key]
+		if duplicate && (key.scope == "" || out[pos].Required || !dim.Required) {
 			continue
 		}
-		seen[key] = struct{}{}
-		out = append(out, RequestedAnswerDimension{
-			Label:       label,
-			Role:        role,
-			SourceQuote: quote,
-			Required:    dim.Required,
-			Index:       dim.Index,
-		})
+		row := RequestedAnswerDimension{
+			RuntimeRoster: dim.RuntimeRoster.clone(),
+			Label:         label,
+			Role:          role,
+			SourceQuote:   quote,
+			Required:      dim.Required,
+			Index:         dim.Index,
+		}
+		if dim.RuntimeGroupMetric != nil {
+			m := *dim.RuntimeGroupMetric
+			row.RuntimeGroupMetric = &m
+		}
+		if duplicate {
+			// Same typed population, now explicitly required. Keep the
+			// required declaration's own index and current-request quote.
+			out[pos] = row
+		} else {
+			seen[key] = len(out)
+			out = append(out, row)
+		}
 	}
 	if len(out) == 0 {
 		warnings = append(warnings, "requested_answer_dimensions ignored because no dimension survived current-request provenance validation")

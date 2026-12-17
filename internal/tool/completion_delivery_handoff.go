@@ -131,14 +131,21 @@ type managedDeliveryNativeHandoffError struct {
 	choices        []types.AnswerRuntimeMeasurementReceipt
 	displayChoices []types.AnswerRuntimeMeasurementReceipt
 	coordinates    nativeFactCoordinateRepairs
-	invalidRows    []types.InvalidInvestigationNativeRow
 	rowUnits       []types.InvestigationInterpretationUnit
+	rows           types.InvestigationNativeRowRepairs
 }
 
 func (e managedDeliveryNativeHandoffError) hint() string {
 	var b strings.Builder
 	for _, issue := range e.violations {
 		b.WriteString(issue.Field + ": " + issue.Code + ". ")
+	}
+	if len(e.rows.Entries) > 0 {
+		rows, _ := json.Marshal(e.rows)
+		b.WriteString("Native row repairs (zero-based interpretation_units / native_refs / row_indices positions): ")
+		b.Write(rows)
+		b.WriteString(". Keep correct references. Cite a pair at most once per unit, with unique rows in [0,row_count) of that exact view. For not_selected, reconcile with runtime_measurements (1–16 applicable pairs); for source_not_current, recheck the source. Advice only, not evidence or validation of the interpretation.")
+		return b.String()
 	}
 	teaching := optionalNativeFactHandoffTeaching
 	if e.required {
@@ -193,8 +200,12 @@ func managedDeliveryNativeHandoffRepair(err error) *types.ToolRepair {
 	choices, _ := json.Marshal(e.choices)
 	violations, _ := json.Marshal(e.violations)
 	metadata := map[string]string{"current_runtime_measurements": string(choices), "native_fact_handoff_violations": string(violations)}
-	if len(e.invalidRows) > 0 {
-		rows, _ := json.Marshal(e.invalidRows)
+	if len(e.rows.Entries) > 0 {
+		rows, _ := json.Marshal(e.rows)
+		metadata["native_row_repairs"] = string(rows)
+	}
+	if len(e.rowUnits) > 0 && len(e.rows.InvalidRows) > 0 {
+		rows, _ := json.Marshal(e.rows.InvalidRows)
 		units, _ := json.Marshal(e.rowUnits)
 		metadata["invalid_native_rows"], metadata["current_interpretation_units"] = string(rows), string(units)
 	}

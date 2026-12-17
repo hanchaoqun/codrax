@@ -57,27 +57,38 @@ type TraceWakeupMeasuredWaitPublication struct {
 	QueryStartTs float64                 `json:"query_start_ts"`
 	QueryEndTs   float64                 `json:"query_end_ts"`
 	Wait         TraceWakeupMeasuredWait `json:"wait"`
+	// Isolate extension decoding: a malformed optional dispatch does not
+	// revoke the independently valid legacy pre-wake wait.
+	FirstDispatch json.RawMessage `json:"first_dispatch,omitempty"`
 }
 
 func DecodeTraceWakeupMeasuredWait(r ObservationRecord) (*TraceWakeupMeasuredWait, bool) {
+	p, _, ok := decodeTraceWakeupWaitPublication(r)
+	if !ok {
+		return nil, false
+	}
+	return &p.Wait, true
+}
+
+func decodeTraceWakeupWaitPublication(r ObservationRecord) (*TraceWakeupMeasuredWaitPublication, RuntimeWakeupEvent, bool) {
 	event, valid := DecodeRuntimeWakeupEvent(r)
 	if !valid || r.Predicate != "wakeup_chain_edge" ||
 		(r.ClaimAuthority != ObservationClaimAuthorityUnknown && r.ClaimAuthority != ObservationClaimAuthorityDirectObservation) {
-		return nil, false
+		return nil, event, false
 	}
 	var p TraceWakeupMeasuredWaitPublication
 	count, calibers := 0, 0
 	for _, note := range r.RichNotes {
 		if value, ok := strings.CutPrefix(note, TraceNoteKeyWakeupLatencyCaliber+"="); ok {
 			if value != "sleep_start_to_sched_wakeup" {
-				return nil, false
+				return nil, event, false
 			}
 			calibers++
 		}
 		if value, ok := strings.CutPrefix(note, TraceNoteKeyWakeupMeasuredWait+"="); ok {
 			count++
 			if json.Unmarshal([]byte(value), &p) != nil {
-				return nil, false
+				return nil, event, false
 			}
 		}
 	}
@@ -85,7 +96,7 @@ func DecodeTraceWakeupMeasuredWait(r ObservationRecord) (*TraceWakeupMeasuredWai
 		p.PayloadRef != r.SourceRef.PayloadRef || p.Wakee != event.Wakee || p.WakeupLine != event.Line || p.Wait.EndTs != event.Timestamp ||
 		p.QueryStartTs != r.SourceRef.QueryWindowStartTs || p.QueryEndTs != r.SourceRef.QueryWindowEndTs || p.Wait.StartTs < p.QueryStartTs ||
 		fmt.Sprintf("%.3f", (p.Wait.EndTs-p.Wait.StartTs)*1000) != r.Value {
-		return nil, false
+		return nil, event, false
 	}
-	return &p.Wait, true
+	return &p, event, true
 }

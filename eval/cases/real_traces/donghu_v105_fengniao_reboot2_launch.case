@@ -1,0 +1,11 @@
+# Future real-material case: NOT_RUN. Registered in §391 for the HMC-04.3 acceptance eval (eval B, question Q-B0).
+# The independent oracle for this capture is outside the repo and frozen by sha256 before any dispatch;
+# no expected numbers are in QUESTION.
+# A nonempty primary answer is only a smoke check, not semantic acceptance.
+ID="donghu_v105_fengniao_reboot2_launch"
+NAME="Donghu v105 Fengniao Crowdsource — launch after device reboot (capture 2)"
+QUESTION="只分析附加的 trace，不分析代码。这份 trace 是手机重启后打开蜂鸟众包（me.ele.crowdsource）时抓的。这次打开一共花了多长时间？中间经历了哪些过程，各用了多久？界面最早是什么时候显示出来的，能看出从什么时候起可以正常操作吗？"
+HTRACE_FILE="/Users/han/opt/donghu/基线数据/105版本/蜂鸟众包/终端重启后冷启动/2、LOG_ftrace_20261019_19.40.18/ftrace-20261019_19.40.18.ftrace"
+FIXTURE="eval/fixtures/stub_repo"
+N_DEFAULT=1
+EXPECT_PRIMARY_MATCHES_TEXT_REGEX="[^[:space:]]"

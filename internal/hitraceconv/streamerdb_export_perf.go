@@ -2,6 +2,7 @@ package hitraceconv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -111,6 +112,7 @@ func exportTraceDBPerfSamples(ctx context.Context, tdb *traceDB, sink *traceDBRo
 		"stable_identity": "perf_sample.id signed-int32 projection when present; otherwise a provable SQLite hidden rowid",
 		"weight":          "present weight column must be a strict positive SQLite INTEGER; only a missing column defaults to 1",
 		"wire_identity":   "resolved rows publish canonical identity; true-missing rows use perf-unverified/0/0 and retain source coordinates only in perf_source_* fields",
+		"wire_fields":     "legacy display, exact frames and qualified leaf metadata have independent budgets; wire-over-budget/degraded fields do not subtract emitted samples or weight",
 	}
 	if err != nil || !sampleCoverage.Found || len(sampleCoverage.ColumnsMissing) > 0 {
 		return []TraceDBCoverage{sampleCoverage}, err
@@ -344,14 +346,40 @@ func exportTraceDBPerfSamples(ctx context.Context, tdb *traceDB, sink *traceDBRo
 		dso := firstNonEmpty(leaf.DSO, "unknown")
 		ip := firstNonEmpty(leaf.IP, "")
 		symbolizationStatus, callchainStatus := traceDBPerfSymbolizationStatus(sampleFrames)
+		// A valid resolver name can exceed the independent flat leaf budget.
+		// Keep its recorded IP/DSO, never relabel them as the missing symbol.
+		switch {
+		case len(symbol) > tracewire.MaxPerfMetadataBytes:
+			symbol = ""
+			symbolizationStatus = string(tracewire.PerfSymbolizationLeafOverBudget)
+			skipped["leaf_symbol_wire_over_budget"]++
+		case strings.TrimSpace(symbol) != symbol:
+			// Legacy scalar keys trim edge whitespace; a different symbol
+			// must not acquire this sample. FramesV1 keeps its raw spelling.
+			symbol = ""
+			symbolizationStatus = string(tracewire.PerfSymbolizationLeafSpellingUnavailable)
+			skipped["leaf_symbol_wire_spelling_unavailable"]++
+		}
+		if len(dso) > tracewire.MaxPerfMetadataBytes || strings.TrimSpace(dso) != dso {
+			// Named hotspots are qualified by DSO. Without that exact
+			// dimension, neither the symbol nor a fictional library is a key.
+			symbol, dso = "", ""
+			symbolizationStatus = string(tracewire.PerfSymbolizationLeafDSOUnavailable)
+			skipped["leaf_dso_wire_identity_unavailable"]++
+		}
 		callchain := ""
 		if callchainStatus != "missing" {
 			var complete bool
 			callchain, complete, err = traceDBPerfCallchain(ctx, sampleFrames)
-			if err != nil {
+			var over *tracewire.PerfWireBuildError
+			if errors.As(err, &over) && over.Field == "callchain" && over.Reason == "decoded_value_too_long" && over.Limit == tracewire.MaxPerfCallchainBytes {
+				// Only the optional display failed. The transactional builder
+				// returned no partial string; FramesV1 is encoded independently.
+				callchainStatus = string(tracewire.PerfCallchainDisplayOverBudget)
+				skipped["callchain_display_wire_over_budget"]++
+			} else if err != nil {
 				return coverage, err
-			}
-			if !complete {
+			} else if !complete {
 				callchainStatus = "partial"
 				skipped["callchain_wire_degraded"]++
 			}
@@ -757,10 +785,7 @@ func (tdb *traceDB) loadStrictPerfDataDict(ctx context.Context) (traceDBPerfText
 		id, idOK := traceDBStrictSQLiteInt(idRaw)
 		data, dataOK := traceDBOptionalStrictText(dataRaw)
 		dataOK = dataOK && dataRaw != nil
-		if dataOK {
-			data = traceDBPerfOptionalLabel(data)
-			dataOK = data != ""
-		}
+		dataOK = dataOK && strings.TrimSpace(data) != ""
 		if !idOK || id < 0 {
 			skipped["invalid_id"]++
 			continue
@@ -844,7 +869,7 @@ func (tdb *traceDB) loadStrictPerfFileCatalog(ctx context.Context) (traceDBPerfF
 			skipped["invalid_metadata"]++
 			continue
 		}
-		item := traceDBPerfFile{Symbol: traceDBPerfOptionalLabel(symbol), Path: traceDBPerfOptionalLabel(path)}
+		item := traceDBPerfFile{Symbol: firstNonEmpty(symbol), Path: firstNonEmpty(path)}
 		if out.Tainted[key] {
 			skipped["poisoned_key"]++
 			continue
@@ -890,9 +915,7 @@ func (tdb *traceDB) loadStrictPerfSymbolCatalog(ctx context.Context) (traceDBPer
 		}
 		id, idOK := traceDBStrictNonNegativeRowID(idRaw)
 		name, nameOK := traceDBOptionalStrictText(nameRaw)
-		if nameOK {
-			name = traceDBPerfOptionalLabel(name)
-		}
+		name = firstNonEmpty(name)
 		if !idOK {
 			skipped["invalid_id"]++
 			continue
@@ -1118,12 +1141,13 @@ func (tdb *traceDB) loadPerfFrames(ctx context.Context, dict traceDBPerfTextCata
 		}
 		if resolvedName == "" && !symbolBlocked {
 			resolvedName = firstNonEmpty(name, file.Symbol)
-			resolvedName = traceDBPerfOptionalLabel(resolvedName)
 			resolvedNameSymbolized = resolvedName != "" && !traceDBPerfAddressOnlyLabel(resolvedName)
 		}
 		frame := traceDBPerfFrame{
-			Name: firstNonEmpty(traceDBPerfOptionalLabel(resolvedName), ip),
-			DSO:  traceDBPerfOptionalLabel(file.Path), IP: ip, Symbolized: resolvedNameSymbolized,
+			// Keep the exact (qualified) resolver values for FramesV1. Only
+			// traceDBPerfCallchain normalizes the legacy presentation label.
+			Name: firstNonEmpty(resolvedName, ip),
+			DSO:  file.Path, IP: ip, Symbolized: resolvedNameSymbolized,
 			AddressOnly: resolvedName != "" && !resolvedNameSymbolized,
 			DSOKnown:    file.Path != "", Degraded: degraded,
 		}

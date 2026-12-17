@@ -1,0 +1,340 @@
+package agent
+
+import (
+	"encoding/json"
+	"slices"
+
+	"github.com/hanchaoqun/codrax/internal/types"
+)
+
+// Keys refer to offered selectors in one dispatch, not every witnessing
+// call. Presence means selected; true requires the exact bound table, all
+// retained rows and all notes to have been supplied in this same request.
+type investigationOfferedView struct {
+	observation string
+	view        types.RuntimeMeasurementView
+}
+
+type investigationViewPublications map[investigationOfferedView]bool
+
+const investigationIndexLimits = "Use table groups, units and limits; a difference of counts alone does not identify excluded members. Opinions cannot prove or rule out states or causes."
+
+func unaddressedInvestigationUnits(units []types.InvestigationInterpretationUnit) bool {
+	return len(units) >= 2 && !slices.ContainsFunc(units, func(u types.InvestigationInterpretationUnit) bool {
+		return len(u.NativeRefs) != 0
+	})
+}
+
+// An alternative to dropping whole units when their rows, rulers and notes
+// were already supplied in this request. It is all-or-nothing: only intern
+// the exact offered selectors. Do not spend any unused header space on prose.
+func investigationPublishedRowIndex(h *types.InvestigationNativeFactHandoff, contexts map[int][]investigationNativeReferenceContext, facts boundedInvestigationFactSources, twins map[string]string, published investigationViewPublications, headerBudget, bodyBudget int) (string, string, bool) {
+	set := bindPublishedInvestigationRows(h, contexts, facts, twins, published)
+	ordinals := make([]int, len(set.units))
+	for i := range ordinals {
+		ordinals[i] = i
+	}
+	return set.encode(ordinals, headerBudget, bodyBudget)
+}
+
+// Validate the entire handoff before considering any subset. Missing
+// publication is never equivalent to omitting a finding for space.
+type publishedInvestigationRows struct {
+	units    []types.InvestigationInterpretationUnit
+	contexts map[int][]investigationNativeReferenceContext
+}
+
+func bindPublishedInvestigationRows(h *types.InvestigationNativeFactHandoff, contexts map[int][]investigationNativeReferenceContext, facts boundedInvestigationFactSources, twins map[string]string, published investigationViewPublications) publishedInvestigationRows {
+	set := publishedInvestigationRows{contexts: contexts}
+	for i, unit := range h.InterpretationUnits {
+		if !unit.Valid() || facts.wholeViewOnly(unit) || len(contexts[i]) != len(unit.NativeRefs) {
+			return publishedInvestigationRows{}
+		}
+		u := investigationUnitWithOfferedSelectors(unit, twins)
+		for j, r := range u.NativeRefs {
+			c := contexts[i][j]
+			if !published[investigationOfferedView{r.ObservationID, r.View}] ||
+				!c.requireCitedRows || c.UseLimit == "" || len(c.Rows) != len(r.RowIndices) {
+				return publishedInvestigationRows{}
+			}
+		}
+		set.units = append(set.units, u)
+	}
+	return set
+}
+
+// Keep every finding the expanded preview delivered. Try adding whole
+// findings in the same priority order (addressed first), always emitting
+// original ordinals. Count absent expanded units, not compression savings.
+func extendInvestigationPreview(p investigationInterpretationPreview, h *types.InvestigationNativeFactHandoff, contexts map[int][]investigationNativeReferenceContext, facts boundedInvestigationFactSources, twins map[string]string, published investigationViewPublications, headerBudget, bodyBudget int) (string, investigationInterpretationPreview) {
+	n := len(h.InterpretationUnits)
+	if n < 2 || len(p.unitBytes) != n || len(facts) == 0 || h.InterpretationRole != types.InvestigationIndependentAnalysis {
+		return "", p
+	}
+	set := bindPublishedInvestigationRows(h, contexts, facts, twins, published)
+	// Longer lists of source indices must fit within the original allowance
+	// for the heading and the partial disclosure, never at prose's expense.
+	overhead := headerBudget + len(investigationOmissionNotice("declared units", n, p.shown, p.totalBytes-p.publishedBytes))
+	ordinals := slices.Clone(p.shown)
+	slices.Sort(ordinals)
+	omitted := p.totalBytes
+	for _, i := range ordinals {
+		omitted -= p.unitBytes[i]
+	}
+	var header string
+	try := func(at, i int, reuseGroups bool) {
+		next := slices.Insert(slices.Clone(ordinals), at, i)
+		var notice string
+		if len(next) < n {
+			notice = "\n" + investigationOmissionNotice("declared units", n, next, omitted-p.unitBytes[i])
+		}
+		lead, body, ok := set.encodeRows(next, min(headerBudget, overhead-len(notice)), bodyBudget, reuseGroups)
+		if ok {
+			header, ordinals = lead, next
+			omitted -= p.unitBytes[i]
+			p.shown, p.text, p.publishedBytes, p.contextOmittedUnits = ordinals, body+notice, len(body), 0
+			p.partial = len(next) < n
+		}
+	}
+	for _, addressed := range []bool{true, false} {
+		for i, unit := range set.units {
+			at, already := slices.BinarySearch(ordinals, i)
+			if already || addressed != (len(unit.NativeRefs) > 0) || len(unit.Text) > bodyBudget {
+				continue
+			}
+			try(at, i, false)
+		}
+	}
+	// Only extend the successful selection. Favor new published rows over
+	// another explanation of the same operands, never inspecting the prose.
+	// Stable ties and final output both follow original source order.
+	if len(set.units) == n && len(ordinals) < n {
+		for _, i := range set.additionalRowOrder(ordinals, bodyBudget) {
+			at, _ := slices.BinarySearch(ordinals, i)
+			try(at, i, true)
+		}
+	}
+	return header, p
+}
+
+func (set publishedInvestigationRows) additionalRowOrder(shown []int, budget int) []int {
+	type row struct {
+		investigationOfferedView
+		index int
+	}
+	grouped := false
+	seen := map[row]bool{}
+	collect := func(i int, dst map[row]bool) {
+		for j, r := range set.units[i].NativeRefs {
+			c := set.contexts[i][j]
+			grouped = grouped || c.publishedInRequest && len(c.RowGroups) != 0
+			for _, index := range r.RowIndices {
+				key := row{investigationOfferedView{r.ObservationID, r.View}, index}
+				if !seen[key] {
+					dst[key] = true
+				}
+			}
+		}
+	}
+	for _, i := range shown {
+		collect(i, seen)
+	}
+	var order []int
+	coverage := make([]int, len(set.units))
+	for i, u := range set.units {
+		if _, present := slices.BinarySearch(shown, i); present || len(u.Text) > budget {
+			continue
+		}
+		more := map[row]bool{}
+		collect(i, more)
+		coverage[i] = len(more)
+		if len(u.NativeRefs) == 0 {
+			coverage[i] = -1 // addressed findings first, as above
+		}
+		order = append(order, i)
+	}
+	if !grouped {
+		return nil
+	}
+	slices.SortStableFunc(order, func(i, j int) int { return coverage[j] - coverage[i] })
+	return order
+}
+
+func (set publishedInvestigationRows) encode(ordinals []int, headerBudget, bodyBudget int) (string, string, bool) {
+	return set.encodeRows(ordinals, headerBudget, bodyBudget, false)
+}
+
+func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, bodyBudget int, reuseGroups bool) (string, string, bool) {
+	var sources []string
+	var units [][]any
+	var addresses [][][]any
+	var offered []types.InvestigationInterpretationUnit
+	reused := false
+	for _, i := range ordinals {
+		u := set.units[i]
+		refs := [][]any{}
+		for j, r := range u.NativeRefs {
+			c := set.contexts[i][j]
+			index := slices.Index(sources, r.ObservationID)
+			if index < 0 {
+				index = len(sources)
+				sources = append(sources, r.ObservationID)
+			}
+			ref := []any{index, r.View, r.RowIndices}
+			if reuseGroups && len(c.RowGroups) > 0 {
+				// The exact table already supplies the group columns and
+				// values. Keep each cited row's role in citation order, not
+				// a split at the original table's detail count.
+				if !c.publishedInRequest || len(r.RowIndices) != len(c.RowGroups) {
+					return "", "", false
+				}
+				roles := make([]string, len(c.RowGroups))
+				for k, g := range c.RowGroups {
+					roles[k] = g.Role
+				}
+				group := map[string]any{"row_roles": roles}
+				if len(c.ParentGroup) > 0 {
+					group["parent_group"] = c.ParentGroup
+				}
+				ref = append(ref, group)
+				reused = true
+			} else if len(c.ParentGroup) != 0 || len(c.RowGroups) != 0 {
+				ref = append(ref, c.investigationGroupOwnership)
+			}
+			refs = append(refs, ref)
+		}
+		units = append(units, investigationIndexedUnit(i, refs, u))
+		addresses = append(addresses, refs)
+		offered = append(offered, u)
+	}
+	if reuseGroups {
+		if !reused {
+			return "", "", false
+		}
+		const header = "## Independent Investigation Interpretation\n\nAdvisory [unit,refs,text,boundaries?,unverified support_refs?]. Refs [source,view,rows,group?] index supplied tables (zero-based); [] unaddressed. observation_ids="
+		entries := map[string]any{
+			"limits": investigationIndexLimits,
+			"units":  units,
+		}
+		ids, _ := json.Marshal(sources)
+		return investigationIndexPayload(header, ids, entries, headerBudget, bodyBudget)
+	}
+	if len(sources) == 0 {
+		// Only share the schema, not the reference status: every entry
+		// retains its own explicit empty refs array and original ordinal.
+		// A subset of an addressed handoff must not acquire this lane.
+		if len(units) == 0 || !unaddressedInvestigationUnits(set.units) {
+			return "", "", false
+		}
+		const header = "## Independent Investigation Interpretation\n\nAdvisory only. [unit, [], text, boundaries?, unverified support_refs?]. Each [] in the second field means native_reference_status=no_native_row_address. Keep each finding with its boundaries. Use native rows and limits for prose, tables and diagrams. Check each operand's group, scope and unit; a difference of counts alone does not identify excluded members. Opinions cannot prove or rule out a state, relation or cause.\n\n"
+		body, err := json.Marshal(units)
+		if err != nil || len(header) > headerBudget || len(body) > bodyBudget {
+			return "", "", false
+		}
+		return header, string(body), true
+	}
+	ids, _ := json.Marshal(sources)
+	const inline = "[unit, refs, text, boundaries?, unverified support_refs?]. Refs"
+	if header, body, ok := investigationInlineIndex(inline, ids, units, headerBudget, bodyBudget); ok {
+		return header, body, true
+	}
+
+	// Keep the same validated coordinates, including group ownership. If
+	// inline references do not fit, transpose only the navigation into
+	// the header. Both arrays are total and aligned by original ordinal.
+	if header, body, ok := investigationColumnarIndex(offered, ids, addresses, ordinals, headerBudget, bodyBudget); ok {
+		return header, body, true
+	}
+	return investigationSharedAddressIndex(offered, ids, addresses, ordinals, headerBudget, bodyBudget)
+}
+
+func investigationInlineIndex(schema string, ids []byte, entries any, headerBudget, bodyBudget int) (string, string, bool) {
+	header := "## Independent Investigation Interpretation\n\nAdvisory only. " + schema + " [source, view, rows, group?] index supplied tables (zero-based); [] is unaddressed. " + investigationIndexLimits + " observation_ids="
+	return investigationIndexPayload(header, ids, entries, headerBudget, bodyBudget)
+}
+
+func investigationIndexPayload(header string, ids []byte, entries any, headerBudget, bodyBudget int) (string, string, bool) {
+	encoded, err := json.Marshal(entries)
+	body := string(encoded)
+	dictionary := string(ids) + "\n\n"
+	// A long ID list can share the body allowance, never the reverse.
+	if len(header)+len(dictionary) <= headerBudget {
+		header += dictionary
+	} else {
+		body = dictionary + body
+	}
+	if err != nil || len(header) > headerBudget || len(body) > bodyBudget {
+		return "", "", false
+	}
+	return header, body, true
+}
+
+func investigationIndexedUnit(i int, refs any, u types.InvestigationInterpretationUnit) []any {
+	entry := []any{i, refs, u.Text}
+	if len(u.Boundaries) > 0 || len(u.SupportRefs) > 0 {
+		entry = append(entry, u.Boundaries, u.SupportRefs)
+	}
+	return entry
+}
+
+// Several findings may cite the same operands in different orders. Intern
+// only the complete, already validated address (including row order and
+// group ownership) within this request. Never share text or support refs.
+func investigationSharedAddressIndex(units []types.InvestigationInterpretationUnit, ids []byte, addresses [][][]any, ordinals []int, headerBudget, bodyBudget int) (string, string, bool) {
+	if len(units) < 2 || len(units) != len(addresses) {
+		return "", "", false
+	}
+	var refs []json.RawMessage
+	seen := make(map[string]int)
+	entries := make([][]any, len(units))
+	repeated := false
+	for i, unit := range units {
+		indices := make([]int, len(addresses[i]))
+		for j, address := range addresses[i] {
+			key, err := json.Marshal(address)
+			if err != nil {
+				return "", "", false
+			}
+			index, found := seen[string(key)]
+			if !found {
+				index = len(refs)
+				refs = append(refs, key)
+				seen[string(key)] = index
+			} else {
+				repeated = true
+			}
+			indices[j] = index
+		}
+		entries[i] = investigationIndexedUnit(ordinals[i], indices, unit)
+	}
+	if !repeated {
+		return "", "", false
+	}
+	const shared = "units: [unit, zero-based indices into refs, text, boundaries?, unverified support_refs?]. refs:"
+	return investigationInlineIndex(shared, ids, map[string]any{"refs": refs, "units": entries}, headerBudget, bodyBudget)
+}
+
+func investigationColumnarIndex(units []types.InvestigationInterpretationUnit, ids []byte, addresses [][][]any, ordinals []int, headerBudget, bodyBudget int) (string, string, bool) {
+	refs, err := json.Marshal(addresses)
+	var order string
+	if len(ordinals) > 0 && ordinals[len(ordinals)-1] != len(ordinals)-1 {
+		indices, _ := json.Marshal(ordinals)
+		order = "source_indices=" + string(indices) + "\n"
+	}
+	header := "## Independent Investigation Interpretation\n\nAdvisory [text, unverified support_refs, boundaries?] in unit_refs order. [source,view,rows,group?] zero-based; [] unaddressed. Table limits apply. No proof of claims or causes.\n" + order + "observation_ids=" + string(ids) + "\nunit_refs=" + string(refs) + "\n\n"
+	if err != nil || len(header) > headerBudget || len(addresses) != len(units) {
+		return "", "", false
+	}
+	content := make([][]any, len(units))
+	for i, u := range units {
+		content[i] = []any{u.Text, u.SupportRefs}
+		if len(u.Boundaries) > 0 {
+			content[i] = append(content[i], u.Boundaries)
+		}
+	}
+	body, err := json.Marshal(content)
+	if err != nil || len(body) > bodyBudget {
+		return "", "", false
+	}
+	return header, string(body), true
+}

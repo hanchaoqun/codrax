@@ -30,6 +30,19 @@ type RuntimeMeasurementTable struct {
 	Columns       []string
 	Rows          [][]string
 	Notes         []string
+	// RowNoteIndices addresses original, not possibly shortened, Notes.
+	// RowNoteKeys binds these zero-based slots by exact content.
+	RowNoteIndices []int    `json:"row_note_indices,omitempty"`
+	RowNoteKeys    []string `json:"row_note_keys,omitempty"`
+	// Optional offsets into a shared producer note. The first offset skips
+	// its general preface; subsequent offsets are exclusive row ends.
+	RowDetailOffsets []int  `json:"row_detail_offsets,omitempty"`
+	RowDetailKey     string `json:"row_detail_key,omitempty"`
+	// RowLabels are producer-supplied navigation only, never member IDs.
+	RowLabels []string `json:"row_labels,omitempty"`
+	// Grouping addresses the producer's own cells. It is display navigation
+	// only: a subtotal does not grant membership or completion authority.
+	Grouping *RuntimeMeasurementGrouping `json:"grouping,omitempty"`
 	// DefaultPresentation selects the producer's minimal lossless fact view.
 	// It is display intent only, not completeness, source or causal authority.
 	DefaultPresentation bool                         `json:"default_presentation,omitempty"`
@@ -62,6 +75,11 @@ type RuntimeMeasurementTable struct {
 	// Dispatch-local source presentation, derived from the existing current
 	// source receipt. It is not a new source/measurement/role authority.
 	nativeSourcePresentation *runtimeMeasurementSourcePresentation
+	// §391 T1: the producing record's typed window-table identity and the
+	// call locators its display carries (publication coordinate, query
+	// scope). Selection only; never serialized or a binding authority.
+	traceWindowTable      string
+	traceWindowTableCalls [2]string
 }
 
 func (t RuntimeMeasurementTable) HasCompleteNativeDisplayPopulation() bool {
@@ -122,13 +140,14 @@ func (t RuntimeMeasurementTable) IsValid() bool {
 			return false
 		}
 	}
-	return true
+	return (len(t.RowLabels) == 0 || len(t.RowLabels) == len(t.Rows)) && t.validRowNoteBindings() && t.validRowDetails() && t.Grouping.valid(len(t.Rows), len(t.Columns))
 }
 
 func (t RuntimeMeasurementTable) Clone() RuntimeMeasurementTable {
 	out := t
 	out.EventData = t.EventData.Clone()
 	out.MemberSet = t.MemberSet.clone()
+	out.Grouping = t.Grouping.clone()
 	if t.DisplayPopulation != nil {
 		population := *t.DisplayPopulation
 		population.RowIDs = append([]string(nil), t.DisplayPopulation.RowIDs...)
@@ -140,6 +159,10 @@ func (t RuntimeMeasurementTable) Clone() RuntimeMeasurementTable {
 	}
 	out.Columns = append([]string(nil), t.Columns...)
 	out.Notes = append([]string(nil), t.Notes...)
+	out.RowNoteIndices = append([]int(nil), t.RowNoteIndices...)
+	out.RowNoteKeys = append([]string(nil), t.RowNoteKeys...)
+	out.RowDetailOffsets = append([]int(nil), t.RowDetailOffsets...)
+	out.RowLabels = append([]string(nil), t.RowLabels...)
 	if t.Rows != nil {
 		out.Rows = make([][]string, len(t.Rows))
 		for i := range t.Rows {
@@ -150,11 +173,12 @@ func (t RuntimeMeasurementTable) Clone() RuntimeMeasurementTable {
 }
 
 type RuntimeMeasurementContract struct {
-	Tables []RuntimeMeasurementTable
+	groupColumns map[string]groupCountColumns
+	Tables       []RuntimeMeasurementTable
 	// Only current request-owned native display dimensions. Not persisted in
 	// provider publications and never used by investigation completion.
 	displayDimensionIndices []int
-	displayPopulationKeys   map[string]bool
+	displayPopulationKeys   map[string][]int
 	// Exact current-source interval annotations, never recovered from JSON.
 	nativeBusinessDiagramAnnotations []NativeBusinessDiagramAnnotation
 	// Exact current executed publication identity for an explicit answer
@@ -171,6 +195,10 @@ type RuntimeMeasurementContract struct {
 	// request's native results published, by their exact text (NoteEntries).
 	// Display grouping only; never serialized, never a fact or count source.
 	integrityCaveatForms map[string]TraceIntegrityCaveatForm
+	// §391 T2: the one window-table twin decision over the results this
+	// contract was built from (trace_window_table_identity.go). Selection
+	// only; never serialized or a binding authority.
+	windowTableTwins traceWindowTableDecision
 }
 
 // FinalizerEventRowListing is one answer request's decision whether it lists
@@ -239,8 +267,14 @@ func (c *RuntimeMeasurementContract) Clone() *RuntimeMeasurementContract {
 		return nil
 	}
 	out := &RuntimeMeasurementContract{Tables: make([]RuntimeMeasurementTable, len(c.Tables)), eventRowListing: c.eventRowListing, listedEventRows: c.listedEventRows,
-		integrityCaveatForms: c.integrityCaveatForms}
+		integrityCaveatForms: c.integrityCaveatForms, windowTableTwins: c.windowTableTwins}
 	out.displayDimensionIndices = append([]int(nil), c.displayDimensionIndices...)
+	if c.groupColumns != nil {
+		out.groupColumns = make(map[string]groupCountColumns, len(c.groupColumns))
+		for k, v := range c.groupColumns {
+			out.groupColumns[k] = v
+		}
+	}
 	out.nativeBusinessDiagramAnnotations = cloneNativeBusinessDiagramAnnotations(c.nativeBusinessDiagramAnnotations)
 	if c.answerDisplayIdentities != nil {
 		out.answerDisplayIdentities = make(map[string]string, len(c.answerDisplayIdentities))
@@ -249,9 +283,9 @@ func (c *RuntimeMeasurementContract) Clone() *RuntimeMeasurementContract {
 		}
 	}
 	if c.displayPopulationKeys != nil {
-		out.displayPopulationKeys = make(map[string]bool, len(c.displayPopulationKeys))
+		out.displayPopulationKeys = make(map[string][]int, len(c.displayPopulationKeys))
 		for key, value := range c.displayPopulationKeys {
-			out.displayPopulationKeys[key] = value
+			out.displayPopulationKeys[key] = append([]int(nil), value...)
 		}
 	}
 	for i, table := range c.Tables {

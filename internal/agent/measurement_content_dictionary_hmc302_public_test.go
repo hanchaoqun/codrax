@@ -39,6 +39,24 @@ func hmc302MeasurementContextFromTrace(t *testing.T, trace string) (*types.Agent
 
 func hmc302MeasurementContextFromQueries(t *testing.T, trace string, ends []float64, bucket float64) (*types.AgentContext, []types.ToolResult) {
 	t.Helper()
+	var queries []map[string]any
+	for _, queryEnd := range ends {
+		for _, view := range []string{"window_stats", "wakeup_chain", "root_cause_rank"} {
+			params := map[string]any{"view": view, "time_end": queryEnd}
+			if bucket > 0 {
+				params["bucket_ms"] = bucket
+			}
+			queries = append(queries, params)
+		}
+	}
+	return hmc302MeasurementContextFromParams(t, trace, queries)
+}
+
+// hmc302MeasurementContextFromParams runs one public trace_query per entry of
+// queries over the capture (pid 100, [2,2.02), harmony_hitrace, each entry's
+// fields overriding those) for the explicit-window finalizer state.
+func hmc302MeasurementContextFromParams(t *testing.T, trace string, queries []map[string]any) (*types.AgentContext, []types.ToolResult) {
+	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "capture.ftrace")
 	if err := os.WriteFile(path, []byte(trace), 0600); err != nil {
@@ -53,26 +71,63 @@ func hmc302MeasurementContextFromQueries(t *testing.T, trace string, ends []floa
 	ctx.Mutable.SetRequestModel(rm)
 	ctx.RuntimeArtifactPreflight.Artifacts = append(ctx.RuntimeArtifactPreflight.Artifacts, types.RuntimeArtifactPreflightArtifact{Kind: "trace", Source: path, Carrier: "path"})
 	var results []types.ToolResult
-	for _, queryEnd := range ends {
-		for _, view := range []string{"window_stats", "wakeup_chain", "root_cause_rank"} {
-			params := map[string]any{"source": "path", "path": path, "view": view, "pid": 100, "time_start": start, "time_end": queryEnd, "trace_flavor": "harmony_hitrace"}
-			if bucket > 0 {
-				params["bucket_ms"] = bucket
-			}
-			args, _ := json.Marshal(params)
-			out, err := (&tool.TraceQuery{}).Execute(types.ToolBusContext(ctx, types.AgentExplorer), args)
-			if err != nil || !out.Success {
-				t.Fatalf("public %s query: %v / %s", view, err, out.Summary)
-			}
-			results = append(results, types.AttachToolHandoffCarrier(out))
+	for _, query := range queries {
+		params := map[string]any{"source": "path", "path": path, "view": "window_stats", "pid": 100, "time_start": start, "time_end": end, "trace_flavor": "harmony_hitrace"}
+		for field, value := range query {
+			params[field] = value
 		}
+		args, _ := json.Marshal(params)
+		out, err := (&tool.TraceQuery{}).Execute(types.ToolBusContext(ctx, types.AgentExplorer), args)
+		if err != nil || !out.Success {
+			t.Fatalf("public %v query: %v / %s", query, err, out.Summary)
+		}
+		results = append(results, types.AttachToolHandoffCarrier(out))
 	}
 	ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: results, HandoffCarriers: types.ToolHandoffCarriersFromTurnAInputs(results, nil, nil)})
 	return ctxbuilder.BuildAgentContext(types.ToolBusContext(ctx, types.AgentFinalizer), types.AgentFinalizer, types.StageFinalize), results
 }
 
+// hmc302Trace is the capture of the HMC302 public fixture.
+func hmc302Trace(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("../../eval/cases/trace_query_wakeup_background_demotion.case")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, trace, found := strings.Cut(string(data), "HTRACE='")
+	if !found {
+		t.Fatal("missing trace fixture")
+	}
+	trace, _, found = strings.Cut(trace, "\n'\n")
+	if !found {
+		t.Fatal("unterminated trace fixture")
+	}
+	return trace
+}
+
+// hmc302DistinctIdentityQueries are three window_stats queries of one window
+// whose row limit or event filter differ (§391 T1: three typed window-table
+// identities) while the runnable member table they publish is byte-identical.
+var hmc302DistinctIdentityQueries = []map[string]any{{}, {"limit": 50}, {"event_types": []string{"sched_switch"}}}
+
+// hmc302RecordIdentities maps every published record id to its typed
+// window-table identity.
+func hmc302RecordIdentities(results []types.ToolResult) map[string]string {
+	out := map[string]string{}
+	for _, result := range results {
+		for _, record := range result.Observations {
+			out[record.ID] = record.TraceWindowTableIdentity()
+		}
+	}
+	return out
+}
+
+// §391 B3 re-statement: three queries of *different* typed identities whose
+// native member display data is byte-identical still share one content body,
+// each keeping its own selector and query receipt. (Witnesses of one identity
+// list one selector: TestHMC302PublicWitnessesOfOneIdentityListOneSelector.)
 func TestHMC302PublicDistinctQueriesShareOnlyMeasurementContent(t *testing.T) {
-	ctx, results := hmc302MeasurementContext(t)
+	ctx, results := hmc302MeasurementContextFromParams(t, hmc302Trace(t), hmc302DistinctIdentityQueries)
 	before, _ := json.Marshal(results)
 	projection := hmc218CausalProjection(t, ctx)
 	var nativeProjection types.TraceCausalProjectionSet
@@ -88,6 +143,14 @@ func TestHMC302PublicDistinctQueriesShareOnlyMeasurementContent(t *testing.T) {
 	}
 	if len(members) != 3 || len(members[0].Rows) == 0 {
 		t.Fatalf("need three separate real runnable member publications, got %d", len(members))
+	}
+	identities := hmc302RecordIdentities(results)
+	distinct := map[string]bool{}
+	for _, table := range members {
+		distinct[identities[table.ObservationID]] = true
+	}
+	if len(distinct) != 3 || distinct[""] {
+		t.Fatalf("fixture must publish three different typed table identities: %v", distinct)
 	}
 	for _, table := range members[1:] {
 		if table.ObservationID == members[0].ObservationID || !reflect.DeepEqual(table.Rows, members[0].Rows) || !reflect.DeepEqual(table.Notes, members[0].Notes) {

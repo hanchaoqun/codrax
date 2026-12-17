@@ -3,10 +3,63 @@ package orchestrator
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/types"
 )
+
+// A probe-only follow-up skips apply, so its first verify must already have
+// the location of the single live delivery. Never copy apply metadata, fix
+// contradictory paths, or infer an execution grant from a saved plan.
+func (o *Orchestrator) bindProofWorktree(plan *types.ChangePlan, run *types.WriteWorkflowRun, prior []*types.ChangePlan) {
+	if o == nil || o.busCtx == nil || o.busCtx.Mode != types.ModeApply ||
+		plan.WorktreePath != "" || plan.Status != types.PlanStatusNoChangeRequired ||
+		!types.IsPersistedProofProbeOnlyPlan(plan) || !activeBatchProofFollowupPurpose(run) {
+		return
+	}
+	d, ok := types.ResolveVerificationDelivery(plan)
+	if !ok {
+		return
+	}
+	root := verificationPhysicalRoot(o.busCtx.WorktreePath)
+	main := verificationPhysicalRoot(o.busCtx.MainRepoRoot)
+	if root == "" || main == "" || main == root || verificationPhysicalRoot(o.busCtx.RepoRoot) != root {
+		return
+	}
+	bound := false
+	for _, p := range prior {
+		if p == nil || p == plan {
+			continue
+		}
+		if p.ID != d.SourcePlanID {
+			// Later follow-ups may only have the previous, controller-owned
+			// single-source verification scope, not the original artifact.
+			prev, ok := types.ResolveVerificationDelivery(p)
+			if !ok || !verificationDeliveriesEqual(prev, d) {
+				continue
+			}
+		}
+		if verificationPhysicalRoot(p.WorktreePath) != root {
+			return
+		}
+		bound = true
+	}
+	if bound {
+		plan.WorktreePath = root
+	}
+}
+
+func verificationPhysicalRoot(path string) string {
+	if !filepath.IsAbs(path) {
+		return ""
+	}
+	root, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return ""
+	}
+	return root
+}
 
 // verificationAppliedSources preserves source ownership independently from
 // the active execution plan. Historical path/contract metadata has a wider

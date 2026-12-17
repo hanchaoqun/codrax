@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/hanchaoqun/codrax/internal/loginput"
 	"github.com/hanchaoqun/codrax/internal/worktree"
@@ -37,9 +35,10 @@ func loadPreparedAttachedLog(ctx context.Context) (cliPreparedLog, error) {
 	if len(flagAttachLog) == 0 && flagAttachLogText == "" {
 		return cliPreparedLog{}, nil
 	}
-	worktree.SetSignalHandlerSuppressed(true)
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer func() { stop(); worktree.SetSignalHandlerSuppressed(false) }()
+	// Sole signal ownership until preparation has returned (see
+	// prepareCLITraceFile): a signal cancels it and is consumed there.
+	ctx, release := worktree.ClaimSignalScope(ctx)
+	defer release()
 	inputs := make([]loginput.Input, 0, len(flagAttachLog)+1)
 	for _, path := range flagAttachLog {
 		if path == "-" {

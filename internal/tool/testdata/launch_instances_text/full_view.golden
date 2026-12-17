@@ -1,0 +1,33 @@
+## 启动实例（launch_instances）
+查询窗口=[10.000000,11.000000]秒；来源="<capture>"；状态=available；目标进程pid=600（按宿主进程号匹配）；采集范围=[9.000000,12.000000]秒；complete=false。
+实例：全采集=40，目标范围=20（其中窗口外=3），窗口内=17，列出=1，按上限省略=16。
+各进程窗口内实例数：600=17（省略进程=2）。
+- 实例 container_system_launch:600/g1#1；类型=container_system_launch；进程=600 第1代 序号=1；列出依据=target_process；窗口关系=inside；package=com.a；reported_type=warm；reported_type_basis=relayed_from_completion_record；vendor_cold_app_start=closed；process_phases_at=first_launch_of_generation；parent=container_process:600/g1#1；进程创建相对本次启动=-51.312ms；首个activity前帧回调=2。
+  启动记录："launching: " package="com.a"；TID=600 进程=600；begin=行3@10.003000秒 end=行4@10.004000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  阶段："bindApplication"；TID=600 进程=600；begin=行4@10.004000秒 end=行5@10.005000秒；completion=open；时长=1.000ms；窗口关系=ends_after 窗口内=1.000ms。
+  另省略阶段=4。
+  派生阶段 process_create：status=witnessed；起="process start (sched_wakeup_new)" 行1@10.001000秒；止="AppSpawnExecuteClearEnvHook begin" 行2@10.002000秒；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  派生阶段 page_refresh：status=end_not_witnessed；起="ReceiveVsync name: end" 行8@10.008000秒；止=未记录；时长=未知；窗口关系=ends_after_begin_unknown 窗口内=未知。
+  派生阶段 business_init：status=belongs_to_first_launch_of_generation。
+  派生阶段 page_load：status=end_precedes_begin；起="a end" 行12@10.012000秒；止="b end" 行11@10.011000秒；时长=未知；窗口关系=ends_after_begin_unknown 窗口内=未知。
+  记录间隔（unattributed）：行5@10.005000秒→行6@10.006000秒，时长=1.000ms，窗口内=1.000ms。
+  另省略间隔=2。
+  端点 system_first_frame_report：candidate；依据=exact_reported_pid_live_generation_report_precedes_launch_anchor；顺序=before_launch_anchor；位置=行9@10.009000秒；窗口关系=inside；记录="RSJankStats::ReportEventFirstFrame app pid " TID=1800 进程=1425。
+  端点 app_first_content_draw：ambiguous；依据=self_reported_surface_not_structurally_unique_in_generation。
+  端点 interactive：not_witnessed；依据=no_interactive_token。
+  另省略端点=1。
+  关联记录："ColdAppStart:" package="com.a"；TID=600 进程=600；begin=行5@10.005000秒 end=行6@10.006000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  另省略关联记录=6。
+- 进程 600 第1代：start_kind=pool_specialized（AppSpawnExecuteClearEnvHook）start=行2@10.002000秒 specialization=行2@10.002000秒；end_kind=alive_at_capture_end end=未记录；namespace_pid=未发布（ambiguous_not_published）；名称=a/b/c/d（另省略名称=2）。
+  进程区间 fork_to_specialization：status=begin_not_witnessed；未记录→行2@10.002000秒；时长=未知；窗口内=未知。
+  进程阶段："AppSpawnExecutePreReplyHook"；TID=600 进程=600；begin=行2@10.002000秒 end=行3@10.003000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  进程事件："event"；TID=600 进程=600；begin=行7@10.007000秒 end=行8@10.008000秒；completion=instant；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  另省略进程阶段=1、进程事件=2、超出保留的进程事件=3。
+- 关系 self_reported_package（exact=true）：container_system_launch:600/g1#1 → container_process:600/g1#1。
+- 关系 time_overlap_only（exact=false）：native_ability:2121/g1#1 → container_system_launch:600/g1#1；time intervals intersect; not proven to be the same launch。
+关系：窗口内=30，列出=2，按上限省略=28。
+- 未归属记录："RSJankStats::ReportEventFirstFrame app pid "；TID=1800 进程=1425；begin=行30@10.030000秒 end=行31@10.031000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms；报告pid=4242。
+未归属记录：窗口内=20，列出=1，省略=19。
+- 来源表注释行（visibility=typed_comment_only）：table=app_startup row_id=3 owner_pid=600 start_ns=10010000000 end_ns=10020000000 窗口关系=inside。
+来源表注释行：窗口内=5，列出=1，省略=4，归属进程未知=2；注释行不是启动实例。
+- launch_token_rows_without_host_tgid=3

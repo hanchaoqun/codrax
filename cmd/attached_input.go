@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/hanchaoqun/codrax/internal/attachment"
 	"github.com/hanchaoqun/codrax/internal/hitraceconv"
@@ -152,13 +150,11 @@ func loadPreparedAttachedTrace(ctx context.Context, progress hitraceconv.Progres
 // The process-wide worktree handler otherwise exits without running the
 // conversion transaction's defers. Give preparation sole signal ownership
 // until it has returned and completed rollback; do not add a wall-clock limit.
+// The scope is decided by the one worktree dispatcher, so a signal that
+// canceled preparation is consumed and never exits the process afterwards.
 func prepareCLITraceFile(parent context.Context, opts traceinput.Options) (*attachment.TraceMaterial, error) {
-	worktree.SetSignalHandlerSuppressed(true)
-	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
-	defer func() {
-		stop()
-		worktree.SetSignalHandlerSuppressed(false)
-	}()
+	ctx, release := worktree.ClaimSignalScope(parent)
+	defer release()
 	var material *attachment.TraceMaterial
 	var err error
 	if opts.InputPath == "-" {

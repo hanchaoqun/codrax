@@ -1609,7 +1609,10 @@ var stepParamSchemaPins = map[reflect.Type]string{
 	// HMC event_names: exact case-sensitive parser-name OR set; normalized by
 	// the shared engine validator, copied by stepQuery, JSON-quoted in the
 	// report echo, listed in the decode hint and mirrored in the tool census.
-	reflect.TypeOf(Step{}): "24a97d9bbfba0bb8b4002a5544052a70a2898a0cd339170f1a914dd56d942751",
+	// HMC396: validateStep resolves the optional packet_flows-only address;
+	// runPacketScript passes it to StreamPacketQueryForTarget (not stepQuery).
+	// The decode hint, stepParamsEcho, tool mirror and §13.7 cover this field.
+	reflect.TypeOf(Step{}): "170b9e70d973ba8d585b98d7621ec5879facb6a1dbe84b407311d10ee5102ef4",
 	// B1713 boundary review: only Value's Go type moved from the engine scalar
 	// to tracediag.EventFieldValue. The same field/op/value wire and engine
 	// semantic validation remain; YAML Node/tag admission belongs to scripts.

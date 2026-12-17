@@ -31,12 +31,12 @@ func decodeStrictToolParams(name string, raw json.RawMessage, schema json.RawMes
 	return normalized, nil, nil
 }
 
-func decodeStrictNormalizedToolParams(name string, normalized json.RawMessage, dst any, hints []MisplacedFieldHint) (json.RawMessage, *types.ToolResult, error) {
+func decodeStrictNormalizedToolParams(name string, normalized json.RawMessage, dst any, hints []MisplacedFieldHint, placement ...strictDecodePlacement) (json.RawMessage, *types.ToolResult, error) {
 	dec := json.NewDecoder(strings.NewReader(string(normalized)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		res, retErr := failStrictDecodeWithError(name, time.Now(), err, hints, normalized)
-		appendStrictDecodeUnknownFieldCensus(&res, &retErr, err, normalized, dst, hints)
+		appendStrictDecodeUnknownFieldCensus(&res, &retErr, err, normalized, dst, hints, placement...)
 		appendStrictDecodeContainerShapes(&res, &retErr, err, normalized, dst)
 		return normalized, &res, retErr
 	}
@@ -60,14 +60,19 @@ func decodeStrictNormalizedToolParams(name string, normalized json.RawMessage, d
 // lane EVALFIX-2A was built to fix. One imperative per failure: the hinted
 // field leaves the roster, and any REMAINING unknowns keep an imperative
 // of their own that no longer speaks about the hinted field. Un-hinted
-// rejects keep the pre-fix wording byte-identical.
-func appendStrictDecodeUnknownFieldCensus(res *types.ToolResult, retErr *error, err error, normalized json.RawMessage, dst any, hints []MisplacedFieldHint) {
+// rejects keep the pre-fix wording unless an opted-in placement contract
+// identifies a misplaced key.
+func appendStrictDecodeUnknownFieldCensus(res *types.ToolResult, retErr *error, err error, normalized json.RawMessage, dst any, hints []MisplacedFieldHint, placement ...strictDecodePlacement) {
 	field := extractUnknownFieldName(err)
 	if field == "" {
 		appendStrictDecodeStringifiedObjectHint(res, retErr, err)
 		return
 	}
-	census := strictDecodeUnknownFieldCensus(normalized, dst)
+	entries := strictDecodeUnknownLocations(normalized, dst)
+	if len(placement) == 1 && len(hints) == 0 && placement[0].teach(res, retErr, normalized, entries) {
+		return
+	}
+	census := strictDecodeCensusMessages(entries)
 	// GAP-EVAL-R1 (audit 2026-07-26): a SINGLE unknown key used to return
 	// silently here — the analyzer's required_/requested_ near-miss burned a
 	// full retry round with no guidance. A lone unknown key now teaches too,
@@ -151,22 +156,40 @@ func appendStrictDecodeStringifiedObjectHint(res *types.ToolResult, retErr *erro
 // shape irregularity fails open to nil: the roster is an additive teaching
 // note, never a gate.
 func strictDecodeUnknownFieldCensus(normalized json.RawMessage, dst any) []string {
+	return strictDecodeCensusMessages(strictDecodeUnknownLocations(normalized, dst))
+}
+
+type strictDecodeUnknown struct {
+	path, message string
+	topLevel      bool
+}
+
+func strictDecodeUnknownLocations(normalized json.RawMessage, dst any) []strictDecodeUnknown {
 	var payload any
 	if json.Unmarshal(normalized, &payload) != nil {
 		return nil
 	}
-	var out []string
+	var out []strictDecodeUnknown
 	strictDecodeCensusWalk(payload, reflect.TypeOf(dst), "", &out)
-	const rosterCap = 12
-	if len(out) > rosterCap {
-		out = append(out[:rosterCap], fmt.Sprintf("(+%d more)", len(out)-rosterCap))
+	return out
+}
+
+const strictDecodeRosterCap = 12
+
+func strictDecodeCensusMessages(entries []strictDecodeUnknown) []string {
+	var out []string
+	for _, entry := range entries[:min(len(entries), strictDecodeRosterCap)] {
+		out = append(out, entry.message)
+	}
+	if len(entries) > strictDecodeRosterCap {
+		out = append(out, fmt.Sprintf("(+%d more)", len(entries)-strictDecodeRosterCap))
 	}
 	return out
 }
 
 var strictDecodeRawMessageType = reflect.TypeOf(json.RawMessage{})
 
-func strictDecodeCensusWalk(node any, t reflect.Type, path string, out *[]string) {
+func strictDecodeCensusWalk(node any, t reflect.Type, path string, out *[]strictDecodeUnknown) {
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -184,19 +207,17 @@ func strictDecodeCensusWalk(node any, t reflect.Type, path string, out *[]string
 			}
 			sort.Strings(keys)
 			for _, key := range keys {
-				childPath := key
-				if path != "" {
-					childPath = path + "." + key
-				}
+				childPath := strictDecodeCensusPath(path, key)
 				fieldType, ok := strictDecodeLookupJSONField(fields, key)
 				if !ok {
 					// GAP-EVAL-R1: bounded near-miss suggestion against the
 					// SAME reflected schema level (soft guidance — the roster
 					// is a teaching note, never a gate).
+					entry := strictDecodeUnknown{path: childPath, message: childPath, topLevel: path == ""}
 					if suggestion := strictDecodeNearestFieldSuggestion(fields, key); suggestion != "" {
-						childPath += fmt.Sprintf(" (did you mean %q?)", suggestion)
+						entry.message += fmt.Sprintf(" (did you mean %q?)", suggestion)
 					}
-					*out = append(*out, childPath)
+					*out = append(*out, entry)
 					continue
 				}
 				strictDecodeCensusWalk(value[key], fieldType, childPath, out)
@@ -208,10 +229,7 @@ func strictDecodeCensusWalk(node any, t reflect.Type, path string, out *[]string
 			}
 			sort.Strings(keys)
 			for _, key := range keys {
-				childPath := key
-				if path != "" {
-					childPath = path + "." + key
-				}
+				childPath := strictDecodeCensusPath(path, key)
 				strictDecodeCensusWalk(value[key], t.Elem(), childPath, out)
 			}
 		}
@@ -222,6 +240,13 @@ func strictDecodeCensusWalk(node any, t reflect.Type, path string, out *[]string
 			}
 		}
 	}
+}
+
+func strictDecodeCensusPath(parent, key string) string {
+	if parent == "" {
+		parent = "$"
+	}
+	return strictDecodeShapePath(parent, key)
 }
 
 // strictDecodeStructJSONFields maps json tag names (embedded structs

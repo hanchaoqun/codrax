@@ -864,11 +864,48 @@ func resetTraceMarkSyncPairingState(source string, pid int, stacks map[string][]
 }
 
 // traceMarkAsyncOwner is the lifecycle namespace for ATrace S/F markers. The
-// payload pid is the logical owner; the ftrace row emitter may legitimately
-// differ between S and F and therefore cannot be part of the wire identity.
+// payload pid is the logical owner; the ftrace row emitter thread may
+// legitimately differ between S and F and therefore cannot be part of the wire
+// identity. The payload pid lives in the emitting process's own pid
+// namespace, so when the row header names a different host process the owner
+// also carries that host TGID (NS-COLL-1): two host processes whose container
+// payload pids collide are different owners, and the owner's lifecycle is its
+// host process's. Rows whose payload pid equals the host TGID, or whose host
+// is unknown, keep namespaceHost=0 and the payload-pid owner unchanged.
 type traceMarkAsyncOwner struct {
-	source     string
-	payloadPID int
+	source        string
+	payloadPID    int
+	namespaceHost int
+}
+
+// traceMarkPayloadNamespaceHost returns the row-header host TGID that owns a
+// trace-mark payload pid from another pid namespace, or 0 when the payload pid
+// is the row's own process id or the host is unknown.
+func traceMarkPayloadNamespaceHost(ev Event, payloadPID int) int {
+	if ev.TGID > 0 && payloadPID > 0 && ev.TGID != payloadPID {
+		return ev.TGID
+	}
+	return 0
+}
+
+// traceMarkOwnerLifecyclePID is the host process id whose scheduler lifecycle
+// bounds an owner's generations: the namespace host when present, else the
+// payload pid (one namespace).
+func traceMarkOwnerLifecyclePID(payloadPID, namespaceHost int) int {
+	if namespaceHost > 0 {
+		return namespaceHost
+	}
+	return payloadPID
+}
+
+// traceMarkAsyncLifecycleKey selects the generation counter of one owner.
+type traceMarkAsyncLifecycleKey struct {
+	source string
+	pid    int
+}
+
+func (o traceMarkAsyncOwner) lifecycleKey() traceMarkAsyncLifecycleKey {
+	return traceMarkAsyncLifecycleKey{source: o.source, pid: traceMarkOwnerLifecyclePID(o.payloadPID, o.namespaceHost)}
 }
 
 // traceMarkAsyncKey is the exact S/F duration identity. generation advances
@@ -904,7 +941,7 @@ type traceMarkAsyncPairer struct {
 	onPair       func(traceMarkAsyncPair)
 
 	lanes       map[traceMarkAsyncKey]*traceMarkAsyncLane
-	generations map[traceMarkAsyncOwner]uint64
+	generations map[traceMarkAsyncLifecycleKey]uint64
 
 	ambiguousCohorts int
 	ambiguousStarts  int
@@ -920,7 +957,7 @@ func newTraceMarkAsyncPairer(q Query, startMatches func(Event) bool, onPair func
 		startMatches: startMatches,
 		onPair:       onPair,
 		lanes:        map[traceMarkAsyncKey]*traceMarkAsyncLane{},
-		generations:  map[traceMarkAsyncOwner]uint64{},
+		generations:  map[traceMarkAsyncLifecycleKey]uint64{},
 	}
 }
 
@@ -964,10 +1001,10 @@ func (p *traceMarkAsyncPairer) key(source string, ev Event) (traceMarkAsyncKey, 
 	if payloadPID <= 0 || strings.TrimSpace(ev.SpanName) == "" || strings.TrimSpace(ev.SpanValue) == "" {
 		return traceMarkAsyncKey{}, false
 	}
-	owner := traceMarkAsyncOwner{source: source, payloadPID: payloadPID}
+	owner := traceMarkAsyncOwner{source: source, payloadPID: payloadPID, namespaceHost: traceMarkPayloadNamespaceHost(ev, payloadPID)}
 	return traceMarkAsyncKey{
 		owner:      owner,
-		generation: p.generations[owner],
+		generation: p.generations[owner.lifecycleKey()],
 		name:       ev.SpanName,
 		cookie:     ev.SpanValue,
 	}, true
@@ -1058,23 +1095,26 @@ func (p *traceMarkAsyncPairer) accountCut(transition pairingCohortTransition, bo
 	p.incompleteBegins += transition.cohortStarts
 }
 
-// observeLifecycle closes every old-generation lane for this payload owner,
-// then advances the exact (source,payload pid) generation even when no lane is
-// currently open. A later F therefore cannot reach across the boundary.
-func (p *traceMarkAsyncPairer) observeLifecycle(source string, payloadPID int, boundary Event) {
-	if p == nil || source == "" || payloadPID <= 0 {
+// observeLifecycle closes every old-generation lane whose owner lives in the
+// host process with this id (the payload pid itself for one-namespace owners,
+// the namespace host for container owners), then advances that exact
+// (source, host pid) generation even when no lane is currently open. A later F
+// therefore cannot reach across the boundary, and a host task's lifecycle
+// never cuts a container owner whose payload pid merely equals its id.
+func (p *traceMarkAsyncPairer) observeLifecycle(source string, hostPID int, boundary Event) {
+	if p == nil || source == "" || hostPID <= 0 {
 		return
 	}
-	owner := traceMarkAsyncOwner{source: source, payloadPID: payloadPID}
+	lifecycle := traceMarkAsyncLifecycleKey{source: source, pid: hostPID}
 	for key, lane := range p.lanes {
-		if key.owner != owner {
+		if key.owner.lifecycleKey() != lifecycle {
 			continue
 		}
 		transition := lane.cohort.finishEOF()
 		p.accountCut(transition, boundary, true)
 		delete(p.lanes, key)
 	}
-	p.generations[owner]++
+	p.generations[lifecycle]++
 }
 
 // observeMalformed preserves the established known-emitter recovery scope:

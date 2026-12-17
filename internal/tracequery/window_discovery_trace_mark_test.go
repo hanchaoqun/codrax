@@ -29,16 +29,18 @@ func traceMarkCarryCandidatesByStatus(result WindowDiscoveryResult, status Windo
 
 func TestTraceMarkCarryDiscoveryFourCarryClassesAndSoftSemanticPriority(t *testing.T) {
 	path := writeWindowDiscoveryTrace(t, strings.Join([]string{
-		traceMarkTestLine("writer", 10, .800, "S|200|through|1"),
-		traceMarkTestLine("writer", 10, .900, "S|200|carry-in|2"),
+		// Async/track endpoints are emitted by threads of their owner process
+		// (host TGID 200 / 300); the emitter thread differs between S and F.
+		traceMarkTestThreadLine("writer", 201, 200, .800, "S|200|through|1"),
+		traceMarkTestThreadLine("writer", 201, 200, .900, "S|200|carry-in|2"),
 		traceMarkTestLine("writer", 10, 1.010, "B|10|VerifyClass"),
 		traceMarkTestLine("writer", 10, 1.020, "E"),
-		traceMarkTestLine("writer", 10, 1.030, "F|200|carry-in|2"),
-		traceMarkTestLine("writer", 10, 1.040, "G|300|render-track|carry-out|3"),
-		traceMarkTestLine("writer", 11, 1.200, "H|300|render-track|3"),
-		traceMarkTestLine("writer", 11, 1.300, "F|200|through|1"),
-		traceMarkTestLine("writer", 11, 1.400, "S|200|outside|4"),
-		traceMarkTestLine("writer", 11, 1.410, "F|200|outside|4"),
+		traceMarkTestThreadLine("writer", 201, 200, 1.030, "F|200|carry-in|2"),
+		traceMarkTestThreadLine("writer", 301, 300, 1.040, "G|300|render-track|carry-out|3"),
+		traceMarkTestThreadLine("writer", 302, 300, 1.200, "H|300|render-track|3"),
+		traceMarkTestThreadLine("writer", 202, 200, 1.300, "F|200|through|1"),
+		traceMarkTestThreadLine("writer", 202, 200, 1.400, "S|200|outside|4"),
+		traceMarkTestThreadLine("writer", 202, 200, 1.410, "F|200|outside|4"),
 	}, "\n"))
 	result, err := DiscoverWindows(context.Background(), path, TraceFlavorAuto,
 		traceMarkCarryRequest(1, 1.1, 8,
@@ -143,23 +145,23 @@ func TestTraceMarkCarryDiscoveryDuplicateCohortFailsClosedAndRecovers(t *testing
 		{
 			name: "async", family: WindowDiscoveryFamilyTraceAsync,
 			lines: []string{
-				traceMarkTestLine("w", 10, 3.000, "S|200|same|7"),
-				traceMarkTestLine("w", 11, 3.001, "S|200|same|7"),
-				traceMarkTestLine("w", 12, 3.002, "F|200|same|7"),
-				traceMarkTestLine("w", 13, 3.003, "F|200|same|7"),
-				traceMarkTestLine("w", 14, 3.004, "S|200|same|7"),
-				traceMarkTestLine("w", 15, 3.005, "F|200|same|7"),
+				traceMarkTestThreadLine("w", 201, 200, 3.000, "S|200|same|7"),
+				traceMarkTestThreadLine("w", 202, 200, 3.001, "S|200|same|7"),
+				traceMarkTestThreadLine("w", 203, 200, 3.002, "F|200|same|7"),
+				traceMarkTestThreadLine("w", 204, 200, 3.003, "F|200|same|7"),
+				traceMarkTestThreadLine("w", 205, 200, 3.004, "S|200|same|7"),
+				traceMarkTestThreadLine("w", 206, 200, 3.005, "F|200|same|7"),
 			},
 		},
 		{
 			name: "track", family: WindowDiscoveryFamilyTraceTrack,
 			lines: []string{
-				traceMarkTestLine("w", 10, 3.000, "G|200|track|first|7"),
-				traceMarkTestLine("w", 11, 3.001, "G|200|track|second|7"),
-				traceMarkTestLine("w", 12, 3.002, "H|200|track|7"),
-				traceMarkTestLine("w", 13, 3.003, "H|200|track|7"),
-				traceMarkTestLine("w", 14, 3.004, "G|200|track|recovered|7"),
-				traceMarkTestLine("w", 15, 3.005, "H|200|track|7"),
+				traceMarkTestThreadLine("w", 201, 200, 3.000, "G|200|track|first|7"),
+				traceMarkTestThreadLine("w", 202, 200, 3.001, "G|200|track|second|7"),
+				traceMarkTestThreadLine("w", 203, 200, 3.002, "H|200|track|7"),
+				traceMarkTestThreadLine("w", 204, 200, 3.003, "H|200|track|7"),
+				traceMarkTestThreadLine("w", 205, 200, 3.004, "G|200|track|recovered|7"),
+				traceMarkTestThreadLine("w", 206, 200, 3.005, "H|200|track|7"),
 			},
 		},
 	} {
@@ -203,11 +205,11 @@ func TestTraceMarkCarryDiscoverySeparatesPhysicalSourceAndPayloadGeneration(t *t
 
 	t.Run("payload_owner_generation_recovery", func(t *testing.T) {
 		path := writeWindowDiscoveryTrace(t, strings.Join([]string{
-			traceMarkTestLine("w", 10, 5.000, "S|200|old|1"),
+			traceMarkTestThreadLine("w", 201, 200, 5.000, "S|200|old|1"),
 			` creator-20 (20) [000] .... 5.010000: sched_wakeup_new: comm=reused pid=200 prio=120 target_cpu=000`,
-			traceMarkTestLine("w", 11, 5.020, "F|200|old|1"),
-			traceMarkTestLine("w", 12, 5.030, "S|200|new|2"),
-			traceMarkTestLine("w", 13, 5.040, "F|200|new|2"),
+			traceMarkTestThreadLine("w", 202, 200, 5.020, "F|200|old|1"),
+			traceMarkTestThreadLine("w", 203, 200, 5.030, "S|200|new|2"),
+			traceMarkTestThreadLine("w", 204, 200, 5.040, "F|200|new|2"),
 		}, "\n"))
 		result, err := DiscoverWindows(context.Background(), path, TraceFlavorAuto,
 			traceMarkCarryRequest(4.99, 5.05, 2, WindowDiscoveryFamilyTraceAsync))
@@ -242,11 +244,11 @@ func TestTraceMarkCarryDiscoverySeparatesPhysicalSourceAndPayloadGeneration(t *t
 
 	t.Run("track_payload_owner_generation_recovery", func(t *testing.T) {
 		path := writeWindowDiscoveryTrace(t, strings.Join([]string{
-			traceMarkTestLine("w", 10, 5.200, "G|300|track|old-track|1"),
+			traceMarkTestThreadLine("w", 301, 300, 5.200, "G|300|track|old-track|1"),
 			` creator-20 (20) [000] .... 5.210000: sched_wakeup_new: comm=reused pid=300 prio=120 target_cpu=000`,
-			traceMarkTestLine("w", 11, 5.220, "H|300|track|1"),
-			traceMarkTestLine("w", 12, 5.230, "G|300|track|new-track|2"),
-			traceMarkTestLine("w", 13, 5.240, "H|300|track|2"),
+			traceMarkTestThreadLine("w", 302, 300, 5.220, "H|300|track|1"),
+			traceMarkTestThreadLine("w", 303, 300, 5.230, "G|300|track|new-track|2"),
+			traceMarkTestThreadLine("w", 304, 300, 5.240, "H|300|track|2"),
 		}, "\n"))
 		result, err := DiscoverWindows(context.Background(), path, TraceFlavorAuto,
 			traceMarkCarryRequest(5.19, 5.25, 2, WindowDiscoveryFamilyTraceTrack))
@@ -262,8 +264,8 @@ func TestTraceMarkCarryDiscoverySeparatesPhysicalSourceAndPayloadGeneration(t *t
 func TestTraceMarkCarryDiscoveryPairAtomicBudgetAndTimestampRollback(t *testing.T) {
 	t.Run("two_window_atomic_budget", func(t *testing.T) {
 		path := writeWindowDiscoveryTrace(t, strings.Join([]string{
-			traceMarkTestLine("w", 10, 5.900, "S|200|long|1"),
-			traceMarkTestLine("w", 11, 6.200, "F|200|long|1"),
+			traceMarkTestThreadLine("w", 201, 200, 5.900, "S|200|long|1"),
+			traceMarkTestThreadLine("w", 202, 200, 6.200, "F|200|long|1"),
 		}, "\n"))
 		one, err := DiscoverWindows(context.Background(), path, TraceFlavorAuto,
 			traceMarkCarryRequest(6.0, 6.1, 1, WindowDiscoveryFamilyTraceAsync))
@@ -285,8 +287,8 @@ func TestTraceMarkCarryDiscoveryPairAtomicBudgetAndTimestampRollback(t *testing.
 
 	t.Run("same_lane_timestamp_rollback", func(t *testing.T) {
 		path := writeWindowDiscoveryTrace(t, strings.Join([]string{
-			traceMarkTestLine("w", 10, 7.010, "S|200|rollback|1"),
-			traceMarkTestLine("w", 11, 7.000, "F|200|rollback|1"),
+			traceMarkTestThreadLine("w", 201, 200, 7.010, "S|200|rollback|1"),
+			traceMarkTestThreadLine("w", 202, 200, 7.000, "F|200|rollback|1"),
 		}, "\n"))
 		result, err := DiscoverWindows(context.Background(), path, TraceFlavorAuto,
 			traceMarkCarryRequest(6.99, 7.02, 2, WindowDiscoveryFamilyTraceAsync))

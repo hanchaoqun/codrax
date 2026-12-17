@@ -58,7 +58,17 @@ func (r *REPL) publishLogCatalog(catalog *loginput.Catalog) {
 	}
 }
 
+// prepareREPLLogCatalog is replaced only by tests that need preparation to be
+// in flight when a signal arrives.
+var prepareREPLLogCatalog = loginput.Prepare
+
+// The REPL's own signal handler is armed (Loop arms it at start; this call
+// covers direct callers), so one Ctrl+C cancels /log and the REPL stays up,
+// while SIGTERM or a double tap still exits. The REPL's ownership is for its
+// lifetime (never released), so this listener cannot race a release. /log
+// owns no output to roll back.
 func (r *REPL) prepareAttachedLogFile(path string, appendSource bool) {
+	r.installCancelSignalHandler()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	r.prepareAttachedLogFileContext(ctx, path, appendSource)
@@ -86,7 +96,7 @@ func (r *REPL) prepareAttachedLogFileContext(ctx context.Context, path string, a
 	if appendSource && r.attachedLogCatalog != nil {
 		catalog, err = r.attachedLogCatalog.Append(ctx, inputs)
 	} else {
-		catalog, err = loginput.Prepare(ctx, inputs, loginput.Options{})
+		catalog, err = prepareREPLLogCatalog(ctx, inputs, loginput.Options{})
 	}
 	if err != nil {
 		r.replaceAttachedLogText("")

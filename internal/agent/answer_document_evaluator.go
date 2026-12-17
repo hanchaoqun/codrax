@@ -233,6 +233,12 @@ type answerDocumentEvaluator struct {
 	observeRequests bool
 	dynamicContext  string
 	dynamicUnits    []DynamicContextUnit
+	// requestLedgerInput is, for an observed dispatch only, the ledger input
+	// its dynamic context was built from (requestLedgerInputKept): the set of
+	// tool results the request presents, kept for the observer's instrument
+	// (answerRequestObservedLedgerInput). Nothing in a request reads it.
+	requestLedgerInput     types.ObservationLedgerInput
+	requestLedgerInputKept bool
 	// requestIdentityOff leaves a dispatch without its identity table, so its
 	// request is written with every value expanded (tests compare the two).
 	requestIdentityOff bool
@@ -640,6 +646,7 @@ func (e *answerDocumentEvaluator) resetInitialInstruction(ctx *types.AgentContex
 	e.postEmitAdvisoryKinds = nil
 	e.followUpReceiptRecorded = false
 	e.promptBudget = nil
+	e.requestLedgerInput, e.requestLedgerInputKept = types.ObservationLedgerInput{}, false
 	e.dynamicContextStop, e.dynamicUnitsNotExecuted = nil, nil
 	e.dispatchAnswerAttempts = 0
 	e.retriesUsed = 0
@@ -671,6 +678,17 @@ func (e *answerDocumentEvaluator) resetInitialInstruction(ctx *types.AgentContex
 		// the request that builds them.
 		ctx.AnswerRequestIdentity = nil
 		ctx.Mutable.SetAnswerRequestTraceFiles(nil)
+		// §391 T2 (R-391-2 ③ N-8): every surface of this request reads one
+		// twin decision; no tool runs while a request is built. Deferred
+		// before the construction's own finish, so it closes after it.
+		defer types.DecideTraceWindowTableTwinsOncePerRequest(ctx)()
+		// An observed request's instrument reads the input this request is
+		// built from (integration fix-up, review FACES-2 / BYTES-1): the
+		// dispatch resets its running tool-result buffer after the build,
+		// before its observer runs.
+		if e.observeRequests {
+			e.requestLedgerInput, e.requestLedgerInputKept = types.ObservationLedgerInputFromAgentContext(ctx, types.ObservationPromptRecordLimit), true
+		}
 	}
 }
 
@@ -6191,7 +6209,7 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 	if ledger.Empty() {
 		return renderAnswerDocRuntimeMeasurementChoices(ctx, publication)
 	}
-	promptLedgerRecords, supersededPreTriageNarratives := answerDocFinalizerObservationRecords(ctx, ledger.Records)
+	promptLedgerRecords, supersededPreTriageNarratives, repeatedWindowTables := answerDocFinalizerObservationRecordsWithRepeats(ctx, ledger.Records)
 	promptLedgerRecords, separateIOContext, outsideIOQueryWindows := answerDocIOWindowObservationRecords(ctx, promptLedgerRecords)
 	promptLedgerRecords, outsideSelectedWindowRecords := answerDocSelectedWindowObservationRecords(ctx, promptLedgerRecords)
 	outsideSelectedWindowRecords += outsideIOQueryWindows
@@ -6226,16 +6244,21 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 		ioWaitLedger.Records = append(append([]types.ObservationRecord(nil), promptLedgerRecords...), waits...)
 	}
 	logMetadata, _ := answerDocLogQueryPresentationMetadata(promptLedgerRecords, records)
+	// §391 N9: every count this view prints (runtime and trace observations,
+	// presentation candidates, omitted navigation, records outside the
+	// window) counts a repeated window-table publication once; the view's
+	// lead says so, on every one of its forms below.
+	viewLead := answerDocRepeatedWindowTablesNote(repeatedWindowTables) + logMetadata
 	if len(promptLedgerRecords) == 0 {
 		if deferred != nil {
-			prefix := resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text + answerDocComparisonScopeBoundary(ctx, outsideSelectedWindowRecords) + logMetadata
+			prefix := resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text + answerDocComparisonScopeBoundary(ctx, outsideSelectedWindowRecords) + viewLead
 			deferred.inventory = len(prefix)
-			prefix += renderAnswerDocSeparateIOQueryContext(ctx, separateIOContext)
+			prefix += renderAnswerDocSeparateIOQueryContext(ctx, separateIOContext) + renderAnswerDocLaunchInstances(ctx, ledger)
 			deferred.measurements = len(prefix)
 			deferred.business = len(prefix)
 			return deferred.finish(prefix+renderAnswerDocCausalIOMeasurements(ctx, ioWaitLedger)+renderAnswerDocTraceBlockingWallClockAuthority(ctx, ioWaitLedger), ctx, ledger, promptLedger, publication)
 		}
-		return resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text + answerDocComparisonScopeBoundary(ctx, outsideSelectedWindowRecords) + logMetadata + inventoryPrompt + renderAnswerDocSeparateIOQueryContext(ctx, separateIOContext) + renderAnswerDocRuntimeMeasurementChoices(ctx, publication) +
+		return resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text + answerDocComparisonScopeBoundary(ctx, outsideSelectedWindowRecords) + viewLead + inventoryPrompt + renderAnswerDocSeparateIOQueryContext(ctx, separateIOContext) + renderAnswerDocLaunchInstances(ctx, ledger) + renderAnswerDocRuntimeMeasurementChoices(ctx, publication) +
 			renderAnswerDocScopedBusinessTreeFacts(ctx, ledger, promptLedger, publication) +
 			renderAnswerDocCausalIOMeasurements(ctx, ioWaitLedger) + renderAnswerDocTraceBlockingWallClockAuthority(ctx, ioWaitLedger)
 	}
@@ -6244,11 +6267,11 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 		// complete per-occurrence messages and ordered frames in natural
 		// language. Keep machine relation keys in the lossless audit ledger,
 		// not in the answer-writing prompt where they can leak into prose.
-		return logMetadata + resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text
+		return viewLead + resourceStacks.authorityText(ctx, promptLedger) + resourceStacks.text + renderAnswerDocLaunchInstances(ctx, ledger)
 	}
 	var b strings.Builder
 	b.WriteString("## Observation Ledger\n\n")
-	b.WriteString(logMetadata)
+	b.WriteString(viewLead)
 	b.WriteString("- This is a compact typed view of accepted observations from exploration: current source evidence, structured aggregate facts, VCS/diff or command tool banners, runtime artifacts, cross-repo index rows, external documents, web pages, MCP resources, and connector resources.\n")
 	b.WriteString("- It is read-only context for answer writing. Do not turn non-`current_source` observations into source `file:line` citation requirements; use them as their own origin-specific support and disclose boundaries when needed.\n")
 	b.WriteString("- Prefer these origin/role/policy fields over raw tool-output shape when deciding whether a fact is principal, repairable, support-only, negative, or citation-bearing.\n\n")
@@ -6333,6 +6356,7 @@ func renderAnswerDocObservationLedgerWithPublication(ctx *types.AgentContext, pu
 	b.WriteString(renderAnswerDocScopedPerfMemberFacts(ctx, ledger, promptLedger, publication))
 	b.WriteString(renderAnswerDocRenderingCandidates(ctx, ledger))
 	b.WriteString(renderAnswerDocTransactionHandoffs(ctx, ledger))
+	b.WriteString(renderAnswerDocLaunchInstances(ctx, ledger))
 	if measurements := renderAnswerDocCausalIOMeasurements(ctx, ioWaitLedger); measurements != "" {
 		b.WriteString(measurements)
 	}
@@ -7798,29 +7822,89 @@ func renderAnswerDocToolHandoffCarriers(ctx *types.AgentContext) string {
 	if len(carriers) == 0 {
 		return access
 	}
-	observationDetails := answerDocToolHandoffObservationDetails(ctx, carriers)
+	// §391 T2: a ref to a repeated publication of a table is listed as the
+	// table's first witness, once per table; a table already presented takes
+	// no ref slot. The one twin decision is the contract's
+	// (types.TraceWindowTableRecordTwinsFor).
+	twins := types.TraceWindowTableRecordTwinsForAgentContext(ctx)
+	observationDetails := answerDocToolHandoffObservationDetails(ctx, carriers, twins)
 	presented := answerDocPresentedNativeObservationIDs(ctx)
-	if answerDocRuntimeSourceAuthorityUsesCompactToolHandoff(ctx) {
-		return access + renderTypedToolHandoffCarriers("## Typed Repair And Evidence Handoff", carriers, toolHandoffRenderOptions{
-			MaxCarriers:             4,
-			MaxRefs:                 6,
-			ObservationDetails:      observationDetails,
-			PresentedObservationIDs: presented,
-			Identity:                ctx.AnswerRequestIdentity,
-		})
+	opts := toolHandoffRenderOptions{
+		ObservationDetails:        observationDetails,
+		PresentedObservationIDs:   presented,
+		Identity:                  ctx.AnswerRequestIdentity,
+		WindowTableTwins:          twins,
+		PresentedContentElsewhere: answerDocToolHandoffPresentedContentElsewhere(ctx, carriers, presented),
 	}
-	return access + renderTypedToolHandoffCarriers("## Typed Repair And Evidence Handoff", carriers, toolHandoffRenderOptions{
-		ObservationDetails:      observationDetails,
-		PresentedObservationIDs: presented,
-		Identity:                ctx.AnswerRequestIdentity,
-	})
+	if answerDocRuntimeSourceAuthorityUsesCompactToolHandoff(ctx) {
+		opts.MaxCarriers, opts.MaxRefs = 4, 6
+	}
+	return access + renderTypedToolHandoffCarriers("## Typed Repair And Evidence Handoff", carriers, opts)
 }
 
-func answerDocToolHandoffObservationDetails(ctx *types.AgentContext, carriers []types.ToolHandoffCarrier) map[string]types.ObservationPromptRecord {
+// answerDocToolHandoffPresentedContentElsewhere maps every carrier ref whose
+// own id the fact/coverage sections do not present to a presented record that
+// carries the same content: equal non-empty record guards
+// (types.TraceQueryRecordContentKey — the record minus its call's locators,
+// the comparison the T1 twin decision makes; §391 R-391-4). The first
+// presented record in ledger order is named; the name is never rendered.
+// Records without a guard (no trace_query publication) are never equal.
+func answerDocToolHandoffPresentedContentElsewhere(ctx *types.AgentContext, carriers []types.ToolHandoffCarrier, presented map[string]bool) map[string]string {
+	if len(presented) == 0 {
+		return nil
+	}
+	return toolHandoffPresentedContentElsewhere(answerDocObservationLedger(ctx).Records, carriers, presented)
+}
+
+// toolHandoffPresentedContentElsewhere is that map over the ledger's records,
+// in ledger order: only carrier refs are mapped, only presented records are
+// named.
+func toolHandoffPresentedContentElsewhere(records []types.ObservationRecord, carriers []types.ToolHandoffCarrier, presented map[string]bool) map[string]string {
+	refs := map[string]bool{}
+	for _, carrier := range carriers {
+		for _, ref := range carrier.ObservationRefs {
+			refs[strings.TrimSpace(ref.ID)] = true
+		}
+	}
+	shown := map[string]string{}
+	keys := map[string]string{}
+	for _, record := range records {
+		id := strings.TrimSpace(record.ID)
+		if !presented[id] && !refs[id] {
+			continue
+		}
+		key := types.TraceQueryRecordContentKey(record)
+		switch {
+		case key == "":
+		case presented[id]:
+			if _, known := shown[key]; !known {
+				shown[key] = id
+			}
+		default:
+			keys[id] = key
+		}
+	}
+	var out map[string]string
+	for id, key := range keys {
+		if other, ok := shown[key]; ok {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[id] = other
+		}
+	}
+	return out
+}
+
+func answerDocToolHandoffObservationDetails(ctx *types.AgentContext, carriers []types.ToolHandoffCarrier, twins map[string]string) map[string]types.ObservationPromptRecord {
 	wanted := make(map[string]struct{})
 	for _, carrier := range carriers {
 		for _, ref := range carrier.ObservationRefs {
-			if id := strings.TrimSpace(ref.ID); id != "" {
+			id := strings.TrimSpace(ref.ID)
+			if rep, twin := twins[id]; twin {
+				id = rep // listed as its table's first witness
+			}
+			if id != "" {
 				wanted[id] = struct{}{}
 			}
 		}
@@ -8349,6 +8433,22 @@ func answerDocSelectedWindowObservationRecords(ctx *types.AgentContext, records 
 	return out, omitted
 }
 
+// answerDocRepeatedWindowTablesNote words the counts of a view built from
+// the throat truthfully (§391 N9): n records left the view because each
+// repeats a window table another query published first (the one twin
+// decision, typed: equal tables by the table guard; the record may still
+// differ by its call's capacity stamp, so it is not called verbatim). It
+// follows the convention of the view's neighbouring count lines (English,
+// "deterministic query observation(s)", "this answer-writing view", "the
+// full ledger"; R-391-2 ③ N-6). Empty when nothing left, so a view without
+// repeated publications keeps today's bytes.
+func answerDocRepeatedWindowTablesNote(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("- %d deterministic query observation(s) repeat a window measurement that another query published first; this answer-writing view and its counts leave them out. They remain in the full ledger.\n\n", n)
+}
+
 // answerDocFinalizerObservationRecords removes model-extracted
 // PerfObservation and PerfStall candidate rows whose physical capture is also
 // covered by a deterministic runtime query. The full ledger remains lossless
@@ -8356,13 +8456,33 @@ func answerDocSelectedWindowObservationRecords(ctx *types.AgentContext, records 
 // row ID, and typed capture identity; neither user/model prose nor observation
 // summaries participate. Validator-owned stall rows remain available.
 func answerDocFinalizerObservationRecords(ctx *types.AgentContext, records []types.ObservationRecord) ([]types.ObservationRecord, int) {
+	records, superseded, _ := answerDocFinalizerObservationRecordsWithRepeats(ctx, records)
+	return records, superseded
+}
+
+// answerDocFinalizerObservationRecordsWithRepeats is the throat that also
+// returns how many repeated window-table publications it left out (§391 N9):
+// every count of a view built from these rows counts such a table once.
+func answerDocFinalizerObservationRecordsWithRepeats(ctx *types.AgentContext, records []types.ObservationRecord) ([]types.ObservationRecord, int, int) {
 	if ctx == nil || (ctx.AgentName != types.AgentFinalizer && ctx.Stage != types.StageFinalize) || len(records) == 0 {
-		return records, 0
+		return records, 0, 0
 	}
-	records = answerDocScopeProjectedObservationRecords(ctx, records)
+	// §391 T2: a repeated publication of one window-scoped table (the same
+	// typed producer identity, identical record and identical tables) takes
+	// no slot in any listing built from these rows; the decision is the one
+	// the offer reads (types.TraceWindowTableRecordTwinsFor). Every witness
+	// stays in the ledger. Declared surfaces (N5): every agent dispatched at
+	// StageFinalize reads this throat, not only the finalizer, and so does the
+	// user-facing fallback evidence panel (answerDocumentFallbackEvidenceRows).
+	// Not this throat (N8): the rank, wakeup-census, binder, IPC and
+	// target-state authorities are built from the full ledger
+	// (answer_document_trace_principal_value_authority.go) and are unchanged.
+	kept := types.ObservationRecordsWithoutTraceWindowTableTwins(records, types.TraceWindowTableRecordTwinsForAgentContext(ctx))
+	repeats := len(records) - len(kept)
+	records = answerDocScopeProjectedObservationRecords(ctx, kept)
 	perf := answerDocObservationLedgerPerfBundle(ctx)
 	if perf == nil || (len(perf.Observations) == 0 && len(perf.Stalls) == 0) {
-		return records, 0
+		return records, 0, repeats
 	}
 	preTriageIDs := make(map[string]bool)
 	for i, observation := range perf.Observations {
@@ -8376,7 +8496,7 @@ func answerDocFinalizerObservationRecords(ctx *types.AgentContext, records []typ
 		}
 	}
 	if len(preTriageIDs) == 0 {
-		return records, 0
+		return records, 0, repeats
 	}
 	deterministic := make([]types.ObservationRecord, 0)
 	for _, record := range records {
@@ -8386,7 +8506,7 @@ func answerDocFinalizerObservationRecords(ctx *types.AgentContext, records []typ
 		}
 	}
 	if len(deterministic) == 0 {
-		return records, 0
+		return records, 0, repeats
 	}
 	out := make([]types.ObservationRecord, 0, len(records))
 	omitted := 0
@@ -8400,9 +8520,9 @@ func answerDocFinalizerObservationRecords(ctx *types.AgentContext, records []typ
 		out = append(out, record)
 	}
 	if omitted == 0 {
-		return records, 0
+		return records, 0, repeats
 	}
-	return out, omitted
+	return out, omitted, repeats
 }
 
 // answerDocScopeProjectedObservationRecords removes prompt-only rows that the
@@ -8793,6 +8913,9 @@ func renderAnswerDocRequestedAnswerDimensions(ctx *types.AgentContext) string {
 			fmt.Fprintf(&b, " — source quote: %q", dim.SourceQuote)
 		}
 		b.WriteString("\n")
+		if dim.RuntimeGroupMetric != nil && groupCountSingleWindow(ctx) {
+			b.WriteString(groupCountBindingInstruction(dim, lang == "zh"))
+		}
 		if dim.Required && dim.Role == types.RequestedAnswerDimensionMemberSet {
 			if instruction := nativeDisplayDimensionBindingInstruction(ctx, dim.Index, lang == "zh"); instruction != "" {
 				b.WriteString(instruction)
@@ -13610,11 +13733,7 @@ func truncateAnswerDocPromptText(s string, max int) string {
 	if max <= 0 || len(s) <= max {
 		return s
 	}
-	trimmed := s[:max]
-	for len(trimmed) > 0 && !utf8.RuneStart(trimmed[len(trimmed)-1]) {
-		trimmed = trimmed[:len(trimmed)-1]
-	}
-	return strings.TrimSpace(trimmed) + "…[truncated]"
+	return strings.TrimSpace(types.CutPrefixRuneSafe(s, max)) + "…[truncated]"
 }
 
 // renderAnswerDocReferencedArtifactLines reminds the finalizer to keep
@@ -16613,6 +16732,11 @@ func requestedAnswerDimensionOrderViolationInDocument(ctx *types.AgentContext, d
 	}
 	seats := make([]requestedAnswerDimensionBlockSeat, 0, len(dims))
 	for _, dim := range dims {
+		// A group count is a column on its parent's table, not an
+		// independent scalar seat. Let the roster own the layout.
+		if dim.Role == types.RequestedAnswerDimensionCount && dim.RuntimeGroupMetric != nil {
+			continue
+		}
 		if dim.Index <= 0 || indexCount[dim.Index] != 1 || roleCount[dim.Role] != 1 {
 			continue
 		}
@@ -16763,7 +16887,8 @@ func missingRequestedAnswerDimensionsInDocument(ctx *types.AgentContext, doc *ty
 		// requested label. The model chooses the owning block by declaring the
 		// typed marker; the system neither reads answer wording nor chooses or
 		// writes members on the model's behalf.
-		if dim.Role == types.RequestedAnswerDimensionMemberSet ||
+		if dim.Role == types.RequestedAnswerDimensionCount && dim.RuntimeGroupMetric != nil ||
+			dim.Role == types.RequestedAnswerDimensionMemberSet ||
 			dim.Role == types.RequestedAnswerDimensionRelationPath ||
 			dim.Role == types.RequestedAnswerDimensionRuntimeWorkRelation ||
 			dim.Role == types.RequestedAnswerDimensionConceptualTerminalResolution {
@@ -16784,6 +16909,20 @@ func requestedDimensionCoveredByTypedDocumentShape(ctx *types.AgentContext, dim 
 	}
 	switch dim.Role {
 	case types.RequestedAnswerDimensionCount:
+		if dim.RuntimeGroupMetric != nil {
+			if ctx.AnalysisIR == nil {
+				return false
+			}
+			view := types.BuildAnswerSemanticViewForAgentContext(ctx)
+			if view != nil {
+				for _, block := range doc.Blocks {
+					if _, ok := view.RuntimeMeasurementContract.GroupCountColumn(&ctx.AnalysisIR.RequestModel, dim, block); ok {
+						return true
+					}
+				}
+			}
+			return false
+		}
 		return answerDocumentHasScalarPayload(doc)
 	case types.RequestedAnswerDimensionMemberSet:
 		if answerDocumentNativeDisplayDimensionCovered(ctx, doc, dim.Index) {
@@ -17851,8 +17990,36 @@ func answerDocumentV2VisibleTextForDimensionCoverage(doc *types.AnswerDocumentV2
 	return b.String()
 }
 
+func groupCountSingleWindow(ctx *types.AgentContext) bool {
+	if ctx == nil || ctx.AnalysisIR == nil {
+		return false
+	}
+	scope := ctx.AnalysisIR.RequestModel.RuntimeArtifactScopeProfile
+	return scope != nil && scope.Comparison == nil && len(scope.ExplicitTimeWindows()) == 1
+}
+
+func groupCountBindingInstruction(dim types.RequestedAnswerDimension, zh bool) string {
+	if dim.Role != types.RequestedAnswerDimensionCount || dim.RuntimeGroupMetric == nil {
+		return ""
+	}
+	if zh {
+		return fmt.Sprintf("  - 此项按第 %d 维逐组列出；完整同窗原生表只绑定那一维。无凭证时说明范围，不要改写为总数。\n", dim.RuntimeGroupMetric.RosterIndex)
+	}
+	return fmt.Sprintf("  - This count belongs to each row of dimension %d. Bind only that parent on the complete same-window native table. Without evidence state the limit, not a total.\n", dim.RuntimeGroupMetric.RosterIndex)
+}
+
 func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []types.RequestedAnswerDimension, lang string) string {
 	missing = requestedDimensionsSortedForHint(missing)
+	// Keep missing evidence visible to the coverage check. Suppress only
+	// retries that cannot bind a single-window column in this scope.
+	if !groupCountSingleWindow(ctx) {
+		missing = slices.DeleteFunc(missing, func(dim types.RequestedAnswerDimension) bool {
+			return dim.Role == types.RequestedAnswerDimensionCount && dim.RuntimeGroupMetric != nil
+		})
+		if len(missing) == 0 {
+			return ""
+		}
+	}
 	zh := !strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "en")
 	memberLocationsRequired := answerDocumentRelationMemberSetRequestsVisibleLocations(ctx)
 	sourceInventoryMemberRoster := answerDocRequestedMemberSetUsesExactSourceInventoryRows(ctx)
@@ -17881,6 +18048,7 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 			}
 			b.WriteString(requestedAnswerDimensionDisplayRow(index, requestedAnswerDimensionHintLabel(dim, true), true))
 			b.WriteByte('\n')
+			b.WriteString(groupCountBindingInstruction(dim, true))
 			if dim.Role == types.RequestedAnswerDimensionMemberSet {
 				if instruction := nativeDisplayDimensionBindingInstruction(ctx, dim.Index, true); instruction != "" {
 					b.WriteString(instruction)
@@ -17927,6 +18095,7 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 		}
 		b.WriteString(requestedAnswerDimensionDisplayRow(index, requestedAnswerDimensionHintLabel(dim, false), false))
 		b.WriteByte('\n')
+		b.WriteString(groupCountBindingInstruction(dim, false))
 		if dim.Role == types.RequestedAnswerDimensionMemberSet {
 			if instruction := nativeDisplayDimensionBindingInstruction(ctx, dim.Index, false); instruction != "" {
 				b.WriteString(instruction)
@@ -22355,6 +22524,11 @@ func answerDocumentFallbackEvidenceRows(ctx *types.AgentContext, limit, textLimi
 	ledger := answerDocObservationLedger(ctx)
 	if ctx != nil && ctx.Mutable == nil {
 		ledger.Records = nil
+	} else if ctx != nil {
+		principal, background, _ := answerDocIOWindowObservationRecords(ctx, ledger.Records)
+		// The fallback has no separate background card. Keep independent
+		// closed waits without importing their query's unverified statistics.
+		ledger.Records = append(principal, answerDocIndependentIOWaitRecords(ctx, background)...)
 	}
 	for _, record := range projectAnswerDocObservationPromptRecords(ctx, ledger, limit, nil) {
 		if !types.AnswerEvidenceOriginCarriesOriginSpecificSupport(record.Origin) {

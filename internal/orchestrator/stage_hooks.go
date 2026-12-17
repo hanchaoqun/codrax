@@ -1910,8 +1910,19 @@ func (o *Orchestrator) stampPlanWorktree(plan *types.ChangePlan) {
 	if plan == nil || o.busCtx == nil {
 		return
 	}
-	plan.WorktreePath = o.busCtx.WorktreePath
+	o.recordPlanWorktreePath(plan)
 	o.stampPlanWorktreeBase(plan)
+}
+
+// Lifecycle updates can record an applied plan's worktree. They must never
+// repair or replace the execution identity of an already dispatched proof.
+func (o *Orchestrator) recordPlanWorktreePath(plan *types.ChangePlan) {
+	if plan.PersistenceKind == types.PlanPersistenceProofProbeOnly || plan.PersistenceKind == types.PlanPersistenceNativeTestRegistration {
+		return
+	}
+	if o.busCtx.WorktreePath != "" {
+		plan.WorktreePath = o.busCtx.WorktreePath
+	}
 }
 
 // stampPlanWorktreeBase persists the analysis base beside the worktree path.

@@ -50,8 +50,9 @@ func renderAnswerDocTracePrincipalValueAuthority(ctx *types.AgentContext) string
 		binderRecap = renderAnswerDocBinderInventoryWithIdentity(binderLedger, authorityRM, extractAnswerDocLang(ctx), ctx.AnswerRequestIdentity)
 	}
 	var wakeupEdges []types.TraceWakeupEdgeRoleAuthority
+	var wakeupEdgeTotal int
 	if wakeupAllowed {
-		wakeupEdges = types.BuildTraceWakeupEdgeRoleAuthorities(ledger, authorityRM)
+		wakeupEdges, wakeupEdgeTotal = types.BuildTraceWakeupEdgeRoleRecap(ledger, authorityRM)
 	}
 	wakeupTargetCPUDegradedRecord := make(map[string]bool)
 	for _, record := range ledger.Records {
@@ -251,15 +252,16 @@ func renderAnswerDocTracePrincipalValueAuthority(ctx *types.AgentContext) string
 		}
 	}
 	b.WriteString(binderRecap)
-	const wakeupEdgeLimit = 8
-	wakeupEdgeCount := len(wakeupEdges)
-	if wakeupEdgeCount > wakeupEdgeLimit {
-		wakeupEdgeCount = wakeupEdgeLimit
-	}
-	for _, edge := range wakeupEdges[:wakeupEdgeCount] {
+	dispatchScopes, scopeAliases, dispatchEnds := traceFirstDispatchRecap(ledger, wakeupEdges)
+	b.WriteString(dispatchScopes)
+	for _, edge := range wakeupEdges {
+		scope := edge.Scope
+		if alias := scopeAliases[scope]; alias != "" {
+			scope = alias
+		}
 		fmt.Fprintf(&b,
 			"- principal_wakeup_edge_roles: artifact=`%s`; scope=`%s`; waker=`%s`; wakee=`%s`",
-			edge.ArtifactLabel, edge.Scope, edge.Waker, edge.Wakee,
+			edge.ArtifactLabel, scope, edge.Waker, edge.Wakee,
 		)
 		if edge.WakeupTimestamp != "" {
 			fmt.Fprintf(&b, "; wakeup_ts=%s", edge.WakeupTimestamp)
@@ -304,10 +306,11 @@ func renderAnswerDocTracePrincipalValueAuthority(ctx *types.AgentContext) string
 		if targetCPUDegraded {
 			b.WriteString("; target_cpu_placement_authority=`withheld_by_window_scoped_integrity_advisory`")
 		}
+		b.WriteString(dispatchEnds[edge.SourceRecordID])
 		b.WriteString("; role_binding=`exact_row_local`; conclusion_owner=`model`\n")
 	}
-	if len(wakeupEdges) > wakeupEdgeCount {
-		fmt.Fprintf(&b, "- principal_wakeup_edge_role_coverage: emitted=%d; total=%d; complete=false; omitted_rows=`not_evaluated_in_this_compact_recap`\n", wakeupEdgeCount, len(wakeupEdges))
+	if wakeupEdgeTotal > len(wakeupEdges) {
+		fmt.Fprintf(&b, "- principal_wakeup_edge_role_coverage: emitted=%d; total=%d; complete=false; omitted_rows=`not_evaluated_in_this_compact_recap`\n", len(wakeupEdges), wakeupEdgeTotal)
 	}
 	b.WriteByte('\n')
 	return b.String()

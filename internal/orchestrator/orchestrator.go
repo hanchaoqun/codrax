@@ -137,7 +137,8 @@ type Orchestrator struct {
 	// entry, so every pre-B0 caller sees identical read-only
 	// behavior. Set by the CLI / REPL layer via SetMode; immutable
 	// for the lifetime of a single Run().
-	mode types.PipelineMode
+	mode                types.PipelineMode
+	nextReviewedCommand *tool.ReviewedCommand
 
 	// evalDisableGitHistory is a benchmark-only fairness guard wired by
 	// cmd/root.go from --eval-disable-git-history. Default false keeps
@@ -1454,6 +1455,9 @@ func (o *Orchestrator) SetKeepWorktreeOnSuccess(on bool) {
 	o.keepWorktreeOnSuccess = on
 }
 
+// SetNextReviewedCommand supplies one explicit CLI authorization. Never persisted.
+func (o *Orchestrator) SetNextReviewedCommand(a *tool.ReviewedCommand) { o.nextReviewedCommand = a }
+
 // SetSkipVerify toggles the verify-stage short-circuit for ModeApply Runs.
 // When true, the controller records verify as skipped after apply succeeds: no
 // run_tests dispatch, no FailureSummary, no verify→plan retry. Per-Run scope:
@@ -1512,6 +1516,8 @@ func (o *Orchestrator) KeepWorktreeOnSuccess() bool {
 //
 // The maxSteps budget is enforced globally across both phases.
 func (o *Orchestrator) Run(request string, repoRoot string, branch string) (*types.BusContext, error) {
+	reviewed := o.nextReviewedCommand
+	o.nextReviewedCommand = nil
 	o.rootCauseOutputErr = nil
 	// Capture this Run's bus, never the previous REPL turn's retained bus.
 	// Registered before admission so rejected attached traces also get an
@@ -1656,6 +1662,9 @@ func (o *Orchestrator) Run(request string, repoRoot string, branch string) (*typ
 		// HTTP / subprocess / any ctx-aware path immediately rather
 		// than waiting for a cooperative checkpoint.
 		Ctx: o.cancelTokenLoad().Context(),
+	}
+	if reviewed != nil && o.busCtx.Mode == types.ModeApply && o.planPath == "" {
+		o.busCtx.Ctx = reviewed.Bind(o.busCtx.Ctx)
 	}
 	o.busCtx.PipelineExports = tracecatalog.NewPipelineExports(o.busCtx.DeliveryRoot)
 	if o.workbenchFrame != nil {
@@ -2870,17 +2879,21 @@ func (o *Orchestrator) runWriteAnalyzePhase() (int, error) {
 	const maxAttempts = 2
 	var lastErr error
 	used := 0
+	var pendingCommands writeAnalysisCommandGaps
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		rejectedIR, started := (*types.WriteAnalysisIR)(nil), time.Now()
 		used++
 		o.emitStageRetryAttempt = attempt
 		out, err := o.dispatchStage(types.StageWriteAnalyze)
+		if out != nil {
+			pendingCommands.collect(out.ToolResults)
+		}
 		elapsed := time.Since(started)
 		if err == nil && (out == nil || out.Error == "") {
 			if ir := o.busCtx.Mutable.WriteAnalysisIR(); ir != nil {
-				rejection := writeAnalysisIRQualityRejection(ir)
+				rejection := writeAnalysisIRQualityRejectionInRun(o.busCtx, ir)
 				// Calibrate every IR; ungrounded satisfies contracts are planning-only too.
-				if repaired, repairs := repairWriteAnalysisIRQuality(ir); len(repairs) > 0 && writeAnalysisIRQualityRejection(repaired) == "" {
+				if repaired, repairs := repairWriteAnalysisIRQualityInRun(o.busCtx, ir); len(repairs) > 0 && writeAnalysisIRQualityRejectionInRun(o.busCtx, repaired) == "" {
 					o.busCtx.Mutable.SetWriteAnalysisIR(repaired)
 					logging.Warning("[orchestrator] write_analyze calibrated under-grounded behavior contract(s) on the first valid IR; preserved all other typed fields: %s",
 						strings.Join(repairs, "; "))
@@ -2935,6 +2948,7 @@ func (o *Orchestrator) runWriteAnalyzePhase() (int, error) {
 	}
 	if o.busCtx != nil && o.busCtx.Mutable != nil && o.busCtx.Mutable.WriteAnalysisIR() == nil {
 		ir := fallbackWriteAnalysisIR(o.busCtx.Mutable.Objective(), o.busCtx.AnalysisIR, lastErr)
+		pendingCommands.attach(&ir.Request)
 		o.busCtx.Mutable.SetWriteAnalysisIR(ir)
 		logging.Warning("[orchestrator] write_analyze degraded; installed fallback WriteAnalysisIR (kind=%s scope=%s anchors=%d): %v",
 			ir.Request.Task.Kind, ir.Request.Task.Scope, len(ir.Request.ScopeAnchors), lastErr)

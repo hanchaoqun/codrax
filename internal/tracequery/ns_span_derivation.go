@@ -141,75 +141,85 @@ func (idx *Index) nsSpanDerivedMaps() *nsSpanDerivation {
 // input is the ②a standalone-tid field extraction, which is fail-closed (see
 // nsSpanSelfReportedTid).
 func buildNsSpanDerivation(events []Event) *nsSpanDerivation {
-	d := &nsSpanDerivation{
+	d := newNsSpanDerivation()
+	for i := range events {
+		d.observe(&events[i])
+	}
+	return d
+}
+
+func newNsSpanDerivation() *nsSpanDerivation {
+	return &nsSpanDerivation{
 		process: map[int]*nsSpanProcessMapping{},
 		thread:  map[nsSpanThreadKey]*nsSpanThreadMapping{},
 	}
-	for i := range events {
-		ev := &events[i]
-		if ev.Type != EventTraceMark {
-			continue
-		}
-		spanPID := ev.SpanPID
-		switch ev.SpanAction {
-		case "B", "E":
-			// Closed action set: async S/F payload subjects do not establish a
-			// process mapping.
-		case "C":
-			sample := parseTraceCounterSample(*ev)
-			if !sample.identityOK || !sample.numericValid {
-				continue
-			}
-			spanPID = sample.ownerPID
-		default:
-			continue
-		}
-		if spanPID <= 0 {
-			continue
-		}
-		// Process map: every B/E/C emission pair with a known host tgid votes;
-		// a second DISTINCT tgid poisons the entry (structural uniqueness).
-		if ev.TGID > 0 {
-			pm := d.process[spanPID]
-			if pm == nil {
-				pm = &nsSpanProcessMapping{HostTGID: ev.TGID}
-				d.process[spanPID] = pm
-			}
-			if pm.HostTGID != ev.TGID {
-				pm.Ambiguous = true
-			}
-			pm.Samples++
-			if ev.PID == ev.TGID {
-				if comm := strings.TrimSpace(ev.Comm); comm != "" && comm != "<...>" {
-					pm.HostMainComm = comm
-				}
-			}
-		}
-		// ②a thread map: only named B rows from an actually ns-divergent
-		// emitter (SpanPID ≠ host tgid) can self-report a container tid; an
-		// identity-namespace self-report is inert (rung ① already resolves
-		// those owners) and is not harvested.
-		if ev.SpanAction != "B" || ev.PID <= 0 || ev.TGID <= 0 || spanPID == ev.TGID {
-			continue
-		}
-		nsTid, ok := nsSpanSelfReportedTid(ev.SpanName)
-		if !ok {
-			continue
-		}
-		key := nsSpanThreadKey{NsPID: spanPID, NsTID: nsTid}
-		tm := d.thread[key]
-		if tm == nil {
-			tm = &nsSpanThreadMapping{HostTID: ev.PID, HostTGID: ev.TGID}
-			d.thread[key] = tm
-		}
-		if tm.HostTID != ev.PID {
-			tm.Ambiguous = true
-		} else if comm := strings.TrimSpace(ev.Comm); comm != "" && comm != "<...>" {
-			tm.HostComm = comm
-		}
-		tm.Samples++
+}
+
+// observe folds one event into both maps. Streaming consumers (the launch
+// ledger) feed it event by event and obtain exactly the maps the indexed
+// whole-trace build produces.
+func (d *nsSpanDerivation) observe(ev *Event) {
+	if ev.Type != EventTraceMark {
+		return
 	}
-	return d
+	spanPID := ev.SpanPID
+	switch ev.SpanAction {
+	case "B", "E":
+		// Closed action set: async S/F payload subjects do not establish a
+		// process mapping.
+	case "C":
+		sample := parseTraceCounterSample(*ev)
+		if !sample.identityOK || !sample.numericValid {
+			return
+		}
+		spanPID = sample.ownerPID
+	default:
+		return
+	}
+	if spanPID <= 0 {
+		return
+	}
+	// Process map: every B/E/C emission pair with a known host tgid votes;
+	// a second DISTINCT tgid poisons the entry (structural uniqueness).
+	if ev.TGID > 0 {
+		pm := d.process[spanPID]
+		if pm == nil {
+			pm = &nsSpanProcessMapping{HostTGID: ev.TGID}
+			d.process[spanPID] = pm
+		}
+		if pm.HostTGID != ev.TGID {
+			pm.Ambiguous = true
+		}
+		pm.Samples++
+		if ev.PID == ev.TGID {
+			if comm := strings.TrimSpace(ev.Comm); comm != "" && comm != "<...>" {
+				pm.HostMainComm = comm
+			}
+		}
+	}
+	// ②a thread map: only named B rows from an actually ns-divergent
+	// emitter (SpanPID ≠ host tgid) can self-report a container tid; an
+	// identity-namespace self-report is inert (rung ① already resolves
+	// those owners) and is not harvested.
+	if ev.SpanAction != "B" || ev.PID <= 0 || ev.TGID <= 0 || spanPID == ev.TGID {
+		return
+	}
+	nsTid, ok := nsSpanSelfReportedTid(ev.SpanName)
+	if !ok {
+		return
+	}
+	key := nsSpanThreadKey{NsPID: spanPID, NsTID: nsTid}
+	tm := d.thread[key]
+	if tm == nil {
+		tm = &nsSpanThreadMapping{HostTID: ev.PID, HostTGID: ev.TGID}
+		d.thread[key] = tm
+	}
+	if tm.HostTID != ev.PID {
+		tm.Ambiguous = true
+	} else if comm := strings.TrimSpace(ev.Comm); comm != "" && comm != "<...>" {
+		tm.HostComm = comm
+	}
+	tm.Samples++
 }
 
 // nsSpanSelfReportedTidRe matches a lowercase `tid:`/`tid=` key with an

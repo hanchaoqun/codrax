@@ -1,0 +1,5 @@
+# Independent caller check; same original implementation, test and command requirements.
+source "$(dirname "${BASH_SOURCE[0]}")/native_registration_independent_command.case"
+ID="proof_probe_independent_command"
+NAME="Complete CLI controller — retained tests, caller verification and separate invocation"
+QUESTION="${QUESTION} 还请像调用方一样从该子项目直接导入 increment，用 -5 实际调用一次，确认结果正确。"

@@ -62,10 +62,18 @@ func materializeNativeFactDisplay(doc *types.AnswerDocumentV2, ctx *types.BusCon
 	if ctx.Mutable != nil && contextFromBus(ctx).Err() == nil {
 		planned, unavailable = types.ResolveInvestigationNativeAnswerDisplay(ctx.Mutable.AcceptedInvestigationNativeFactHandoff(), rm, view.RuntimeMeasurementContract)
 	}
+	// §391 B1: an explorer-selected later witness of a typed table identity
+	// is displayed through the selector the request offered for it (the one
+	// the answer could position); witnesses of one identity then bind one
+	// table and display once (the covered check below).
 	plannedKeys := map[string]bool{}
+	offeredPlan := make([]types.AnswerRuntimeMeasurementReceipt, 0, len(planned))
 	for _, receipt := range planned {
+		receipt.ObservationID, receipt.View = view.RuntimeMeasurementContract.OfferedSelector(receipt.ObservationID, receipt.View)
 		plannedKeys[receipt.ObservationID+"\x00"+string(receipt.View)] = true
+		offeredPlan = append(offeredPlan, receipt)
 	}
+	planned = offeredPlan
 	const capNoticeEN = "Some native fact tables were omitted because the document reached its block limit."
 	const capNoticeZH = "报告达到区块上限，部分原生事实表未展示。"
 	doc.Caveats = slices.DeleteFunc(doc.Caveats, func(caveat string) bool {

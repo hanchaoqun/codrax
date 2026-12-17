@@ -58,9 +58,14 @@ func emitNativeTestRegistration(ctx *types.BusContext, toolName string, p emitCh
 			planRepairPackFromReason(toolName, code, reason, fields, nil)), nil
 	}
 	surface := BuildTestSurface(root, root)
+	scopes := projectTestResultScopeCatalog(&types.ChangeReport{TestSurface: &surface})
 	versions := make(map[string]string)
 	targets := append([]string(nil), types.RequiredExistingTestPaths(plan)...)
-	for _, observation := range observations {
+	for i, observation := range observations {
+		// The identity never chooses a test path or proves it will pass.
+		if _, _, ok := projectTestIdentityPairScope(observation.AssertionSuite, observation.AssertionID, scopes); !ok {
+			return reject("project_test_registration_invalid", fmt.Sprintf("project_test_observations[%d]: assertion_suite and assertion_id must share one runner scope; use a current assertion_ref alone or copy the exact native pair", i))
+		}
 		targets = append(targets, observation.TestPath)
 	}
 	for _, target := range targets {

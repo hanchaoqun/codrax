@@ -34,6 +34,55 @@ codrax --repo /path/to/your/code-repo --request "这个配置项在哪里定义�
 
 LLM provider、MCP、trace、operation skills 等详细配置见 [docs/user_guide.md](docs/user_guide.md)。
 
+通过 `--htrace capture.pcap` 附加经典 PCAP 后，可直接询问 DNS 请求、未见回复的包号或 P95 耗时。对应查询为 `trace_query {"source":"attached_trace","view":"packet_dns","limit":4}`，原生表格按毫秒展示，预览上限分别作用于有效配对和未见回复两组。抓包时钟不套用 Trace 时间窗。
+
+UDP DNS 配对也可以完全离线运行，不需要模型或仓库；按指定回复包号复核时使用以下命令：
+
+```bash
+codrax trace dns --input capture.pcap --response-records 20,41 --limit 4
+```
+
+输出 JSON 用原件中从 1 起的包序号标识请求与响应，不包含域名、地址或端口。分位取全部可唯一配对事务的实测最近秩，`--limit` 仅限制示例和未见响应名册的展示。时差属于同一采集点，不是服务端独占耗时或应用首字节时间；未看到回复不表示业务失败。仅覆盖记录了非零接口编号（Linux SLL2）、可完整解码的非分片、单个未压缩问题的普通 UDP/53 消息，不含无接口标识的配对、TCP、加密 DNS 或 PCAPNG。
+
+同一份带接口编号的经典 PCAP 也能核对 TCP 三包：
+
+```bash
+codrax trace tcp-handshakes --input capture.pcap --limit 4
+```
+
+输出用包号分别标出初始 SYN、反向 SYN+ACK 和正向第三个 ACK，同时给出前段、后段和首尾的实测时差。只统计能在同一接口和会话内确认双方序号的三包；同键重复发起或证据不足不计作成功或失败。`--limit` 只裁剪展示，不改变全量计数和名册摘要。以下结果都不能从该命令推断：全部连接成功率、应用建立耗时、首字节时间。
+
+要区分重复观察到的数据与可能的 TCP 重传，可对同一份 Linux SLL2 抓包运行：
+
+```bash
+codrax trace tcp-overlaps --input capture.pcap --limit 4
+```
+
+`overlap_packets` 统计与同一接口、同一条流、同一方向先前数据的序号范围有重叠的包。每个包只对先前范围的并集计一次重叠字节；空 ACK 不算数据，不要求 PSH。`retransmission_candidate_packets` 是其中有唯一三包握手见证、序号空间一致且未跨关闭边界的候选。重复采集也会造成重叠，不能据此认定内容相同、发送方确实重传或链路丢包。
+
+`--limit`（1–64）只限制展示，不改变总计和完整名册摘要。结果只给包号、相对时差和统计，不输出地址、端口或载荷。以上离线命令均不需要模型凭证，也不抓取实时流量。
+
+要比较发起方首次发送数据后看见的第一个反向数据包，与对端数据流的起点，可运行：
+
+```bash
+codrax trace tcp-first-byte --input capture.pcap --limit 4
+codrax trace tcp-first-byte --input capture.pcap --late-starts --limit 4
+```
+
+默认按采集顺序报告 `first_reverse_after_initiator`。首见包可能乱序，`reverse_stream_start` 才是首次见到对端流偏移 0 的包。两包时戳相同时用包号区分；对端先发时，早于发起方数据的流起点没有相对时差。`from_initiator` 的单位见 `time_unit`。默认统计到首个 FIN（含其载荷）或 RST，缺测不等于零或超时。
+
+`--late-starts` 单列在无载荷的反向 FIN 之后才采集到的流起点，要求数据序号范围完整位于 FIN 之前，且随后看到发起方确认到 FIN+1。此名册不改变默认计数。两种视图均需可确认方向的唯一握手，只描述采集点的观察，不能据此判定发送顺序、应用请求响应或服务端耗时。
+
+要按时段比较 TCP 实际采集的载荷与首次观察到的序号字节，可运行：
+
+```bash
+codrax trace tcp-throughput --input capture.pcap --limit 4
+```
+
+从最早的 TCP 数据时戳起每 5 秒一窗，恰在边界的包计入下一窗。末窗截至最后一个数据时戳（含），按每窗 `observed_duration` 换算十进制 kbit/s，时间单位见 `time_unit`。若所有数据同戳或末包恰在新窗起点，该窗保留字节数，速率为 `null`。中间没有观察到载荷的窗口记 0，不证明链路空闲。无载荷不生成窗口；超过 16,384 窗拒绝出数。
+
+每窗按发起方、对端和方向未确认分列，仅从唯一握手到首个 FIN（含其载荷）或 RST 归属双方。每个包的载荷计入所在窗口；`distinct_sequence_bytes` 只在同一接口、同一代流、同一方向首次看见相应位置时计入，后续窗口的重复部分仍计入 `repeated_sequence_bytes`。这两部分之和为 `data_bytes`。窗口覆盖全部 TCP 数据，不是单个进程的应用吞吐，也不能证明对端收到这些字节。`--limit` 只限制预览。
+
 ## 编译
 
 Codrax 是 Go 项目，推荐 Go 1.22.5 或更新版本。因为仓库使用 CGO 和本地解析依赖，编译机器需要可用的 C/C++ 工具链。
@@ -138,6 +187,10 @@ Codrax 可以通过 MCP 或 operation skills 接入外部能力，例如：
 - 由用户决定是否接受和合并。
 
 它的定位是“带审批和验证的工程助手”，不是自动改主仓的脚本。
+
+**可选：核对独立命令的输出。** 仅在新的单次 `--mode=write` 应用请求中，可另传 `--observe-command '["packages/widget","python3","-c","from widget import increment; print(increment(7))"]'`。第一个字符串是工作树内的相对目录（根目录用 `.`），其余是 PATH 中已安装的程序名和逐个参数。只有计划要求验证相同目录、相同参数的命令时才可执行一次。请求文字、模型填写的命令、登记现有测试或重载报告都不能授予此权限。
+
+只授权你审过且信任的命令和仓库。命令会以当前用户权限运行修改后的代码；独立工作树不是系统沙箱。参数和输出可能写入报告，勿传入或打印秘密。标准输出、标准错误分别记录，任一路超过 64 KiB、中断或交付版本变化都不能用作结果凭证。同一次运行中的补证可能展示原调用，标注“未重跑”；退出成功不代表整项修改已验证。
 
 ## 不适合什么场景
 

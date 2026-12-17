@@ -89,12 +89,14 @@ func runtimeMeasurementPublicationFactsEqual(a, b RuntimeMeasurementPublication)
 	a.rawFacts, b.rawFacts = false, false
 	a.sourcePresentation, b.sourcePresentation = nil, nil
 	for i := range a.Tables {
+		a.Tables[i].traceWindowTable, a.Tables[i].traceWindowTableCalls = "", [2]string{}
 		a.Tables[i].nativeTraceDisplayPopulation = false
 		a.Tables[i].nativeFactIdentity = ""
 		a.Tables[i].nativeDisplayDataIdentity = ""
 		a.Tables[i].nativeRawFactsDigest = ""
 	}
 	for i := range b.Tables {
+		b.Tables[i].traceWindowTable, b.Tables[i].traceWindowTableCalls = "", [2]string{}
 		b.Tables[i].nativeTraceDisplayPopulation = false
 		b.Tables[i].nativeFactIdentity = ""
 		b.Tables[i].nativeDisplayDataIdentity = ""

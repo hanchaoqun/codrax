@@ -221,13 +221,14 @@ var (
 	//   --write-audit — advanced read-only audit of a saved final
 	//                   report or saved-plan sibling final report. It
 	//                   does not enter the orchestrator.
-	flagMode       string
-	flagWritePhase string
-	flagAutoApply  bool
-	flagPlanOut    string
-	flagPlanFile   string
-	flagWriteAudit string
-	flagDataResume string
+	flagMode           string
+	flagWritePhase     string
+	flagObserveCommand string
+	flagAutoApply      bool
+	flagPlanOut        string
+	flagPlanFile       string
+	flagWriteAudit     string
+	flagDataResume     string
 	// flagAutoInitRepo authorizes the orchestrator to run `git init`
 	// + an empty initial commit when the target repo is bare or has
 	// no HEAD. This remains an explicit opt-in because it mutates repo
@@ -693,6 +694,7 @@ func init() {
 	// without colliding with internal plan/apply/verify phases.
 	f.StringVar(&flagMode, "mode", "auto", "task mode: auto|code|operation|data|write")
 	f.StringVar(&flagWritePhase, "write-phase", "apply", "write mode phase: apply|plan|verify|audit (only valid with --mode=write; default Auto Pilot apply)")
+	f.StringVar(&flagObserveCommand, "observe-command", "", "explicit single-shot write apply only: authorize one installed program on changed code, JSON [\"relative directory\",\"program\", ...]; results stored in report, never pass secrets")
 	f.BoolVar(&flagAutoApply, "auto-apply", false, "compatibility flag for older scripts; typed allow/ask/deny policy controls write approval")
 	f.StringVar(&flagPlanOut, "plan-out", "", "plan-mode: path to write the generated ChangePlan JSON (default: .codrax/plans/<id>.json)")
 	f.StringVar(&flagPlanFile, "plan-file", "", "apply/verify-mode: optional path to an existing ChangePlan JSON seed")
@@ -879,6 +881,17 @@ func rootRun(cmd *cobra.Command, args []string) error {
 		defer func() {
 			logging.Debug("[trace_timing] phase=request_done request_pid=%d elapsed=%s", os.Getpid(), time.Since(started))
 		}()
+	}
+	if cmd.Flags().Changed("observe-command") {
+		if request == "" || flagMode != "write" || !app.writeEnabled || app.writePhase != types.ModeApply || flagPlanFile != "" {
+			return fmt.Errorf("--observe-command requires a new single-shot --mode=write apply request")
+		}
+		reviewed, err := tool.ParseReviewedCommand(flagObserveCommand)
+		if err != nil {
+			return err
+		}
+		app.orch.SetNextReviewedCommand(reviewed)
+		defer app.orch.SetNextReviewedCommand(nil)
 	}
 
 	// Resolve attached log (file / stdin / inline text) before Run so

@@ -43,7 +43,7 @@ func TestIOInflightPublicLineScopeDoesNotBorrowTimeDenominator(t *testing.T) {
 				t.Fatalf("line-selected pairs borrowed an unproved time denominator: %+v", wire)
 			}
 			group := wire.Groups[0]
-			if group.Values != nil || len(group.Segments) != 0 || group.ValuesUnavailableReason != wire.WindowUnavailableReason {
+			if group.Values != nil || len(group.Segments) != 0 || group.EndpointWindowCounts != nil || len(wire.OperationRollups) != 0 || group.ValuesUnavailableReason != wire.WindowUnavailableReason {
 				t.Fatalf("unknown line-window occupancy became measured values: %+v", group)
 			}
 		})

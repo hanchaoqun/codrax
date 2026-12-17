@@ -13,7 +13,7 @@ const (
 	MaxInvestigationNativeRowIndices    = 32
 )
 
-const InvestigationNativeRowReferenceTeaching = "For native facts used by this unit, prefer native_refs with an exact selected observation_id/view and original zero-based row_indices instead of copying values into text or aggregate_facts. Cite raw observations without an offered table (such as wakeup edges) by their exact IDs in support_refs. Use each table's own source, subject, range, units and notes; equal values do not make different measures interchangeable. Keep independent reasoning in text. A native_ref validates only a row address, never the accompanying explanation, calculation, causal relation or diagram note. Legacy support_refs remain unverified locators."
+const InvestigationNativeRowReferenceTeaching = "For native facts used by this unit, prefer native_refs with an exact selected observation_id/view and original zero-based row_indices instead of copying values into text or aggregate_facts. Use each table's own source, subject, range, units and notes; equal values do not make different measures interchangeable. Keep independent reasoning in text. A native_ref validates only a row address, never the accompanying explanation, calculation, causal relation or diagram note. Legacy support_refs remain unverified locators."
 
 // A row address has no model-authored measurement, source alias or scope label.
 // It resolves only inside one exact current producer table and its query.
@@ -24,17 +24,30 @@ type InvestigationNativeRowReference struct {
 }
 
 func (r InvestigationNativeRowReference) valid() bool {
+	return len(r.rowIssues(InvestigationNativeRowIssue{})) == 0
+}
+
+// Collect before applying the disclosure budget. Positions identify entries
+// of the submitted array, not replacements. A nil count is shape-only.
+func (r InvestigationNativeRowReference) rowIssues(base InvestigationNativeRowIssue) []InvestigationNativeRowIssue {
 	if strings.TrimSpace(r.ObservationID) == "" || !r.View.IsValid() || len(r.RowIndices) == 0 || len(r.RowIndices) > MaxInvestigationNativeRowIndices {
-		return false
+		base.Code = "invalid_ref_shape"
+		return []InvestigationNativeRowIssue{base}
 	}
+	var issues []InvestigationNativeRowIssue
 	seen := map[int]bool{}
-	for _, i := range r.RowIndices {
-		if i < 0 || seen[i] {
-			return false
+	for pos, i := range r.RowIndices {
+		if i < 0 || base.RowCount != nil && i >= *base.RowCount {
+			base.Code, base.RowPosition = "row_out_of_range", &pos
+			issues = append(issues, base)
+		}
+		if seen[i] {
+			base.Code, base.RowPosition = "duplicate_row", &pos
+			issues = append(issues, base)
 		}
 		seen[i] = true
 	}
-	return true
+	return issues
 }
 
 type InvalidInvestigationNativeRow struct {
@@ -42,61 +55,152 @@ type InvalidInvestigationNativeRow struct {
 	Ref  int `json:"ref"`
 }
 
-func investigationNativeRowBindings(h *InvestigationNativeFactHandoff, c *RuntimeMeasurementContract) (map[string]string, []InvalidInvestigationNativeRow, bool) {
+// InvestigationNativeRowRepairs carries only bounded, zero-based positions
+// and checked view names. Never replay a submitted ID, row payload or prose.
+type InvestigationNativeRowRepairs struct {
+	InvalidRows []InvalidInvestigationNativeRow `json:"-"`
+	Entries     []InvestigationNativeRowIssue   `json:"entries"`
+	Omitted     int                             `json:"omitted"`
+}
+
+type InvestigationNativeRowIssue struct {
+	UnitIndex   int                    `json:"unit_index"`
+	RefIndex    int                    `json:"ref_index"`
+	View        RuntimeMeasurementView `json:"view,omitempty"`
+	Code        string                 `json:"code"`
+	RowCount    *int                   `json:"row_count,omitempty"`
+	RowPosition *int                   `json:"row_position,omitempty"`
+}
+
+func (r *InvestigationNativeRowRepairs) add(issue InvestigationNativeRowIssue) {
+	const maxIssues = 8
+	if len(r.Entries) == maxIssues {
+		r.Omitted++
+		return
+	}
+	r.Entries = append(r.Entries, issue)
+}
+
+func investigationNativeRowBindings(h *InvestigationNativeFactHandoff, c *RuntimeMeasurementContract, repairs *InvestigationNativeRowRepairs) (map[string]string, bool) {
 	selected, ok := BindInvestigationNativeFactHandoff(h, c)
 	if !ok {
-		return nil, nil, false
+		return nil, false
 	}
-	tables := map[string]RuntimeMeasurementTable{}
+	type pair struct {
+		id   string
+		view RuntimeMeasurementView
+	}
+	tables := map[pair]RuntimeMeasurementTable{}
 	for _, receipt := range selected {
-		tables[receipt.ObservationID+"\x00"+string(receipt.View)] = *receipt.BoundTable
+		tables[pair{receipt.ObservationID, receipt.View}] = *receipt.BoundTable
 	}
-	bindings := map[string]string{}
-	var invalid []InvalidInvestigationNativeRow
-	for i, unit := range h.InterpretationUnits {
-		if !unit.Valid() {
-			return nil, nil, false
-		}
-		seen := map[string]bool{}
-		for j, ref := range unit.NativeRefs {
-			key := ref.ObservationID + "\x00" + string(ref.View)
-			table, found := tables[key]
-			source, current := table.NativeSourceTitleBasis()
-			valid := found && current && !seen[key]
-			for _, row := range ref.RowIndices {
-				if row >= len(table.Rows) {
-					valid = false
-					break
+	// Only for rejected addresses. Keep lengths, not tables: navigation
+	// cannot supply a source or a binding for an unselected pair.
+	var lengths map[pair]int
+	unselectedLength := func(key pair) (int, bool) {
+		if lengths == nil {
+			lengths = make(map[pair]int)
+			for _, choice := range c.Choices() {
+				if _, current := choice.NativeSourceTitleBasis(); current && choice.EventData == nil {
+					lengths[pair{choice.ObservationID, choice.View}] = len(choice.Rows)
 				}
 			}
-			if !valid {
-				invalid = append(invalid, InvalidInvestigationNativeRow{Unit: i, Ref: j})
-				continue
+		}
+		n, exists := lengths[key]
+		return n, exists
+	}
+	bindings := map[string]string{}
+	valid := true
+	for i, unit := range h.InterpretationUnits {
+		if !unit.Valid() {
+			valid = false
+			if repairs == nil || len(unit.NativeRefs) > MaxInvestigationNativeRowReferences {
+				return nil, false
+			}
+		}
+		seen := map[pair]bool{}
+		for j, ref := range unit.NativeRefs {
+			key := pair{ref.ObservationID, ref.View}
+			table, found := tables[key]
+			source, current := table.NativeSourceTitleBasis()
+			issue := InvestigationNativeRowIssue{UnitIndex: i, RefIndex: j}
+			if ref.View.IsValid() {
+				issue.View = ref.View
+			}
+			if current {
+				n := len(table.Rows)
+				issue.RowCount = &n
+			}
+			switch {
+			case !found:
+				if repairs == nil {
+					return nil, false
+				}
+				issue.Code = "source_not_current"
+				if n, available := unselectedLength(key); available {
+					issue.Code, issue.RowCount = "not_selected", &n
+				}
+			case !current:
+				issue.Code = "source_not_current"
+			case seen[key]:
+				issue.Code = "duplicate_view"
 			}
 			seen[key] = true
+			issues := ref.rowIssues(issue)
+			if issue.Code != "" || len(issues) > 0 {
+				if repairs == nil {
+					return nil, false
+				}
+				repairs.InvalidRows = append(repairs.InvalidRows, InvalidInvestigationNativeRow{Unit: i, Ref: j})
+				if issue.Code != "" {
+					repairs.add(issue)
+				}
+				for _, row := range issues {
+					repairs.add(row)
+				}
+				valid = false
+			}
+			if !valid {
+				continue
+			}
 			raw, err := json.Marshal([]any{source, table, ref})
 			if err != nil {
-				return nil, nil, false
+				return nil, false
 			}
 			digest := sha256.Sum256(raw)
 			bindings[fmt.Sprintf("%d/%d", i, j)] = hex.EncodeToString(digest[:])
 		}
 	}
-	return bindings, invalid, len(invalid) == 0
+	if !valid {
+		return nil, false
+	}
+	return bindings, true
 }
 
 // Seal only after the public completion selector binds against fresh native
 // sources. JSON retains addresses, never this private comparison credential.
-func SealInvestigationNativeRowReferences(h *InvestigationNativeFactHandoff, c *RuntimeMeasurementContract) (bool, []InvalidInvestigationNativeRow) {
+func SealInvestigationNativeRowReferences(h *InvestigationNativeFactHandoff, c *RuntimeMeasurementContract) bool {
+	return sealInvestigationNativeRowReferences(h, c, nil)
+}
+
+// SealInvestigationNativeRowReferencesWithRepairs uses the same all-or-nothing
+// binder as revalidation, continuing only to report other bad addresses.
+func SealInvestigationNativeRowReferencesWithRepairs(h *InvestigationNativeFactHandoff, c *RuntimeMeasurementContract) (InvestigationNativeRowRepairs, bool) {
+	var repairs InvestigationNativeRowRepairs
+	ok := sealInvestigationNativeRowReferences(h, c, &repairs)
+	return repairs, ok
+}
+
+func sealInvestigationNativeRowReferences(h *InvestigationNativeFactHandoff, c *RuntimeMeasurementContract, repairs *InvestigationNativeRowRepairs) bool {
 	if h == nil {
-		return false, nil
+		return false
 	}
 	h.nativeRowBindings = nil
-	bindings, invalid, ok := investigationNativeRowBindings(h, c)
+	bindings, ok := investigationNativeRowBindings(h, c, repairs)
 	if ok {
 		h.nativeRowBindings = bindings
 	}
-	return ok, invalid
+	return ok
 }
 
 // Rebinding verifies an address and its unchanged source/query/table, not prose
@@ -106,7 +210,7 @@ func InvestigationNativeRowReferencesCurrent(h *InvestigationNativeFactHandoff, 
 	if h == nil || len(h.nativeRowBindings) == 0 {
 		return false
 	}
-	current, _, ok := investigationNativeRowBindings(h, c)
+	current, ok := investigationNativeRowBindings(h, c, nil)
 	if !ok || len(current) != len(h.nativeRowBindings) {
 		return false
 	}

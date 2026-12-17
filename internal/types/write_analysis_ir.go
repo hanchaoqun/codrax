@@ -1,5 +1,9 @@
 package types
 
+// WriteCommandReportTeaching is shared by the declaration schema and the
+// initial/retry grounding guidance. Reporting a value is not predicting it.
+const WriteCommandReportTeaching = `Report actual results directly inside command_invocations, e.g. "stdout_contract_ref":{"report_as":"out"},"exit_code_contract_ref":{"report_as":"status"}. Use a fresh ID per requested channel; do NOT repeat these in behavior_contracts. The system creates required=true, polarity=expected, operator=satisfies, expected="" for each report. Do not predict stdout or assume a successful exit. For a requested comparison instead, reference its explicit contract by string ID; use equals for exact comparison and preserve stdout whitespace including any final newline.`
+
 // WriteAnalysisJSONShapeFirstTeaching is the single compact carrier rule used
 // by the write-analysis skill and emit tool. It is intentionally stated before
 // semantic contract guidance so models do not spend a retry deciding whether

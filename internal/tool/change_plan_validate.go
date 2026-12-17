@@ -3659,6 +3659,11 @@ func enrichVerificationProbeChangedTargetRefsFromCoupling(repoRoot string, chang
 func probeCoverageContractRefs(contracts []types.WriteBehaviorContract) []types.WriteBehaviorContract {
 	var out []types.WriteBehaviorContract
 	for _, contract := range contracts {
+		if contract.CommandObservation != nil {
+			// A generic probe is not an eligible automatic target for this
+			// contract; preserve automatic completion of eligible refs.
+			continue
+		}
 		if !contract.Required || strings.TrimSpace(contract.ID) == "" {
 			continue
 		}

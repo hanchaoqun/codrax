@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/hanchaoqun/codrax/internal/canonpath"
 )
 
 // RegisteredSourceFile identifies a successful, file-selected invocation.
@@ -90,19 +92,23 @@ func NativeTestRegistrationAssertionMatches(plan *ChangePlan, report *ChangeRepo
 	if !nativeTestRegistrationProofScope(plan, report) {
 		return true // Preserve the existing ordinary source/test-plan protocol.
 	}
-	receipt, _ := nativeTestRegistrationAssertionReceipt(plan, report, observation, commandIndex, resultIndex)
+	receipt, _ := nativeMethodAssertionReceipt(plan, report, observation, commandIndex, resultIndex)
 	return receipt != nil
 }
 
-func nativeTestRegistrationAssertionReceipt(plan *ChangePlan, report *ChangeReport, observation ProjectTestObservation, commandIndex, resultIndex int) (*ExistingTestExecutionReceipt, bool) {
-	if plan == nil || report == nil || NativeTestRegistrationDigest(plan) == "" ||
+func nativeMethodAssertionReceipt(plan *ChangePlan, report *ChangeReport, observation ProjectTestObservation, commandIndex, resultIndex int) (*ExistingTestExecutionReceipt, bool) {
+	if plan == nil || report == nil ||
 		commandIndex < 0 || commandIndex >= len(report.ExecutedCommands) ||
 		resultIndex < 0 || resultIndex >= len(report.TestResults) ||
 		len(report.ExistingTestExecutions) > MaxExistingTestExecutionReceipts {
 		return nil, false
 	}
+	digest := NativeTestRegistrationDigest(plan)
+	if nativeTestRegistrationProofScope(plan, report) && digest == "" {
+		return nil, false // A broken registration must never become an ordinary plan.
+	}
 	declared := false
-	for _, current := range plan.ProjectTestObservations {
+	for _, current := range ChangePlanVerificationProjectTestObservations(plan) {
 		if reflect.DeepEqual(current, observation) {
 			declared = true
 			break
@@ -115,7 +121,7 @@ func nativeTestRegistrationAssertionReceipt(plan *ChangePlan, report *ChangeRepo
 	invocations := NewNativeTestInvocationIndex(report)
 	if command.InvocationID == "" || !invocations.Matches(commandIndex, resultIndex) ||
 		row.ObservationScope != TestObservationScopeAssertion || row.Kind == TestResultKindBuildError ||
-		row.Suite != observation.AssertionSuite || row.AssertionID != observation.AssertionID ||
+		!nativeMethodSuiteMatches(plan, row.Suite, observation.AssertionSuite) || row.AssertionID != observation.AssertionID ||
 		(command.ExitCode == 0) != row.Passed {
 		return nil, false
 	}
@@ -123,7 +129,6 @@ func nativeTestRegistrationAssertionReceipt(plan *ChangePlan, report *ChangeRepo
 	if !ok {
 		return nil, false
 	}
-	digest := NativeTestRegistrationDigest(plan)
 	assertionDigest := ExistingTestAssertionDigest(row)
 	var found *ExistingTestExecutionReceipt
 	for i := range report.ExistingTestExecutions {
@@ -145,53 +150,191 @@ func nativeTestRegistrationAssertionReceipt(plan *ChangePlan, report *ChangeRepo
 	return found, found != nil
 }
 
+// Registration selects the complete observed identity. Ordinary plans may
+// declare the class without the module; the exact file receipt still binds it.
+func nativeMethodSuiteMatches(plan *ChangePlan, observed, declared string) bool {
+	if plan.NativeTestRegistration != nil || plan.PersistenceKind == PlanPersistenceNativeTestRegistration {
+		return observed == declared
+	}
+	return ProjectTestAssertionSuiteMatches(observed, declared)
+}
+
+// A method span describes a source location, not its semantic coverage. Use
+// identical containment for historical navigation and current verification.
+func (r ExistingTestExecutionReceipt) methodRange(digest, invocationID string) ExistingTestAssertionSourceRange {
+	var span ExistingTestAssertionSourceRange
+	if len(r.AssertionSourceRanges) > r.AssertionCount || r.AssertionSourceSHA256 == "" || r.AssertionSourceSHA256 != r.MethodSourceDigest(invocationID) {
+		return span
+	}
+	for _, current := range r.AssertionSourceRanges {
+		if current.AssertionDigest == digest {
+			if span.AssertionDigest != "" {
+				return ExistingTestAssertionSourceRange{}
+			}
+			span = current
+		}
+	}
+	return span
+}
+
+func (span ExistingTestAssertionSourceRange) contains(file string, loc AnswerSourceLocationSurface) bool {
+	return loc.File == file && span.LineStart > 0 && span.LineEnd >= span.LineStart &&
+		loc.LineStart >= span.LineStart && loc.LineEnd <= span.LineEnd
+}
+
+// Match repository-relative source aliases equally during navigation and
+// proof. Never infer a test from a basename or resolve a parent traversal.
+func nativeMethodLocation(raw string) (AnswerSourceLocationSurface, bool) {
+	loc, ok := parseRawSourceLocationSurface(raw)
+	if !ok {
+		return loc, false
+	}
+	loc.File, ok = canonpath.CanonicalRepoRelativeIdentity(loc.File)
+	return loc, ok
+}
+
+// An exact equality reference can identify the test supplying the expected
+// behavior even when the primary evidence points to production code. Other
+// comparison relations may cite a contrast or context, not this assertion.
+func nativeMethodComparison(c WriteBehaviorContract) (AnswerSourceLocationSurface, bool) {
+	if c.CommandObservation != nil || c.Comparator == nil || c.Comparator.Relation != WriteBehaviorComparatorSameAs {
+		return AnswerSourceLocationSurface{}, false
+	}
+	return nativeMethodLocation(c.Comparator.EvidenceRef)
+}
+
+// Only file-selected unittest has a physical assertion-range protocol. Use
+// the requested/selected scope, not merely the receipts left in a report:
+// losing a receipt must not upgrade a method citation to a file-level pass.
+// Legacy suites without a delivery and other runner protocols are unchanged.
+func nativeMethodAnchors(plan *ChangePlan, report *ChangeReport) map[string][]AnswerSourceLocationSurface {
+	if plan == nil || report == nil {
+		return nil
+	}
+	files := map[string]bool{}
+	for _, path := range RegisteredNativeTestPaths(plan) {
+		files[path] = true
+	}
+	for _, path := range RequiredExistingTestPaths(plan) {
+		if strings.HasSuffix(path, ".py") {
+			files[path] = true
+		}
+	}
+	for _, r := range report.ExistingTestExecutions {
+		files[r.TestPath] = true
+	}
+	if plan.AppliedCommitSHA != "" || plan.PatchEffect != nil || plan.CumulativeVerificationScope != nil {
+		for _, obs := range ChangePlanVerificationProjectTestObservations(plan) {
+			for _, cmd := range report.ExecutedCommands {
+				if ExistingTestExactFileSelector(cmd.Runner, cmd.Framework, cmd.WorkingDir, cmd.Suite, obs.TestPath) {
+					files[obs.TestPath] = true
+					break
+				}
+			}
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	anchors := map[string][]AnswerSourceLocationSurface{}
+	for _, c := range ChangePlanVerificationBehaviorContracts(plan) {
+		id := strings.TrimSpace(c.ID)
+		if loc, ok := nativeMethodLocation(c.EvidenceRef); ok && files[loc.File] {
+			anchors[id] = append(anchors[id], loc)
+		}
+		if loc, ok := nativeMethodComparison(c); ok && files[loc.File] {
+			anchors[id] = append(anchors[id], loc)
+		}
+	}
+	return anchors
+}
+
 // NativeTestRegistrationContractRefs keeps the exact execution identity and
-// contract applicability distinct. When the active contract names a line in
-// a registered test file, only the same physical method range can witness it.
-// Non-test evidence and ordinary plans retain their existing protocol. A
-// method range is a necessary source binding, not a semantic proof by itself.
+// contract applicability distinct. A method range is a necessary source
+// binding, never an assertion by itself. An ordinary declaration without a
+// test citation keeps its original runner join, even in a mixed observation.
 func NativeTestRegistrationContractRefs(plan *ChangePlan, report *ChangeReport, observation ProjectTestObservation, commandIndex, resultIndex int) []string {
 	if plan == nil || report == nil {
 		return nil
 	}
-	if !nativeTestRegistrationProofScope(plan, report) {
-		return observation.ContractRefs
-	}
-	receipt, unique := nativeTestRegistrationAssertionReceipt(plan, report, observation, commandIndex, resultIndex)
-	if receipt == nil {
+	return nativeMethodContractRefs(plan, report, observation, commandIndex, resultIndex, nativeMethodAnchors(plan, report))
+}
+
+// NativeAssertionReviewRefs is a subset of current project-test proof.
+// A cumulative diff cannot own executions. To omit redundant review work
+// require both a contract witness and a unique physical assertion receipt,
+// including for contracts without a test-line citation.
+func NativeAssertionReviewRefs(plan *ChangePlan, report *ChangeReport) map[string]bool {
+	if plan == nil || report == nil || plan.ID == "" || report.PlanID != plan.ID ||
+		!report.Passed || BehaviorContractVerificationStateConflict(plan, report) {
 		return nil
 	}
-	var span ExistingTestAssertionSourceRange
-	if unique && len(receipt.AssertionSourceRanges) <= receipt.AssertionCount {
-		assertion := ExistingTestAssertionDigest(report.TestResults[resultIndex])
-		for _, current := range receipt.AssertionSourceRanges {
-			if current.AssertionDigest == assertion {
-				if span.AssertionDigest != "" {
-					span = ExistingTestAssertionSourceRange{}
-					break
+	anchors := nativeMethodAnchors(plan, report)
+	bound := map[string]bool{}
+	for _, obs := range ChangePlanVerificationProjectTestObservations(plan) {
+		for ri, row := range report.TestResults {
+			if !row.Passed || row.AssertionID != obs.AssertionID || !nativeMethodSuiteMatches(plan, row.Suite, obs.AssertionSuite) {
+				continue
+			}
+			for ci, cmd := range report.ExecutedCommands {
+				if row.InvocationID == "" || cmd.InvocationID != row.InvocationID {
+					continue
 				}
-				span = current
+				receipt, unique := nativeMethodAssertionReceipt(plan, report, obs, ci, ri)
+				if unique {
+					for _, ref := range methodBoundRefs(obs, anchors, receipt, row, cmd.InvocationID) {
+						bound[ref] = true
+					}
+				}
 			}
 		}
+	}
+	if len(bound) == 0 {
+		return nil
+	}
+	out := map[string]bool{}
+	contracts := ChangePlanVerificationBehaviorContracts(plan)
+	for _, r := range EffectiveVerificationConfidence(plan, report) {
+		if r.Source != "project_test_observation" || r.Category != "project_test_contract_refs" ||
+			r.Status != "satisfied" || r.ReasonCode != "project_test_contract_ref_observed" {
+			continue
+		}
+		for _, c := range contracts {
+			if bound[c.ID] && c.CommandObservation == nil && !IsPlanningOnlyWriteBehaviorContract(c) &&
+				VerificationConfidenceRecordCoversContract(r, c) {
+				out[c.ID] = true
+			}
+		}
+	}
+	return out
+}
+
+func nativeMethodContractRefs(plan *ChangePlan, report *ChangeReport, observation ProjectTestObservation, commandIndex, resultIndex int, anchors map[string][]AnswerSourceLocationSurface) []string {
+	registered := nativeTestRegistrationProofScope(plan, report)
+	if !registered && len(anchors) == 0 {
+		return observation.ContractRefs
+	}
+	receipt, unique := nativeMethodAssertionReceipt(plan, report, observation, commandIndex, resultIndex)
+	if registered && receipt == nil {
+		return nil
+	}
+	if !unique {
+		return methodBoundRefs(observation, anchors, nil, TestResult{}, "")
+	}
+	return methodBoundRefs(observation, anchors, receipt, report.TestResults[resultIndex], report.ExecutedCommands[commandIndex].InvocationID)
+}
+
+func methodBoundRefs(observation ProjectTestObservation, anchors map[string][]AnswerSourceLocationSurface, receipt *ExistingTestExecutionReceipt, row TestResult, invocation string) []string {
+	var span ExistingTestAssertionSourceRange
+	if receipt != nil {
+		span = receipt.methodRange(ExistingTestAssertionDigest(row), invocation)
 	}
 	var out []string
 	for _, ref := range observation.ContractRefs {
-		var contract WriteBehaviorContract
-		count := 0
-		for _, current := range plan.BehaviorContracts {
-			if current.ID == ref {
-				contract = current
-				count++
-			}
-		}
-		if count != 1 {
+		if slices.ContainsFunc(anchors[strings.TrimSpace(ref)], func(loc AnswerSourceLocationSurface) bool {
+			return receipt == nil || !span.contains(receipt.TestPath, loc)
+		}) {
 			continue
-		}
-		if loc, ok := ParseAnswerSourceLocationSurface(contract.EvidenceRef); ok && nativeTestRegistrationFileSHA(plan, loc.File) != "" {
-			if loc.File != receipt.TestPath || span.LineStart <= 0 || span.LineEnd < span.LineStart ||
-				loc.LineStart < span.LineStart || loc.LineEnd > span.LineEnd {
-				continue
-			}
 		}
 		out = append(out, ref)
 	}
@@ -228,11 +371,12 @@ func nativeTestRegistrationFileSHA(plan *ChangePlan, path string) string {
 }
 
 func nativeTestRegistrationFailureRefMatches(plan *ChangePlan, report *ChangeReport, observation ProjectTestObservation, resultIndex int, ref string) bool {
-	if !nativeTestRegistrationProofScope(plan, report) {
+	anchors := nativeMethodAnchors(plan, report)
+	if !nativeTestRegistrationProofScope(plan, report) && len(anchors[strings.TrimSpace(ref)]) == 0 {
 		return true
 	}
 	for commandIndex := range report.ExecutedCommands {
-		for _, covered := range NativeTestRegistrationContractRefs(plan, report, observation, commandIndex, resultIndex) {
+		for _, covered := range nativeMethodContractRefs(plan, report, observation, commandIndex, resultIndex, anchors) {
 			if ref == covered {
 				return true
 			}
@@ -262,14 +406,40 @@ func nativeTestRegistrationCommandProofMatches(plan *ChangePlan, report *ChangeR
 // including JSON recovery. Raw success/failure labels remain in the stored
 // report, but cannot rebind themselves after a registration or contract change.
 func effectiveNativeTestRegistrationConfidence(plan *ChangePlan, report *ChangeReport, records []VerificationConfidenceRecord) []VerificationConfidenceRecord {
-	if !nativeTestRegistrationProofScope(plan, report) {
+	registered := nativeTestRegistrationProofScope(plan, report)
+	anchors := nativeMethodAnchors(plan, report)
+	if !registered {
 		// A detached display row is not evidence if the plan and all its
 		// typed receipts are gone. Other sources keep their ordinary rules.
-		return slices.DeleteFunc(records, func(r VerificationConfidenceRecord) bool { return r.Source == registeredSourceConfidenceOwner })
+		records = slices.DeleteFunc(records, func(r VerificationConfidenceRecord) bool { return r.Source == registeredSourceConfidenceOwner })
+		if len(anchors) == 0 {
+			return records
+		}
 	}
 	out := make([]VerificationConfidenceRecord, 0, len(records)+2)
+	declared, observed := map[string]bool{}, map[string]bool{}
 	for _, record := range records {
 		witness, _ := VerificationConfidenceRecordWitnessKind(record)
+		if !registered {
+			// An ordinary plan still needs the runner's own successful join.
+			// Recheck only its cited positives, never synthesize a new pass.
+			if strings.TrimSpace(record.Status) == "satisfied" && witness == WriteBehaviorWitnessProjectTest &&
+				VerificationConfidenceRecordIsContractWitness(record) && len(record.ContractRefs) > 0 {
+				record.ContractRefs = slices.DeleteFunc(slices.Clone(record.ContractRefs), func(ref string) bool {
+					ref = strings.TrimSpace(ref)
+					if len(anchors[ref]) == 0 {
+						return false
+					}
+					declared[ref] = true
+					return true
+				})
+				if len(record.ContractRefs) == 0 {
+					continue
+				}
+			}
+			out = append(out, record)
+			continue
+		}
 		if record.Category == "source_contract_refs" || witness == WriteBehaviorWitnessSourceText && record.Status == "satisfied" {
 			// Only the existing plan-owned lane may keep its ordinary
 			// confidence row. All other static authority must be rebuilt.
@@ -281,25 +451,26 @@ func effectiveNativeTestRegistrationConfidence(plan *ChangePlan, report *ChangeR
 			out = append(out, record)
 		}
 	}
-	if plan == nil {
+	if plan == nil || !registered && len(declared) == 0 {
 		return out
 	}
 	out = append(out, RegisteredSourceComparisonConfidence(plan, report)...)
 	required := RequiredWriteBehaviorContractIDs(ChangePlanVerificationBehaviorContracts(plan), true)
-	declared, observed := map[string]bool{}, map[string]bool{}
-	for _, observation := range plan.ProjectTestObservations {
-		for _, ref := range observation.ContractRefs {
-			if _, ok := required[ref]; ok {
-				declared[ref] = true
+	for _, observation := range ChangePlanVerificationProjectTestObservations(plan) {
+		if registered {
+			for _, ref := range observation.ContractRefs {
+				if _, ok := required[ref]; ok {
+					declared[ref] = true
+				}
 			}
 		}
 		if report != nil {
 			for ri, row := range report.TestResults {
-				if !row.Passed || row.Suite != observation.AssertionSuite || row.AssertionID != observation.AssertionID {
+				if !row.Passed || !nativeMethodSuiteMatches(plan, row.Suite, observation.AssertionSuite) || row.AssertionID != observation.AssertionID {
 					continue
 				}
 				for ci := range report.ExecutedCommands {
-					for _, ref := range NativeTestRegistrationContractRefs(plan, report, observation, ci, ri) {
+					for _, ref := range nativeMethodContractRefs(plan, report, observation, ci, ri, anchors) {
 						if _, ok := required[ref]; ok {
 							observed[ref] = true
 						}
@@ -320,7 +491,7 @@ func effectiveNativeTestRegistrationConfidence(plan *ChangePlan, report *ChangeR
 		}
 		record := VerificationConfidenceRecord{Source: "project_test_observation", Category: "project_test_contract_refs", Status: status, Severity: "warning",
 			ReasonCode: VerificationProjectTestAssertionNotObservedReasonCode, ContractRefs: dedupVerificationScopeStrings(refs),
-			Detail: "Registered native assertion proof requires this plan's fresh file-bound invocation and any explicitly cited test lines to be in that assertion's observed method range."}
+			Detail: "Native assertion proof requires this plan's fresh file-bound invocation and any explicitly cited test lines to be in that assertion's observed method range."}
 		if status == "satisfied" {
 			record.Severity, record.ReasonCode, record.WitnessKind = "info", "project_test_contract_ref_observed", WriteBehaviorWitnessProjectTest
 		}
@@ -335,7 +506,7 @@ func nativeRegistrationPlanOwnedSourceConfidence(plan *ChangePlan, record Verifi
 	}
 	for _, c := range plan.BehaviorContracts {
 		if c.ID == record.ContractRefs[0] {
-			loc, ok := ParseAnswerSourceLocationSurface(c.EvidenceRef)
+			loc, ok := ParseWriteSourceComparisonLine(c.EvidenceRef)
 			return ok && slices.Contains(ChangePlanVerificationTargetPaths(plan, nil), loc.File)
 		}
 	}
@@ -360,9 +531,9 @@ func RegisteredSourceComparisonConfidence(plan *ChangePlan, report *ChangeReport
 	}
 	var out []VerificationConfidenceRecord
 	for _, c := range plan.BehaviorContracts {
-		loc, ok := ParseAnswerSourceLocationSurface(c.EvidenceRef)
+		loc, ok := ParseWriteSourceComparisonLine(c.EvidenceRef)
 		f, found := files[loc.File]
-		if counts[c.ID] != 1 || !ok || !found || loc.LineStart < 1 || loc.LineStart != loc.LineEnd || !RegisteredSourceLiteralContract(c) {
+		if counts[c.ID] != 1 || !ok || !found || !RegisteredSourceLiteralContract(c) {
 			continue
 		}
 		for _, r := range report.RegisteredSourceComparisons {

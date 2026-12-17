@@ -10,6 +10,24 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+// Both the individual summary and the group census render the same native
+// quantities, with the same unavailable values and precision.
+func ioInFlightSummaryColumns() []string {
+	return []string{"Peak concurrent requests", "Mean concurrent requests", "In-flight interval union (ms)", "Summed request time (request·ms)", "Accepted complete pairs", "Starts inside query"}
+}
+
+func ioInFlightSummaryCells(group tracequery.IOInFlightGroup) []string {
+	return append(ioInFlightValueCells(group.Values), strconv.Itoa(group.AcceptedPairCount), strconv.Itoa(group.IssueCount))
+}
+
+func ioInFlightValueCells(v *tracequery.IOInFlightValues) []string {
+	f := func(v float64) string { return strconv.FormatFloat(v, 'g', 12, 64) }
+	if v == nil {
+		return []string{"unavailable", "unavailable", "unavailable", "unavailable"}
+	}
+	return []string{strconv.Itoa(v.PeakRequests), f(v.MeanRequests), f(v.BusyMs), f(v.RequestMs)}
+}
+
 // Accepted pairs supply concurrency, member witnesses and the depth series;
 // observed in-range issues have a separate count. Presentation limits never
 // become an arithmetic population.
@@ -32,29 +50,33 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	if stats.LineStart > 0 || stats.LineEnd > 0 {
 		notes = append(notes, fmt.Sprintf("Query line range: %d–%d; line selection takes precedence over time parameters.", stats.LineStart, stats.LineEnd))
 	}
-	for _, coverage := range stats.Coverage {
-		if (group.Layer == "block" && coverage.Family == "block") || (group.Layer != "block" && coverage.Family == "storage") {
-			notes = append(notes, fmt.Sprintf("Whole pairing family %s (not this device alone): accepted pairs %d; unpaired starts %d; unpaired completions %d; ambiguous cohorts %d; pairing-suppressed rows %d; rejected rows %d; unresolved sources %d.",
-				coverage.Family, coverage.AcceptedPairCount, coverage.UnpairedStartCount, coverage.UnpairedDoneCount,
-				coverage.AmbiguousCohortCount, coverage.PairingSuppressedCount, coverage.RejectedEndpointRows, coverage.UnresolvedSources))
-		}
-	}
+	notes = append(notes, ioInFlightCoverageNotes(stats, []tracequery.IOInFlightGroup{group}, nil)...)
 	table := func(view types.RuntimeMeasurementView, columns []string, rows [][]string, extra ...string) types.RuntimeMeasurementTable {
 		return types.RuntimeMeasurementTable{ObservationID: r.ID, View: view, Label: label,
 			Columns: columns, Rows: rows, Notes: append(append([]string(nil), notes...), extra...)}
 	}
-	values := []string{"unavailable", "unavailable", "unavailable", "unavailable"}
-	if v := group.Values; v != nil {
-		values = []string{strconv.Itoa(v.PeakRequests), f(v.MeanRequests), f(v.BusyMs), f(v.RequestMs)}
-	}
-	values = append(values, strconv.Itoa(group.AcceptedPairCount), strconv.Itoa(group.IssueCount))
-	summary := table(types.RuntimeMeasurementSummary,
-		[]string{"Peak concurrent requests", "Mean concurrent requests", "Busy time (ms)", "Request-time area (request·ms)", "Accepted complete pairs", "Starts inside query"},
-		[][]string{values},
+	summary := table(types.RuntimeMeasurementSummary, ioInFlightSummaryColumns(), [][]string{ioInFlightSummaryCells(group)},
 		"Concurrent-request peak and mean, busy time, request-time area and accepted complete-pair count use successfully paired requests. Starts inside query is a separate count of in-range issue events retained by source and identity checks: it can include unpaired or ambiguous issues, and excludes start endpoints outside the selected range.",
-		"Mean includes time with zero contribution from these accepted pairs, not proof of device idle. Busy time is a union, not duration at peak depth; request-time area is not wall-clock delay.")
+		"Mean includes time with zero contribution from these accepted pairs, not proof of device idle. Busy time is a union, not duration at peak depth; it measures window time covered by at least one accepted request, not device activity or hardware queue depth. Request-time area is not wall-clock delay. "+types.IORequestStateBoundary)
+	if note := ioResidenceNote(group.FullResidenceMs, group.AcceptedPairCount); note != "" {
+		summary.Notes = append(summary.Notes, note)
+	}
+	if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
+		summary.Notes = append(summary.Notes, fmt.Sprintf("Started inside the window AND accepted as complete pairs: %d (intersection of Accepted complete pairs and Starts inside query, not a count of completions inside the window).", n))
+	}
+	// The accepted-pair partition can be known even without an occupancy
+	// measurement. Keep it in the group's note, not in an unavailable series.
+	if group.Values != nil && ioInFlightSingleGroup(stats) && ioInFlightHasEndpointWindow(stats) && group.SourcePath != "" && group.SourcePath == r.SourceRef.Path {
+		if cells := ioInFlightEndpointCells(group.EndpointWindowCounts, group.AcceptedPairCount, group.IssueCount, group.PairedStartsInWindow); cells != nil {
+			summary.Columns = append(summary.Columns, ioInFlightEndpointColumns()...)
+			summary.Rows[0] = append(summary.Rows[0], cells...)
+		}
+	}
+	if note := ioInFlightEndpointNote(stats, group); note != "" {
+		summary.Notes = append(summary.Notes, note)
+	}
 	if peak := traceQueryIntervalDepthDuration(group.DepthDuration); peak != "" {
-		summary.Notes = append(summary.Notes, peak)
+		summary.Notes = append(summary.Notes, peak+ioAreaNote(group.Values, group.DepthDuration))
 	}
 	if group.Values == nil {
 		if stats.Window == nil {
@@ -65,6 +87,17 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	}
 	var memberRows [][]string
 	var memberIDs []string
+	memberColumns := []string{"Issuing thread", "Completing thread", "Issue source line", "Completion source line", "Actual start (s)", "Actual end (s)", "Window intersection (s)", "In-window residence (ms)"}
+	// Older members and empty populations need not have the independent
+	// full measure. Never derive it from displayed (possibly absent) clocks.
+	showFull := false
+	for _, m := range group.Members {
+		if m.FullResidenceMs != nil {
+			showFull = true
+			memberColumns = append(memberColumns, "Full request residence (ms)")
+			break
+		}
+	}
 	for _, m := range group.Members {
 		if m.SourcePath != group.SourcePath || m.IssueLocalLine <= 0 || m.CompleteLocalLine <= 0 || m.ID == "" {
 			return ""
@@ -78,17 +111,26 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 		if w := m.WindowContribution; w != nil {
 			intersection = "[" + traceQueryDisplaySeconds(w.StartTs) + ", " + traceQueryDisplaySeconds(w.EndTs) + ")"
 		}
-		memberRows = append(memberRows, []string{traceThreadLabel(m.IssueThread), traceThreadLabel(m.CompleteThread),
+		row := []string{traceThreadLabel(m.IssueThread), traceThreadLabel(m.CompleteThread),
 			strconv.Itoa(m.IssueLocalLine), strconv.Itoa(m.CompleteLocalLine),
-			traceQueryDisplaySeconds(m.ActualStartTs), traceQueryDisplaySeconds(m.ActualEndTs), intersection, contribution})
+			traceQueryDisplaySeconds(m.ActualStartTs), traceQueryDisplaySeconds(m.ActualEndTs), intersection, contribution}
+		if showFull {
+			full := "unavailable"
+			if m.FullResidenceMs != nil {
+				full = f(*m.FullResidenceMs)
+			}
+			row = append(row, full)
+		}
+		memberRows = append(memberRows, row)
 		memberIDs = append(memberIDs, m.ID)
 	}
 	members := table(types.RuntimeMeasurementMembers,
-		[]string{"Issuing thread", "Completing thread", "Issue source line", "Completion source line", "Actual start (s)", "Actual end (s)", "Window intersection (s)", "In-window residence (ms)"}, memberRows,
+		memberColumns, memberRows,
 		fmt.Sprintf("Accepted complete pairs: %d = displayed witnesses %d + display-limit omissions %d + unavailable endpoint witnesses %d. Concurrency and residence statistics use all accepted pairs, not just these rows; these members do not enumerate the separate issue-event count.", group.AcceptedPairCount, len(group.Members), group.OmittedMembers, group.MemberWitnessUnavailableCount),
 		"Actual endpoints are not clipped; only in-window residence is clipped. A completing thread is not automatically the thread that woke the issuer.")
 	members.MemberSet = &types.RuntimeMeasurementMemberSet{PopulationID: "accepted_io_pairs", RowIDs: memberIDs, TotalRows: group.AcceptedPairCount,
-		Complete: stats.OmittedGroups == 0 && group.OmittedMembers == 0 && group.MemberWitnessUnavailableCount == 0}
+		ParentGroup: map[string]string{"layer": group.Layer, "endpoint_family": group.EndpointFamily, "device": group.Dev, "operation": group.Operation},
+		Complete:    stats.OmittedGroups == 0 && group.OmittedMembers == 0 && group.MemberWitnessUnavailableCount == 0}
 	var timelineRows [][]string
 	for _, s := range group.Segments {
 		timelineRows = append(timelineRows, []string{traceQueryDisplaySeconds(s.StartTs), traceQueryDisplaySeconds(s.EndTs), strconv.Itoa(s.Requests)})

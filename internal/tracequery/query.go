@@ -17,6 +17,7 @@ import (
 	"github.com/hanchaoqun/codrax/internal/attachment"
 	"github.com/hanchaoqun/codrax/internal/logging"
 	"github.com/hanchaoqun/codrax/internal/tracefence"
+	"github.com/hanchaoqun/codrax/internal/tracewire"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -257,6 +258,9 @@ func Run(idx *Index, q Query) Result {
 	}
 	var cachedStats WindowStats
 	var cachedStatsOK bool
+	// §391 T1: the computation lane of the stats most recently returned
+	// (nil = plain sweep; the anchor windows of an anchored/backfed sweep).
+	var cachedStatsAnchors, lastStatsAnchors map[int][]TimeWindow
 	getStats := func() WindowStats {
 		if cancel.fired() {
 			// Post-fire fast path: never memoize — the arm's attach gate
@@ -267,7 +271,9 @@ func Run(idx *Index, q Query) Result {
 		if !cachedStatsOK {
 			cachedStats = ComputeWindowStats(idx, q)
 			cachedStatsOK = true
+			cachedStatsAnchors = nil
 		}
+		lastStatsAnchors = cachedStatsAnchors
 		return cachedStats
 	}
 	var cachedLatency SchedulerLatencyResult
@@ -368,8 +374,10 @@ func Run(idx *Index, q Query) Result {
 			if !cachedStatsOK {
 				cachedStats = cachedAnchoredStats
 				cachedStatsOK = true
+				cachedStatsAnchors = anchors
 			}
 		}
+		lastStatsAnchors = anchors
 		return cachedAnchoredStats
 	}
 	// rankChainGate is the ONE thread-scope predicate every rank-lane chain
@@ -499,6 +507,14 @@ func Run(idx *Index, q Query) Result {
 		}
 		res.ProcessMeasurements = measurements
 		res.Caveats = append(res.Caveats, measurements.Caveats...)
+	case ViewLaunchInstances:
+		launches, face := buildLaunchInstances(idx, q)
+		if faceCanceled(ViewLaunchInstances) {
+			break
+		}
+		res.LaunchInstances = launches
+		res.windowFaces.Launch = face
+		res.Caveats = append(res.Caveats, launches.Caveats...)
 	case ViewRenderingCandidates:
 		candidates := buildRenderingCandidates(idx, q)
 		if faceCanceled(ViewRenderingCandidates) {
@@ -557,17 +573,21 @@ func Run(idx *Index, q Query) Result {
 		res.EvidencePack = evidenceFromTimeline(tl)
 	case "window_stats":
 		stats := getStats()
+		statsLane := lastStatsAnchors
 		if faceCanceled("window_stats") {
 			break
 		}
 		res.WindowStats = &stats
+		res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 		res.EvidencePack = evidenceFromStats(stats)
 	case "perf_stats":
 		stats := getStats()
+		statsLane := lastStatsAnchors
 		if faceCanceled("perf_stats") {
 			break
 		}
 		res.WindowStats = &stats
+		res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 		res.PerfStats = stats.PerfSamples
 		if stats.PerfSamples == nil {
 			res.Caveats = append(res.Caveats, "no perf_sample events matched the selected window or filters")
@@ -609,8 +629,10 @@ func Run(idx *Index, q Query) Result {
 				res.Caveats = append(res.Caveats, "relation_scoped_window_stats_unavailable=true; wakeup_chain is complete for the retained target/waker closure, but global window_stats are omitted because the index intentionally pruned unrelated scheduler events")
 			} else {
 				stats := getStats()
+				statsLane := lastStatsAnchors
 				if !faceCanceled("window_stats") {
 					res.WindowStats = &stats
+					res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 				}
 			}
 		}
@@ -640,11 +662,13 @@ func Run(idx *Index, q Query) Result {
 		// ComputeWindowStats instead of plain+anchored. A chainless query
 		// (no anchors) falls through to the plain shared memo unchanged.
 		stats := getStatsForRank(chain)
+		statsLane := lastStatsAnchors
 		if faceCanceled("window_stats") {
 			cancel.discardFace("root_cause_rank")
 			break
 		}
 		res.WindowStats = &stats
+		res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 		latency := getLatency()
 		if faceCanceled("scheduler_latency_stats") {
 			cancel.discardFace("root_cause_rank")
@@ -690,10 +714,16 @@ func Run(idx *Index, q Query) Result {
 		}
 		if bundle.windowStats != nil {
 			res.WindowStats = bundle.windowStats
+			res.windowFaces = res.windowFaces.withStats(bundle.windowFaces)
+			if bundle.TargetWindowStates != nil {
+				res.windowFaces.Target = bundle.windowFaces.Target
+			}
 		} else {
 			stats := getStats()
+			statsLane := lastStatsAnchors
 			if !faceCanceled("window_stats") {
 				res.WindowStats = &stats
+				res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 			}
 		}
 		if res.WindowStats != nil {
@@ -716,11 +746,13 @@ func Run(idx *Index, q Query) Result {
 			_ = getStatsForRank(getChain())
 		}
 		stats := getStats()
+		statsLane := lastStatsAnchors
 		if faceCanceled("window_stats") {
 			cancel.discardFace("trace_perf_bundle")
 			break
 		}
 		res.WindowStats = &stats
+		res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 		res.PerfStats = stats.PerfSamples
 		if rankChainGate {
 			chain := getChain()
@@ -838,8 +870,10 @@ func Run(idx *Index, q Query) Result {
 		}
 		if recipeHasView(recipe, "window_stats") {
 			stats := getStats()
+			statsLane := lastStatsAnchors
 			if !faceCanceled("window_stats") {
 				res.WindowStats = &stats
+				res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 			}
 		}
 		if recipeHasView(recipe, "scheduler_latency_stats") {
@@ -920,6 +954,7 @@ func Run(idx *Index, q Query) Result {
 			_ = getStatsForRank(chain)
 		}
 		stats := getStats()
+		statsLane := lastStatsAnchors
 		if faceCanceled("evidence_pack") {
 			break
 		}
@@ -937,6 +972,7 @@ func Run(idx *Index, q Query) Result {
 		}
 		res.WakeupChain = &chain
 		res.WindowStats = &stats
+		res.windowFaces = res.windowFaces.withStats(windowStatsFacesFor(q, statsLane, q.View))
 		res.IPCGraph = &ipc
 		res.SchedulerLatency = &latency
 		res.CriticalBlocking = &blocking
@@ -1077,6 +1113,18 @@ func Run(idx *Index, q Query) Result {
 				// the old explicit-window / window_stats admission paths.
 				res.TargetWindowStates.BinderWaitInventory = buildTargetWindowBinderWaitInventory(idx, q, tl, window)
 			}
+			// §391 T1: the admission branch is the only View read on this
+			// path (targetWindowTimeline clears View); it is keyed with the
+			// canonical query, the resolved thread/window and the lane of the
+			// stats the account read (res.WindowStats). Whether a returned
+			// timeline's account skipped Binder pairing (returnedTimelineAccount)
+			// follows from these keys: it reads only keyed query fields and the
+			// returned timeline, itself computed from them.
+			admission := "window"
+			if q.View == "thread_timeline" && res.Timeline != nil {
+				admission = "returned_timeline"
+			}
+			res.windowFaces.Target = targetWindowFaceFor(q, admission, tl.Thread, window, res.windowFaces.StatsLane)
 		}
 	}
 	return publishThreadDisplayIdentity(idx, q, sealFilteredPerfPopulation(runCancelFinalize(&res, cancel), q))
@@ -1477,7 +1525,7 @@ func resolveTraceFlavor(idx *Index, q Query) (TraceFlavor, float64, []string, []
 
 func normalizeQuery(idx *Index, q Query) Query {
 	q.View = CanonicalViewName(q.View)
-	if (q.View == ViewProcessMeasurements || q.View == ViewPreferredFrameRate) && strings.TrimSpace(q.TargetScope) == "" {
+	if (q.View == ViewProcessMeasurements || q.View == ViewPreferredFrameRate || q.View == ViewLaunchInstances) && strings.TrimSpace(q.TargetScope) == "" {
 		q.TargetScope = TargetScopeProcess
 	}
 	q.TargetScope = normalizedTargetScope(q.TargetScope)
@@ -4152,21 +4200,29 @@ func computePerfContextForOrdinalsWithCaveats(idx *Index, q Query, max int, filt
 			cpu = executionCPU
 		}
 		example := perfSampleExample(ev)
-		addPerfHotspot(cohort.bySymbol, perfHotspotDimensionKey(pf.DSO, firstNonEmpty(pf.Symbol, pf.IP, "unknown")), PerfHotspot{
-			Symbol:              pf.Symbol,
-			DSO:                 pf.DSO,
-			Event:               cohortKey.event,
-			WeightUnit:          cohortKey.weightUnit,
-			Source:              pf.Source,
-			SymbolizationStatus: pf.SymbolizationStatus,
-		}, threadKey, threadIdentity, threadIdentityOK, cpu, ev.Line, period, example, &cohort.total.value, ev.Ts)
-		addPerfHotspot(cohort.byDSO, firstNonEmpty(pf.DSO, "unknown"), PerfHotspot{
-			DSO:                 pf.DSO,
-			Event:               cohortKey.event,
-			WeightUnit:          cohortKey.weightUnit,
-			Source:              pf.Source,
-			SymbolizationStatus: pf.SymbolizationStatus,
-		}, threadKey, threadIdentity, threadIdentityOK, cpu, ev.Line, period, example, &cohort.total.value, ev.Ts)
+		// A withheld, over-budget SQLite leaf is not an IP symbol or a
+		// named "unknown" hotspot. The sample and weight are still counted
+		// in the cohort, its frame/symbol quality, DSO and other dimensions.
+		leafWithheld := pf.Source == string(tracewire.PerfSampleSourceTraceStreamerDB) && pf.Symbol == "" && tracewire.PerfSymbolizationStatus(pf.SymbolizationStatus).WithholdsFlatLeaf()
+		if !leafWithheld {
+			addPerfHotspot(cohort.bySymbol, perfHotspotDimensionKey(pf.DSO, firstNonEmpty(pf.Symbol, pf.IP, "unknown")), PerfHotspot{
+				Symbol:              pf.Symbol,
+				DSO:                 pf.DSO,
+				Event:               cohortKey.event,
+				WeightUnit:          cohortKey.weightUnit,
+				Source:              pf.Source,
+				SymbolizationStatus: pf.SymbolizationStatus,
+			}, threadKey, threadIdentity, threadIdentityOK, cpu, ev.Line, period, example, &cohort.total.value, ev.Ts)
+		}
+		if !(leafWithheld && pf.DSO == "" && pf.SymbolizationStatus == string(tracewire.PerfSymbolizationLeafDSOUnavailable)) {
+			addPerfHotspot(cohort.byDSO, firstNonEmpty(pf.DSO, "unknown"), PerfHotspot{
+				DSO:                 pf.DSO,
+				Event:               cohortKey.event,
+				WeightUnit:          cohortKey.weightUnit,
+				Source:              pf.Source,
+				SymbolizationStatus: pf.SymbolizationStatus,
+			}, threadKey, threadIdentity, threadIdentityOK, cpu, ev.Line, period, example, &cohort.total.value, ev.Ts)
+		}
 		callchainKey, callchainIdentity := perfCallchainIdentity(pf, frames, frameReason)
 		addPerfHotspot(cohort.byCallchain, callchainKey, PerfHotspot{
 			Symbol:              pf.Symbol,
@@ -11390,6 +11446,10 @@ func traceAsyncSpanKey(ev Event) string {
 	if spanPID == 0 {
 		spanPID = ev.PID
 	}
+	if host := traceMarkPayloadNamespaceHost(ev, spanPID); host > 0 {
+		// NS-COLL-1: a container payload pid is owned together with its host.
+		return fmt.Sprintf("%d@%d/%s/%s", spanPID, host, ev.SpanName, ev.SpanValue)
+	}
 	return fmt.Sprintf("%d/%s/%s", spanPID, ev.SpanName, ev.SpanValue)
 }
 
@@ -11468,14 +11528,18 @@ func findSpanWindowsCompacted(idx *Index, q Query, max int) ([]TraceSpanSummary,
 			}
 		}
 	}
+	identity := processScopeIdentityWithoutTrace(q.PID)
+	if q.TargetScope == TargetScopeProcess {
+		identity = resolveProcessScopeIdentity(idx, q.PID)
+	}
 	stacks := map[string][]Event{}
 	var spans []TraceSpanSummary
 	asyncPairer := newTraceMarkAsyncPairer(q, func(start Event) bool {
-		return traceSpanStartMatchesQuery(start, target, q)
+		return traceSpanStartMatchesQuery(start, target, q, identity)
 	}, func(pair traceMarkAsyncPair) {
 		span := traceSpanFromEvents(pair.start, pair.end, "async", pair.source)
-		if traceSpanMatchesQuery(span, target, q) {
-			annotateTraceSpanTargetScope(&span, q)
+		if traceSpanMatchesQueryIdentity(span, target, q, identity) {
+			annotateTraceSpanTargetScope(&span, q, identity)
 			spans = append(spans, span)
 		}
 	})
@@ -11501,10 +11565,10 @@ func findSpanWindowsCompacted(idx *Index, q Query, max int) ([]TraceSpanSummary,
 				continue
 			}
 			span, ok := traceSpanFromCompletedAsyncInterval(ev, source)
-			if !ok || !traceSpanMatchesQuery(span, target, q) {
+			if !ok || !traceSpanMatchesQueryIdentity(span, target, q, identity) {
 				continue
 			}
-			annotateTraceSpanTargetScope(&span, q)
+			annotateTraceSpanTargetScope(&span, q, identity)
 			spans = append(spans, span)
 			continue
 		}
@@ -11549,10 +11613,10 @@ func findSpanWindowsCompacted(idx *Index, q Query, max int) ([]TraceSpanSummary,
 				continue
 			}
 			span := traceSpanFromEvents(start, ev, "sync", source)
-			if !traceSpanMatchesQuery(span, target, q) {
+			if !traceSpanMatchesQueryIdentity(span, target, q, identity) {
 				continue
 			}
-			annotateTraceSpanTargetScope(&span, q)
+			annotateTraceSpanTargetScope(&span, q, identity)
 			spans = append(spans, span)
 		case "S":
 			asyncPairer.observeEndpoint(source, ev)
@@ -11569,7 +11633,7 @@ func findSpanWindowsCompacted(idx *Index, q Query, max int) ([]TraceSpanSummary,
 				// target selectors and were themselves inside the requested time
 				// window. Padding-only markers remain internal context. A begin
 				// marker proves neither duration nor causal impact.
-				if traceSpanStartMatchesQuery(start, target, q) && timeInWindow(start.Ts, q) {
+				if traceSpanStartMatchesQuery(start, target, q, identity) && timeInWindow(start.Ts, q) {
 					unmatchedSyncStarts = append(unmatchedSyncStarts, start)
 				}
 			}
@@ -11594,9 +11658,10 @@ func findSpanWindowsCompacted(idx *Index, q Query, max int) ([]TraceSpanSummary,
 			spans = nil
 			caveats = append(caveats, "process_scope_membership_fail_closed=true; "+conflict.reason()+"; process-scoped spans are omitted because an admitted member TID crosses task incarnations")
 		} else {
-			caveats = append(caveats, fmt.Sprintf("target_scope=process process_id=%d membership_authority=thread_tgid_or_trace_mark_span_pid matched_member_tids=%s",
-				q.PID, joinThreadResolutionPIDs(processScopeSpanMemberTIDs(spans))))
+			caveats = append(caveats, fmt.Sprintf("target_scope=process process_id=%d membership_authority=%s matched_member_tids=%s",
+				q.PID, identity.authority(), joinThreadResolutionPIDs(processScopeSpanMemberTIDs(spans))))
 		}
+		caveats = append(caveats, processScopeIdentityCaveats(identity)...)
 	}
 	if unresolvedPairingRows > 0 {
 		spans = nil
@@ -11638,10 +11703,16 @@ func findSpanWindowsCompacted(idx *Index, q Query, max int) ([]TraceSpanSummary,
 }
 
 func traceSpanMatchesQuery(span TraceSpanSummary, target ThreadRef, q Query) bool {
+	return traceSpanMatchesQueryIdentity(span, target, q, traceSpanIdentityWithoutTrace(span, q))
+}
+
+// traceSpanMatchesQueryIdentity is traceSpanMatchesQuery with the process
+// identity already resolved against the trace (NS-COLL-1).
+func traceSpanMatchesQueryIdentity(span TraceSpanSummary, target ThreadRef, q Query, identity processScopeIdentity) bool {
 	if q.SpanName != "" && !strings.Contains(strings.ToLower(span.Name), strings.ToLower(strings.TrimSpace(q.SpanName))) {
 		return false
 	}
-	if !TraceSpanMatchesTarget(span, target, q) {
+	if !traceSpanMatchesTargetIdentity(span, target, q, identity) {
 		return false
 	}
 	if q.TimeStart > 0 && span.EndTs < q.TimeStart {
@@ -11657,10 +11728,41 @@ func traceSpanMatchesQuery(span TraceSpanSummary, target ThreadRef, q Query) boo
 // with native presentation. This matches identity only: not time, name,
 // dependency, current-source authority, or a cause. Callers supplying a name
 // retain the engine's ordinary query behavior; exact display intent uses only
-// an already known numeric scheduler TID or explicit process scope.
+// an already known numeric scheduler TID or explicit process scope. Without
+// trace context the requested pid is taken as the host process id: a span
+// whose known host TGID differs is never admitted through its trace-mark
+// payload pid (NS-COLL-1, process_scope_identity.go) unless the engine itself,
+// holding the trace, already admitted this span to the same process scope
+// through a uniquely resolved namespace pid (typed membership source).
 func TraceSpanMatchesTarget(span TraceSpanSummary, target ThreadRef, q Query) bool {
+	return traceSpanMatchesTargetIdentity(span, target, q, traceSpanIdentityWithoutTrace(span, q))
+}
+
+// traceSpanIdentityWithoutTrace is the process identity a caller without the
+// trace can use for one already published span: the host basis, or the
+// engine's own namespace resolution carried by the span's typed annotation.
+func traceSpanIdentityWithoutTrace(span TraceSpanSummary, q Query) processScopeIdentity {
+	if q.TargetScope == TargetScopeProcess && traceSpanEngineResolvedNamespaceMember(span, q.PID) {
+		return processScopeIdentity{RequestedPID: q.PID, HostTGID: span.Thread.TGID, Basis: processScopeBasisNamespacePID}
+	}
+	return processScopeIdentityWithoutTrace(q.PID)
+}
+
+// traceSpanEngineResolvedNamespaceMember reports the engine's own typed
+// process-scope admission of a span through a namespace pid: the span was
+// annotated process-scoped by payload pid while its known host TGID is a
+// different process. Only the engine's namespace basis mints that annotation
+// for a known host (processScopeIdentity.admits), and the identity built from
+// it re-checks that the payload pid is the requested pid.
+func traceSpanEngineResolvedNamespaceMember(span TraceSpanSummary, pid int) bool {
+	return pid > 0 && span.TargetScope == TargetScopeProcess &&
+		span.ProcessMembershipSource == "trace_mark_span_pid" &&
+		span.Thread.TGID > 0 && span.Thread.TGID != pid
+}
+
+func traceSpanMatchesTargetIdentity(span TraceSpanSummary, target ThreadRef, q Query, identity processScopeIdentity) bool {
 	if q.TargetScope == TargetScopeProcess {
-		if _, ok := traceSpanProcessMembershipSource(span, q.PID); !ok {
+		if _, ok := identity.admits(span.Thread.TGID, span.SpanPID); !ok {
 			return false
 		}
 	} else if target.PID > 0 || target.Comm != "" {
@@ -11671,12 +11773,13 @@ func TraceSpanMatchesTarget(span TraceSpanSummary, target ThreadRef, q Query) bo
 	return true
 }
 
-func traceSpanStartMatchesQuery(start Event, target ThreadRef, q Query) bool {
+func traceSpanStartMatchesQuery(start Event, target ThreadRef, q Query, identity processScopeIdentity) bool {
 	if q.SpanName != "" && !strings.Contains(strings.ToLower(start.SpanName), strings.ToLower(strings.TrimSpace(q.SpanName))) {
 		return false
 	}
 	if q.TargetScope == TargetScopeProcess {
-		return q.PID > 0 && (start.TGID == q.PID || start.SpanPID == q.PID)
+		_, ok := identity.admits(start.TGID, start.SpanPID)
+		return ok
 	}
 	if target.PID > 0 || target.Comm != "" {
 		return threadMatches(target, start.PID, start.Comm)
@@ -11684,29 +11787,11 @@ func traceSpanStartMatchesQuery(start Event, target ThreadRef, q Query) bool {
 	return true
 }
 
-func traceSpanProcessMembershipSource(span TraceSpanSummary, processID int) (string, bool) {
-	if processID <= 0 {
-		return "", false
-	}
-	tgidMatch := span.Thread.TGID > 0 && span.Thread.TGID == processID
-	spanPIDMatch := span.SpanPID > 0 && span.SpanPID == processID
-	switch {
-	case tgidMatch && spanPIDMatch:
-		return "thread_tgid+trace_mark_span_pid", true
-	case tgidMatch:
-		return "thread_tgid", true
-	case spanPIDMatch:
-		return "trace_mark_span_pid", true
-	default:
-		return "", false
-	}
-}
-
-func annotateTraceSpanTargetScope(span *TraceSpanSummary, q Query) {
+func annotateTraceSpanTargetScope(span *TraceSpanSummary, q Query, identity processScopeIdentity) {
 	if span == nil || q.TargetScope != TargetScopeProcess {
 		return
 	}
-	source, ok := traceSpanProcessMembershipSource(*span, q.PID)
+	source, ok := identity.admits(span.Thread.TGID, span.SpanPID)
 	if !ok {
 		return
 	}
@@ -14164,7 +14249,11 @@ func computeIOPressureSummary(stats WindowStats) *IOPressureSummary {
 		LineStart:           lineStart,
 		LineEnd:             lineEnd,
 	}
-	pressure.Summary = pressure.ActivityIndexSummaryParts().String()
+	parts := pressure.ActivityIndexSummaryParts()
+	if origin := pressure.StorageMaxOrigin(stats.StorageLatencyByLayer); origin != "" {
+		parts.Account += " storage_max_origin=" + origin
+	}
+	pressure.Summary = parts.String()
 	return pressure
 }
 
@@ -22469,6 +22558,10 @@ func BuildFrameRootCauseBundle(idx *Index, q Query) FrameRootCauseBundle {
 	bundle.TargetWindowStates = buildTargetWindowStateAccount(idx, targetTimeline, targetTimelineOK, target, bundle.Window, &stats)
 	stampTargetWindowRunningWorkScope(bundle.TargetWindowStates, idx, analysisQ)
 	stampTargetWindowCPURepresentativeFrequencies(bundle.TargetWindowStates, idx, analysisQ, &stats)
+	// §391 T1: the bundle's stats sweep and target account, keyed by the
+	// bundle's own analysis query and anchored lane.
+	bundle.windowFaces = windowStatsFacesFor(analysisQ, analysisQ.chainAnchorWindowsByPID, analysisQ.View)
+	bundle.windowFaces.Target = targetWindowFaceFor(analysisQ, "bundle", target, bundle.Window, bundle.windowFaces.StatsLane)
 	if bundle.TargetWindowStates != nil {
 		bundle.TargetWindowStates.BinderWaitInventory = buildTargetWindowBinderWaitInventory(idx, analysisQ, targetTimeline, bundle.Window)
 	}
@@ -22526,7 +22619,10 @@ func ResolveFrameTarget(idx *Index, q Query, frame FrameTimelineResult) FrameTar
 	}
 	if q.TargetScope == TargetScopeProcess {
 		res.ProcessID = q.PID
-		res.MembershipAuthority = "thread_tgid_or_trace_mark_span_pid"
+		// The typed basis the process-scoped frame items were admitted by
+		// (NS-COLL-1): host TGID, a uniquely resolved namespace pid, an
+		// ambiguous namespace pid, or the fail-closed slice-only host basis.
+		res.MembershipAuthority = resolveProcessScopeIdentity(idx, q.PID).authority()
 		res.Source = "explicit_process_scope_frame_candidate"
 		if q.PID <= 0 {
 			res.Source = "process_scope_missing_process_id"

@@ -418,6 +418,9 @@ func WriteContextPackFromWriteAnalysisIR(ir *WriteAnalysisIR) WriteContextPack {
 		item := writeContextItem("behavior_contract", priority, text, "write_analysis", consumers...)
 		item.SourceID = contract.ID
 		item.ID = writeContextStableID("behavior_contract", contract.ID, string(contract.Kind), contract.Subject, contract.Expected)
+		if o := contract.CommandObservation; o != nil {
+			item.ID = writeContextStableID(item.ID, o.SpecID(), o.Channel)
+		}
 		pack.Items = append(pack.Items, item)
 		if contract.Transition != nil {
 			for i, step := range contract.Transition.Steps {
@@ -631,6 +634,9 @@ func WriteContextPackFromChangePlan(plan *ChangePlan) WriteContextPack {
 				WriteConsumerController, WriteConsumerPlanner, WriteConsumerVerifier)
 			item.SourceID = contract.ID
 			item.ID = writeContextStableID("plan_behavior_contract", plan.ID, contract.ID, string(contract.Kind), contract.Subject, contract.Expected)
+			if o := contract.CommandObservation; o != nil {
+				item.ID = writeContextStableID(item.ID, o.SpecID(), o.Channel)
+			}
 			pack.Items = append(pack.Items, item)
 			if contract.Transition != nil {
 				for i, step := range contract.Transition.Steps {
@@ -2770,6 +2776,9 @@ func renderWriteBehaviorContractContext(c WriteBehaviorContract) string {
 	if c.Kind != "" {
 		parts = append(parts, "kind="+string(c.Kind))
 	}
+	if c.CommandObservation != nil {
+		parts = append(parts, c.CommandObservation.Framing())
+	}
 	if c.Operator != "" {
 		parts = append(parts, "operator="+string(c.Operator))
 	}
@@ -2788,7 +2797,7 @@ func renderWriteBehaviorContractContext(c WriteBehaviorContract) string {
 		parts = append(parts, "subject="+c.Subject)
 	}
 	if c.Expected != "" {
-		parts = append(parts, "expected="+c.Expected)
+		parts = append(parts, "expected="+c.ExpectedForDisplay())
 	}
 	if c.Transition != nil && len(c.Transition.Steps) > 0 {
 		phases := make([]string, 0, len(c.Transition.Steps))

@@ -14,7 +14,7 @@ import (
 // protection now rejects incompatible coordinates rather than the whole view.
 func TestHMC307ScriptRejectsPacketTraceCoordinatesBeforeAccess(t *testing.T) {
 	for _, version := range []int{1, 2} {
-		for _, view := range []string{"packet_inventory", "packet_flows"} {
+		for _, view := range []string{"packet_inventory", "packet_flows", "packet_dns"} {
 			t.Run(fmt.Sprintf("v%d/%s", version, view), func(t *testing.T) {
 				_, err := ParseScript([]byte(fmt.Sprintf("version: %d\ndefaults: {pid: 41, window: '1..2'}\nsteps:\n  - {label: packets, view: %s}\n", version, view)))
 				if err == nil || !strings.Contains(err.Error(), "tracediag") || !strings.Contains(err.Error(), "execution") {

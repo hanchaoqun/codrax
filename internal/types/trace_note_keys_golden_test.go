@@ -435,6 +435,8 @@ var traceNoteKeyGoldenRows = []string{
 	"l3|supply_pressure|display_only",
 	"latency|chain_path|display_only",
 	"lateness_ms|periodic|hard_consumer",
+	"launch_instance|launch_instances|soft_consumer",
+	"launch_instances|launch_instances|soft_consumer",
 	"layer|io|display_only",
 	"legacy_summary_fallback|ledger_marker|display_only",
 	"line|io|display_only",

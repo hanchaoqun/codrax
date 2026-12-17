@@ -295,7 +295,7 @@ func BuildWriteFinalReport(input WriteFinalReportInput) WriteFinalReport {
 		out.Impact = writeFinalImpactSummary(input.Plan.ImpactAnalysis)
 	}
 	if input.Report != nil {
-		out.Verification = writeFinalVerificationSummary(input.Report)
+		out.Verification = writeFinalVerificationSummary(input.Plan, input.Report)
 	}
 	if input.ReportID != nil {
 		out.Verification.ReportID = strings.TrimSpace(*input.ReportID)
@@ -515,7 +515,7 @@ func writeFinalPatchSummary(effect *PatchEffectRecord) WriteFinalPatchSummary {
 	return out
 }
 
-func writeFinalVerificationSummary(report *ChangeReport) WriteFinalVerificationSummary {
+func writeFinalVerificationSummary(plan *ChangePlan, report *ChangeReport) WriteFinalVerificationSummary {
 	if report == nil {
 		return WriteFinalVerificationSummary{}
 	}
@@ -550,7 +550,10 @@ func writeFinalVerificationSummary(report *ChangeReport) WriteFinalVerificationS
 		out.UntrackedEffectCount = report.WorktreeAudit.UntrackedEffectCount
 		out.WorktreeEffects = append([]VerificationWorktreeEffect(nil), report.WorktreeAudit.Effects...)
 	}
-	for _, rec := range EffectiveVerificationConfidence(nil, report) {
+	if plan != nil && plan.ID != report.PlanID {
+		plan = nil
+	}
+	for _, rec := range EffectiveVerificationConfidence(plan, report) {
 		if code := strings.TrimSpace(rec.ReasonCode); code != "" {
 			out.ConfidenceReasonCodes = append(out.ConfidenceReasonCodes, code)
 		}

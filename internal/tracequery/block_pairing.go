@@ -844,9 +844,32 @@ func pairingOpenCohortIntersectsIndex(first Event, idx *Index, q Query) bool {
 	return !queryBoundedTimeStart(q) || idx.LastTs == 0 || idx.LastTs >= q.TimeStart
 }
 
+// CountBasis explains the legacy latency accumulator. Block cohorts count
+// starts plus unmatched completions; generic storage adds lane.eventCount.
+// Both admit whole cohorts touching the query, not just endpoints inside it.
+func (item StorageLatencySummary) CountBasis() string {
+	basis := "cohort_endpoints"
+	switch item.Layer {
+	case "block":
+		basis = "cohort_starts+orphan_done"
+	case "":
+		return "count_basis=unspecified"
+	}
+	return "count_basis=" + basis + " (intersecting groups, not window starts)"
+}
+
+// SupplementalSummary keeps imported details, but avoids repeating the
+// producer's own exact projection alongside the same structured values.
+func (item StorageLatencySummary) SupplementalSummary() string {
+	if item.Summary == "" || item.Summary == storageLatencySummaryText(item) {
+		return ""
+	}
+	return item.Summary
+}
+
 func storageLatencySummaryText(item StorageLatencySummary) string {
-	summary := fmt.Sprintf("layer=%s event=%s dev=%s op=%s count=%d paired=%d unpaired_start=%d unpaired_done=%d ambiguous_cohorts=%d pairing_suppressed=%d max_latency=%.3fms",
-		item.Layer, item.Event, item.Dev, item.Operation, item.Count, item.PairedCount,
+	summary := fmt.Sprintf("layer=%s event=%s dev=%s op=%s %s count=%d paired=%d unpaired_start=%d unpaired_done=%d ambiguous_cohorts=%d pairing_suppressed=%d max_latency=%.3fms",
+		item.Layer, item.Event, item.Dev, item.Operation, item.CountBasis(), item.Count, item.PairedCount,
 		item.UnpairedStartCount, item.UnpairedDoneCount, item.AmbiguousCohortCount,
 		item.PairingSuppressedCount, item.MaxLatencyMs)
 	if d := item.RequestLatencyDistribution; d != nil {

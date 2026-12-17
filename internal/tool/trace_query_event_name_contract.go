@@ -3,6 +3,7 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/tracequery"
@@ -22,16 +23,48 @@ func traceQueryEventNameSchema(schema string) string {
 	return strings.Replace(schema, `"event_types":`, `"event_names": `+string(property)+",\n    "+`"event_types":`, 1)
 }
 
-func writeTraceEventFilterAndIONavigation(b *strings.Builder, result tracequery.Result, p traceQueryParams, source string) {
+// Keep advisory lookup metadata identical in the preview and inventory.
+// Omitting a bound isn't the same as explicitly selecting trace time zero.
+func (w traceQueryNormalizedWindow) lookupWindowNotes() (string, string) {
+	bound := func(requested, matching float64, set bool) (string, string) {
+		if !set && requested == 0 {
+			return "unbounded", "unbounded"
+		}
+		// Tolerance arithmetic can put a whole microsecond one float away
+		// from its decimal spelling. Retain the conventional spelling only
+		// for that display artifact, never by rounding a caller timestamp.
+		rounded := math.Round(matching*1e6) / 1e6
+		if requested != matching && rounded != requested && math.Nextafter(matching, rounded) == rounded {
+			matching = rounded
+		}
+		return traceQueryDisplaySeconds(requested), traceQueryDisplaySeconds(matching)
+	}
+	start, left := bound(w.RequestedStart, w.LookupStart, w.RequestedStartSet)
+	end, right := bound(w.RequestedEnd, w.LookupEnd, w.RequestedEndSet)
+	return "requested_window=" + start + ".." + end, "matching_window=" + left + ".." + right
+}
+
+// The optional follow-up counts endpoint timestamps, not whole requests.
+// A lookup-only hit may still close a pair that overlaps the time range.
+// Point, line and backfilled bounds follow different rules in io_activity;
+// never infer their membership from the search envelope.
+func traceQueryIOEndpointWindow(p traceQueryParams) *tracequery.IOActivityWindow {
+	if p.LineStart.Int() > 0 || p.LineEnd.Int() > 0 || !p.TimeStart.Set() || !p.TimeEnd.Set() || p.TimeEnd.Seconds() <= p.TimeStart.Seconds() {
+		return nil
+	}
+	return &tracequery.IOActivityWindow{StartTs: p.TimeStart.Seconds(), EndTs: p.TimeEnd.Seconds()}
+}
+
+func writeTraceEventFilterAndIONavigation(b *strings.Builder, result tracequery.Result, p traceQueryParams, source string) *tracequery.IOActivityWindow {
 	if result.View != "event_search" {
-		return
+		return nil
 	}
 	if len(p.EventTypes.Strings()) > 0 || len(p.EventNames) > 0 {
 		fmt.Fprintf(b, "event_filter_contract event_types=%s event_names=%s: %s\n",
 			traceQueryNameJSON(p.EventTypes.Strings()), traceQueryNameJSON(p.EventNames), traceQueryEventNameTeaching)
 	}
 	if !traceMarkerNavigationCatalogHasMetric("window_stats", "io_activity") {
-		return
+		return nil
 	}
 	for _, event := range result.Events {
 		if !tracequery.HasIOActivityEndpoint(event.Event) {
@@ -62,9 +95,15 @@ func writeTraceEventFilterAndIONavigation(b *strings.Builder, result tracequery.
 		}
 		encoded, _ := json.Marshal(next)
 		fmt.Fprintf(b, "io_query_navigation role=navigation_only section=io_activity optional_next_trace_query=%s\n", encoded)
-		b.WriteString("For observed IO endpoint counts, byte totals, rates, size and read/write distributions, inspect window_stats.io_activity. Event search rows are discovery, not those measurements or completed request pairs. Reuse the original source and time/line bounds above, not the matched-event envelope or lookup tolerance. Search name/type/pattern filters are intentionally not carried into this measurement: inspect its separate source/layer/family/phase/device groups; never sum RQ, BIO, MMC and filesystem layers or start/completion populations. IO activity covers all issuers in the selected range, not target-thread waiting or a causal chain. Line-only ranges have no continuous-window rates; absent sizes are unknown, not zero. No extra call is required and no causal authority is granted.\n")
-		return
+		window := traceQueryIOEndpointWindow(p)
+		if window != nil {
+			fmt.Fprintf(b, "io_endpoint_window=[%s,%s) seconds: exclude the right edge from endpoint counts. A pair may still overlap this window.\n",
+				traceQueryDisplaySeconds(window.StartTs), traceQueryDisplaySeconds(window.EndTs))
+		}
+		b.WriteString("Search hits are not IO totals or pairs. For endpoint counts, bytes, rates and distributions use window_stats.io_activity with original bounds, not lookup tolerance or search filters. Keep source, layer (RQ/BIO/MMC/filesystem), family, device and start/completion separate. Covers all issuers, not target-thread waiting, device busy time or causality. Line ranges have no rates; absent sizes are unknown. No extra call is required.\n")
+		return window
 	}
+	return nil
 }
 
 func traceQueryNameJSON(names []string) string {

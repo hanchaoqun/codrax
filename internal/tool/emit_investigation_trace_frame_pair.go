@@ -117,7 +117,7 @@ func bindFrameCompletionHandoff(h *types.InvestigationNativeFactHandoff, catalog
 			unit.Boundaries = append(unit.Boundaries, "An unverified row reference was omitted.")
 		}
 	}
-	if ok, _ := types.SealInvestigationNativeRowReferences(bound, contract); !ok {
+	if !types.SealInvestigationNativeRowReferences(bound, contract) {
 		return false
 	}
 	if !types.SealPreparedFrameAnswerDisplay(bound, request, contract) {

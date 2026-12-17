@@ -15,7 +15,7 @@ type InvestigationInterpretationUnit struct {
 
 const InvestigationInterpretationFormTeaching = "Provide non-empty interpretation_units and omit interpretation, or provide legacy interpretation as a string; an empty string explicitly means no independent interpretation. Do not omit both."
 
-const InvestigationInterpretationUnitsTeaching = "Prefer concise interpretation_units for independent findings: keep each text with its boundaries and support_refs in one object. Each object is displayed whole or omitted whole under the existing shared narrative budget; a support_ref locates proposed support, not proof. " + InvestigationInterpretationFormTeaching + " When both are supplied, units replace the legacy narrative, which remains audit-only. Missing units retain the legacy interpretation path without an extra retry. Both forms stay model-authored advisory and cannot replace native facts or grant causal authority."
+const InvestigationInterpretationUnitsTeaching = "One finding with its boundaries per object, shown or omitted whole. All units share a byte budget: write only new reasoning, not table values. Cite each compared group's own rows in native_refs when offered; support_refs are other locators, not proof. " + InvestigationInterpretationFormTeaching + " If both are supplied, units replace the audit-only legacy text; missing units keep the legacy path without retry. Both are advisory, not native facts or causal proof."
 
 func (u InvestigationInterpretationUnit) Valid() bool {
 	if strings.TrimSpace(u.Text) == "" || len(u.Boundaries) > 8 || len(u.SupportRefs) > 16 || len(u.NativeRefs) > MaxInvestigationNativeRowReferences {

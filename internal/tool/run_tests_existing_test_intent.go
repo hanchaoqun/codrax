@@ -39,7 +39,9 @@ func existingTestExecutionReceipts(ctx *types.BusContext, invocation runnerPlan,
 		assertions++
 		digest := types.ExistingTestAssertionDigest(row)
 		digests = append(digests, digest)
-		if observed.registrationDigest != "" && origin.LineStart > 0 && origin.LineEnd >= origin.LineStart {
+		// Preserve the producer's exact method location on first observation
+		// too. The range is checked separately from invocation success.
+		if origin.LineStart > 0 && origin.LineEnd >= origin.LineStart {
 			sourceRanges = append(sourceRanges, types.ExistingTestAssertionSourceRange{
 				AssertionDigest: digest, LineStart: origin.LineStart, LineEnd: origin.LineEnd,
 			})
@@ -66,7 +68,9 @@ func existingTestExecutionReceipts(ctx *types.BusContext, invocation runnerPlan,
 		if target != observed.target || safeImpactRelatedPath(ctx.RepoRoot, target) == "" || !types.ExistingTestExactFileSelector(cmd.Runner, cmd.Framework, wd, cmd.Suite, target) {
 			continue
 		}
-		out = append(out, types.ExistingTestExecutionReceipt{PlanID: plan.ID, SourcePlanID: delivery.SourcePlanID, AppliedCommitSHA: delivery.AppliedCommitSHA, PatchEffectID: effect.RecordID, DiffFingerprint: effect.DiffFingerprint, TestPath: target, CandidateID: candidateID, Runner: cmd.Runner, Framework: cmd.Framework, WorkingDir: wd, Suite: cmd.Suite, CommandIndex: commandIndex, AssertionCount: assertions, FailedAssertionCount: failures, TestFileSHA256: observed.targetSHA, CommandSHA256: types.ExistingTestExecutionDigest(cmd.Command), AssertionDigests: digests, AssertionSourceRanges: sourceRanges, NativeTestRegistrationDigest: observed.registrationDigest})
+		receipt := types.ExistingTestExecutionReceipt{PlanID: plan.ID, SourcePlanID: delivery.SourcePlanID, AppliedCommitSHA: delivery.AppliedCommitSHA, PatchEffectID: effect.RecordID, DiffFingerprint: effect.DiffFingerprint, TestPath: target, CandidateID: candidateID, Runner: cmd.Runner, Framework: cmd.Framework, WorkingDir: wd, Suite: cmd.Suite, CommandIndex: commandIndex, AssertionCount: assertions, FailedAssertionCount: failures, TestFileSHA256: observed.targetSHA, CommandSHA256: types.ExistingTestExecutionDigest(cmd.Command), AssertionDigests: digests, AssertionSourceRanges: sourceRanges, NativeTestRegistrationDigest: observed.registrationDigest}
+		receipt.AssertionSourceSHA256 = receipt.MethodSourceDigest(cmd.InvocationID)
+		out = append(out, receipt)
 	}
 	return out
 }

@@ -80,6 +80,10 @@ codrax_bin_abs() {
   fi
 }
 CODRAX_PROVIDER_ARGS_RAW_FROM_ENV="${CODRAX_PROVIDER_ARGS_RAW:-}"
+# Operator input, captured before loading the case. Only the isolated
+# single-shot apply lane carries this one JSON argument. No shell expansion.
+readonly REVIEWED_COMMAND_FROM_OPERATOR="${CODRAX_EVAL_OBSERVE_COMMAND:-}"
+unset CODRAX_EVAL_OBSERVE_COMMAND
 
 # Write apply drives a controller loop (apply -> verify -> replan), so it needs
 # room for several honest verification failures and repairs. Keep this below
@@ -736,6 +740,10 @@ run_apply_step() {
 
 run_commandless_apply_step() {
   local i="$1" out="$2" logdir="$3" scratch="$4"
+  local -a observation_args=()
+  if [[ -n "$REVIEWED_COMMAND_FROM_OPERATOR" ]]; then
+    observation_args=(--observe-command "$REVIEWED_COMMAND_FROM_OPERATOR")
+  fi
   local out_abs="$out" logdir_abs scratch_abs
   if [[ "$out_abs" != /* ]]; then
     out_abs="$ROOT/$out_abs"
@@ -748,6 +756,7 @@ run_commandless_apply_step() {
       cd "$scratch_abs" &&
         "$(codrax_bin_abs)" ${CODRAX_PROVIDER_ARGS[@]+"${CODRAX_PROVIDER_ARGS[@]}"} --repo "$scratch_abs" --branch main --pipeline-max-steps "$WRITE_APPLY_PIPELINE_MAX_STEPS" \
           --mode=write \
+          ${observation_args[@]+"${observation_args[@]}"} \
           --log-level debug \
           --log-dir "$logdir_abs" \
           --focus "$FOCUS" \
@@ -758,6 +767,7 @@ run_commandless_apply_step() {
       cd "$scratch_abs" &&
         "$(codrax_bin_abs)" ${CODRAX_PROVIDER_ARGS[@]+"${CODRAX_PROVIDER_ARGS[@]}"} --repo "$scratch_abs" --branch main --pipeline-max-steps "$WRITE_APPLY_PIPELINE_MAX_STEPS" \
           --mode=write \
+          ${observation_args[@]+"${observation_args[@]}"} \
           --log-level debug \
           --log-dir "$logdir_abs" \
           --request "$QUESTION"

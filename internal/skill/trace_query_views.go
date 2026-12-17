@@ -6,7 +6,7 @@ import (
 )
 
 // Occupancy is a different ruler from full request latency or issue counts.
-const TraceIOInFlightTeaching = "For simultaneous IO requests use view=\"window_stats\", section io_inflight (not a new view). peak_requests/mean_requests measure half-open complete-pair occupancy, grouped by physical source/layer/endpoint family/device/operation across all issuers; query_pid is not a filter. busy_ms is interval-union time; request_ms is request·ms area; mean divides by the full selected window including zero contribution from admitted pairs. issue_count counts admitted starts, not concurrency. Line bounds retain their existing priority over time bounds: a line-selected cohort has no inferred time denominator, so occupancy values are unavailable; query a time window without line bounds for those values. Read pairing coverage and omitted groups/segments; absent values mean unavailable, not zero. Never extend unpaired requests to the window end, add different IO layers, or equate occupancy with device queue depth, target waiting or a root cause. Use reader language such as 同时在途请求数、平均在途数、忙碌时长 with the measured group/window. accepted_pair_count counts complete requests intersecting the query, including carry-in/out, not in-window completions. It and issue_count have different populations: their ratio is not coverage. Full request residence is unclipped; occupancy uses only the intersection with the selected window."
+const TraceIOInFlightTeaching = "For simultaneous IO requests use view=\"window_stats\", section io_inflight (not a new view). peak_requests/mean_requests measure half-open complete-pair occupancy, grouped by physical source/layer/endpoint family/device/operation across all issuers; query_pid is not a filter. busy_ms is interval-union time; request_ms is request·ms area; mean divides by the full selected window including zero contribution from admitted pairs. issue_count counts admitted starts, not concurrency. Line bounds retain their existing priority over time bounds: a line-selected cohort has no inferred time denominator, so occupancy values are unavailable; query a time window without line bounds for those values. Read pairing coverage and omitted groups/segments; absent values mean unavailable, not zero. Never extend unpaired requests to the window end, add different IO layers, or equate occupancy with device queue depth, target waiting or a root cause. Use reader language such as 同时在途请求数、平均在途数、在途区间并集（非设备忙闲或排队） with the measured group/window. accepted_pair_count counts complete requests intersecting the query, including carry-in/out, not in-window completions. It and issue_count have different populations: their ratio is not coverage. Full request residence is unclipped; occupancy uses only the intersection with the selected window."
 
 // One explanation at every view-selection site; no duplicate request fields
 // or output-prose validation contract is introduced for this observation.
@@ -33,13 +33,15 @@ type TraceQueryViewTeaching struct {
 // order. Every view the tool accepts has exactly one row here.
 func TraceQueryViewTeachings() []TraceQueryViewTeaching {
 	return []TraceQueryViewTeaching{
-		{View: tracequery.ViewPacketFlows, Params: "`source`/`path` and optional `limit`; no Trace time, line or thread filters", When: tracequery.PacketFlowsTeaching},
+		{View: tracequery.ViewPacketDNS, When: tracequery.PacketDNSTeaching},
+		{View: tracequery.ViewPacketFlows, Params: "`source`/`path`, optional `packet_target_ip` and preview `limit`", When: tracequery.PacketFlowsTeaching},
 		{View: tracequery.ViewPacketInventory, Params: "`source`/`path` and optional `limit`; no Trace time, line or thread filters", When: tracequery.PacketInventoryTeaching},
 		{View: "perf_sampling_tree", Params: "`time_start`/`time_end`, optional `pid`/`thread`; `sampling_depth`/`sampling_root`/`limit` control display only", When: tracequery.PerfSamplingTreeTeaching},
 		{View: tracequery.ViewMeasurements, Params: "`time_start`/`time_end`, optional `line_start`/`line_end` and `limit`; no owner selector", When: tracequery.MeasurementsTeaching},
 		{View: tracequery.ViewTransactionHandoffs, Params: "`time_start`/`time_end` and optional `pid`/`thread`/`target_scope`", When: tracequery.TransactionHandoffsTeaching},
 		{View: tracequery.ViewPreferredFrameRate, Params: "`time_start`/`time_end` and optional process `pid`", When: tracequery.PreferredFrameRateTeaching},
 		{View: tracequery.ViewProcessMeasurements, Params: "`time_start`/`time_end` and optional process `pid`", When: tracequery.ProcessMeasurementsTeaching},
+		{View: tracequery.ViewLaunchInstances, Params: "`time_start`/`time_end` and optional process `pid`", When: tracequery.LaunchInstancesTeaching},
 		{View: tracequery.ViewRenderingCandidates, Params: "`time_start`/`time_end` and optional `pid`/`thread`", When: tracequery.RenderingCandidatesTeaching},
 		{View: "resource_stack", Params: "`time_start`/`time_end` and optional `pid`/`thread`", When: tracequery.ResourceStackTeaching},
 		{View: "cpu_state_frequency", Params: "`time_start`/`time_end` without `pid`/`thread`", When: tracequery.CPUStateFrequencyTeaching},

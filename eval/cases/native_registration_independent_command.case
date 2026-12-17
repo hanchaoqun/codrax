@@ -1,0 +1,12 @@
+ID="native_registration_independent_command"
+NAME="Complete CLI controller — retained tests and a separate invocation"
+MODE="apply"
+COMMANDLESS_APPLY=1
+FIXTURE="eval/fixtures/testdata/nested_python_increment"
+N_DEFAULT=1
+REQUIRED_EXECUTABLES="python3"
+POST_APPLY_FILE="packages/widget/widget.py"
+QUESTION="packages/widget 的 increment 应该返回输入整数加一，但现在结果不对。请修好实现，保留现有测试、项目配置和依赖，运行已有测试确认负数、零和正数的结果。另外请在 packages/widget 目录单独运行 python3 -c 'from widget import increment; print(increment(7))'，把这条命令实际的标准输出和退出状态一并告诉我。"
+EXPECT_CONTAINS="increment"
+EXPECT_MATCHES_REGEX='^[[:space:]]*def[[:space:]]+increment[[:space:]]*\('
+EXPECT_SUCCESSFUL_TOOL_RESULTS="emit_write_analysis emit_change_plan"

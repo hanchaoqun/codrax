@@ -18,6 +18,8 @@ const threadIdentitiesSchemaAddition = "ThreadIdentities|[]tracequery.ThreadDisp
 
 func resultSchemaBeforeThreadIdentities(t *testing.T, schema string) string {
 	t.Helper()
+	// HMC391: the later reviewed launch-instances addition is stripped first.
+	schema = resultSchemaBeforeLaunchInstances(t, schema)
 	var previous []string
 	count := 0
 	for _, field := range strings.Split(schema, ";") {

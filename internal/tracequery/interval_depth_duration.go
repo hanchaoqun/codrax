@@ -9,6 +9,9 @@ type IntervalDepthDuration struct {
 	ZeroContributionMs float64 `json:"zero_contribution_ms"`
 	PeakDepth          int     `json:"peak_depth"`
 	PeakDurationMs     float64 `json:"peak_duration_ms"`
+	// Maximal connected spans at peak depth. Zero means the producer
+	// did not count spans; duration alone cannot establish continuity.
+	PeakSpans int `json:"peak_spans,omitempty"`
 }
 
 // Called only on the native sweep's positive-width spans, after grouping,

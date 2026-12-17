@@ -344,10 +344,9 @@ func runPlanVerificationProbes(ctx *types.BusContext, source string) (*verificat
 	// (or previously successful) aggregate into a new passing verification.
 	markVerificationInterrupted(ctx.Context().Err(), report)
 	report.EnsureVerificationStatus()
-	report.VerificationConfidence = mergeVerificationConfidenceRecords(
-		report.VerificationConfidence,
-		verificationConfidenceRecordsFromReport(plan, report),
-	)
+	// This report can be merged into a later suite run. Don't persist a
+	// missing project witness before that suite has had a chance to run.
+	report.VerificationConfidence = verificationConfidenceRecords(plan, report, nil)
 	return &verificationProbeRunResult{
 		Report:                report,
 		Output:                renderVerificationProbeOutput(probes, outputs),

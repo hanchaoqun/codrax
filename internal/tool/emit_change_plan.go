@@ -218,7 +218,7 @@ func (t *EmitChangePlan) Parameters() json.RawMessage {
                 "expected_stdout": {
                   "type": "array",
                   "items": {"type": "string"},
-                  "description": "Optional exact substrings that must appear in stdout for the probe to pass."
+                  "description": __VERIFICATION_PROBE_STDOUT_DESCRIPTION__
                 },
                 "contract_refs": {
                   "type": "array",
@@ -288,7 +288,7 @@ func (t *EmitChangePlan) Parameters() json.RawMessage {
           "expected_stdout": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "Optional exact substrings that must appear in stdout for the probe to pass."
+            "description": __VERIFICATION_PROBE_STDOUT_DESCRIPTION__
           },
           "contract_refs": {
             "type": "array",
@@ -367,9 +367,8 @@ func (t *EmitChangePlan) Execute(ctx *types.BusContext, params json.RawMessage) 
 	dec.DisallowUnknownFields()
 	var p emitChangePlanParams
 	if err := dec.Decode(&p); err != nil {
-		res, retErr := failStrictDecodeWithErrorMessage(t.Name(), time.Now(), err, nil, params, "emit_change_plan rejected: ", ". "+emitChangePlanSchemaReminder)
-		pack := planRepairPackFromToolRepair(t.Name(), "strict_decode_failed", res.Summary, res.Repair)
-		return attachPlanRepairPack(res, pack), retErr
+		res, decodeErr := failStrictDecodeWithErrorMessage(t.Name(), time.Now(), err, nil, params, t.Name()+" rejected: ", "")
+		return withPlanDecodeRepair(res, decodeErr, &p, err, emitChangePlanSchemaReminder)
 	}
 	p.VerificationProbes = append(p.VerificationProbes, changeLocalVerificationProbes(p.Changes)...)
 

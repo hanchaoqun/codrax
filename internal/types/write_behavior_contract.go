@@ -16,18 +16,21 @@ const WritePlacementRefsTeaching = "Use placement_refs[] only for active hard-re
 // emit_write_analysis; downstream validators only check IDs/enums/coverage
 // relationships and never infer contract semantics from prose.
 type WriteBehaviorContract struct {
-	ID          string                      `json:"id"`
-	Kind        WriteBehaviorContractKind   `json:"kind"`
-	Polarity    WriteBehaviorPolarity       `json:"polarity,omitempty"`
-	Subject     string                      `json:"subject,omitempty"`
-	Operator    WriteBehaviorOperator       `json:"operator,omitempty"`
-	Expected    string                      `json:"expected,omitempty"`
-	Transition  *WriteBehaviorTransition    `json:"transition,omitempty"`
-	Placement   *WriteRenderedTextPlacement `json:"placement,omitempty"`
-	Comparator  *WriteBehaviorComparator    `json:"comparator,omitempty"`
-	EvidenceRef string                      `json:"evidence_ref,omitempty"`
-	Required    bool                        `json:"required,omitempty"`
-	Source      string                      `json:"source,omitempty"`
+	ID       string                    `json:"id"`
+	Kind     WriteBehaviorContractKind `json:"kind"`
+	Polarity WriteBehaviorPolarity     `json:"polarity,omitempty"`
+	Subject  string                    `json:"subject,omitempty"`
+	Operator WriteBehaviorOperator     `json:"operator,omitempty"`
+	Expected string                    `json:"expected,omitempty"`
+	// CommandObservation is an analyzer-owned specification, never permission
+	// to execute or proof that either output channel has been observed.
+	CommandObservation *WriteCommandObservation    `json:"command_observation,omitempty"`
+	Transition         *WriteBehaviorTransition    `json:"transition,omitempty"`
+	Placement          *WriteRenderedTextPlacement `json:"placement,omitempty"`
+	Comparator         *WriteBehaviorComparator    `json:"comparator,omitempty"`
+	EvidenceRef        string                      `json:"evidence_ref,omitempty"`
+	Required           bool                        `json:"required,omitempty"`
+	Source             string                      `json:"source,omitempty"`
 }
 
 // WriteBehaviorTransition carries an ordered state/protocol witness without
@@ -262,6 +265,9 @@ func IsKnownWriteRenderedTextRelation(v string) bool {
 	}
 }
 
+// MaxWriteBehaviorContracts is the retained roster budget, including fallback obligations.
+const MaxWriteBehaviorContracts = 12
+
 // NormalizeWriteBehaviorContracts validates and normalizes analyzer-emitted
 // contract atoms. When no structured atoms are emitted but expected_outcomes
 // exist, it creates generic observable atoms that preserve the outcome text
@@ -319,7 +325,11 @@ func normalizeWriteBehaviorContractsReserving(in []WriteBehaviorContract, expect
 			c.Operator = WriteBehaviorOpSatisfies
 		}
 		c.Subject = strings.TrimSpace(c.Subject)
-		c.Expected = strings.TrimSpace(c.Expected)
+		// An empty command satisfies means "report only". Trimming a
+		// nonempty operand to "" would silently discharge an assertion.
+		if c.CommandObservation == nil || (c.CommandObservation.Channel == WriteCommandExitCode && c.Operator != WriteBehaviorOpSatisfies) {
+			c.Expected = strings.TrimSpace(c.Expected)
+		}
 		c.Transition = NormalizeWriteBehaviorTransition(c.Transition)
 		c.Placement = NormalizeWriteRenderedTextPlacement(c.Placement, c.Expected)
 		if c.Expected == "" && c.Placement != nil {
@@ -327,7 +337,7 @@ func normalizeWriteBehaviorContractsReserving(in []WriteBehaviorContract, expect
 		}
 		c.Comparator = normalizeWriteBehaviorComparator(c.Comparator, c.Operator)
 		c.EvidenceRef = strings.TrimSpace(c.EvidenceRef)
-		if c.Expected == "" && c.Subject == "" && c.Transition == nil && c.Placement == nil {
+		if c.Expected == "" && c.Subject == "" && c.Transition == nil && c.Placement == nil && c.CommandObservation == nil {
 			continue
 		}
 		if _, ok := seen[c.ID]; ok {
@@ -363,9 +373,8 @@ func normalizeWriteBehaviorContractsReserving(in []WriteBehaviorContract, expect
 				WriteBehaviorContractSourcePlanningOnlyUngrounded,
 		})
 	}
-	const maxContracts = 12
-	if len(out) > maxContracts {
-		out = out[:maxContracts]
+	if len(out) > MaxWriteBehaviorContracts {
+		out = out[:MaxWriteBehaviorContracts]
 	}
 	return out
 }
@@ -676,7 +685,7 @@ func IsHardRequiredWriteBehaviorContract(c WriteBehaviorContract) bool {
 	if IsExpectedOutcomeFallbackWriteBehaviorContract(c) {
 		return false
 	}
-	if c.Placement != nil {
+	if c.Placement != nil || c.CommandObservation != nil {
 		return true
 	}
 	switch c.Operator {

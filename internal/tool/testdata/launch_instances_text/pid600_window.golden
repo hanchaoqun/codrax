@@ -1,0 +1,23 @@
+## 启动实例（launch_instances）
+查询窗口=[10.017000,10.026000]秒；来源="<capture>"；状态=available；目标进程pid=600（按宿主进程号匹配）；采集范围=[10.001000,10.020000]秒；complete=true。
+实例：全采集=11，目标范围=3（其中窗口外=1），窗口内=2，列出=2，按上限省略=0。
+各进程窗口内实例数：600=2（省略进程=0）。
+- 实例 container_process:600/g1#1；类型=container_process；进程=600 第1代 序号=1；列出依据=target_process；窗口关系=inside。
+  启动记录："ActivityThreadMain"；TID=600 进程=600；begin=行17@10.017000秒 end=行18@10.018000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  阶段："bindApplication"；TID=600 进程=600；begin=行19@10.019000秒 end=行20@10.020000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  记录间隔（unattributed）：行18@10.018000秒→行19@10.019000秒，时长=1.000ms，窗口内=1.000ms。
+- 实例 container_activity:600/g1#1；类型=container_activity；进程=600 第1代 序号=1；列出依据=target_process；窗口关系=inside；class=com.c.Trampoline；parent=container_process:600/g1#1。
+  启动记录："activityStart"；TID=600 进程=600；begin=行21@10.021000秒 end=行26@10.026000秒；completion=closed；时长=5.000ms；窗口关系=inside 窗口内=5.000ms。
+  阶段："performCreate:" class="com.c.Trampoline"；TID=600 进程=600；begin=行22@10.022000秒 end=行23@10.023000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  阶段："activityResume"；TID=600 进程=600；begin=行24@10.024000秒 end=行25@10.025000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  端点 app_first_frame_callback：not_witnessed；依据=no_leader_frame_callback_after_resume_in_instance_segment。
+  端点 app_first_content_draw：not_witnessed；依据=no_self_reported_surface_with_activity_class。
+  端点 display_presented：not_witnessed；依据=no_exact_presentation_record。
+  端点 interactive：not_witnessed；依据=no_interactive_token。
+- 进程 600 第1代：start_kind=created_in_capture（sched_wakeup_new）start=行2@10.002000秒 creator_tid=400 creator_pid=400 specialization=未记录；end_kind=alive_at_capture_end end=未记录；namespace_pid=未发布（ambiguous_not_published）；名称=new/t。
+- 关系 same_process_generation（exact=true）：container_activity:600/g1#1 → container_process:600/g1#1。
+- 关系 same_process_generation（exact=true）：container_activity:600/g1#2 → container_process:600/g1#1。
+关系：窗口内=2，列出=2，按上限省略=0。
+未归属记录：窗口内=0，列出=0，省略=0。
+- 来源表注释行（visibility=typed_comment_only）：table=app_startup row_id=3 owner_pid=600 start_ns=10010000000 end_ns=10020000000 窗口关系=begins_before。
+来源表注释行：窗口内=1，列出=1，省略=0，归属进程未知=0；注释行不是启动实例。

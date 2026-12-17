@@ -112,6 +112,7 @@ func DecodeRuntimeMeasurementPublication(r ObservationRecord) (RuntimeMeasuremen
 		if uniqueMembers && table.MemberSet.valid(len(table.Rows)) &&
 			(r.ClaimAuthority == ObservationClaimAuthorityUnknown || r.ClaimAuthority == ObservationClaimAuthorityDirectObservation || r.ClaimAuthority == ObservationClaimAuthorityIndependentlyProven) {
 			p.Tables[i].coverageScope = &runtimeMeasurementCoverageScope{path: r.SourceRef.Path, windowStart: start, windowEnd: end, windowKnown: known,
+				predicate: r.Predicate, query: r.SourceRef.QueryScopeID, claimKey: r.ClaimKey,
 				targetPID: r.SourceRef.QueryTargetPID, targetThread: r.SourceRef.QueryTargetThread}
 		}
 		// Only a complete native, timed query roster can offer display binding.
@@ -130,8 +131,9 @@ func DecodeRuntimeMeasurementPublication(r ObservationRecord) (RuntimeMeasuremen
 // coalesced; conflicting publications withhold all views of that observation.
 // No values are merged across queries or sources.
 func BuildRuntimeMeasurementContract(input ObservationLedgerInput) *RuntimeMeasurementContract {
-	publications := collectRuntimeMeasurementPublications(input)
-	out := RuntimeMeasurementContract{Tables: coalesceRuntimeMeasurementPublications(publications)}
+	var out RuntimeMeasurementContract
+	publications := collectRuntimeMeasurementDisplayPublications(input, &out)
+	out.Tables = coalesceRuntimeMeasurementPublications(publications)
 	qualifyRuntimeMeasurementSourcePresentations(&out, publications)
 	out.answerDisplayIdentities = nativeAnswerDisplayPublicationIdentities(publications)
 	qualifyNativeMeasurementFacts(&out, publications)
@@ -142,10 +144,15 @@ func BuildRuntimeMeasurementContract(input ObservationLedgerInput) *RuntimeMeasu
 	out.eventRowListing, out.listedEventRows = input.runtimeMeasurementPairConsumer.finalizerEventRowDecision()
 	out.integrityCaveatForms = traceIntegrityCaveatFormIndex(input)
 	out.nativeBusinessDiagramAnnotations = buildNativeBusinessDiagramAnnotations(input, &out)
+	out.windowTableTwins = decideTraceWindowTableTwins(input, out.Tables)
 	return &out
 }
 
 func collectRuntimeMeasurementPublications(input ObservationLedgerInput) []RuntimeMeasurementPublication {
+	return collectRuntimeMeasurementDisplayPublications(input, nil)
+}
+
+func collectRuntimeMeasurementDisplayPublications(input ObservationLedgerInput, display *RuntimeMeasurementContract) []RuntimeMeasurementPublication {
 	type sourceWitness struct {
 		original string
 		replay   TraceQueryWindowReplayRef
@@ -206,6 +213,12 @@ func collectRuntimeMeasurementPublications(input ObservationLedgerInput) []Runti
 					if supplementary {
 						table = supplementaryRuntimeResourceTable(table)
 					}
+					// §391 N6: a memo-served result is keyed like a fresh one;
+					// the one decision (record and table guards) decides it.
+					if identity := r.TraceWindowTableIdentity(); identity != "" {
+						scope, _, _ := traceWindowTablePublicationCoordinate(r.ID)
+						table.traceWindowTable, table.traceWindowTableCalls = identity, [2]string{scope, r.SourceRef.QueryScopeID}
+					}
 					p.Tables[i] = table
 				}
 				if !validTables {
@@ -230,6 +243,7 @@ func collectRuntimeMeasurementPublications(input ObservationLedgerInput) []Runti
 					}
 					if !supplementary {
 						qualifyCurrentNativeMeasurementDisplay(&p, r.Predicate, original, witness.replay, requested, result.TraceViewCancellation != nil)
+						display.qualifyGroupColumns(p, r)
 					}
 				}
 				publications = append(publications, p)

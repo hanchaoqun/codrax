@@ -449,8 +449,9 @@ func (o *Orchestrator) runWriteControllerWorkflow(stepsUsed *int) error {
 			if o.busCtx.Mode == types.ModeApply && changePlanIsReadOnlyProof(plan) {
 				promoteActiveProofProbeOnlyBatchToVerifyOnly(&run)
 				updateWorkflowRunBatchStatus(&run, run.ActiveBatchID, types.WriteWorkflowBatchVerifying)
-				appendControllerProgress(&run, run.ActiveBatchID, "proof_probe_only_plan_ready",
-					"controller-owned proof follow-up produced no source edits and will execute the registered checks against the current worktree")
+				event := readOnlyProofEventFor(plan)
+				appendControllerProgress(&run, run.ActiveBatchID, event.prefix+"_plan_ready",
+					event.label+" contains no source edits; checks against the current worktree are pending")
 				o.persistWriteWorkflowRun(&run)
 				o.busCtx.TaskState.LastError = ""
 				continue
@@ -1569,6 +1570,33 @@ func changePlanIsNoChangeRequired(plan *types.ChangePlan) bool {
 
 func changePlanIsProofProbeOnly(plan *types.ChangePlan) bool {
 	return changePlanIsNoChangeRequired(plan) && len(plan.VerificationProbes) > 0
+}
+
+// Both read-only carriers share verification gates, not delivery identity.
+// Derive progress from the persisted plan, never from the requested route.
+type readOnlyProofEvent struct {
+	prefix, recovery, label string
+}
+
+func readOnlyProofEventFor(plan *types.ChangePlan) readOnlyProofEvent {
+	if types.IsPersistedNativeTestRegistrationPlan(plan) {
+		return readOnlyProofEvent{"native_test_registration", "controller_dispatch_recovered_native_test_registration_verify", "read-only project test registration"}
+	}
+	return readOnlyProofEvent{"proof_probe_only", "controller_dispatch_recovered_proof_probe_verify", "proof-only probe plan"}
+}
+
+func pendingReadOnlyProofDecision(run *types.WriteWorkflowRun, plan *types.ChangePlan, action writeflow.WorkflowAction) writeflow.WriteWorkflowDecision {
+	event := readOnlyProofEventFor(plan)
+	reason := "current worktree verification is pending for the " + event.label
+	if action == "" {
+		appendControllerProgress(run, run.ActiveBatchID, event.recovery, "controller dispatch failed; "+reason)
+	} else {
+		appendControllerProgress(run, run.ActiveBatchID, event.prefix+"_verify_action_overridden",
+			fmt.Sprintf("controller action %s suppressed; %s", action, reason))
+	}
+	return writeflow.NormalizeWriteWorkflowDecision(writeflow.WriteWorkflowDecision{
+		Action: writeflow.ActionVerifyBatch, ReasonCode: event.prefix + "_verify_required", Reason: reason,
+	})
 }
 
 // promoteActiveProofProbeOnlyBatchToVerifyOnly closes the controller-owned
@@ -2914,6 +2942,7 @@ func (o *Orchestrator) appendCumulativePatchReviewFollowupIfNeeded(run *types.Wr
 		return true, nil
 	}
 	items := selectImpactRepairQueueItems(plan, report, 0)
+	items = o.cumulativeReviewWork(run, plan, report, items)
 	items = filterPassedVerifyGraphTelemetryItems(run, run.ActiveBatchID, items, nativeTestFileRetryCandidates(o.busCtx.Mutable.ChangePlan(), report))
 	items = filterPassedVerifyAdvisoryProofTelemetryItems(report, items)
 	if len(items) == 0 {
@@ -2927,9 +2956,7 @@ func (o *Orchestrator) appendCumulativePatchReviewFollowupIfNeeded(run *types.Wr
 		appendStableUnavailableProofFollowupSuppressed(run, run.ActiveBatchID)
 		return false, nil
 	}
-	if len(items) > 4 {
-		items = items[:4]
-	}
+	items = reviewSeats(plan, items)
 	batch := newImpactRepairFollowupBatch(run, run.ActiveBatchID, "cumulative-review", items)
 	if proofFollowupWouldRepeatStableStaticVerification(probeAuthorityPlan, report, &batch, func(language string) bool {
 		return tool.VerificationProbeRuntimeAvailable(language, probeAuthorityPlan.WorktreePath)
@@ -3610,6 +3637,32 @@ func (o *Orchestrator) runControllerApplyPlanTransition(run *types.WriteWorkflow
 	return writeControllerApplyTransitionApplied, nil
 }
 
+// Only an explicitly requested verification-only review may refer to the
+// source batch's signed command. Never install its verdict or test results.
+func (o *Orchestrator) commandReviewContext(ctx context.Context, run *types.WriteWorkflowRun, plan *types.ChangePlan) context.Context {
+	active, ok := activeWorkflowBatch(run)
+	if plan == nil || plan.PatchEffect == nil || !ok || run.RunID == "" || active.PlanID != "" ||
+		active.ExecutionMode != types.WriteWorkflowBatchExecutionVerifyOnly || !activeBatchProofFollowupPurpose(run) {
+		return ctx
+	}
+	owner := workflowReportOwningBatch(run, plan.ID)
+	if owner == nil || owner.ID == "" || owner.ID == run.ActiveBatchID {
+		return ctx
+	}
+	for _, event := range run.ProgressLedger {
+		if event.BatchID != owner.ID || event.ReasonCode != "verification_proof_followup_requested" {
+			continue
+		}
+		attempt, ok := selectedWorkflowReportAttempt(run, plan.ID)
+		if !ok || attempt.Kind != "verify" || !reportartifact.IsExactID(attempt.ReportID) {
+			return ctx
+		}
+		source, _ := o.loadWorkflowAttemptReport(attempt)
+		return types.WithIndependentExecutionReview(ctx, plan, source)
+	}
+	return ctx
+}
+
 func (o *Orchestrator) runControllerVerifyBatch(stepsUsed *int) error {
 	if o == nil || o.busCtx == nil || o.busCtx.Mutable == nil {
 		return fmt.Errorf("write controller verify batch missing context")
@@ -3624,6 +3677,9 @@ func (o *Orchestrator) runControllerVerifyBatch(stepsUsed *int) error {
 		logging.Info("[orchestrator] controller verify skipped (--skip-verify); plan marked applied without test execution")
 		return nil
 	}
+	previous := o.busCtx.Ctx
+	defer func() { o.busCtx.Ctx = previous }()
+	o.busCtx.Ctx = o.commandReviewContext(o.busCtx.Context(), o.busCtx.Mutable.WriteWorkflowRun(), o.busCtx.Mutable.ChangePlan())
 	_, err := o.runControllerWriteStage(types.StageVerify, stepsUsed)
 	return err
 }
@@ -3661,9 +3717,7 @@ func (o *Orchestrator) syncMutablePlanStatusAfterVerify(report *types.ChangeRepo
 		plan.Status = types.PlanStatusApplied
 		plan.AppliedAt = &now
 	}
-	if o.busCtx.WorktreePath != "" {
-		plan.WorktreePath = o.busCtx.WorktreePath
-	}
+	o.recordPlanWorktreePath(plan)
 	applyVerifyCoverageToChangePlan(plan, report, err)
 	o.busCtx.Mutable.SetChangePlan(plan)
 	o.persistCurrentChangePlanSnapshot()
@@ -4236,9 +4290,7 @@ func (o *Orchestrator) markActivePlanUnverifiedAfterVerifyInfra(reason string) {
 	now := time.Now()
 	plan.Status = types.PlanStatusUnverified
 	plan.AppliedAt = &now
-	if o.busCtx.WorktreePath != "" {
-		plan.WorktreePath = o.busCtx.WorktreePath
-	}
+	o.recordPlanWorktreePath(plan)
 	o.busCtx.Mutable.SetChangePlan(plan)
 	o.persistPlanStatus(types.PlanStatusUnverified, &now)
 	logging.Info("[orchestrator] verify infra unavailable for plan %s (%s); marked unverified", plan.ID, strings.TrimSpace(reason))
@@ -4255,9 +4307,7 @@ func (o *Orchestrator) syncMutablePlanStatusAfterSkippedVerify() {
 	now := time.Now()
 	plan.Status = types.PlanStatusApplied
 	plan.AppliedAt = &now
-	if o.busCtx.WorktreePath != "" {
-		plan.WorktreePath = o.busCtx.WorktreePath
-	}
+	o.recordPlanWorktreePath(plan)
 	o.busCtx.Mutable.SetChangePlan(plan)
 }
 
@@ -6550,13 +6600,7 @@ func (o *Orchestrator) controllerDecisionFromTypedStateAfterDispatchError(run *t
 		}), true
 	}
 	if activeBatchProofProbeOnlyPendingVerify(run, plan) {
-		appendControllerProgress(run, batchID, "controller_dispatch_recovered_proof_probe_verify",
-			"controller dispatch failed, but typed workflow state requires verification of the proof-only probe plan")
-		return writeflow.NormalizeWriteWorkflowDecision(writeflow.WriteWorkflowDecision{
-			Action:     writeflow.ActionVerifyBatch,
-			ReasonCode: "proof_probe_only_verify_required",
-			Reason:     "typed workflow state requires verification of the proof-only probe plan",
-		}), true
+		return pendingReadOnlyProofDecision(run, plan, ""), true
 	}
 	if o.writePlanCanProceedWithoutApprovalPause(plan) {
 		appendControllerProgress(run, batchID, "controller_dispatch_recovered_ready_plan",
@@ -6621,13 +6665,7 @@ func (o *Orchestrator) normalizeControllerTypedStateDecision(decision writeflow.
 	}
 	if activeBatchProofProbeOnlyPendingVerify(run, plan) {
 		if controllerActionDelaysPostApplyVerify(decision.Action) {
-			appendControllerProgress(run, batchID, "proof_probe_only_verify_action_overridden",
-				fmt.Sprintf("controller action %s suppressed because the active proof-only probe plan has no verification verdict", decision.Action))
-			return writeflow.NormalizeWriteWorkflowDecision(writeflow.WriteWorkflowDecision{
-				Action:     writeflow.ActionVerifyBatch,
-				ReasonCode: "proof_probe_only_verify_required",
-				Reason:     "active proof-only probe plan requires a verification verdict before more planning",
-			})
+			return pendingReadOnlyProofDecision(run, plan, decision.Action)
 		}
 		return decision
 	}
@@ -6846,6 +6884,9 @@ func (o *Orchestrator) controllerVerifyOnlyDecision(decision writeflow.WriteWork
 		batch.ExecutionMode != types.WriteWorkflowBatchExecutionVerifyOnly ||
 		batch.Status == types.WriteWorkflowBatchComplete {
 		return writeflow.WriteWorkflowDecision{}, false
+	}
+	if plan := o.busCtx.Mutable.ChangePlan(); decision.Action != writeflow.ActionVerifyBatch && activeBatchProofProbeOnlyPendingVerify(run, plan) {
+		return pendingReadOnlyProofDecision(run, plan, decision.Action), true
 	}
 	switch batch.Status {
 	case types.WriteWorkflowBatchVerifying:
@@ -8464,16 +8505,12 @@ func lineLooksLikeCommentOnly(text string) bool {
 }
 
 func proofFollowupContractRefsFromCriteria(criteria []string, plan *types.ChangePlan) []string {
-	if len(criteria) == 0 || plan == nil || len(plan.BehaviorContracts) == 0 {
+	if len(criteria) == 0 || plan == nil {
 		return nil
 	}
-	valid := map[string]bool{}
-	for _, contract := range plan.BehaviorContracts {
-		id := strings.TrimSpace(contract.ID)
-		if id != "" {
-			valid[id] = true
-		}
-	}
+	// Durable criteria can predate retirement or command separation.
+	// Authorize additions against the same generation as the public emitter.
+	valid := types.ResolveChangePlanBehaviorContractIDs(plan).ProbeAndTestRefIDs()
 	var refs []string
 	for _, row := range criteria {
 		for _, field := range strings.Fields(row) {
@@ -8483,7 +8520,7 @@ func proofFollowupContractRefsFromCriteria(criteria []string, plan *types.Change
 			}
 			for _, raw := range strings.Split(value, ",") {
 				ref := strings.TrimSpace(raw)
-				if ref != "" && valid[ref] {
+				if _, ok := valid[ref]; ok {
 					refs = append(refs, ref)
 				}
 			}
@@ -8526,9 +8563,7 @@ func impactObligationRepairFollowupDecision(run *types.WriteWorkflowRun, activeB
 	if proofFollowupWouldRepeatStableUnavailableProbe(run, plan, report, items) {
 		return nil, true
 	}
-	if len(items) > 4 {
-		items = items[:4]
-	}
+	items = reviewSeats(plan, items)
 	purpose := repairFollowupPurposeForItems(items)
 	batch := newImpactRepairFollowupBatch(run, activeBatchID, repairFollowupBatchIDSuffix(purpose), items)
 	return &batch, false
@@ -9298,7 +9333,7 @@ func verificationProofProbePlanningFollowupDecisionWithRuntimeAvailability(
 	report *types.ChangeReport,
 	runtimeAvailable func(string) bool,
 ) (*writeflow.WriteBatchPlan, bool) {
-	return verificationProofProbePlanningFollowupDecisionWithCapability(run, plan, report, runtimeAvailable, false)
+	return verificationProofProbePlanningFollowupDecisionWithCapability(run, plan, report, runtimeAvailable, false, nil)
 }
 
 func verificationProofProbePlanningFollowupDecisionWithCapability(
@@ -9307,6 +9342,7 @@ func verificationProofProbePlanningFollowupDecisionWithCapability(
 	report *types.ChangeReport,
 	runtimeAvailable func(string) bool,
 	registrationAvailable bool,
+	reviewer *Orchestrator,
 ) (*writeflow.WriteBatchPlan, bool) {
 	if run == nil || plan == nil || report == nil ||
 		workflowProgressReasonCount(run, "", "verification_proof_probe_plan_requested") > 0 ||
@@ -9369,21 +9405,15 @@ func verificationProofProbePlanningFollowupDecisionWithCapability(
 	for _, row := range active.SuccessCriteria {
 		for _, field := range strings.Fields(row) {
 			if field == "verification_probe_required=true" {
-				criteria = append(criteria, row)
+				if proofCriterionNeedsAuthor(row, plan, report) {
+					criteria = append(criteria, row)
+				}
 				break
 			}
 		}
 	}
-	criteria = dedupTrimControllerStrings(criteria)
-	if len(criteria) == 0 {
-		return nil, false
-	}
-	if len(criteria) > 4 {
-		criteria = criteria[:4]
-	}
-
 	id := nextRepairBatchID(run, active.ID, "proof-probe-plan")
-	return &writeflow.WriteBatchPlan{
+	next := &writeflow.WriteBatchPlan{
 		ID:                   id,
 		Goal:                 "Obtain fresh executable verification evidence for the remaining typed proof obligations against the already-applied worktree, using the verification plan shapes authorized for this dispatch; keep changes empty unless a later typed verification failure proves a production repair is needed.",
 		Purpose:              "verification_proof_followup",
@@ -9393,7 +9423,21 @@ func verificationProofProbePlanningFollowupDecisionWithCapability(
 		ExpectedPaths:        append([]string(nil), active.ExpectedPaths...),
 		SuccessCriteria:      criteria,
 		DependsOn:            []string{active.ID},
-	}, true
+	}
+	// Reconcile only after every execution guard and before the empty-queue
+	// decision or cap. Never mutate the completed batch.
+	if reviewer != nil && reviewer.busCtx != nil && reviewer.busCtx.Mutable != nil {
+		next.SuccessCriteria = reviewer.remainingReviewCriteria(run, plan, report, next)
+		next.SuccessCriteria = reviewer.refillReviewTargets(run, active, plan, report, ledger, next.SuccessCriteria)
+	}
+	next.SuccessCriteria = dedupTrimControllerStrings(next.SuccessCriteria)
+	if len(next.SuccessCriteria) == 0 {
+		return nil, false
+	}
+	if len(next.SuccessCriteria) > 4 {
+		next.SuccessCriteria = next.SuccessCriteria[:4]
+	}
+	return next, true
 }
 
 // verificationProofFailuresAreOnlyNonAuthoritativeProbeCommands recognizes a
@@ -11086,6 +11130,9 @@ func (o *Orchestrator) publishWriteWorkflowCompletionResult(run types.WriteWorkf
 		result = strings.TrimSpace(fallback)
 	}
 	if terminal := renderWriteWorkflowTerminalStatus(run, o.busCtx.Language); terminal != "" {
+		if observed := types.RenderIndependentCommandResult(o.busCtx.Mutable.ChangePlan(), o.busCtx.Mutable.ChangeReport(), isLangZh(o.busCtx.Language)); observed != "" {
+			result = strings.TrimRight(result, "\n") + "\n\n" + observed
+		}
 		result = strings.TrimRight(result, "\n") + terminal
 	}
 	o.setWriteWorkflowCompletionResult(run, result)

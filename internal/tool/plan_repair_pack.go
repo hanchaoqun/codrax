@@ -1,11 +1,82 @@
 package tool
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
 	"github.com/hanchaoqun/codrax/internal/types"
 )
+
+// Keep the emitter's strict failure and any higher-priority repair intact.
+func withPlanDecodeRepair(res types.ToolResult, retErr error, dst any, err error, reminder string) (types.ToolResult, error) {
+	if res.Repair == nil {
+		if repair := planStringArrayRepair(err, dst); repair != nil {
+			res.Repair = repair
+			res.Summary += ". " + repair.Hint
+			retErr = fmt.Errorf("%w. %s", retErr, repair.Hint)
+		}
+	}
+	res.Summary += ". " + reminder
+	pack := planRepairPackFromToolRepair(res.ToolName, "strict_decode_failed", res.Summary, res.Repair)
+	return attachPlanRepairPack(res, pack), retErr
+}
+
+// encoding/json reports type string for a bad []string element, and
+// []string for a bad carrier. Recover the declared field from the actual
+// decoder type; never infer it from the value or coerce the submission.
+func planStringArrayRepair(err error, dst any) *types.ToolRepair {
+	var mismatch *json.UnmarshalTypeError
+	if !errors.As(err, &mismatch) || mismatch.Field == "" {
+		return nil
+	}
+	t := reflect.TypeOf(dst)
+	path := "$"
+	for _, field := range strings.Split(mismatch.Field, ".") {
+		for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice {
+			if t.Kind() == reflect.Slice {
+				path += "[]"
+			}
+			t = t.Elem()
+		}
+		if t.Kind() != reflect.Struct {
+			return nil
+		}
+		// Some Go versions name promoted fields' embedding structs in
+		// the decoder path. Untagged embeddings are not JSON objects.
+		if f, ok := t.FieldByName(field); ok && f.Anonymous && f.Tag.Get("json") == "" {
+			t = f.Type
+			continue
+		}
+		t = strictDecodeStructJSONFields(t)[field]
+		if t == nil {
+			return nil
+		}
+		path += "." + field
+	}
+	if t != reflect.TypeOf([]string{}) {
+		return nil
+	}
+	part := "whole field"
+	if mismatch.Type == t.Elem() {
+		part = "array element"
+	} else if mismatch.Type != t {
+		return nil
+	}
+	advice := "; keep every intended entry and quote each string, including numeric text"
+	switch path {
+	case "$.verification_probes[].expected_stdout", "$.changes[].verification_probes[].expected_stdout":
+		advice = ". " + types.VerificationProbeExpectedStdoutTeaching
+	}
+	return &types.ToolRepair{
+		Code:   "plan_string_array_shape",
+		Fields: []string{path},
+		Hint:   path + " must be a native JSON array of strings. Invalid " + part + advice,
+	}
+}
 
 const (
 	planRepairToolCode    = types.PlanRepairToolCode

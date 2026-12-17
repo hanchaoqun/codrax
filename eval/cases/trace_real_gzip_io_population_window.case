@@ -1,0 +1,9 @@
+# Candidate only. The blind question carries no reference answers. Checks below are harness-only.
+ID="trace_real_gzip_io_population_window"
+NAME="实采 gzip · 窗内 IO 请求分组与解释"
+QUESTION="请看这份采集，170438.570 到 170438.575 秒这段里，按能从记录区分的请求层级、设备和操作分别列出：同时在途最多和平均各有多少请求，至少有一个请求在途持续了多久，请求数随时间累积的面积是多少？也请区分这段时间发起的请求、和这段时间有重叠且能完整配对的请求，说明两者交集。这样的数据能说明什么？"
+: "${CODRAX_REAL_RQ_GZIP_INPUT:?set CODRAX_REAL_RQ_GZIP_INPUT to the hash-pinned original gzip capture}"
+HTRACE_FILE="$CODRAX_REAL_RQ_GZIP_INPUT"
+FIXTURE="eval/fixtures/stub_repo"
+N_DEFAULT=1
+EXPECT_SUCCESSFUL_TOOL_RESULTS="trace_query"

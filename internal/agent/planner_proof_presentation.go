@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -45,42 +46,52 @@ func (v *plannerProofPresentation) ownsCriterion(row string) bool {
 }
 
 // Only a controller-shaped behavior obligation for an exact contract in the
-// private grant can be presented as eligible for either form. An unrecognized
+// private grant gets a more specific evidence requirement. An unrecognized
 // or probe-only row keeps its original wording. No task or answer prose is
 // read, and this projection is never consumed by a validation gate.
 func (v *plannerProofPresentation) criterion(row string) string {
 	if v == nil || v.grant == nil {
 		return row
 	}
-	fields := strings.Fields(row)
-	known := map[string]string{}
-	required := -1
-	for i, f := range fields {
-		key, val, ok := strings.Cut(f, "=")
-		if !ok {
-			return row
-		}
-		switch key {
-		case "impact_obligation", "kind", "contract_ref", "evidence_ref", "verification_probe_required":
-			if _, duplicate := known[key]; duplicate {
-				return row
-			}
-			known[key] = val
-			if f == "verification_probe_required=true" {
-				required = i
-			}
-		}
-	}
-	if required < 0 || known["kind"] != "behavior_contract" || known["impact_obligation"] == "" {
+	criterion, ok := types.ParseProofBehaviorCriterion(row)
+	if !ok {
 		return row
 	}
-	id := known["contract_ref"]
-	if id == "" {
-		id = known["evidence_ref"]
-	}
+	fields := strings.Fields(row)
+	id, required := criterion.Ref, criterion.Required
 	for _, contract := range v.grant.Contracts {
 		if id != "" && id == contract.ID {
 			fields[required] = "fresh_verification_evidence_required=true"
+			if contract.CommandObservation != nil {
+				fields[required] = "independent_command_receipt_required=true"
+			}
+			// Older criteria use evidence_ref as the obligation ID. Only
+			// the current grant can supply the actual source coordinate.
+			ledger := !criterion.Legacy && slices.Contains(fields, "source=verification_proof_ledger")
+			if _, ok := types.ParseAnswerSourceLocationSurface(contract.EvidenceRef); ok {
+				out := fields[:0]
+				for _, f := range fields {
+					if f != "evidence_ref="+id && !(ledger && f == "evidence_ref=change_plan_behavior_contract") {
+						out = append(out, f)
+					}
+				}
+				if criterion.Legacy {
+					out = append(out, "contract_ref="+id)
+				}
+				fields = append(out, "source_ref="+contract.EvidenceRef)
+			}
+			if c := contract.Comparator; contract.CommandObservation == nil && c != nil && c.Relation == types.WriteBehaviorComparatorSameAs && c.EvidenceRef != contract.EvidenceRef {
+				if _, ok := types.ParseAnswerSourceLocationSurface(c.EvidenceRef); ok {
+					fields = append(fields, "comparison_ref="+c.EvidenceRef)
+				}
+			}
+			if ledger {
+				for i, f := range fields {
+					if strings.HasPrefix(f, "impact_obligation=verification-proof-ledger:") {
+						fields[i] = strings.ReplaceAll(f, "\x00", `\u0000`)
+					}
+				}
+			}
 			return strings.Join(fields, " ")
 		}
 	}

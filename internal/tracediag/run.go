@@ -317,8 +317,8 @@ func stepQuery(step *Step, flavorHint tracequery.TraceFlavor) tracequery.Query {
 // traceDiagWindowedIndexMinBytes mirrors the tool layer's 64MiB windowed-
 // index threshold (internal/tool/trace_query.go traceQueryWindowedIndexMinBytes,
 // :78; not importable — internal/tool is off-limits to this package by the
-// §28.12 boundary rule). Below it a full index is cheap and correct for
-// every view. Literal-pinned by TestWindowedIndexMirrorLiteralsPinned: if the
+// §28.12 boundary rule). Below it a full index is attempted first.
+// Literal-pinned by TestWindowedIndexMirrorLiteralsPinned: if the
 // tool side moves, that pin turns red and the mirror is re-audited.
 const traceDiagWindowedIndexMinBytes int64 = 64 << 20
 
@@ -341,11 +341,8 @@ func traceDiagWindowedIndexTimePadding(view string) float64 {
 	}
 }
 
-// buildStepIndex builds the engine index for index-backed steps: small traces
-// take the plain full build; large traces with an explicit window take the
-// windowed build so GB-scale collection stays feasible. The engine's typed
-// IndexEventLimitError surfaces verbatim as a step failure — its message
-// carries the narrow-the-window guidance the customer needs.
+// buildStepIndex shares the tool's density recovery. Large or composite
+// sources with explicit bounds still go directly to the scoped build.
 func buildStepIndex(ctx context.Context, tracePath string, step *Step) (*tracequery.Index, error) {
 	info, err := os.Stat(tracePath)
 	if err != nil {
@@ -353,12 +350,6 @@ func buildStepIndex(ctx context.Context, tracePath string, step *Step) (*tracequ
 	}
 	_, _, windowSet := step.WindowBounds()
 	explicitWindow := windowSet || step.LineStart > 0 || step.LineEnd > 0
-	if !traceDiagUseWindowedIndex(tracePath, info.Size(), explicitWindow) {
-		if stepIndexMaxEvents > 0 {
-			return tracequery.BuildIndexWithOptions(ctx, tracePath, tracequery.BuildOptions{MaxEvents: stepIndexMaxEvents})
-		}
-		return tracequery.BuildIndex(ctx, tracePath)
-	}
 	padding := traceDiagWindowedIndexTimePadding(step.View)
 	start, end, _ := step.WindowBounds()
 	opts := tracequery.BuildOptions{
@@ -376,6 +367,10 @@ func buildStepIndex(ctx context.Context, tracePath string, step *Step) (*tracequ
 	}
 	if stepIndexMaxEvents > 0 {
 		opts.MaxEvents = stepIndexMaxEvents
+	}
+	opts.CollectBlockInFlight = step.View == "window_stats" && windowSet && step.LineStart == 0 && step.LineEnd == 0
+	if !traceDiagUseWindowedIndex(tracePath, info.Size(), explicitWindow) {
+		return tracequery.BuildIndexFullFirst(ctx, tracePath, stepIndexMaxEvents, opts, nil)
 	}
 	return tracequery.BuildIndexWithOptions(ctx, tracePath, opts)
 }

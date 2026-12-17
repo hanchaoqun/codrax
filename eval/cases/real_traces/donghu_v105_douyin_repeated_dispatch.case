@@ -1,0 +1,11 @@
+# Same complete 105/Douyin container-start capture as the broad-window control.
+# Narrow business interval only; sleep/wake/switch tuples are in the independent oracle.
+ID="donghu_v105_douyin_repeated_dispatch"
+NAME="Douyin Lite cold start — consecutive wake and dispatch cycles"
+QUESTION="这份冷启动采集中，2669.330000 到 2669.374000 秒之间，主线程 64884 的几次等待是怎样结束的？请按时间说明是谁唤醒它、它何时真正运行、在哪个 CPU，两者之间等了多久。只解释能在记录中对上的部分。"
+: "${CODRAX_HMC379_DOUYIN_CONTAINER:?set CODRAX_HMC379_DOUYIN_CONTAINER to the pinned whole capture}"
+HTRACE_FILE="$CODRAX_HMC379_DOUYIN_CONTAINER"
+FIXTURE="eval/fixtures/stub_repo"
+N_DEFAULT=1
+EXPECT_SUCCESSFUL_TOOL_RESULTS="trace_query"
+EXPECT_PRIMARY_CONTAINS="64884"

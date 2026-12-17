@@ -43,7 +43,9 @@ func TestRunTestsRegisteredRetainedSourceContract(t *testing.T) {
 			runtime.ID, runtime.Kind = "runtime", types.WriteBehaviorObservable
 			absent := explanation
 			absent.ID, absent.Operator = "absent-explanation", types.WriteBehaviorOpNotContains
-			source.BehaviorContracts = append(source.BehaviorContracts, want, explanation, other, runtime, absent)
+			sparse := want
+			sparse.ID, sparse.EvidenceRef = "sparse-background", retained+":2,4"
+			source.BehaviorContracts = append(source.BehaviorContracts, want, explanation, other, runtime, absent, sparse)
 			if err := ctx.Mutable.AuthorizeNativeTestRegistration(ctx.RepoRoot, delivery, source.BehaviorContracts, source.TargetPaths); err != nil {
 				t.Fatal(err)
 			}
@@ -65,11 +67,19 @@ func TestRunTestsRegisteredRetainedSourceContract(t *testing.T) {
 				ctx.RepoRoot, ctx.MainRepoRoot = foreign.RepoRoot, foreign.MainRepoRoot
 			}
 			report := existingTestDeliveryPublicRun(t, ctx)
+			for _, comp := range report.RegisteredSourceComparisons {
+				if comp.ContractRef == sparse.ID {
+					t.Fatalf("a sparse evidence list was executed as a single-line source comparison: %+v", comp)
+				}
+			}
 			for _, records := range [][]types.VerificationConfidenceRecord{report.VerificationConfidence, types.EffectiveVerificationConfidence(plan, report)} {
 				var exact, mismatch bool
 				for _, rec := range records {
 					if rec.Category != "source_contract_refs" {
 						continue
+					}
+					if slices.Contains(rec.ContractRefs, sparse.ID) {
+						t.Fatal("sparse evidence list certified or reported as actually compared")
 					}
 					if slices.Contains(rec.ContractRefs, want.ID) {
 						exact = rec.Status == "satisfied" && rec.WitnessKind == types.WriteBehaviorWitnessSourceText

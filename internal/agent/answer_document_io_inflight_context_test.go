@@ -89,6 +89,9 @@ func TestIOInFlightPublicFinalizerContext(t *testing.T) {
 						}
 					}
 					for surface, line := range map[string]string{"initial": finalLine, "semantic": semanticLine} {
+						if want.family == "block_rq" && want.dev == "8,0" && want.op == "R" && !strings.Contains(line, "paired_starts_in_window=3") {
+							t.Errorf("%s lost the measured intersection of the four pairs and six arrivals: %s", surface, line)
+						}
 						peakDuration := fmt.Sprintf("峰值持续时间：%g ms（同时 %g 个，占全窗 %g%%，分母 10 ms）；本组零贡献 %g ms。", want.peakMS, want.peak, want.peakMS*10, 10-want.busy)
 						for _, token := range []string{"endpoint_family=" + want.family, "dev=" + want.dev, "op=" + want.op, "all_issuers", "accepted_complete_pairs", "1.000000..1.010000", "requests", "request·ms", peakDuration} {
 							if !strings.Contains(line, token) {

@@ -269,7 +269,7 @@ func (t *RunTests) Parameters() json.RawMessage {
         "working_dir": {"type": "string", "description": "Repo-relative working directory. Empty or . means repo root."},
         "code": {"type": "string", "description": "Inline probe code. Raise AssertionError or a non-zero SystemExit for an expected behaviour failure."},
         "timeout_seconds": {"type": "integer", "description": "Probe timeout in seconds, capped by the executor."},
-        "expected_stdout": {"type": "array", "items": {"type": "string"}, "description": "Optional stdout fragments that must be present for the probe to pass."},
+        "expected_stdout": {"type": "array", "items": {"type": "string"}, "description": __VERIFICATION_PROBE_STDOUT_DESCRIPTION__},
         "contract_refs": {"type": "array", "items": {"type": "string"}, "description": "Optional behavior contract ids this probe intends to check; declaration alone is not assertion proof."},
         "placement_refs": {"type": "array", "items": {"type": "string"}, "description": "` + types.WritePlacementRefsTeaching + `"},
         "changed_symbol_refs": {"type": "array", "items": {"type": "string"}, "description": "Optional changed identities exercised by this probe. Use a language-level symbol name for symbols and path:<repo-relative-file> for files/modules."}
@@ -432,10 +432,11 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 		report.TestSurface = &surfaceCopy
 		report.ExecutedCommands = append([]types.ExecutedCommand(nil), executedCmds...)
 		report.ExistingTestExecutions = append([]types.ExistingTestExecutionReceipt(nil), existingTestExecutions...)
-		// Registered native assertions use the full current-execution receipt
+		// Native method citations use the full current-execution receipt
 		// join while building confidence, before the usual final channel stamp.
 		// Do not relabel dry-run probes or a report owned by another channel.
-		if !dryRunProbe && report.Channel == "" && types.IsPersistedNativeTestRegistrationPlan(authorityPlan) {
+		if !dryRunProbe && report.Channel == "" &&
+			(types.IsPersistedNativeTestRegistrationPlan(authorityPlan) || len(report.ExistingTestExecutions) != 0) {
 			report.Channel = types.ChangeReportChannelPostApplyVerify
 		}
 		report.VerificationDiagnostics = mergeVerificationDiagnostics(
@@ -468,6 +469,15 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 		}
 		applyChangedPathVerificationCoverageForPlan(ctx, authorityPlan, report, enforceCompleteCoverage)
 		if !dryRunProbe && auditWorktree {
+			if ctx.PipelineStage == types.StageVerify {
+				if report.Channel == "" {
+					report.Channel = types.ChangeReportChannelPostApplyVerify
+				}
+				if report.GeneratedAt.IsZero() {
+					report.GeneratedAt = time.Now()
+				}
+				observeReviewedCommand(ctx, authorityPlan, report, timeout)
+			}
 			// The locked re-verify inherits the caller's timeout_seconds:
 			// a slow suite that passed under it must not be killed under
 			// the default in its locked re-run.
@@ -488,6 +498,9 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 				report.Channel = types.ChangeReportChannelPostApplyVerify
 			}
 			report = types.EffectiveExistingTestExecutionReport(authorityPlan, report)
+			if report.IndependentExecution != nil {
+				report.VerificationConfidence = types.EffectiveVerificationConfidence(authorityPlan, report)
+			}
 		}
 		return report
 	}
@@ -512,6 +525,9 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 		}
 		installRunTestsReport(ctx, report, dryRunProbe)
 		if plan := ctx.Mutable.ChangePlan(); plan != nil {
+			if cmdResult := types.RenderIndependentCommandResult(plan, report, false); cmdResult != "" {
+				base += "\n\n" + cmdResult
+			}
 			if identities := types.RenderCurrentNativeTestIdentitySnapshot(plan.ID, report); identities != "" {
 				base += "\n\n" + identities
 			}
@@ -2175,7 +2191,7 @@ func verificationProbeMissingObservedContractRefs(plan *types.ChangePlan, report
 	}
 	contracts := types.ChangePlanVerificationBehaviorContracts(plan)
 	required := types.RequiredWriteBehaviorContractIDs(contracts, true)
-	covered := types.CoveredWriteBehaviorContractIDs(contracts, verificationConfidenceRecordsFromReport(plan, report))
+	covered := types.CoveredWriteBehaviorContractIDs(contracts, verificationConfidenceRecords(plan, report, nil))
 	return sortedStringSet(subtractStringSet(required, covered))
 }
 
@@ -2276,7 +2292,10 @@ func renderPlannerVerificationProbeSummary(report *types.ChangeReport, surface t
 	var b strings.Builder
 	fmt.Fprintf(&b, "[run_tests: planner_probe verdict=%s] bounded planner observation: %d/%d passed.", verdict, passed, total)
 	if cand := selectedSurfaceCandidate(surface); cand != nil && cand.HasTestSignal {
-		fmt.Fprintf(&b, " Project suite candidate %s was detected but was not executed by this planner probe; this observation does not replace a project-suite verdict.", cand.ID)
+		fmt.Fprintf(&b, " Default project suite candidate %s was detected but was not executed by this planner probe; this observation does not replace a project-suite verdict.", cand.ID)
+	}
+	if prefix := plannerProbeProjectScopePrefix(report); prefix != "" {
+		fmt.Fprintf(&b, " If declaring an assertion from the unexecuted candidate in the probe directory, prefix both assertion_suite and assertion_id once with %q.", prefix)
 	}
 	if status == types.VerificationStatusPassed {
 		if report.HasTargetExecutionCoverage() {
@@ -3567,6 +3586,13 @@ func mergeVerificationDiagnostics(existing, next []types.VerificationDiagnostic)
 }
 
 func verificationConfidenceRecordsFromReport(plan *types.ChangePlan, report *types.ChangeReport) []types.VerificationConfidenceRecord {
+	return verificationConfidenceRecords(plan, report, projectTestObservationConfidenceRecords(plan, report))
+}
+
+// Probe-only reports have no project execution to assess yet. Only the
+// assembled report (including early exits) supplies project observations;
+// these still pass through the same independent-command authority check.
+func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeReport, projectObservations []types.VerificationConfidenceRecord) []types.VerificationConfidenceRecord {
 	if report == nil {
 		return nil
 	}
@@ -3589,7 +3615,7 @@ func verificationConfidenceRecordsFromReport(plan *types.ChangePlan, report *typ
 	for _, cmd := range report.ExecutedCommands {
 		out = append(out, verificationConfidenceFromCommand(cmd, status)...)
 	}
-	out = append(out, projectTestObservationConfidenceRecords(plan, report)...)
+	out = append(out, projectObservations...)
 	if plan != nil && reportHasPassedVerificationProbeObservation(report) {
 		contracts := types.ChangePlanVerificationBehaviorContracts(plan)
 		required := types.HardRequiredWriteBehaviorContractIDs(contracts)
@@ -3664,7 +3690,7 @@ func verificationConfidenceRecordsFromReport(plan *types.ChangePlan, report *typ
 					Category:     "probe_contract_refs",
 					Status:       "missing",
 					Severity:     "warning",
-					ReasonCode:   "verification_probe_missing_required_contract_ref",
+					ReasonCode:   types.VerificationProbeMissingRequiredContractReasonCode,
 					ContractRefs: missing,
 					Detail:       "passed verification probes did not supply admissible observations for every required behavior contract; declared refs alone are not assertion evidence",
 				})
@@ -3813,7 +3839,7 @@ func verificationConfidenceRecordsFromReport(plan *types.ChangePlan, report *typ
 			}
 		}
 	}
-	return mergeVerificationConfidenceRecords(nil, out)
+	return mergeVerificationConfidenceRecords(nil, types.IndependentCommandConfidence(plan, out))
 }
 
 func projectTestObservationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeReport) []types.VerificationConfidenceRecord {
@@ -3862,7 +3888,7 @@ func projectTestObservationConfidenceRecords(plan *types.ChangePlan, report *typ
 		})
 	}
 	if refs := sortedStringSet(subtractStringSet(declared, observed)); len(refs) > 0 {
-		detail := "declared project-test observations did not have both a successful exact typed candidate execution and the same passed assertion-scoped result identity"
+		detail := "declared project-test observations lacked a successful exact candidate, the same passed assertion identity, or applicable cited test-method evidence"
 		if plan.NativeTestRegistration != nil || plan.PersistenceKind == types.PlanPersistenceNativeTestRegistration {
 			detail = "registered test observations lacked a successful exact candidate, the same passed assertion identity, or applicable cited test-method evidence"
 		}
@@ -6325,7 +6351,9 @@ def defs_for(tbl):
             out.add(sym.get_name())
     return out
 
-module_defs = defs_for(table)
+# Preflight checks a file-backed module. Its loader sets __file__ in module
+# globals; the -c interpreter running this checker has no such builtin.
+module_defs = defs_for(table) | {"__file__"}
 issues = []
 
 def walk(tbl, visible, qualname):

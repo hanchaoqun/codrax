@@ -22,6 +22,16 @@ type AnswerSourceLocationSurface struct {
 // known source/config path suffix + numeric line (or line range). It does not
 // depend on language-specific keywords or symbol spellings.
 func ParseAnswerSourceLocationSurface(label string) (AnswerSourceLocationSurface, bool) {
+	loc, ok := parseRawSourceLocationSurface(label)
+	if ok {
+		loc.File = displayAnswerLocationFile(loc.File)
+	}
+	return loc, ok
+}
+
+// Keep the repository-relative spelling for callers that require canonical
+// file identity. Display cleanup can turn a leading ".//" into a leading "/".
+func parseRawSourceLocationSurface(label string) (AnswerSourceLocationSurface, bool) {
 	raw := strings.TrimSpace(label)
 	if raw == "" || strings.ContainsAny(raw, "\n\r") {
 		return AnswerSourceLocationSurface{}, false
@@ -53,7 +63,7 @@ func ParseAnswerSourceLocationSurface(label string) (AnswerSourceLocationSurface
 		return AnswerSourceLocationSurface{}, false
 	}
 	return AnswerSourceLocationSurface{
-		File:      displayAnswerLocationFile(file),
+		File:      file,
 		LineStart: lineStart,
 		LineEnd:   lineEnd,
 	}, true

@@ -271,7 +271,11 @@ func TestHMC282NativeNotesAliasInheritsOnlyActualComponents(t *testing.T) {
 	if err := os.WriteFile(path, []byte(trace.String()), 0600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, _ := hmc275IOContext(t, []string{path, path}, []map[string]any{{"time_start": 1.0, "time_end": 1.01}, {}})
+	// §391 B3: the alias is between different identities with equal content
+	// (the later call's records carry no in-process identity); witnesses of
+	// one identity are not aliased but not listed twice
+	// (TestHMC275PublicPartialTimelineAliasNeverClaimsComplete/one_identity).
+	ctx, _ := hmc275IOContextWith(t, []string{path, path}, []map[string]any{{"time_start": 1.0, "time_end": 1.01}, {}}, hmc275UnkeyLaterWitnesses)
 	choices, _ := runtimeMeasurementHandoffRoster(types.BuildAnswerSemanticViewForAgentContext(ctx).RuntimeMeasurementContract.Choices(), 32)
 	for _, exhausted := range []bool{false, true} {
 		p := &answerDocNativePresentationReceipt{}

@@ -211,7 +211,10 @@ func renderWriteControllerTaskSection(ctx *types.AgentContext) string {
 	if len(behaviorContracts) > 0 {
 		b.WriteString("- behavior_contracts:\n")
 		for _, c := range behaviorContracts {
-			fmt.Fprintf(&b, "  - id=%s kind=%s operator=%s expected=%s", c.ID, c.Kind, c.Operator, c.Expected)
+			fmt.Fprintf(&b, "  - id=%s kind=%s operator=%s expected=%s", c.ID, c.Kind, c.Operator, c.ExpectedForDisplay())
+			if c.CommandObservation != nil {
+				fmt.Fprintf(&b, " %s", c.CommandObservation.Framing())
+			}
 			if c.Polarity != "" {
 				fmt.Fprintf(&b, " polarity=%s", c.Polarity)
 			}

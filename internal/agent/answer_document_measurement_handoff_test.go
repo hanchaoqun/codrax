@@ -17,8 +17,8 @@ func TestRuntimeMeasurementActualFinalizerHandoff(t *testing.T) {
 				before, _ := json.Marshal(result)
 				view := types.BuildAnswerSemanticViewForAgentContext(ctx)
 				choices := view.RuntimeMeasurementContract.Choices()
-				if len(native.Groups) != 4 || len(choices) != 27 {
-					t.Fatalf("actual producer must retain 12 paired tables and add 15 endpoint tables: groups=%d tables=%d", len(native.Groups), len(choices))
+				if len(native.Groups) != 4 || len(choices) != 12+15+2 {
+					t.Fatalf("expected unchanged 12 paired and 15 endpoint tables plus group roster and endpoint partition: groups=%d tables=%d", len(native.Groups), len(choices))
 				}
 				assertRuntimeMeasurementFixturePopulations(t, result, choices)
 				prompt := (&answerDocumentEvaluator{}).BuildInitialInstruction(ctx, nil)
@@ -61,10 +61,12 @@ func assertRuntimeMeasurementFixturePopulations(t *testing.T, result types.ToolR
 			wantViews = append(wantViews, types.RuntimeMeasurementMembers)
 		case "io_activity":
 			wantViews = append(wantViews, types.RuntimeMeasurementDistribution)
+		case types.RuntimeIOInFlightGroupsPredicate:
+			wantViews = []types.RuntimeMeasurementView{types.RuntimeMeasurementMembers, types.RuntimeMeasurementDistribution}
 		default:
 			t.Fatalf("unexpected selectable producer %q", row.Predicate)
 		}
-		if row.Role != types.AnswerAggregateRoleSupportingCoverage || len(p.Tables) != 3 {
+		if row.Role != types.AnswerAggregateRoleSupportingCoverage || len(p.Tables) != len(wantViews) {
 			t.Fatalf("measurement changed authority or view count: %+v", row)
 		}
 		groups[row.Predicate]++
@@ -82,8 +84,8 @@ func assertRuntimeMeasurementFixturePopulations(t *testing.T, result types.ToolR
 			}
 		}
 	}
-	if !reflect.DeepEqual(groups, map[string]int{"io_inflight": 4, "io_activity": 5}) || len(publications) != 27 || len(choices) != 27 {
-		t.Fatalf("12 paired + 15 activity tables changed: groups=%v publications=%d choices=%d", groups, len(publications), len(choices))
+	if !reflect.DeepEqual(groups, map[string]int{"io_inflight": 4, "io_activity": 5, types.RuntimeIOInFlightGroupsPredicate: 1}) || len(publications) != 12+15+2 || len(choices) != 12+15+2 {
+		t.Fatalf("12 paired + 15 activity + roster and partition tables changed: groups=%v publications=%d choices=%d", groups, len(publications), len(choices))
 	}
 	for _, table := range choices {
 		key := table.ObservationID + "/" + string(table.View)

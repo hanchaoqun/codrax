@@ -1,0 +1,242 @@
+package tool
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/hanchaoqun/codrax/internal/tracequery"
+	"github.com/hanchaoqun/codrax/internal/types"
+)
+
+// The partition counts admitted pairs, while issues also includes starts not
+// admitted as pairs. Validate once before projecting either margin; no
+// endpoint is inferred from clipped intervals, displayed witnesses or totals.
+type ioInFlightEndpointAccount struct {
+	tracequery.IOInFlightEndpointWindowCounts
+	issues int
+}
+
+func ioInFlightEndpoints(c *tracequery.IOInFlightEndpointWindowCounts, total, issues int, pairedStarts *int) (ioInFlightEndpointAccount, bool) {
+	if c == nil {
+		return ioInFlightEndpointAccount{}, false
+	}
+	remaining := total
+	for _, n := range [...]int{c.BothInside, c.IssueOnly, c.CompleteOnly, c.NeitherInside} {
+		if n < 0 || n > remaining {
+			return ioInFlightEndpointAccount{}, false
+		}
+		remaining -= n
+	}
+	a := ioInFlightEndpointAccount{*c, issues}
+	started := a.pairedStarts()
+	if remaining != 0 || started > issues || (pairedStarts != nil && *pairedStarts != started) {
+		return ioInFlightEndpointAccount{}, false
+	}
+	return a, true
+}
+
+func (a ioInFlightEndpointAccount) pairedStarts() int      { return a.BothInside + a.IssueOnly }
+func (a ioInFlightEndpointAccount) pairedCompletions() int { return a.BothInside + a.CompleteOnly }
+
+// Arrivals and intersecting pairs need not be subsets of one another.
+// Account for both sides without allocating family-wide diagnostics.
+func (a ioInFlightEndpointAccount) balanceNote() string {
+	inside := a.pairedStarts()
+	outside := a.CompleteOnly + a.NeitherInside
+	if outside == 0 && inside == a.issues {
+		return ""
+	}
+	return fmt.Sprintf("窗内发起 %d＝配对 %d＋未纳入 %d；相交配对 %d＝窗内发起 %d＋窗外发起 %d。", a.issues, inside, a.issues-inside, inside+outside, inside, outside)
+}
+
+func (a ioInFlightEndpointAccount) cells() []string {
+	return []string{strconv.Itoa(a.BothInside), strconv.Itoa(a.IssueOnly), strconv.Itoa(a.CompleteOnly), strconv.Itoa(a.NeitherInside)}
+}
+
+// A roster row has no endpoint columns. Keep the validated partition
+// alongside that row, independently of a distribution or subtotal selector.
+func (a ioInFlightEndpointAccount) partitionNote() string {
+	return fmt.Sprintf("已配对请求：两端在窗 %d、仅发起 %d、仅完成 %d、两端在窗外 %d。", a.BothInside, a.IssueOnly, a.CompleteOnly, a.NeitherInside)
+}
+
+func (a ioInFlightEndpointAccount) countsNote(layer, family, dev, op string) string {
+	return fmt.Sprintf("%s/%s %s %s：窗内发起事件 %d；已配对请求中，发起在窗内 %d，完成在窗内 %d，两端均在窗内 %d。",
+		sanitizeForBanner(layer), sanitizeForBanner(family), sanitizeForBanner(dev), sanitizeForBanner(op), a.issues, a.pairedStarts(), a.pairedCompletions(), a.BothInside)
+}
+
+func ioInFlightEndpointCells(c *tracequery.IOInFlightEndpointWindowCounts, total, issues int, pairedStarts *int) []string {
+	a, ok := ioInFlightEndpoints(c, total, issues, pairedStarts)
+	if !ok {
+		return nil
+	}
+	return a.cells()
+}
+
+func ioInFlightHasEndpointWindow(s *tracequery.IOInFlightStats) bool {
+	return s != nil && s.Window != nil && s.LineStart == 0 && s.LineEnd == 0 &&
+		s.Window.StartTs < s.Window.EndTs && !math.IsInf(s.Window.StartTs, 0) && !math.IsInf(s.Window.EndTs, 0)
+}
+
+func ioInFlightGroupEndpoints(s *tracequery.IOInFlightStats, g tracequery.IOInFlightGroup) (ioInFlightEndpointAccount, bool) {
+	if !ioInFlightHasEndpointWindow(s) {
+		return ioInFlightEndpointAccount{}, false
+	}
+	return ioInFlightEndpoints(g.EndpointWindowCounts, g.AcceptedPairCount, g.IssueCount, g.PairedStartsInWindow)
+}
+
+func ioInFlightEndpointNote(stats *tracequery.IOInFlightStats, g tracequery.IOInFlightGroup) string {
+	a, ok := ioInFlightGroupEndpoints(stats, g)
+	if !ok {
+		return ""
+	}
+	return a.countsNote(g.Layer, g.EndpointFamily, g.Dev, g.Operation) + a.balanceNote() +
+		fmt.Sprintf("已配对请求的实际时点：发起和完成均在窗内 %d，仅发起在窗内 %d，仅完成在窗内 %d，两者均在窗外 %d。", a.BothInside, a.IssueOnly, a.CompleteOnly, a.NeitherInside)
+}
+
+// A full census of exactly one group already has a current, source-bound
+// summary selector. A one-row preview of a larger census does not.
+func ioInFlightSingleGroup(stats *tracequery.IOInFlightStats) bool {
+	return stats.GroupCount == 1 && stats.OmittedGroups == 0 && len(stats.Groups) == 1 &&
+		len(stats.OperationRollups) == 0 && stats.OmittedOperationRollups == 0
+}
+
+func ioInFlightEndpointColumns() []string {
+	return []string{"两端均在窗内", "仅发起在窗内", "仅完成在窗内", "两端均在窗外"}
+}
+
+func ioResidenceNote(r *tracequery.IOInFlightResidenceRange, count int) string {
+	if r == nil || count <= 0 || !(0 <= r.Min && r.Min <= r.Max) || math.IsInf(r.Max, 0) {
+		return ""
+	}
+	return fmt.Sprintf("完整驻留 %.12g–%.12g ms（未裁窗）；", r.Min, r.Max)
+}
+
+const ioDepthBoundary = "面积逐笔累计，并集只计一次。峰值不代表设备排队深度；不能据此判断设备排队与否、忙闲或线程等待。"
+
+// Explain the measured ratio, not a synthetic request or a device state.
+// Use the sweep's own denominator, even if the table shows only one group.
+func ioAreaNote(v *tracequery.IOInFlightValues, d *tracequery.IntervalDepthDuration) string {
+	if v == nil || d == nil || !(d.WindowMs > 0) || math.IsInf(d.WindowMs, 0) ||
+		!(v.RequestMs >= 0 && v.MeanRequests >= 0) || math.IsInf(v.RequestMs, 0) || math.IsInf(v.MeanRequests, 0) ||
+		v.RequestMs/d.WindowMs != v.MeanRequests {
+		return ""
+	}
+	return fmt.Sprintf("%.12g 请求·ms ÷ %.12g ms ≈ %.12g 个。", v.RequestMs, d.WindowMs, v.MeanRequests)
+}
+
+// Native notes use one-based display positions like the endpoint margins.
+// Include only rows in this view: a rollup has no position on the roster.
+func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups bool) []string {
+	var rows []string
+	add := func(i int, r *tracequery.IOInFlightResidenceRange, count int, account ioInFlightEndpointAccount, ok bool, values *tracequery.IOInFlightValues, depth *tracequery.IntervalDepthDuration) {
+		note := ioResidenceNote(r, count)
+		if ok {
+			note += account.balanceNote()
+			if !includeRollups { // distribution rows already contain all four cells
+				note += account.partitionNote()
+			}
+		}
+		// Read from this group's sweep (including the rollup's own sweep),
+		// never from rounded busy time, peak duration or another row.
+		if depth != nil && depth.WindowMs > 0 && !math.IsInf(depth.WindowMs, 0) &&
+			depth.ZeroContributionMs >= 0 && depth.ZeroContributionMs <= depth.WindowMs {
+			note += fmt.Sprintf("本组零贡献 %.12g ms。", depth.ZeroContributionMs)
+			note += disjointPeakDuration(depth)
+			note += ioAreaNote(values, depth)
+		}
+		if note != "" {
+			note = fmt.Sprintf("第 %d 行 %s", i+1, note)
+		}
+		rows = append(rows, note)
+	}
+	for i, g := range stats.Groups {
+		a, ok := ioInFlightGroupEndpoints(stats, g)
+		add(i, g.FullResidenceMs, g.AcceptedPairCount, a, ok, g.Values, g.DepthDuration)
+	}
+	if includeRollups {
+		for i, g := range stats.OperationRollups {
+			a, ok := ioInFlightEndpoints(g.EndpointWindowCounts, g.AcceptedPairCount, g.IssueCount, nil)
+			add(len(stats.Groups)+i, g.FullResidenceMs, g.AcceptedPairCount, a, ok && ioInFlightHasEndpointWindow(stats), g.Values, g.DepthDuration)
+		}
+	}
+	return rows
+}
+
+func ioInFlightRollupSummary(g tracequery.IOInFlightOperationRollup) string {
+	a, ok := ioInFlightEndpoints(g.EndpointWindowCounts, g.AcceptedPairCount, g.IssueCount, nil)
+	if !ok {
+		return ""
+	}
+	v := ioInFlightValueCells(g.Values)
+	return a.countsNote(g.Layer, g.EndpointFamily, g.Dev, fmt.Sprintf("同层同设备 %d 种操作合并", g.OperationCount)) +
+		ioResidenceNote(g.FullResidenceMs, g.AcceptedPairCount) + a.balanceNote() + disjointPeakDuration(g.DepthDuration) +
+		fmt.Sprintf("配对 %d；均在窗内 %d，仅发起 %d，仅完成 %d，两端均在窗外 %d；在途并集 %s ms，累计 %s 请求·ms，峰值 %s 请求，平均 %s 请求。不能据此判断设备排队。",
+			g.AcceptedPairCount, a.BothInside, a.IssueOnly, a.CompleteOnly, a.NeitherInside, v[2], v[3], v[0], v[1])
+}
+
+// Both views use the same parent dimensions as the accepted-pair witnesses.
+// The distribution inserts a scope column before the operation column.
+func ioInFlightGrouping(details, operationColumn int, hasSubtotals bool) *types.RuntimeMeasurementGrouping {
+	g := &types.RuntimeMeasurementGrouping{
+		DetailRows: details,
+		DetailBy:   map[string]int{"layer": 0, "endpoint_family": 1, "device": 2, "operation": operationColumn},
+	}
+	if hasSubtotals {
+		g.SubtotalBy = map[string]int{"layer": 0, "endpoint_family": 1, "device": 2}
+	}
+	return g
+}
+
+// A second view on the same original query. Unlike the members view, it
+// grants no roster/completion authority: subtotals overlap their detail rows.
+func ioInFlightEndpointDistribution(r types.ObservationRecord, stats *tracequery.IOInFlightStats) (types.RuntimeMeasurementTable, bool) {
+	columns := append([]string{"层级", "端点类型", "设备", "统计范围", "操作"}, ioInFlightEndpointColumns()...)
+	t := types.RuntimeMeasurementTable{ObservationID: r.ID, View: types.RuntimeMeasurementDistribution,
+		Label:   "已配对请求：发起与完成时点、在途时长",
+		Columns: append(columns, "已配对请求数", "窗内发起数（含未配对）", "最多同时在途（请求）", "平均在途（请求）", "在途区间并集（ms）", "累计请求时间（请求·ms）")}
+	if !ioInFlightHasEndpointWindow(stats) || ioInFlightSingleGroup(stats) {
+		return t, false
+	}
+	var rowNotes []string
+	add := func(path, layer, family, dev, scope, op string, total, issues int, c *tracequery.IOInFlightEndpointWindowCounts, started *int, v *tracequery.IOInFlightValues, combined bool) bool {
+		a, ok := ioInFlightEndpoints(c, total, issues, started)
+		if path != r.SourceRef.Path || !ok {
+			return false
+		}
+		row := append([]string{layer, family, dev, scope, op}, a.cells()...)
+		row = append(row, strconv.Itoa(total), strconv.Itoa(issues))
+		t.Rows = append(t.Rows, append(row, ioInFlightValueCells(v)...))
+		label := op
+		if combined {
+			op = scope
+			label = "合并"
+		}
+		t.RowLabels = append(t.RowLabels, layer+"/"+family+" "+dev+" "+label)
+		// The row address stays unambiguous even if long display names share
+		// a shortened banner. It is local to this table, not a causal binding.
+		rowNotes = append(rowNotes, fmt.Sprintf("第 %d 行 — %s", len(t.Rows), a.countsNote(layer, family, dev, op)))
+		return true
+	}
+	for _, g := range stats.Groups {
+		if !add(g.SourcePath, g.Layer, g.EndpointFamily, g.Dev, "单项操作", g.Operation, g.AcceptedPairCount, g.IssueCount, g.EndpointWindowCounts, g.PairedStartsInWindow, g.Values, false) {
+			return t, false
+		}
+	}
+	for _, g := range stats.OperationRollups {
+		if !add(g.SourcePath, g.Layer, g.EndpointFamily, g.Dev, fmt.Sprintf("同层同设备 %d 种操作合并", g.OperationCount), "全部已纳入操作", g.AcceptedPairCount, g.IssueCount, g.EndpointWindowCounts, nil, g.Values, true) {
+			return t, false
+		}
+	}
+	t.Notes = []string{fmt.Sprintf("查询窗 [%s, %s) 秒，按原始发起、完成时点分别分类；恰在右端的完成事件不在窗内，即使请求区间完全落在窗内。", traceQueryDisplaySeconds(stats.Window.StartTs), traceQueryDisplaySeconds(stats.Window.EndTs)), "来源：" + r.SourceRef.Path}
+	t.Grouping = ioInFlightGrouping(len(stats.Groups), 4, len(stats.OperationRollups) > 0)
+	t.AppendRowNotes(rowNotes)
+	// Preserve the source/window prefix and the boundary-note suffix in
+	// limited model previews, just as for the original distribution.
+	t.AppendRowDetails(fmt.Sprintf("完整配对后再限展示：单项操作共 %d 组，省略 %d 组；合并行省略 %d 组。合并行从该域的完整时间轴得出，不能再与明细相加。", stats.GroupCount, stats.OmittedGroups, stats.OmittedOperationRollups), ioInFlightRowMeasures(stats, true))
+	t.Notes = append(t.Notes,
+		"窗内发起事件还可能未配对；配对内完成数不是所有完成事件数。"+ioDepthBoundary+
+			strings.Join(ioInFlightCoverageNotes(stats, stats.Groups, stats.OperationRollups), ""))
+	return t, len(t.Rows) != 0
+}

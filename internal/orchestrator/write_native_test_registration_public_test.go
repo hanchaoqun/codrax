@@ -49,6 +49,10 @@ func controllerRegistrationTool(t *testing.T, ctx *types.BusContext, run func(*t
 // Public emit/apply tools and a real Git commit create source delivery. No
 // model-read receipt, registration, execution report or passing flag is forged.
 func newControllerRegistrationFixture(t *testing.T) controllerRegistrationFixture {
+	return newControllerRegistrationFixtureForDelivery(t, "")
+}
+
+func newControllerRegistrationFixtureForDelivery(t *testing.T, sliceID string) controllerRegistrationFixture {
 	t.Helper()
 	for _, executable := range []string{"git", "python3"} {
 		if _, err := exec.LookPath(executable); err != nil {
@@ -68,10 +72,23 @@ func newControllerRegistrationFixture(t *testing.T) controllerRegistrationFixtur
 	git("init", "-q")
 	git("add", ".")
 	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "-qm", "before")
+	mainRoot := root
+	if sliceID != "" {
+		session, err := worktree.Create(filepath.Join(mainRoot, ".codrax", "worktrees"), mainRoot, "native-registration-slice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := session.Discard(); err != nil {
+				t.Error(err)
+			}
+		})
+		root = session.Path()
+	}
 	mu := types.NewMutableState("correct increment and retain existing tests")
 	ir := &types.WriteAnalysisIR{Request: types.WriteRequestModel{Task: types.WriteTask{Kind: types.WriteTaskBugfix, Scope: types.ScopePackage, Summary: "increment adds one"}, BehaviorContracts: []types.WriteBehaviorContract{{ID: "increment-result", Kind: types.WriteBehaviorObservable, Operator: types.WriteBehaviorOpEquals, Expected: "increment(4) == 5", Required: true}}}}
 	mu.SetWriteAnalysisIR(ir)
-	ctx := &types.BusContext{Mutable: mu, RepoRoot: root, MainRepoRoot: root, WorkDir: t.TempDir(), Mode: types.ModeApply, PipelineStage: types.StagePlan}
+	ctx := &types.BusContext{Mutable: mu, RepoRoot: root, MainRepoRoot: mainRoot, WorkDir: t.TempDir(), Mode: types.ModeApply, PipelineStage: types.StagePlan}
 	controllerRegistrationTool(t, ctx, (&tool.EmitChangePlan{}).Execute, map[string]any{"request": "correct increment", "summary": "Correct the source while retaining existing tests.", "changes": []map[string]any{{"path": "value.py", "kind": "modify", "new_content": "def increment(value):\n    return value + 1\n", "rationale": "return the next integer"}}})
 	source := mu.ChangePlan()
 	ctx.PipelineStage = types.StageApply
@@ -83,7 +100,7 @@ func newControllerRegistrationFixture(t *testing.T) controllerRegistrationFixtur
 	if err != nil {
 		t.Fatal(err)
 	}
-	effect := writeflow.PatchEffectRecordFromUnifiedDiff(source.ID, "", "applied_commit", head+"^", head, diff)
+	effect := writeflow.PatchEffectRecordFromUnifiedDiff(source.ID, sliceID, "applied_commit", head+"^", head, diff)
 	source.PatchEffect, source.AppliedCommitSHA, source.WorktreePath, source.Status = &effect, head, root, types.PlanStatusApplied
 	mu.SetChangePlan(source)
 	ctx.PipelineStage = types.StageVerify

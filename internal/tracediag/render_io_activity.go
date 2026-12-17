@@ -25,6 +25,18 @@ func renderExactNativeDTO(v reflect.Value, path string, emit func(string), depth
 		if field.PkgPath != "" || jsonExcluded(field) {
 			continue
 		}
+		// DNS percentiles embed the three pair fields directly in JSON.
+		// Keep these witnesses on the percentile line at their wire paths.
+		if isEmbeddedDNSPair(t, field) {
+			for j := 0; j < value.NumField(); j++ {
+				f := value.Type().Field(j)
+				if f.PkgPath == "" && !jsonExcluded(f) && isScalarKind(f.Type.Kind()) {
+					tag := jsonTagName(f)
+					tokens = append(tokens, tag+"="+formatScalarForTag(value.Field(j), tag))
+				}
+			}
+			continue
+		}
 		if strings.Contains(field.Tag.Get("json"), ",omitempty") && isZeroValue(value) {
 			continue
 		}
@@ -49,7 +61,7 @@ func renderExactNativeDTO(v reflect.Value, path string, emit func(string), depth
 	}
 	for _, i := range orderedDetailFieldIndexes(v, policy) {
 		field, value := t.Field(i), v.Field(i)
-		if field.PkgPath != "" || jsonExcluded(field) {
+		if field.PkgPath != "" || jsonExcluded(field) || isEmbeddedDNSPair(t, field) {
 			continue
 		}
 		if value.Kind() == reflect.Pointer && (value.IsNil() || isScalarKind(value.Type().Elem().Kind())) {

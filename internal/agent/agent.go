@@ -2808,7 +2808,11 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 				if owner, ok := b.eval.(interface {
 					finalizerRequestObservation([]llm.Message, []llm.ToolSchema, error) FinalizerRequest
 				}); ok {
-					observe(owner.finalizerRequestObservation(requestMessages, effectiveTools, guardErr))
+					request := owner.finalizerRequestObservation(requestMessages, effectiveTools, guardErr)
+					input := answerRequestObservedLedgerInput(b.eval, ctx)
+					request.MeasurementTables = answerRequestMeasurementTables(input, requestMessages, effectiveTools)
+					request.CallCapacityStamps = answerRequestCallCapacityStamps(input, requestMessages)
+					observe(request)
 				}
 			}
 			if err := guardErr; err != nil {
@@ -4658,13 +4662,14 @@ func (b *BaseAgent) normalizeToolCallParamsWithContext(ctx *types.AgentContext, 
 		return calls
 	}
 
+	offered := answerOfferedSelectorsForRepairCheck(ctx)
 	var out []llm.ToolCall
 	for i, call := range calls {
 		if call.ParamSchemaValidationError != "" {
 			continue
 		}
 		schema := byName[call.Name]
-		normalized, changed := b.normalizeOneToolCallParams(call, schema, cfg)
+		normalized, changed := b.normalizeOneToolCallParams(call, schema, cfg, offered)
 		fingerprint := toolParamSchemaFingerprint(schema)
 		if !changed {
 			if fingerprint != "" && call.ParamSchemaFingerprint != fingerprint {
@@ -4694,7 +4699,28 @@ func (b *BaseAgent) normalizeToolCallParamsWithContext(ctx *types.AgentContext, 
 	return out
 }
 
-func (b *BaseAgent) normalizeOneToolCallParams(call llm.ToolCall, schema json.RawMessage, cfg types.ToolParamCompatConfig) (llm.ToolCall, bool) {
+// answerOfferedSelectorsForRepairCheck (§391 N7): an answer argument's
+// repaired subtree is checked against the schema the way its recovered JSON
+// is: a witnessing call's selector of a typed table identity is checked as
+// the offered selector it resolves to (tool.RuntimeMeasurementOfferedSelectors).
+// The call's own bytes are not rewritten; the contract is built only when a
+// repaired answer argument is checked.
+func answerOfferedSelectorsForRepairCheck(ctx *types.AgentContext) func(string, json.RawMessage) json.RawMessage {
+	var contract *types.RuntimeMeasurementContract
+	built := false
+	return func(name string, raw json.RawMessage) json.RawMessage {
+		if ctx == nil || name != "emit_answer_document" && name != "emit_answer_document_patch" {
+			return raw
+		}
+		if !built {
+			built = true
+			contract = types.BuildRuntimeMeasurementContract(types.ObservationLedgerInputFromAgentContext(ctx, types.ObservationPromptRecordLimit))
+		}
+		return tool.RuntimeMeasurementOfferedSelectors(raw, contract)
+	}
+}
+
+func (b *BaseAgent) normalizeOneToolCallParams(call llm.ToolCall, schema json.RawMessage, cfg types.ToolParamCompatConfig, offered func(string, json.RawMessage) json.RawMessage) (llm.ToolCall, bool) {
 	// Keep the original alternatives for the execution/answer owner. Even a
 	// local metadata/default repair must not map-decode away this ambiguity.
 	envelope := toolparam.InspectRawToolArgumentEnvelope(call.Params, schema)
@@ -4746,7 +4772,11 @@ func (b *BaseAgent) normalizeOneToolCallParams(call llm.ToolCall, schema json.Ra
 	}
 	out := call
 	out.Params = current
-	if err := toolparam.ValidateRepairs(current, schema, schemaReport); err != nil {
+	checked := current
+	if offered != nil {
+		checked = offered(call.Name, current)
+	}
+	if err := toolparam.ValidateRepairs(checked, schema, schemaReport); err != nil {
 		out.ParamSchemaFingerprint = ""
 		out.ParamSchemaValidationError = err.Error()
 		var violation *toolparam.SchemaViolation
@@ -5111,7 +5141,7 @@ func (b *BaseAgent) toolParamCompatConfig() types.ToolParamCompatConfig {
 	return types.ToolParamCompatConfig{}
 }
 
-func (b *BaseAgent) normalizeToolCallParamsForSchema(tc llm.ToolCall, schema json.RawMessage) (llm.ToolCall, bool) {
+func (b *BaseAgent) normalizeToolCallParamsForSchema(ctx *types.AgentContext, tc llm.ToolCall, schema json.RawMessage) (llm.ToolCall, bool) {
 	cfg := b.toolParamCompatConfig()
 	mode := cfg.NormalizedMode()
 	if mode != types.ToolParamCompatAudit && mode != types.ToolParamCompatRepair {
@@ -5120,7 +5150,7 @@ func (b *BaseAgent) normalizeToolCallParamsForSchema(tc llm.ToolCall, schema jso
 	if tc.ParamSchemaFingerprint != "" && tc.ParamSchemaFingerprint == toolParamSchemaFingerprint(schema) {
 		return tc, false
 	}
-	return b.normalizeOneToolCallParams(tc, schema, cfg)
+	return b.normalizeOneToolCallParams(tc, schema, cfg, answerOfferedSelectorsForRepairCheck(ctx))
 }
 
 // Keep schema display, execution fallback, and argument-envelope inspection on
@@ -5591,7 +5621,7 @@ func (b *BaseAgent) executeTool(ctx *types.AgentContext, tc llm.ToolCall, curren
 			b.observeToolRejected(ctx, tc, "tool_params_schema_rejected", "ambiguous_argument_envelope")
 			return toolParamsSchemaInvalidResult(tc, err.Error()), nil
 		}
-		if normalized, changed := b.normalizeToolCallParamsForSchema(tc, schema); changed {
+		if normalized, changed := b.normalizeToolCallParamsForSchema(ctx, tc, schema); changed {
 			b.observeToolParamsNormalized(ctx, tc, tc.Params, normalized.Params, "tool_param_schema_normalized")
 			tc = normalized
 		}

@@ -111,14 +111,17 @@ type nativeFactWitness struct {
 }
 
 type nativeFactRowWitness struct {
-	raw         *runtimeRawMeasurementWitness
-	measurement *runtimeMeasurementFactWitness
-	aggregate   AnswerAggregateKind
-	sampling    *runtimeSamplingPublicationWitness
-	resource    *runtimeResourcePublicationWitness
-	ioIdentity  *traceIORequestIdentity
-	ioTarget    traceIOProjectionTarget
-	caveats     []TraceIntegrityCaveatForm
+	dispatchNoteIndex int // 1-based link into this immutable encoded row; zero = no private live mint
+	raw               *runtimeRawMeasurementWitness
+	measurement       *runtimeMeasurementFactWitness
+	aggregate         AnswerAggregateKind
+	sampling          *runtimeSamplingPublicationWitness
+	resource          *runtimeResourcePublicationWitness
+	ioIdentity        *traceIORequestIdentity
+	ioTarget          traceIOProjectionTarget
+	caveats           []TraceIntegrityCaveatForm
+	windowTable       *traceWindowTableWitness // §391 T1: the live row's typed window-table identity
+	callStampAt       int                      // §391 B2: the live row's typed call capacity stamp position
 }
 
 func nativeFactWireValue(result ToolResult) nativeFactWire {
@@ -264,10 +267,20 @@ func freezeNativeFact(result ToolResult, census *runtimeCurrentQueryCensus) *ret
 			raw: row.runtimeRawMeasurementPublication, measurement: row.runtimeMeasurementFactIdentity,
 			aggregate: row.aggregateKind, sampling: row.runtimeSamplingPublication,
 			resource: row.runtimeResourcePublication, ioIdentity: row.ioRequestIdentity,
-			caveats: cloneTraceIntegrityCaveatForms(row.TraceIntegrityCaveatForms),
+			caveats:     cloneTraceIntegrityCaveatForms(row.TraceIntegrityCaveatForms),
+			windowTable: row.traceWindowTable,
+			callStampAt: row.traceQueryCallCapacityStampAt,
 		}
 		if row.IORequestEndpoints != nil {
 			private.ioTarget = row.IORequestEndpoints.projectionTarget
+		}
+		if row.traceWakeupDispatchMint != "" {
+			for i, note := range row.RichNotes {
+				if note == row.traceWakeupDispatchMint {
+					private.dispatchNoteIndex = i + 1
+					break
+				}
+			}
 		}
 		witness.rows = append(witness.rows, private)
 	}
@@ -288,10 +301,15 @@ func (f *retainedNativeFact) result() (ToolResult, bool) {
 	r.TraceBusinessSpanRefs = append([]TraceBusinessSpanRef(nil), f.witness.businessRefs...)
 	for i := range r.Observations {
 		row, private := &r.Observations[i], f.witness.rows[i]
+		if i := private.dispatchNoteIndex; i > 0 && i <= len(row.RichNotes) {
+			row.traceWakeupDispatchMint = row.RichNotes[i-1]
+		}
 		row.runtimeRawMeasurementPublication, row.runtimeMeasurementFactIdentity = private.raw, private.measurement
 		row.aggregateKind, row.runtimeSamplingPublication, row.runtimeResourcePublication = private.aggregate, private.sampling, private.resource
 		row.ioRequestIdentity, row.IORequestEndpoints = private.ioIdentity, wire.IOEndpoints[i]
 		row.TraceIntegrityCaveatForms = cloneTraceIntegrityCaveatForms(private.caveats)
+		row.traceWindowTable = private.windowTable
+		row.traceQueryCallCapacityStampAt = private.callStampAt
 		if row.IORequestEndpoints != nil {
 			row.IORequestEndpoints.projectionTarget = private.ioTarget
 		}

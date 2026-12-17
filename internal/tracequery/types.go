@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/hanchaoqun/codrax/internal/attachment"
+	"github.com/hanchaoqun/codrax/internal/pcapinput"
 	"github.com/hanchaoqun/codrax/internal/tracewire"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
@@ -742,6 +743,9 @@ type Index struct {
 	LineCount        int
 	ScannedLineCount int
 	Windowed         bool
+	// Accessible only to the selected-window in-flight census. Never use this
+	// as physical topology for the outer index or for another endpoint family.
+	blockInFlightProjection *blockInFlightProjection
 	// pairingTopologyComplete is the precise proof that a Windowed index carries
 	// the complete physical endpoint topology required by elapsed/IPC pairing.
 	// Current cropped and derive-from-full builders do not materialize such a
@@ -946,6 +950,16 @@ type Index struct {
 	sideFreqOnce    sync.Once
 	sideFreq        fullFreqCurves
 	sideFreqDegrade string
+	// processIdentityOnce/processIdentity/processIdentityDegrade back the
+	// NS-COLL-1 whole-artifact process identity census memo
+	// (process_scope_identity_census.go): built at most once per Index, from
+	// the Index's own events only when they cover the whole artifact, else
+	// from the per-artifact-generation streaming census; degrade is the typed
+	// reason no whole-artifact census exists ("" = served). READ-ONLY once
+	// built; copy-safe like sideFreqOnce (Index is pointer-only).
+	processIdentityOnce    sync.Once
+	processIdentity        *processIdentityCensus
+	processIdentityDegrade string
 	// fullFreq is the R6 rule-4 full-file per-CPU frequency curve set
 	// (full_freq_curves.go): collected in the same BuildIndex pass, EXEMPT
 	// from the window gate / relation prune / MaxEvents admission, published
@@ -1263,6 +1277,7 @@ type Result struct {
 	// by it.
 	IntegrityCaveatForms []types.TraceIntegrityCaveatForm `json:"-"`
 
+	PacketDNS              *pcapinput.DNSResult             `json:"packet_dns,omitempty"`
 	PacketFlows            *tracewire.PacketFlowsResult     `json:"packet_flows,omitempty"`
 	PacketInventory        *tracewire.PacketInventoryResult `json:"packet_inventory,omitempty"`
 	FrameFunctionBreakdown *WorkbenchQueryFunctionBreakdown `json:"frame_function_breakdown,omitempty"`
@@ -1309,6 +1324,7 @@ type Result struct {
 	Events                 []EventView                   `json:"events,omitempty"`
 	Timeline               *TimelineResult               `json:"timeline,omitempty"`
 	nativeTargetTimeline   *TimelineResult               // retained measured partition; display only, not a second wire/causal face
+	windowFaces            WindowTableFaces              // §391 T1: typed keys of the window-scoped faces; never serialized
 	ProcessProfile         *ProcessProfile               `json:"process_profile,omitempty"`
 	CPUStateFrequency      *CPUStateFrequencyResult      `json:"cpu_state_frequency,omitempty"`
 	ProcessMeasurements    *ProcessMeasurementsResult    `json:"process_measurements,omitempty"`
@@ -1317,6 +1333,7 @@ type Result struct {
 	TransactionHandoffs    *TransactionHandoffsResult    `json:"transaction_handoffs,omitempty"`
 	ResourceStack          *ResourceStackResult          `json:"resource_stack,omitempty"`
 	RenderingCandidates    *RenderingCandidatesResult    `json:"rendering_candidates,omitempty"`
+	LaunchInstances        *LaunchInstancesResult        `json:"launch_instances,omitempty"`
 	WindowStats            *WindowStats                  `json:"window_stats,omitempty"`
 	SchedulerLatency       *SchedulerLatencyResult       `json:"scheduler_latency_stats,omitempty"`
 	IPCGraph               *IPCGraphResult               `json:"ipc_graph,omitempty"`
@@ -5768,6 +5785,8 @@ type FrameRootCauseBundle struct {
 
 	windowStats          *WindowStats `json:"-"`
 	nativeTargetTimeline *TimelineResult
+	// windowFaces keys windowStats and TargetWindowStates (§391 T1).
+	windowFaces WindowTableFaces `json:"-"`
 }
 
 // CausalSkeletonLayer is the typed layer of a skeleton node (§12.3-1 ②/③): the

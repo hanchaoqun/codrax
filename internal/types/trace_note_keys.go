@@ -458,6 +458,11 @@ const TraceNoteKeyCPUStateFrequency = "cpu_state_frequency"
 const TraceNoteKeyRenderingCandidates = "rendering_candidates"
 const TraceNoteKeyTransactionHandoffs = "transaction_handoffs"
 
+// HMC-04.3: the launch_instances window body and one launch instance body
+// (producer-owned JSON; exact protocol rows, no ranking or causal authority).
+const TraceNoteKeyLaunchInstances = "launch_instances"
+const TraceNoteKeyLaunchInstance = "launch_instance"
+
 // Full recorded native resource frames; no execution or causal authority.
 const TraceNoteKeyResourceStack = "resource_stack"
 const TraceNoteKeyPerfSamplingTree = "perf_sampling_tree"
@@ -1847,6 +1852,8 @@ var traceNoteKeyRows = []TraceNoteKeyRow{
 	{TraceNoteKeyCPUStateFrequency, "cpu_state_frequency", TraceNoteCarrierSoftConsumer},
 	{TraceNoteKeyRenderingCandidates, "rendering_candidates", TraceNoteCarrierSoftConsumer},
 	{TraceNoteKeyTransactionHandoffs, "transaction_handoffs", TraceNoteCarrierSoftConsumer},
+	{TraceNoteKeyLaunchInstances, "launch_instances", TraceNoteCarrierSoftConsumer},
+	{TraceNoteKeyLaunchInstance, "launch_instances", TraceNoteCarrierSoftConsumer},
 	{TraceNoteKeyResourceStack, "resource_stack", TraceNoteCarrierSoftConsumer},
 	{TraceNoteKeyPerfSamplingTree, "perf_sampling_tree", TraceNoteCarrierSoftConsumer},
 	{TraceNoteKeyPerfSamplingSourceBinding, "perf_sampling_tree", TraceNoteCarrierSoftConsumer},

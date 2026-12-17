@@ -16,7 +16,7 @@ const MaxExistingTestExecutionReceipts = 64
 const MaxExistingTestExecutionAssertions = 512
 const ExistingTestExecutionCategory = "existing_test_execution"
 
-const WriteExistingTestIntentTeaching = "Use kind=run_existing_test only when the user explicitly requires executing an existing native test file. First read_file that exact current-repository file, then put its single repo-relative path in target. This is an execution requirement, independent from preserve_regression_test, scope anchors, and behavior-contract proof. Do not infer it merely because tests exist. Keep it through planning retries even if behavior examples remain planning-only. The current analyzer has a bounded four-call prescan budget; do not promise arbitrary numbers of test files can be established in one dispatch. Native execution receipts currently support exact Python unittest files; other paths/protocols remain unverified. A probe, syntax check, zero tests, or skipped tests cannot replace this requirement."
+const WriteExistingTestIntentTeaching = "Use kind=run_existing_test only for an explicitly requested existing test run. First read_file the exact current-repo file; set target to its single repo-relative path (four prescan calls total). Record that file run once, separately from preserve_regression_test and scope anchors. Keep it across retries even for planning-only examples. Each requested behavior needs its own observable; add command_result only for a separately requested command outcome (e.g. stdout or exit status), with its own witness. Native execution receipts support exact Python unittest files; other paths/protocols remain unverified. A probe, syntax check, zero tests or skipped tests cannot prove the run."
 
 // ExistingTestExecutionReceipt is produced from ONE native runner result before
 // reports are merged. It is not accepted by any model emission schema. Counts
@@ -47,6 +47,7 @@ type ExistingTestExecutionReceipt struct {
 	AssertionDigests             []string `json:"assertion_digests"`
 	// Source ranges are assertion-method coordinates in the exact file/version
 	// above. Optional absence does not erase the native execution result.
+	AssertionSourceSHA256 string                             `json:"assertion_source_sha256,omitempty"`
 	AssertionSourceRanges []ExistingTestAssertionSourceRange `json:"assertion_source_ranges,omitempty"`
 }
 
@@ -54,6 +55,19 @@ type ExistingTestAssertionSourceRange struct {
 	AssertionDigest string `json:"assertion_digest"`
 	LineStart       int    `json:"line_start"`
 	LineEnd         int    `json:"line_end"`
+}
+
+// MethodSourceDigest binds coordinates to their invocation, file version
+// and delivery, independent of command indices rebased when reports merge.
+// This detects accidental rebinding in persisted reports. It is not a
+// signature, execution authorization, or a substitute for the runner join.
+func (r ExistingTestExecutionReceipt) MethodSourceDigest(invocationID string) string {
+	if invocationID == "" || len(r.AssertionSourceRanges) == 0 || len(r.AssertionSourceRanges) > MaxExistingTestExecutionAssertions {
+		return ""
+	}
+	return nativeRegistrationHash([]any{"method-source/v1", invocationID, r.PlanID, r.SourcePlanID, r.AppliedCommitSHA,
+		r.PatchEffectID, r.DiffFingerprint, r.NativeTestRegistrationDigest, r.TestPath, r.TestFileSHA256,
+		r.CommandSHA256, r.AssertionSourceRanges})
 }
 
 // RequiredExistingTestPaths reads only the pinned analyzer snapshot, never a
@@ -149,8 +163,15 @@ func existingTestExecutionReceiptMatches(plan *ChangePlan, delivery Verification
 			return false
 		}
 	}
-	if report.PlanID != plan.ID || report.Channel != ChangeReportChannelPostApplyVerify ||
-		r.PlanID != plan.ID || !verificationDeliveryReceiptSourceMatches(plan, delivery, r.SourcePlanID) ||
+	return verificationDeliveryReceiptSourceMatches(plan, delivery, r.SourcePlanID) &&
+		nativeFileInvocationMatches(plan.ID, delivery, report, r, invocations)
+}
+
+// Common physical identity checks. Callers separately enforce source ownership
+// and registration authority; historical navigation never grants either.
+func nativeFileInvocationMatches(planID string, delivery VerificationDeliverySnapshot, report *ChangeReport, r ExistingTestExecutionReceipt, invocations *NativeTestInvocationIndex) bool {
+	if report.PlanID != planID || report.Channel != ChangeReportChannelPostApplyVerify ||
+		r.PlanID != planID || delivery.PatchEffect == nil ||
 		delivery.AppliedCommitSHA == "" || r.AppliedCommitSHA != delivery.AppliedCommitSHA ||
 		r.PatchEffectID == "" || r.PatchEffectID != delivery.PatchEffect.RecordID ||
 		r.DiffFingerprint == "" || r.DiffFingerprint != delivery.PatchEffect.DiffFingerprint ||

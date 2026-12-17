@@ -106,6 +106,7 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 		nativeRowTeachingJSON, _ := json.Marshal(types.InvestigationNativeRowReferenceTeaching)
 		emitInvestigationCompleteParametersCached = json.RawMessage(strings.NewReplacer(
 			"__AGG_FACTS_CAP__", strconv.Itoa(types.MaxAnswerAggregateFacts),
+			"__AGG_DIMENSIONS_CAP__", strconv.Itoa(types.MaxAnswerAggregateDimensions),
 			"__AGG_FACTS_CAP_TEACHING__", string(capTeachingJSON[1:len(capTeachingJSON)-1]),
 			"__NEGATIVE_OBSERVATION_TEACHING__", string(negativeTeachingJSON[1:len(negativeTeachingJSON)-1]),
 			"__MEASUREMENT_MEMBER_SET_TEACHING__", string(measurementTeachingJSON[1:len(measurementTeachingJSON)-1]),
@@ -143,7 +144,7 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 			},
 			"reason": {
 				"type": "string",
-				"description": "Concise completion conclusion for later answer writing: state what the investigation found, why it is complete, and any important scope boundary, no-hit/exclusion finding, cross-repository or cross-component distinction, or caveat that should not be lost. Do not leave the conclusion only in free-form text before the tool call. Keep required complete member lists and model-derived counts/per-bucket facts in aggregate_facts; already accepted native typed query measurements may use their existing observation carrier under the scoped reuse rules in aggregate_facts. Use absence_justification for a genuine zero or not-found result. This field is preserved as context, not as a citation. For external runtime/log/trace artifacts, keep direct observations separate from inferred upstream causes: the artifact can directly prove the error message, observed operation/property, frame/span, signal, duration, and trace order. It does not by itself prove which variable/parameter/caller supplied the bad value or how upstream data was constructed; put that as a possible upstream investigation direction unless the artifact text or separately grounded current-source evidence proves it."
+				"description": "Concise completion conclusion for later answer writing: state what the investigation found, why it is complete, and any important scope boundary, no-hit/exclusion finding, cross-repository or cross-component distinction, or caveat that should not be lost. Do not leave the conclusion only in free-form text before the tool call. Use aggregate_facts for independent counts, per-bucket facts and required lists not covered by a selected native roster. Reuse accepted native typed query measurements under the scoped reuse rules in aggregate_facts. Use absence_justification for a genuine zero or not-found result. This field is preserved as context, not as a citation. For external runtime/log/trace artifacts, keep direct observations separate from inferred upstream causes: the artifact can directly prove the error message, observed operation/property, frame/span, signal, duration, and trace order. It does not by itself prove which variable/parameter/caller supplied the bad value or how upstream data was constructed; put that as a possible upstream investigation direction unless the artifact text or separately grounded current-source evidence proves it."
 			},
 			"confidence": {
 				"type": "string",
@@ -195,7 +196,7 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 						},
 						"dimensions": {
 							"type": "array",
-							"description": "Optional typed axes that make the aggregate precise, e.g. [{name:\"scope\", value:\"production\"}, {name:\"syntax\", value:\"struct_literal\"}, {name:\"stage\", value:\"candidate_pre_filter\"}, {name:\"basis\", value:\"verified_member_set\"}]. For kind=negative_search, include repo, query or pattern, scope, and searched_at. For kind=negative_observation, include origin/evidence_origin plus target for the absent signal, event or field, such as {name:\"target\", value:\"cpu_frequency_rows\"}. Use query, pattern or predicate only when they describe the actual filter; include scope for the bounded observed surface, such as a commit range, tool result, artifact id, or trace window. Use searched_at=\"current_investigation\" when no wall-clock timestamp is available. If a broad candidate search count differs from the final verified member_set, emit companion total_count/excluded_count facts with dimensions that explain the stage/basis instead of burying the discrepancy in prose.",
+							"description": "At most __AGG_DIMENSIONS_CAP__ distinct nonempty name/value pairs per fact (case-insensitive). Use axes for scope, not as extra columns for measurements. Examples: [{name:\"scope\", value:\"production\"}, {name:\"syntax\", value:\"struct_literal\"}, {name:\"stage\", value:\"candidate_pre_filter\"}, {name:\"basis\", value:\"verified_member_set\"}]. For kind=negative_search, include repo, query or pattern, scope, and searched_at. For kind=negative_observation, include origin/evidence_origin plus target for the absent signal, event or field, such as {name:\"target\", value:\"cpu_frequency_rows\"}. Use query, pattern or predicate only when they describe the actual filter; include scope for the bounded observed surface, such as a commit range, tool result, artifact id, or trace window. Use searched_at=\"current_investigation\" when no wall-clock timestamp is available. If a broad candidate search count differs from the final verified member_set, emit companion total_count/excluded_count facts with dimensions that explain the stage/basis instead of burying the discrepancy in prose.",
 							"items": {
 								"type": "object",
 								"properties": {
@@ -2118,7 +2119,14 @@ func decodeEmitInvestigationCompleteParamsStrict(ctx *types.BusContext, name str
 		}
 	}
 	var raw emitInvestigationCompleteRawParams
-	if _, decodeFailure, err := decodeStrictNormalizedToolParams(name, normalized, &raw, nil); err != nil {
+	// Resolve the current offer lazily, only on a misplaced key. An omitted
+	// handoff or display selector cannot be taught from the static schema.
+	available := sync.OnceValue(func() bool { return len(NativeFactHandoffChoices(ctx)) > 0 })
+	placement := strictDecodePlacement{schema: schema, offered: func(container, key string) bool {
+		return container == "native_fact_handoff" && available() &&
+			(key != "answer_display" || len(NativeFactAnswerDisplayChoices(ctx)) > 0)
+	}}
+	if _, decodeFailure, err := decodeStrictNormalizedToolParams(name, normalized, &raw, nil, placement); err != nil {
 		if misplacedWorkbenchRefs && extractUnknownFieldName(err) == "support_refs" {
 			hint := " " + WorkbenchCompletionSupportTeaching + " Keep existing units and assign each additional reference to a supported finding before resubmitting."
 			decodeFailure.Summary += hint
@@ -2712,8 +2720,8 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		repair := managedDeliveryNativeHandoffRepair(nativeFactHandoffErr)
 		if failure, ok := nativeFactHandoffErr.(managedDeliveryNativeHandoffError); ok && len(failure.choices) > 0 {
 			var fields []string
-			if len(failure.invalidRows) != 0 {
-				for _, row := range failure.invalidRows {
+			if len(failure.rowUnits) > 0 && len(failure.rows.InvalidRows) != 0 {
+				for _, row := range failure.rows.InvalidRows {
 					fields = append(fields, fmt.Sprintf("/native_fact_handoff/interpretation_units/%d/native_refs/%d", row.Unit, row.Ref))
 				}
 			} else {
@@ -2739,15 +2747,15 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		strings.EqualFold(strings.TrimSpace(resultKind), "resolved") &&
 		justification == "" &&
 		!completionFactsContainMemberSet(aggregateFacts) && len(measurementMemberSets) == 0 {
-		queuePrincipalMemberSetHandoffRepair(ctx, "has_per_member_table")
+		repair, summary := queuePrincipalMemberSetHandoffRepair(ctx, "has_per_member_table")
 		if !preCompleteDowngradeConverges(ctx, types.DowngradeLanePrincipalMemberSetHandoff) {
 			if ctx != nil && ctx.Mutable != nil {
 				ctx.Mutable.EvidenceClosure().BumpPreCompleteDowngrades(1)
 			}
 			return types.ToolResult{
 				ToolName:  t.Name(),
-				Summary:   preCompleteDowngradeSummary(principalMemberSetHandoffDowngradeSummary("has_per_member_table")),
-				Repair:    attachToolJSONSurfaceMetadata(t.Name(), principalMemberSetHandoffRepair("has_per_member_table")),
+				Summary:   preCompleteDowngradeSummary(summary),
+				Repair:    attachToolJSONSurfaceMetadata(t.Name(), repair),
 				Success:   true,
 				Timestamp: time.Now(),
 			}, nil
@@ -4757,13 +4765,22 @@ func queueCompletionFormRepair(ctx *types.BusContext, reasonCode, rationale stri
 	})
 }
 
-func queuePrincipalMemberSetHandoffRepair(ctx *types.BusContext, reasonCode string) {
+func queuePrincipalMemberSetHandoffRepair(ctx *types.BusContext, reasonCode string) (*types.ToolRepair, string) {
+	repair := principalMemberSetHandoffRepair(reasonCode)
+	summary := principalMemberSetHandoffDowngradeSummary(reasonCode)
+	rationale := "principal answer shape requires aggregate_facts.kind=member_set with exact members, or an explicit absence boundary"
+	if choices := RuntimeMemberSetChoices(ctx); len(choices) > 0 {
+		repair.Hint = runtimeRosterRepairHint
+		repair.Fields = append([]string{"runtime_measurement_member_sets"}, repair.Fields...)
+		summary = runtimeRosterRepairSummary(choices)
+		rationale = repair.Hint
+	}
 	if ctx == nil || ctx.Mutable == nil {
-		return
+		return repair, summary
 	}
 	closure := ctx.Mutable.EvidenceClosure()
 	if closure == nil {
-		return
+		return repair, summary
 	}
 	reasonCode = strings.TrimSpace(reasonCode)
 	if reasonCode == "" {
@@ -4773,11 +4790,12 @@ func queuePrincipalMemberSetHandoffRepair(ctx *types.BusContext, reasonCode stri
 		Kind:          types.RepairStructuredHandoff,
 		Subject:       "principal_member_set_handoff:" + reasonCode,
 		Tools:         []string{"emit_investigation_complete"},
-		Rationale:     "principal answer shape requires aggregate_facts.kind=member_set with exact members, or an explicit absence boundary",
+		Rationale:     rationale,
 		Origin:        "emit_investigation_complete.principal_member_set_handoff",
 		DowngradeLane: types.DowngradeLanePrincipalMemberSetHandoff,
 		Stage:         string(types.StageExplore),
 	})
+	return repair, summary
 }
 
 func queuePathDiscoveryAbsenceRepair(ctx *types.BusContext) {

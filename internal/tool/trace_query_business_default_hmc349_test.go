@@ -13,6 +13,15 @@ import (
 
 func TestHMC349BusinessDefaultUsesOnlyExactNumericQueryScope(t *testing.T) {
 	span := tracequery.TraceSpanSummary{Thread: tracequery.ThreadRef{PID: 7, TGID: 100, Comm: "worker"}, SpanPID: 200, Name: "any business"}
+	// NS-COLL-1: a payload pid is process 200 only through the engine's own
+	// typed namespace admission; a row of host 100 is not process 200 just
+	// because its payload pid is 200 (another pid namespace may reuse it).
+	resolved := span
+	resolved.TargetScope, resolved.ProcessMembershipSource = tracequery.TargetScopeProcess, "trace_mark_span_pid"
+	processRef := types.ObservationSourceRef{QueryTargetPID: 200, QueryTargetScope: "process"}
+	if !traceQueryBusinessDefaultPresentation(processRef, resolved) {
+		t.Fatal("the engine's namespace admission of process 200 lost its default presentation")
+	}
 	for _, tc := range []struct {
 		name string
 		ref  types.ObservationSourceRef
@@ -25,7 +34,7 @@ func TestHMC349BusinessDefaultUsesOnlyExactNumericQueryScope(t *testing.T) {
 		{"other_tid", types.ObservationSourceRef{QueryTargetPID: 100, QueryTargetScope: "thread"}, false},
 		{"marker_pid_is_not_tid", types.ObservationSourceRef{QueryTargetPID: 200, QueryTargetScope: "thread"}, false},
 		{"process_tgid", types.ObservationSourceRef{QueryTargetPID: 100, QueryTargetScope: "process"}, true},
-		{"process_marker_pid", types.ObservationSourceRef{QueryTargetPID: 200, QueryTargetScope: "process"}, true},
+		{"process_marker_pid_foreign_host", types.ObservationSourceRef{QueryTargetPID: 200, QueryTargetScope: "process"}, false},
 		{"tid_is_not_process", types.ObservationSourceRef{QueryTargetPID: 7, QueryTargetScope: "process"}, false},
 		{"unknown_scope_conservative", types.ObservationSourceRef{QueryTargetPID: 99, QueryTargetScope: "future"}, true},
 	} {

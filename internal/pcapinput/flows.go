@@ -58,6 +58,13 @@ type flowCollector struct {
 // exhaustion retains exact tracked groups and excluded-record counts, but the
 // all-flow count remains unknown and no complete result is claimed.
 func StreamFlows(ctx context.Context, path string, limit int) (FlowResult, error) {
+	return StreamFlowsForTarget(ctx, path, limit, nil)
+}
+
+// StreamFlowsForTarget keeps original record validation and source identity.
+// An absent target alone selects the full capture. Compare raw, family-aware
+// addresses before charging the group budget, including on ungroupable IPs.
+func StreamFlowsForTarget(ctx context.Context, path string, limit int, target *netip.Addr) (FlowResult, error) {
 	if limit <= 0 {
 		limit = DefaultLimit
 	}
@@ -65,13 +72,55 @@ func StreamFlows(ctx context.Context, path string, limit int) (FlowResult, error
 		limit = MaxLimit
 	}
 	c := flowCollector{groups: make(map[flowKey]*flowAccumulator), ungrouped: make(map[string]*tracewire.PacketFlowStats)}
-	inventory, err := stream(ctx, path, 1, c.consume)
+	visit := c.consume
+	var scope *tracewire.PacketFlowTarget
+	var matches tracewire.PacketFlowStats
+	var first, last Timestamp
+	var outOfOrder uint64
+	if target != nil {
+		ip := *target
+		if !ip.IsValid() || ip.Zone() != "" {
+			return FlowResult{}, fmt.Errorf("packet_target_ip must be one exact IPv4 or IPv6 address without a zone")
+		}
+		scope = &tracewire.PacketFlowTarget{IP: ip.String()}
+		visit = func(p Packet, domain packetDomain) error {
+			switch {
+			case !domain.source.IsValid() || !domain.target.IsValid():
+				scope.UnresolvedPackets++
+				return nil
+			case domain.source != ip && domain.target != ip:
+				scope.NonmatchingPackets++
+				return nil
+			}
+			if err := addFlowStats(&matches, p); err != nil {
+				return err
+			}
+			if matches.Packets == 1 {
+				first = p.Timestamp
+			} else if less(p.Timestamp, last) {
+				outOfOrder++
+			}
+			last = p.Timestamp
+			return c.consume(p, domain)
+		}
+	}
+	inventory, err := stream(ctx, path, 1, visit)
 	if err != nil {
 		return FlowResult{}, err
 	}
 	p := inventory.PacketInventoryResult
+	if scope != nil {
+		scope.ScannedPackets = p.PacketCount
+		p.PacketCount, p.CapturedBytes, p.OriginalBytes = matches.Packets, matches.CapturedBytes, matches.OriginalBytes
+		p.TruncatedPackets, p.OutOfOrderPackets = matches.TruncatedPackets, outOfOrder
+		p.MinTimestamp, p.MaxTimestamp = matches.MinTimestamp, matches.MaxTimestamp
+		p.FirstTimestamp, p.LastTimestamp = nil, nil
+		if matches.Packets != 0 {
+			p.FirstTimestamp, p.LastTimestamp = &first, &last
+		}
+	}
 	out := FlowResult{sourceIdentity: inventory.sourceIdentity, PacketFlowsResult: tracewire.PacketFlowsResult{
-		View: "packet_flows", SourcePath: p.SourcePath, Status: p.Status, TimeDomain: p.TimeDomain,
+		View: "packet_flows", SourcePath: p.SourcePath, Status: p.Status, TimeDomain: p.TimeDomain, Target: scope,
 		Header: p.Header, SourceBytes: p.SourceBytes, PacketCount: p.PacketCount, CapturedBytes: p.CapturedBytes,
 		OriginalBytes: p.OriginalBytes, TruncatedPackets: p.TruncatedPackets, GroupedPackets: c.grouped,
 		UngroupedPackets: c.excluded, TrackedFlowCount: uint64(len(c.groups)), GroupLimit: MaxFlowGroups,
@@ -197,7 +246,20 @@ func packetFlowKey(p Packet, domain packetDomain) (flowKey, int, string) {
 	if p.SourcePort == nil || p.DestinationPort == nil || p.DecodeStatus != "transport_header_decoded" {
 		return flowKey{}, 0, "transport_identity_unresolved"
 	}
-	a, b := netip.AddrPortFrom(domain.source, *p.SourcePort), netip.AddrPortFrom(domain.target, *p.DestinationPort)
+	key, direction := bidirectionalFlowKey(p, domain, *p.SourcePort, *p.DestinationPort)
+	return key, direction, ""
+}
+
+// Raw endpoint grouping preserves an explicit zero separately from a missing
+// field. Neither proves that two packets used the same capture interface.
+func hasPairingInterface(p Packet) bool {
+	return p.InterfaceIndex != nil && *p.InterfaceIndex != 0
+}
+
+// Callers must already have the network addresses, protocol and port prefix;
+// knowing these matching operands alone does not prove a complete header.
+func bidirectionalFlowKey(p Packet, domain packetDomain, src, dst uint16) (flowKey, int) {
+	a, b := netip.AddrPortFrom(domain.source, src), netip.AddrPortFrom(domain.target, dst)
 	direction := 1
 	if a == b {
 		direction = 0
@@ -210,7 +272,7 @@ func packetFlowKey(p Packet, domain packetDomain) (flowKey, int, string) {
 	if p.InterfaceIndex != nil {
 		key.interfaceKnown, key.interfaceIndex = true, *p.InterfaceIndex
 	}
-	return key, direction, ""
+	return key, direction
 }
 
 func addFlowStats(s *tracewire.PacketFlowStats, p Packet) error {

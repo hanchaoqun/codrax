@@ -2,6 +2,8 @@
 
 日期：2026-09-17。Codrax 审计基线：`93bf1a42d`。参考目录：`/Users/han/opt/hmosperf/HarmonyOS_PerfMcpServer-main`（本地归档，没有 Git 元数据）。
 
+以下数量为各自批次的历史快照。实时开放项、完整能力交付数和仍未通过的验收，以[实施主账](hmosperf_implementation_tasks_20260917.md)首页及逐项复选框为准。
+
 当前状态（2026-11-05，§357，main）：79唯一＝29完整＋50开放，checkbox不变；本批完整新增0、已交付子能力1。§356未记账零值及离线限定裁断在新代闭环，冻结全仓98包通过；两例真实并行机器2/2、完整人工0/2。详[清单](hmosperf_implementation_tasks_20260917.md)、[§357汇总/全50项ROI](../../eval/parallel_selected_summary_hmc_io_report_qualification_trace_binary_20261105.md)/[分轨手审](../../eval/parallel_selected_summary_hmc_io_report_qualification_trace_binary_20261105_manual_audit.md)。旧解释、图/权限、来源义务和展示预算、只读与二进制剩余矩阵保留，WAL生产NO-GO。
 
 ## 357. 离线报告保完整量尺；真实业务窗及二进制分段审计

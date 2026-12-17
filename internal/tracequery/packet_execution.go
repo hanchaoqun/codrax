@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 
 	"github.com/hanchaoqun/codrax/internal/filegeneration"
 	"github.com/hanchaoqun/codrax/internal/pcapinput"
@@ -49,9 +50,18 @@ func (r PacketQueryResult) SourceVersionToken() string {
 // preview members; full aggregation and explicit partial status stay native.
 // The ordinary indexed Run and Trace recovery adapters remain out of domain.
 func StreamPacketQuery(ctx context.Context, path, view string, limit int) (PacketQueryResult, error) {
+	return StreamPacketQueryForTarget(ctx, path, view, limit, nil)
+}
+
+// StreamPacketQueryForTarget binds the canonical endpoint selection (even
+// an empty result) into the same source-bound payload as its measurements.
+func StreamPacketQueryForTarget(ctx context.Context, path, view string, limit int, target *netip.Addr) (PacketQueryResult, error) {
 	var out PacketQueryResult
-	if view != ViewPacketInventory && view != ViewPacketFlows {
-		return out, fmt.Errorf("packet execution requires packet_inventory or packet_flows, got %q", view)
+	if target != nil && view != ViewPacketFlows {
+		return out, fmt.Errorf("packet_target_ip is only supported for packet_flows")
+	}
+	if !IsPacketView(view) || CanonicalViewName(view) != view {
+		return out, fmt.Errorf("packet execution requires packet_inventory, packet_flows or packet_dns, got %q", view)
 	}
 	if limit < 0 || limit > pcapinput.MaxLimit {
 		return out, fmt.Errorf("packet member limit must be between 0 and %d", pcapinput.MaxLimit)
@@ -65,11 +75,17 @@ func StreamPacketQuery(ctx context.Context, path, view string, limit int) (Packe
 		}
 		out.Payload.PacketInventory, out.receipt = &r.PacketInventoryResult, r
 	case ViewPacketFlows:
-		r, err := pcapinput.StreamFlows(ctx, path, limit)
+		r, err := pcapinput.StreamFlowsForTarget(ctx, path, limit, target)
 		if err != nil {
 			return PacketQueryResult{}, err
 		}
 		out.Payload.PacketFlows, out.receipt = &r.PacketFlowsResult, r
+	case ViewPacketDNS:
+		r, err := pcapinput.StreamDNS(ctx, path, limit, nil)
+		if err != nil {
+			return PacketQueryResult{}, err
+		}
+		out.Payload.PacketDNS, out.receipt = &r, r
 	}
 	b, err := json.Marshal(out.Payload)
 	if err != nil {

@@ -14,6 +14,20 @@ import (
 // concurrency, and no hand-built Event or synthesized pairing receipt is used.
 type ioInflightPublicPair struct{ start, end float64 }
 
+func TestIOInFlightPairedArrivalsRespectDistinctPopulationBoundaries(t *testing.T) {
+	body := ioInflightPublicRQ(
+		ioInflightPublicPair{.9, 1},        // closed at the left boundary
+		ioInflightPublicPair{1, 1.004},     // starts at the inclusive edge
+		ioInflightPublicPair{1.003, 1.003}, // admitted with zero elapsed time
+		ioInflightPublicPair{1.01, 1.02},   // admitted by pair selector, not by arrivals
+	)
+	g := ioInflightPublicDecode(t, ioInflightPublicStats(t, body, 1, 1.01)).Groups[0]
+	if g.AcceptedPairCount != 4 || g.IssueCount != 2 || g.PairedStartsInWindow == nil || *g.PairedStartsInWindow != 2 ||
+		g.Values == nil || math.Abs(g.Values.RequestMs-4) > 1e-8 {
+		t.Fatalf("pair membership, arrival membership, and positive residence are different: %+v", g)
+	}
+}
+
 func ioInflightPublicRQ(pairs ...ioInflightPublicPair) string {
 	type row struct {
 		ts   float64

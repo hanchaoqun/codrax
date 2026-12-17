@@ -21,9 +21,9 @@ const berlinV2CLITestTrace = `        app-20 (20) [001] .... 1.000000: sched_swi
         app-20 (20) [001] .... 1.031000: tracing_mark_write: E|20
         app-20 (20) [001] .... 1.032000: tracing_mark_write: C|20|counter|1|S|20|
         app-20 (20) [001] .... 1.033000: tracing_mark_write: S|20|async-work|7
-      worker-30 (30) [002] .... 1.034000: tracing_mark_write: F|20|async-work|7
+      worker-30 (20) [002] .... 1.034000: tracing_mark_write: F|20|async-work|7
         app-20 (20) [001] .... 1.035000: tracing_mark_write: G|20|track|track-work|9
-      worker-30 (30) [002] .... 1.036000: tracing_mark_write: H|20|track|9
+      worker-30 (20) [002] .... 1.036000: tracing_mark_write: H|20|track|9
         app-20 (20) [001] .... 1.037000: tracing_mark_write: N|20|track|track-point
         app-20 (20) [001] .... 1.038000: tracing_mark_write: I|20|process-point
           irq-2 (2) [003] .... 1.040000: irq_handler_entry: irq=7 name=test_irq

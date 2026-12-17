@@ -373,11 +373,13 @@ type emitRequestedAnswerDimensionsParam struct {
 }
 
 type emitRequestedAnswerDimensionParam struct {
-	Label       string `json:"label"`
-	Role        string `json:"role,omitempty"`
-	SourceQuote string `json:"source_quote,omitempty"`
-	Required    *bool  `json:"required,omitempty"`
-	Index       int    `json:"index,omitempty"`
+	RuntimeGroupMetric *types.RuntimeGroupMetricRequest `json:"runtime_group_metric,omitempty"`
+	RuntimeRoster      *types.RuntimeRosterRequest      `json:"runtime_roster,omitempty"`
+	Label              string                           `json:"label"`
+	Role               string                           `json:"role,omitempty"`
+	SourceQuote        string                           `json:"source_quote,omitempty"`
+	Required           *bool                            `json:"required,omitempty"`
+	Index              int                              `json:"index,omitempty"`
 }
 
 type emitCurrentSourceExplanationParam struct {
@@ -879,11 +881,16 @@ func buildEmitAnalysisSchema() {
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
-								"label":        map[string]any{"type": "string", "description": "User-facing dimension label, preferably copied from the current request, such as `diff 线索`, `当前关键代码`, `作用`, `影响`, `阶段表`, or `sequenceDiagram`."},
-								"role":         map[string]any{"type": "string", "enum": requestedAnswerDimensionRoleValues(), "description": "Language-neutral dimension role. " + skill.AnalysisMultiSurfaceDimensionTeaching + " source_location means an actual user-visible source file/path or file:line location in the current checkout's implementation; it never means a package name, module name, namespace name, native-library name, or logical component identity. A call-chain request that independently asks for a roster must also declare the typed enumeration/per-member/completeness boundary that owns that member universe. Use source_attribute only for a per-subject package/module/namespace declaration requested through source_inventory_profile.requested_fields. A detached citation pool alone is not a per-member location inventory, although a citation attached to a principal structured item renders its exact file:line for a single non-inventory location dimension. stage_or_workflow denotes a conceptual stage/phase/step sequence or handoff surface; for explain requests it does not imply a source declaration inventory. " + skill.AnalysisBranchBehaviorDimensionTeaching + " " + skill.AnalysisRuntimeDimensionSchemaTeaching},
-								"source_quote": map[string]any{"type": "string", "description": "Verbatim current-request phrase that states this dimension. If the label itself is verbatim, reuse it."},
-								"required":     map[string]any{"type": "boolean", "description": "True for dimensions the user directly requested; false for optional stylistic preferences."},
-								"index":        map[string]any{"type": "integer", "minimum": 1, "description": "1-based order in the current request."},
+								"runtime_group_metric": map[string]any{"type": "object", "description": types.RuntimeGroupMetricTeaching, "required": []string{"roster_index", "metric"}, "properties": map[string]any{
+									"roster_index": map[string]any{"type": "integer", "minimum": 1},
+									"metric":       map[string]any{"type": "string", "enum": []string{types.RuntimeIssueCount, types.RuntimeAcceptedPairCount}},
+								}},
+								"label":          map[string]any{"type": "string", "description": "User-facing dimension label, preferably copied from the current request, such as `diff 线索`, `当前关键代码`, `作用`, `影响`, `阶段表`, or `sequenceDiagram`."},
+								"runtime_roster": map[string]any{"type": "object", "description": types.RuntimeRosterTeaching, "properties": map[string]any{"level": map[string]any{"type": "string", "enum": []string{"query_groups", "group_members"}}, "population_id": map[string]any{"type": "string"}, "parent_group": map[string]any{"type": "object", "additionalProperties": map[string]string{"type": "string"}}}, "required": []string{"level", "population_id"}},
+								"role":           map[string]any{"type": "string", "enum": requestedAnswerDimensionRoleValues(), "description": "Language-neutral dimension role. " + skill.AnalysisMultiSurfaceDimensionTeaching + " source_location means an actual user-visible source file/path or file:line location in the current checkout's implementation; it never means a package name, module name, namespace name, native-library name, or logical component identity. A call-chain request that independently asks for a roster must also declare the typed enumeration/per-member/completeness boundary that owns that member universe. Use source_attribute only for a per-subject package/module/namespace declaration requested through source_inventory_profile.requested_fields. A detached citation pool alone is not a per-member location inventory, although a citation attached to a principal structured item renders its exact file:line for a single non-inventory location dimension. stage_or_workflow denotes a conceptual stage/phase/step sequence or handoff surface; for explain requests it does not imply a source declaration inventory. " + skill.AnalysisBranchBehaviorDimensionTeaching + " " + skill.AnalysisRuntimeDimensionSchemaTeaching},
+								"source_quote":   map[string]any{"type": "string", "description": "Verbatim current-request phrase that states this dimension. If the label itself is verbatim, reuse it."},
+								"required":       map[string]any{"type": "boolean", "description": "True for dimensions the user directly requested; false for optional stylistic preferences."},
+								"index":          map[string]any{"type": "integer", "minimum": 1, "description": "1-based order in the current request."},
 							},
 							"required": []string{"label"},
 						},
@@ -6326,6 +6333,9 @@ func parseRequestedAnswerDimensions(raw string, p *emitRequestedAnswerDimensions
 			required = *dim.Required
 		}
 		role, warning, errText := parseRequestedAnswerDimensionRole(dim.Role)
+		if dim.RuntimeRoster != nil && (role != types.RequestedAnswerDimensionMemberSet || !dim.RuntimeRoster.Valid()) {
+			return nil, nil, fmt.Sprintf("requested_answer_dimensions.dimensions[%d].runtime_roster must name a valid member_set scope; %s", i, types.RuntimeRosterTeaching), nil
+		}
 		if errText != "" {
 			return nil, nil, fmt.Sprintf("requested_answer_dimensions.dimensions[%d].role %s", i, errText), nil
 		}
@@ -6333,12 +6343,19 @@ func parseRequestedAnswerDimensions(raw string, p *emitRequestedAnswerDimensions
 			roleWarnings = append(roleWarnings, warning)
 		}
 		dimensions = append(dimensions, types.RequestedAnswerDimension{
-			Label:       dim.Label,
-			Role:        role,
-			SourceQuote: dim.SourceQuote,
-			Required:    required,
-			Index:       dim.Index,
+			RuntimeGroupMetric: dim.RuntimeGroupMetric,
+			RuntimeRoster:      dim.RuntimeRoster,
+			Label:              dim.Label,
+			Role:               role,
+			SourceQuote:        dim.SourceQuote,
+			Required:           required,
+			Index:              dim.Index,
 		})
+	}
+	for i, dim := range dimensions {
+		if dim.RuntimeGroupMetric != nil && !dim.HasValidGroupMetric(dimensions) {
+			return nil, nil, fmt.Sprintf("requested_answer_dimensions.dimensions[%d].runtime_group_metric: %s", i, types.RuntimeGroupMetricTeaching), nil
+		}
 	}
 	profile, warnings := types.NormalizeRequestedAnswerDimensionProfile(raw, &types.RequestedAnswerDimensionProfile{
 		IsDimensionedAnswer: true,
@@ -6346,6 +6363,15 @@ func parseRequestedAnswerDimensions(raw string, p *emitRequestedAnswerDimensions
 		Confidence:          *p.Confidence,
 		Rationale:           p.Rationale,
 	})
+	// Normalization can coalesce duplicate populations or assign an omitted
+	// index. Do not leave the finalizer with a dangling or ambiguous parent.
+	if profile != nil {
+		for _, dim := range profile.Dimensions {
+			if dim.RuntimeGroupMetric != nil && !dim.HasValidGroupMetric(profile.Dimensions) {
+				return nil, nil, fmt.Sprintf("runtime_group_metric for index %d needs one distinct retained parent at index %d; remove duplicate rosters and use unique explicit indices", dim.Index, dim.RuntimeGroupMetric.RosterIndex), nil
+			}
+		}
+	}
 	warnings = append(roleWarnings, warnings...)
 	signals := types.CurrentSourceObligationSignalsFromRequestedDimensions(dimensions, profile)
 	return profile, signals, "", warnings

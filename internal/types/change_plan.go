@@ -16,7 +16,7 @@ import (
 // the planner skill, emit tool description, and repair reminder. Keeping this
 // before semantic plan guidance prevents models from spending a retry deciding
 // whether structured siblings should be native JSON or JSON-encoded strings.
-const ChangePlanJSONShapeFirstTeaching = "JSON SHAPE FIRST: emit exactly one JSON object. changes[], acceptance_tests[], verification_probes[], project_test_observations[], and every changes[i].verification_probes[] value are native JSON arrays, not strings containing JSON. Inside those entries, encode ordinary string values (including code) with standard JSON escaping. Probe ids are unique across the whole plan: place each logical probe in exactly one carrier—top-level verification_probes[] for a batch-wide probe or the owning changes[i].verification_probes[] for a change-local probe—and never duplicate the same id/payload across both. If a repair asks you to re-emit an array, preserve every intended entry that is legal for the current typed plan shape. Do not delete data merely to make decoding pass; when a precise repair says a field is forbidden on this plan shape, omit only that field and keep the remaining legal entries. Controller-owned evidence from earlier applied plans is retained separately and must not be re-authored into a source-free proof plan."
+const ChangePlanJSONShapeFirstTeaching = "JSON SHAPE FIRST: emit exactly one JSON object. changes[], acceptance_tests[], verification_probes[], project_test_observations[], and every changes[i].verification_probes[] value are native JSON arrays, not strings containing JSON. Inside those entries, encode ordinary string values (including code) with standard JSON escaping. Probe field fragment (both are arrays of strings, even for numeric output): {\"changed_symbol_refs\":[\"path:src/module.py\"],\"expected_stdout\":[\"42\"]}. Probe ids are unique across the whole plan: place each logical probe in exactly one carrier—top-level verification_probes[] for a batch-wide probe or the owning changes[i].verification_probes[] for a change-local probe—and never duplicate the same id/payload across both. If a repair asks you to re-emit an array, preserve every intended entry that is legal for the current typed plan shape. Do not delete data merely to make decoding pass; when a precise repair says a field is forbidden on this plan shape, omit only that field and keep the remaining legal entries. Controller-owned evidence from earlier applied plans is retained separately and must not be re-authored into a source-free proof plan."
 
 // AcceptanceTestsPlanningTeaching is identical for complete and split plans.
 // A different transport must not turn the same prose into proof or a new gate.
@@ -30,7 +30,7 @@ const NativeProjectTestObservationBindingTeaching = "Prefer an existing native p
 
 // Identity spelling is shared by ordinary authoring and both plan schemas.
 // It describes existing parser/qualifier output, not a new permission or join.
-const NativeProjectTestObservationIdentityTeaching = "Use the exact TestResult.suite and TestResult.assertion_id pair from the current held report when available. A first plan without a report remains valid: derive expected identities from inspected tests and the selected runner protocol; authoring does not require running tests first. For a non-root project, both fields carry the runner[/framework]@working_dir:: prefix, where working_dir is repo-relative and only Python/Java include a nonempty framework. Preserve the whole published pair; do not strip, duplicate, or invent a scope prefix. A displayed identity is not proof or authorization."
+const NativeProjectTestObservationIdentityTeaching = "Use the exact TestResult.suite and TestResult.assertion_id pair from the current held report if available. A first plan does not require running tests: derive the pair from inspected tests and runner protocol. At repo root use raw identities; elsewhere prefix both suite and method ID once with runner[/framework]@working_dir:: (repo-relative; framework only for Python/Java when present). In pkg, test_ok (checks.Case) gives assertion_suite=python/unittest@pkg::checks.Case, assertion_id=python/unittest@pkg::test_ok; tests.checks.Case gives assertion_suite=python/unittest@pkg::tests.checks.Case, assertion_id=python/unittest@pkg::test_ok. A displayed identity is not proof or authorization."
 
 const NativeTestRegistrationAssertionSelectionTeaching = "For currently authorized read-only registration, prefer an assertion_ref from the displayed retained-source identity choices instead of copying assertion_suite/assertion_id. It selects only that exact producer pair; still inspect the complete current test file and independently supply test_path and contract_refs. Omit both identity strings when using the reference, or provide the identical complete pair. A reference does not supply file-read permission, behavior mapping, or execution proof; verification must execute the same identity again. Without an offered reference, the explicit pair remains supported."
 
@@ -38,9 +38,11 @@ const NativeTestRegistrationAssertionSelectionShapeTeaching = "When the current 
 
 const EmptyChangePlanTeaching = "Do not write an ordinary source-change plan whose changes[] array is empty. Empty changes have three separately validated typed routes: a scheduler-labelled verification_proof_followup with verification_probes[] over the already-applied worktree; a replan accepted by the emit tool as a typed passing-probe no-change sentinel; or current controller-authorized read-only existing-test registration with project_test_observations[] and no verification_probes or contract changes. Never infer any route from prose."
 
-const NativeProjectTestObservationSuiteTeaching = "Exact TestResult.suite emitted by the project runner. Native forms: Go = go test -json Package (the import path, not the source package clause); unittest = the parenthesized fully qualified module.Class (not a bare class name); pytest = nodeid before its last ::; Jest = testResults[].name; Cargo = cargo; JUnit = testsuite.name; RSpec = examples[].file_path; Swift = XCTest class. Do not append the test method unless that protocol includes it in the suite. Preserve the non-root project prefix when present."
+const nativeProjectTestScopeTeaching = "Root: raw. Non-root: both assertion_suite and assertion_id start with the same runner[/framework]@working_dir:: prefix. "
 
-const NativeProjectTestObservationAssertionIDTeaching = "Exact TestResult.assertion_id emitted by the project runner, not source assertion code, an expected-value expression, or explanatory prose. Native forms: Go = Test including /subtest; unittest = test method name; pytest = nodeid after its last :: including parameters; Jest = ancestor titles and test title joined by \" > \" (spaces included); Cargo = full test path; JUnit = classname#name, or name when classname is absent; RSpec = full_description; Swift = XCTest method. Preserve separators, parameter values and any non-root project prefix exactly."
+const NativeProjectTestObservationSuiteTeaching = "Exact TestResult.suite. " + nativeProjectTestScopeTeaching + "Raw suite: Go = go test -json Package (import path); unittest = full module and qualified class, including package components (text runner: inside (...) without the parentheses); pytest = nodeid before its last ::; Jest = testResults[].name; Cargo = cargo; JUnit = testsuite.name; RSpec = examples[].file_path; Swift = XCTest class."
+
+const NativeProjectTestObservationAssertionIDTeaching = "Exact TestResult.assertion_id, not source assertion code, an expected value or prose. " + nativeProjectTestScopeTeaching + "Raw ID: Go = Test including /subtest; unittest = test method name; pytest = nodeid after its last :: including parameters; Jest = ancestor titles and test title joined by \" > \" (spaces included); Cargo = full test path; JUnit = classname#name, or name when classname is absent; RSpec = full_description; Swift = XCTest method."
 
 // WriteBehaviorContractObservationTeaching is the single authoring contract
 // shared by the always-on change-plan skill and the typed-contract planner
@@ -745,6 +747,7 @@ func PlanFingerprint(plan *ChangePlan) string {
 		AcceptanceTests         []string                 `json:"acceptance_tests,omitempty"`
 		VerificationProbes      []VerificationProbe      `json:"verification_probes,omitempty"`
 		ProjectTestObservations []ProjectTestObservation `json:"project_test_observations,omitempty"`
+		CommandBindings         []WriteBehaviorContract  `json:"command_bindings,omitempty"`
 		TargetPaths             []string                 `json:"target_paths"`
 		PhaseGroupID            string                   `json:"phase_group_id,omitempty"`
 		PhaseIndex              int                      `json:"phase_index,omitempty"`
@@ -759,6 +762,13 @@ func PlanFingerprint(plan *ChangePlan) string {
 		TargetPaths:             append([]string(nil), plan.TargetPaths...),
 		PhaseGroupID:            plan.PhaseGroupID,
 		PhaseIndex:              plan.PhaseIndex,
+	}
+	// Preserve legacy fingerprints without independent commands. The process
+	// spec, channel ownership and exact comparator are reviewed together.
+	for _, contract := range ChangePlanVerificationBehaviorContracts(plan) {
+		if contract.CommandObservation != nil {
+			payload.CommandBindings = append(payload.CommandBindings, contract)
+		}
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -948,6 +958,8 @@ type StructuredEdit struct {
 // finalize stage reads this file and renders a user-visible
 // AnswerDocument describing the change and its test outcome.
 type ChangeReport struct {
+	IndependentExecution *IndependentExecutionReceipt `json:"independent_execution,omitempty"`
+
 	// Read-only cumulative projection: a current native registration cannot
 	// borrow these exact contract refs from another report. Never persisted.
 	verificationExcludedContractRefs map[string]bool
@@ -1385,6 +1397,9 @@ type ChangedPathVerificationCoverage struct {
 // it to decide how much to trust a local pass/unavailable result without
 // parsing natural-language summaries.
 type VerificationConfidenceRecord struct {
+	// Recomputed only from a matching command receipt, never from report JSON.
+	independentContractDigest string
+
 	Source            string   `json:"source,omitempty"`
 	Category          string   `json:"category,omitempty"`
 	Status            string   `json:"status,omitempty"`

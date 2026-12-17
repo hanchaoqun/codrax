@@ -450,7 +450,7 @@ func TestB1575ReportLocalChangedIdentityPreservesActualExecution(t *testing.T) {
 			if strings.Contains(string(data), "status=satisfied") != modern {
 				t.Fatalf("context capability disagreement: %s", data)
 			}
-			final := writeFinalVerificationSummary(r)
+			final := writeFinalVerificationSummary(nil, r)
 			if strings.Contains(strings.Join(final.ConfidenceReasonCodes, ","), "python_target_execution_unobserved") == modern {
 				t.Fatalf("final summary=%+v", final)
 			}

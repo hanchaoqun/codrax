@@ -106,9 +106,14 @@ func runtimeMeasurementPairDiagnostic(block types.AnswerBlock, view *types.Answe
 	if len(choices) == 0 {
 		d.Problem = "no_current_measurement_pairs"
 	}
+	// §391 T2: the pairs listed are the ones the answer schema offers (one
+	// selector per typed table identity); a known witness's own pairs are
+	// listed as the offered selector of its identity. Binding above still
+	// reads every witness.
+	offeredID, _ := contract.OfferedSelector(block.RuntimeMeasurement.ObservationID, block.RuntimeMeasurement.View)
 	bytesUsed := 0
-	for _, choice := range choices {
-		if idKnown && choice.ObservationID != block.RuntimeMeasurement.ObservationID {
+	for _, choice := range contract.Offer() {
+		if idKnown && choice.ObservationID != offeredID {
 			continue
 		}
 		d.PairCount++

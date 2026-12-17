@@ -23,8 +23,8 @@ func effectiveCumulativeNativeRegistrationArtifacts(primary *ChangePlan, artifac
 	if IsPersistedNativeTestRegistrationPlan(primary) {
 		targets := ChangePlanVerificationTargetPaths(primary, nil)
 		for _, c := range primary.BehaviorContracts {
-			loc, ok := ParseAnswerSourceLocationSurface(c.EvidenceRef)
-			if ok && loc.LineStart > 0 && loc.LineStart == loc.LineEnd && nativeTestRegistrationFileSHA(primary, loc.File) != "" &&
+			loc, ok := ParseWriteSourceComparisonLine(c.EvidenceRef)
+			if ok && nativeTestRegistrationFileSHA(primary, loc.File) != "" &&
 				RegisteredSourceLiteralContract(c) && !slices.Contains(targets, loc.File) {
 				refs[c.ID] = true
 			}

@@ -154,7 +154,7 @@ func (t *EmitPlanSkeleton) Parameters() json.RawMessage {
 	          "working_dir": {"type": "string"},
 	          "code": {"type": "string"},
 	          "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 30},
-	          "expected_stdout": {"type": "array", "items": {"type": "string"}},
+	          "expected_stdout": {"type": "array", "items": {"type": "string"}, "description": __VERIFICATION_PROBE_STDOUT_DESCRIPTION__},
 	          "contract_refs": {"type": "array", "items": {"type": "string"}},
 	          "changed_symbol_refs": {"type": "array", "items": {"type": "string"}, "description": "Changed identities exercised by the probe: language-level symbol names stay symbols; files/modules use path:<repo-relative-file>. An unprefixed module path is promoted to path: only on a unique changes[].path match."},
 	          "expects_baseline_failure": {"type": "boolean"}
@@ -197,9 +197,8 @@ func (t *EmitPlanSkeleton) Execute(ctx *types.BusContext, params json.RawMessage
 	dec.DisallowUnknownFields()
 	var p emitPlanSkeletonParams
 	if err := dec.Decode(&p); err != nil {
-		res, retErr := failStrictDecodeWithErrorMessage(t.Name(), time.Now(), err, nil, params, "emit_plan_skeleton rejected: ", ". "+emitPlanSkeletonSchemaReminder)
-		pack := planRepairPackFromToolRepair(t.Name(), "strict_decode_failed", res.Summary, res.Repair)
-		return attachPlanRepairPack(res, pack), retErr
+		res, decodeErr := failStrictDecodeWithErrorMessage(t.Name(), time.Now(), err, nil, params, t.Name()+" rejected: ", "")
+		return withPlanDecodeRepair(res, decodeErr, &p, err, emitPlanSkeletonSchemaReminder)
 	}
 
 	if strings.TrimSpace(p.Summary) == "" {

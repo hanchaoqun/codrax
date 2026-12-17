@@ -167,6 +167,9 @@ func stepParamsEcho(step *Step) string {
 		filters, _ := json.Marshal(step.EventFieldFilters)
 		parts = append(parts, "event_field_filters="+string(filters))
 	}
+	if step.PacketTargetIP != nil {
+		parts = append(parts, "packet_target_ip="+string(*step.PacketTargetIP))
+	}
 	parts = append(parts, fmt.Sprintf("max_lines=%d", step.EffectiveMaxLines()))
 	if len(parts) == 0 {
 		return "(无)"
@@ -256,8 +259,7 @@ func renderStepBody(step *Step, outcome stepOutcome) stepBody {
 	if step.View == "event_search" {
 		return renderEventSearchBody(step, res)
 	}
-	if (res.View == tracequery.ViewPacketInventory && res.PacketInventory != nil) ||
-		(res.View == tracequery.ViewPacketFlows && res.PacketFlows != nil) {
+	if _, ok := nativePacketStatus(res); ok {
 		return renderPacketStepBody(step, res)
 	}
 	var meta []string
@@ -561,8 +563,7 @@ func minInt(a, b int) int {
 
 func renderResultMeta(res *tracequery.Result, emit func(string)) {
 	parts := []string{"result:", "view=" + res.View}
-	if (res.View == tracequery.ViewPacketInventory && res.PacketInventory != nil) ||
-		(res.View == tracequery.ViewPacketFlows && res.PacketFlows != nil) {
+	if _, ok := nativePacketStatus(res); ok {
 		// The dedicated native face carries packet counts and epoch coordinates.
 		// Unpopulated Trace line/event counters are not measured packet zeros.
 		emit(strings.Join(parts, " "))
@@ -821,9 +822,20 @@ var packetFlowsExactDetailTypes = func() map[reflect.Type]bool {
 	return admitted
 }()
 
+// The optional selector is a separate extension of the original flow DTOs.
+// Bind exactly that type through the query result, never through a path in
+// the rendered text or a direct dependency on the wire package.
+var packetFlowTargetDetailType = func() reflect.Type {
+	field, ok := reflect.TypeOf(tracequery.Result{}.PacketFlows).Elem().FieldByName("Target")
+	if !ok || field.Type.Kind() != reflect.Pointer || field.Type.Elem().Kind() != reflect.Struct {
+		return nil
+	}
+	return field.Type.Elem()
+}()
+
 func walkStructDetailWithPolicy(v reflect.Value, path string, emit func(string), depth int, policy *detailRenderPolicy) {
 	t := v.Type()
-	if packetInventoryExactDetailTypes[t] || packetFlowsExactDetailTypes[t] {
+	if packetInventoryExactDetailTypes[t] || packetFlowsExactDetailTypes[t] || packetDNSExactDetailTypes[t] || t == packetFlowTargetDetailType {
 		// Packet DTO presence is native evidence: required zero/false survives,
 		// optional nil stays unknown, and exact epoch strings are never aligned.
 		renderExactNativeDTO(v, path, emit, depth, policy)
@@ -843,7 +855,7 @@ func walkStructDetailWithPolicy(v reflect.Value, path string, emit func(string),
 		reflect.TypeOf(tracequery.IOActivitySizeBucket{}), reflect.TypeOf(tracequery.IOActivityRates{}), reflect.TypeOf(tracequery.IOActivityReadWriteRatio{}), reflect.TypeOf(tracequery.IOActivityBucket{}):
 		renderIOActivityDetail(v, path, emit, depth, policy)
 		return
-	case reflect.TypeOf(tracequery.IOInFlightValues{}), reflect.TypeOf(tracequery.IOInFlightSegment{}), reflect.TypeOf(tracequery.IOInFlightWindow{}):
+	case reflect.TypeOf(tracequery.IOInFlightValues{}), reflect.TypeOf(tracequery.IOInFlightSegment{}), reflect.TypeOf(tracequery.IOInFlightWindow{}), reflect.TypeOf(tracequery.IOInFlightResidenceRange{}):
 		renderIOInFlightDetail(v.Interface(), path, emit)
 		return
 	case reflect.TypeOf(tracequery.SchedulerConcurrencyValues{}), reflect.TypeOf(tracequery.SchedulerConcurrencySegment{}), reflect.TypeOf(tracequery.SchedulerConcurrencyWindow{}):

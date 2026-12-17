@@ -31,6 +31,18 @@ func TestIOInflightPublicGroupingKeepsLayerDeviceAndOperation(t *testing.T) {
 	if wire.QueryPID != 99 || len(wire.Groups) != 5 || wire.GroupCount != 5 {
 		t.Fatalf("query target relabeled all-issuer population or merged domains: %+v", wire)
 	}
+	if len(wire.OperationRollups) != 1 || wire.OmittedOperationRollups != 0 {
+		t.Fatalf("RQ, BIO, SCSI or different devices shared an operation rollup: %+v", wire.OperationRollups)
+	}
+	r := wire.OperationRollups[0]
+	if r.Layer != "block" || r.EndpointFamily != "block_rq" || r.Dev != "8,0" || filepath.Base(r.SourcePath) != "grouping.systrace" ||
+		r.OperationCount != 2 || r.AcceptedPairCount != 2 || r.IssueCount != 2 || r.EndpointWindowCounts == nil ||
+		*r.EndpointWindowCounts != (IOInFlightEndpointWindowCounts{BothInside: 2}) {
+		t.Fatalf("wrong cross-operation population or domain: %+v", r)
+	}
+	// Identical 3ms intervals: adding per-group union durations would
+	// double the wall-clock coverage. Only their request-time area adds.
+	ioInflightPublicValues(t, IOInFlightGroup{Values: r.Values, AcceptedPairCount: r.AcceptedPairCount, IssueCount: r.IssueCount}, 2, 2, 2, .6, 3, 6)
 	want := map[string]bool{"block|block_rq|8,0|R": true, "block|block_rq|8,0|W": true, "block|block_rq|8,1|R": true, "block|block_bio|8,0|R": true, "scsi|scsi_dispatch_cmd|12,80|read": true}
 	for _, g := range wire.Groups {
 		key := strings.Join([]string{g.Layer, g.EndpointFamily, g.Dev, g.Operation}, "|")

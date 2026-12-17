@@ -1,0 +1,12 @@
+## 启动实例（launch_instances）
+查询窗口=[10.001000,10.046000]秒；来源="<capture>"；状态=available；目标进程pid=800（按宿主进程号匹配）；采集范围=[10.001000,10.020000]秒；complete=true。
+实例：全采集=11，目标范围=2（其中窗口外=0），窗口内=2，列出=2，按上限省略=0。
+各进程窗口内实例数：800=2（省略进程=0）。
+- 实例 container_process:800/g1#1；类型=container_process；进程=800 第1代 序号=1；列出依据=target_process；窗口关系=inside。
+  启动记录："ActivityThreadMain"；TID=800 进程=800；begin=行38@10.038000秒 end=行39@10.039000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+- 实例 container_process:800/g2#1；类型=container_process；进程=800 第2代 序号=1；列出依据=target_process；窗口关系=inside。
+  启动记录："ActivityThreadMain"；TID=800 进程=800；begin=行42@10.042000秒 end=行43@10.043000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+- 进程 800 第1代：start_kind=created_in_capture（sched_wakeup_new）start=行37@10.037000秒 creator_tid=300 creator_pid=300 specialization=未记录；end_kind=died_in_capture end=行40@10.040000秒；namespace_pid=800（same_namespace）；名称=new/t/t。
+- 进程 800 第2代：start_kind=created_in_capture（sched_wakeup_new）start=行41@10.041000秒 creator_tid=301 creator_pid=300 specialization=未记录；end_kind=alive_at_capture_end end=未记录；namespace_pid=800（same_namespace）；名称=new/t。
+关系：窗口内=0，列出=0，按上限省略=0。
+未归属记录：窗口内=0，列出=0，省略=0。

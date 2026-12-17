@@ -8,7 +8,8 @@ import (
 )
 
 func answerDocIOWindowScopedPredicate(predicate string) bool {
-	return answerDocBoundedRuntimeIOLatencyPredicate(predicate) || predicate == "io_inflight" || predicate == "io_inflight_coverage" || answerDocIOActivityPredicate(predicate)
+	return answerDocBoundedRuntimeIOLatencyPredicate(predicate) || predicate == "io_inflight" || predicate == "io_inflight_coverage" ||
+		predicate == types.RuntimeIOInFlightGroupsPredicate || answerDocIOActivityPredicate(predicate)
 }
 
 func answerDocIOActivityPredicate(predicate string) bool {
@@ -35,7 +36,12 @@ func answerDocIOWindowObservationRecords(ctx *types.AgentContext, records []type
 		start, end, known := types.TraceObservationContinuousQueryWindow(r.SourceRef)
 		local, qualified := scopes.Scope(r, requested)
 		if !qualified || !known && local.HasExplicitTimeWindows() {
-			background = append(background, r)
+			// The roster is a second display of the groups, not another
+			// measurement. Its unverified table already carries the scope
+			// caveat; do not displace individual background witnesses.
+			if r.Predicate != types.RuntimeIOInFlightGroupsPredicate {
+				background = append(background, r)
+			}
 		} else if !local.HasExplicitTimeWindows() || local.ContainsExplicitTimeWindow(start, end) {
 			principal = append(principal, r)
 		} else {

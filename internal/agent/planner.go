@@ -244,11 +244,17 @@ func (e *plannerEvaluator) BuildInitialInstruction(ctx *types.AgentContext, sk *
 	if observations := buildWriteProbeExecutionObservationSection(ctx, types.WriteConsumerPlanner); observations != "" {
 		sections = append(sections, observations)
 	}
+	if advice := plannerProbeRepairAdvice(ctx); advice != "" {
+		sections = append(sections, advice)
+	}
 	if identities := buildWriteNativeTestIdentitySnapshot(ctx); identities != "" {
 		sections = append(sections, identities)
 	}
 	if framing := e.buildTaskFramingSection(ctx); framing != "" {
 		sections = append(sections, framing)
+	}
+	if advice := plannerIndependentCommandAdvice(ctx); advice != "" {
+		sections = append(sections, advice)
 	}
 	if boundary := e.buildBehaviorDomainPreservationSection(ctx); boundary != "" {
 		sections = append(sections, boundary)
@@ -454,7 +460,10 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 				fmt.Fprintf(&b, " subject=%s", c.Subject)
 			}
 			if c.Expected != "" {
-				fmt.Fprintf(&b, " expected=%s", c.Expected)
+				fmt.Fprintf(&b, " expected=%s", c.ExpectedForDisplay())
+			}
+			if c.CommandObservation != nil {
+				fmt.Fprintf(&b, " %s", c.CommandObservation.Framing())
 			}
 			if c.Placement != nil {
 				if c.Placement.Surface != "" {
@@ -479,7 +488,7 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 				if types.IsHardRequiredWriteBehaviorContract(c) {
 					b.WriteString(" hard_required=true")
 				} else {
-					b.WriteString(" soft_required=true")
+					b.WriteString(" soft_required=true (still required for verified close)")
 				}
 			}
 			if c.EvidenceRef != "" {
@@ -492,6 +501,17 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 		}
 		requiredIDs := types.RequiredWriteBehaviorContractIDs(generation.Contracts, true)
 		if len(requiredIDs) > 0 {
+			// Keep independently observed outcomes visible, but never suggest
+			// assigning them to ordinary assertion or probe contract_refs.
+			var independent, planningOnly []string
+			for _, contract := range generation.Contracts {
+				if contract.CommandObservation != nil && types.IsHardRequiredWriteBehaviorContract(contract) {
+					independent = append(independent, contract.ID)
+					delete(requiredIDs, contract.ID)
+				} else if types.IsPlanningOnlyWriteBehaviorContract(contract) {
+					planningOnly = append(planningOnly, contract.ID)
+				}
+			}
 			orderedRequired := make([]string, 0, len(requiredIDs))
 			for id := range requiredIDs {
 				if id = strings.TrimSpace(id); id != "" {
@@ -499,21 +519,22 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 				}
 			}
 			sort.Strings(orderedRequired)
-			var planningOnly []string
-			for _, contract := range generation.Contracts {
-				if types.IsPlanningOnlyWriteBehaviorContract(contract) {
-					if id := strings.TrimSpace(contract.ID); id != "" {
-						planningOnly = append(planningOnly, id)
-					}
-				}
-			}
+			independent = dedupSortedPlannerStrings(independent)
 			planningOnly = dedupSortedPlannerStrings(planningOnly)
 			b.WriteString("- verification proof carrier map (typed soft guidance; plan emission may remain partial):\n")
-			fmt.Fprintf(&b, "  - required contract_refs for a verified close: %s\n", strings.Join(orderedRequired, ", "))
+			if len(independent) > 0 {
+				fmt.Fprintf(&b, "  - independent receipt only (not test or probe contract_refs): %s\n", strings.Join(independent, ", "))
+			}
+			if len(orderedRequired) > 0 {
+				fmt.Fprintf(&b, "  - required contract_refs for a verified close: %s\n", strings.Join(orderedRequired, ", "))
+			}
 			if len(planningOnly) > 0 {
 				fmt.Fprintf(&b, "  - planning-only context ids (these refs alone close no required proof): %s\n", strings.Join(planningOnly, ", "))
 			}
-			b.WriteString("  - one exact project assertion or verification probe may reference multiple required ids only when it directly proves each one; partial mappings are legal but leave every omitted required id explicitly unverified.\n")
+			if len(orderedRequired) > 0 {
+				b.WriteString("  - one exact project assertion or verification probe may reference multiple required ids only when it directly proves each one; partial mappings are legal but leave every omitted required id explicitly unverified.\n")
+				b.WriteString("  - For Python, map an exact caller example to the project method asserting that input and result, including parameterized cases. Include its specific contract id, not just the general rule. A plain Python probe shows execution only; retain a separately requested direct call.\n")
+			}
 		}
 	}
 	return b.String()
@@ -862,7 +883,7 @@ func (e *plannerEvaluator) buildProofFollowupMaterializationSection(ctx *types.A
 	b.WriteString("## Verification proof materialization\n\n")
 	b.WriteString("Typed workflow state marks this active batch as a verification proof follow-up over an already-applied worktree, with no typed code-failure handoff currently authorizing repair. Keep `changes: []`. Do not create or edit production, test, fixture, documentation, or other auxiliary files to manufacture proof; any file repair requires a separate impact batch or a same-batch typed verification-failure handoff.\n")
 	if proof.grant != nil {
-		b.WriteString("This dispatch permits read-only existing-test registration: first read each entire existing Python unittest file and receive its contents in a model turn, then emit `project_test_observations[]` with test_path, existing contract_refs, and an offered assertion_ref or the exact assertion_suite/assertion_id pair. It is not a test pass: verification must execute these exact tests again. No additional metadata fields are needed. Use a registered assertion only when it directly checks the contract marked fresh_verification_evidence_required. Registration and probes are separate; do not combine these two plan shapes. Do not change contracts. Registration does not replace a criterion still marked verification_probe_required.\n")
+		b.WriteString("This dispatch permits read-only existing-test registration: first read each entire existing Python unittest file and receive its contents in a model turn. For fresh_verification_evidence_required, prefer registration when a method directly checks the contract: emit `project_test_observations[]` with test_path, existing contract_refs, and an offered assertion_ref or the exact assertion_suite/assertion_id pair. It is not a test pass: verification must execute these exact tests again. No additional metadata fields are needed. Registration and probes are separate; do not combine these two plan shapes. Do not change contracts. Registration does not replace verification_probe_required. Only a matching independent receipt, not a test or probe, can establish independent_command_receipt_required.\n")
 	}
 	b.WriteString("A separate `verification_probes[]` plan can execute changed code and bind target-execution criteria. For behavior proof, the selected runtime must emit a compatible assertion witness. Python plain probes are execution-only: if no applicable native assertion or other authorized assertion witness is available, retain any execution evidence and leave behavior unverified.\n")
 	fmt.Fprintf(&b, "Before forming the verification plan, use bounded `read_file` calls if needed to inspect the current worktree's changed code, relevant tests, and necessary project metadata. Use the current repository root and returned source paths; do not assume prior plan summaries contain current bytes. This dispatch allows up to %d successful reads or %d failed reads; the next turn closes reads when either count is reached, including all calls already admitted in the same tool batch. Rejected plan submissions do not refresh this allowance. Repository search and source writes remain unavailable in this proof-only lane.\n", plannerHandoffSynthesisBaseReadBudget, plannerReadFailureBudget)
@@ -1350,6 +1371,9 @@ func (e *plannerEvaluator) FilterToolSchemas(ctx *types.AgentContext, schemas []
 	if e == nil || len(schemas) == 0 {
 		return schemas
 	}
+	if !e.proofFollowupMaterializationOnly {
+		schemas = withWriteMethodNavigation(ctx, schemas, "emit_change_plan")
+	}
 	requiresReplacementPatch := plannerContextRequiresReplacementPatch(ctx)
 	if requiresReplacementPatch {
 		schemas = filterOutPlannerToolSchema(schemas, "run_tests")
@@ -1755,6 +1779,102 @@ func plannerContextHasVerifyFailureRepairMaterial(ctx *types.AgentContext) bool 
 		return false
 	}
 	return ctx.Mutable.VerifyFailureHandoff() != nil
+}
+
+// On a follow-up the controller can carry contracts not present in the
+// analyzer's original snapshot. Describe ownership once, not per channel.
+func plannerIndependentCommandAdvice(ctx *types.AgentContext) string {
+	if ctx == nil || ctx.Mutable == nil || !ctx.Mode.IsWrite() {
+		return ""
+	}
+	var contracts []types.WriteBehaviorContract
+	if proof := currentPlannerProofPresentation(ctx, ctx.Mutable.WriteWorkflowRun()); proof != nil && proof.grant != nil {
+		contracts = proof.grant.Contracts
+	} else {
+		contracts = ctx.Mutable.ProjectBehaviorContractGeneration(nil, nil).Contracts
+	}
+	for _, c := range contracts {
+		cmd := c.CommandObservation
+		if cmd != nil && cmd.UnresolvedRequestQuote == "" && len(cmd.Argv) > 0 && cmd.WorkingDir != "" && types.IsHardRequiredWriteBehaviorContract(c) {
+			return "Do not repeat the independent command in a probe, even via an equivalent subprocess. Keep caller checks in-process; exclude command output from expected_stdout. Leave independent execution to the verifier and its authorization checks. Report stdout and exit status from its own receipt or leave them unverified."
+		}
+	}
+	return ""
+}
+
+// A passing process can still have an unobserved target. Offer repair advice
+// for the current verification only; never turn it into proof or a rerun.
+func plannerProbeRepairAdvice(ctx *types.AgentContext) string {
+	if ctx == nil || ctx.Mutable == nil || !ctx.Mode.IsWrite() {
+		return ""
+	}
+	var current string
+	if plan := ctx.Mutable.ChangePlan(); plan != nil {
+		current = plan.ID
+	} else if batch := currentWriteBatch(ctx.Mutable.WriteWorkflowRun()); batch != nil {
+		current = batch.PlanID
+	}
+	var planID string
+	var commands []types.ExecutedCommand
+	if report := ctx.Mutable.ChangeReport(); report != nil {
+		if current == "" || report.Channel != types.ChangeReportChannelPostApplyVerify {
+			return ""
+		}
+		planID, commands = report.PlanID, report.ExecutedCommands
+	} else if h := ctx.Mutable.VerifyFailureHandoff(); h != nil && h.ReportEvidenceStatus == types.VerifyFailureReportEvidenceAvailable && plannerContextHasCurrentVerifyFailureHandoff(ctx) {
+		// The current batch's handoff survives the per-round plan reset.
+		planID, commands = h.PlanID, h.Executed
+	}
+	if planID == "" || (current != "" && current != planID) {
+		return ""
+	}
+	var child, missing bool
+	for _, cmd := range commands {
+		if cmd.Runner != "verification_probe" {
+			continue
+		}
+		switch cmd.Outcome {
+		case types.ExecutedCommandOutcomeExpectedStdoutMissing:
+			missing = true
+		case types.ExecutedCommandOutcomeExecuted:
+			if cmd.Framework != "python" || cmd.ProbeExecution == nil {
+				continue
+			}
+			t := cmd.ProbeExecution.TargetExecution
+			if t != nil && t.PlanID == planID && t.ProbeID != "" && t.Status == "unknown" &&
+				t.ReasonCode == "unsupported_child_execution" && t.InvocationBindingSHA256 != "" &&
+				t.InvocationBindingSHA256 == types.VerificationProbeTargetInvocationSHA256(cmd.ProbeExecution) {
+				child = true
+			}
+		case types.ExecutedCommandOutcomeSyntheticNoTests,
+			types.ExecutedCommandOutcomeSyntaxCheckFallback,
+			types.ExecutedCommandOutcomeSyntaxPreflight,
+			types.ExecutedCommandOutcomeSuiteSkipped,
+			types.ExecutedCommandOutcomeSuiteContinued,
+			types.ExecutedCommandOutcomeRunnerMissing,
+			types.ExecutedCommandOutcomeTimeout,
+			types.ExecutedCommandOutcomeOOM,
+			types.ExecutedCommandOutcomeCPULimit,
+			types.ExecutedCommandOutcomeParserError,
+			types.ExecutedCommandOutcomeZeroTests,
+			types.ExecutedCommandOutcomeNotConfigured,
+			types.ExecutedCommandOutcomeProbeConfigError,
+			types.ExecutedCommandOutcomeExpectedFailureObserved,
+			types.ExecutedCommandOutcomeExpectedFailureNotObserved,
+			types.ExecutedCommandOutcomeBaselineUnavailable,
+			types.ExecutedCommandOutcomeFailed:
+			// No invocation advice for unrelated or unavailable outcomes.
+			continue
+		}
+	}
+	var advice []string
+	if child {
+		advice = append(advice, "Python target execution unknown: Replace the child process with an in-process import and direct call when that preserves the required behavior. If a child is essential, leave target execution unverified. Do not change production just to obtain evidence.")
+	}
+	if missing {
+		advice = append(advice, "Check expected_stdout against this probe's own prints and the required behavior. Preserve supported expectations; a missing fragment alone does not prove a production defect.")
+	}
+	return strings.Join(advice, "\n")
 }
 
 func plannerContextHasCurrentVerifyFailureHandoff(ctx *types.AgentContext) bool {

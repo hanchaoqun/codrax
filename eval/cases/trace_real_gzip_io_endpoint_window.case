@@ -1,0 +1,8 @@
+ID="trace_real_gzip_io_endpoint_window"
+NAME="实采 gzip · IO 配对两端及重叠时长"
+QUESTION="请看这份采集的 170438.570 到 170438.575 秒。按记录中的请求层级、设备、操作分组，列出与这段时间重叠且能完整配对的请求：发起和完成都在窗内、仅发起在窗内、仅完成在窗内、两端都不在窗内，各有多少？同一层、同一设备跨操作合起来也请给出四项计数。合并后，至少一笔请求在途的实际时长是多少，每笔在途时间累加又是多少？请说明两种时长的区别，以及能否据此判定设备在排队。"
+: "${CODRAX_REAL_RQ_GZIP_INPUT:?set CODRAX_REAL_RQ_GZIP_INPUT to the hash-pinned original gzip capture}"
+HTRACE_FILE="$CODRAX_REAL_RQ_GZIP_INPUT"
+FIXTURE="eval/fixtures/stub_repo"
+N_DEFAULT=1
+EXPECT_SUCCESSFUL_TOOL_RESULTS="trace_query"

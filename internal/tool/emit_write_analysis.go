@@ -36,6 +36,7 @@ type emitWriteAnalysisParams struct {
 	Constraints        []emitWriteAnalysisConstraint   `json:"constraints,omitempty"`
 	ExpectedOutcomes   []string                        `json:"expected_outcomes,omitempty"`
 	BehaviorContracts  []types.WriteBehaviorContract   `json:"behavior_contracts,omitempty"`
+	CommandInvocations json.RawMessage                 `json:"command_invocations,omitempty"`
 	PhaseProposal      *emitWriteAnalysisPhaseProposal `json:"phase_proposal,omitempty"`
 	ApplicablePitfalls []string                        `json:"applicable_pitfalls,omitempty"`
 }
@@ -132,7 +133,8 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 	// request-grounded to downstream quality gates. Prefer the exact current
 	// objective and use the payload only for legacy/direct callers that have no
 	// objective. Task.Summary remains model-authored presentation metadata.
-	rawRequest := strings.TrimSpace(types.StripConversationPrefix(ctx.Mutable.Objective()))
+	currentObjective := strings.TrimSpace(types.StripConversationPrefix(ctx.Mutable.Objective()))
+	rawRequest := currentObjective
 	if rawRequest == "" {
 		rawRequest = strings.TrimSpace(p.RawRequest)
 	}
@@ -252,6 +254,28 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 	if msg := validateWriteBehaviorContractEnums(p.BehaviorContracts); msg != "" {
 		return errResult(t.Name(), msg), nil
 	}
+	invocations, err := decodeWriteRequestedInvocations(p.CommandInvocations, &p.BehaviorContracts)
+	if err != nil {
+		return errResult(t.Name(), "emit_write_analysis rejected: "+err.Error()), nil
+	}
+	if err := bindWriteRequestedInvocations(p.BehaviorContracts, invocations); err != nil {
+		return errResult(t.Name(), "emit_write_analysis rejected: "+err.Error()), nil
+	}
+	// A later rejection (including a sibling declaration) invalidates the
+	// whole proposal. Preserve only independently anchored mentions for
+	// conservative accounting if the stage ultimately has to fall back.
+	defer func() {
+		if !result.Success {
+			result.UnresolvedCommandMentions = unboundCommandMentions(currentObjective, invocations, constraints)
+		}
+	}()
+	if repair := bindWriteCommandOrigins(currentObjective, existingTests, invocations, constraints, p.BehaviorContracts); repair != nil {
+		return failEmitWithRepair(t.Name(), time.Now(), repair, "emit_write_analysis rejected: %s", repair.Hint)
+	}
+	pending, err := bindUnresolvedCommandRequests(currentObjective, constraints, p.BehaviorContracts)
+	if err != nil {
+		return errResult(t.Name(), "emit_write_analysis rejected: "+err.Error()), nil
+	}
 	for i := range p.BehaviorContracts {
 		contract := &p.BehaviorContracts[i]
 		// Source is a producer-owned authority, not an analyzer schema field.
@@ -268,6 +292,21 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 		contract.Source = types.WriteBehaviorContractSourcePlanningOnlyOutline
 	}
 	contracts := types.NormalizeWriteBehaviorContracts(p.BehaviorContracts, expectedOutcomes)
+	// Normalization bounds historical contract rosters. Do not accept a
+	// partial invocation whose sibling channel would be silently discarded.
+	if len(invocations) != 0 || pending {
+		kept := map[string]bool{}
+		for _, c := range contracts {
+			if c.CommandObservation != nil {
+				kept[c.ID] = true
+			}
+		}
+		for _, c := range p.BehaviorContracts {
+			if c.CommandObservation != nil && !kept[c.ID] {
+				return errResult(t.Name(), "emit_write_analysis rejected: command_invocations must reference retained behavior_contracts within the contract budget"), nil
+			}
+		}
+	}
 	ir := &types.WriteAnalysisIR{
 		Request: types.WriteRequestModel{
 			RawRequest: rawRequest,
@@ -439,6 +478,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 				},
 				"description": "Must-keep / must-not-touch the user mentioned. Skip when the user did not mention any.",
 			},
+			"command_invocations": writeRequestedInvocationsSchema(),
 			"expected_outcomes": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
@@ -475,7 +515,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 						},
 						"expected": map[string]any{
 							"type":        "string",
-							"description": "The operand, not the reason for checking it: contains/not_contains take the literal substring; equals/not_equals take the observable value. For satisfies, describe the behavior instead of supplying an exact value.",
+							"description": "For report-only channels use report_as in command_invocations instead of a behavior contract. A nonempty satisfies operand on a command remains unverified. For ordinary satisfies, describe the behavior. For comparisons supply the literal operand, not an explanation.",
 						},
 						"transition": map[string]any{
 							"type": "object",
@@ -570,7 +610,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 						},
 						"evidence_ref": map[string]any{
 							"type":        "string",
-							"description": "Optional source such as issue text, log ref, or file:line evidence.",
+							"description": "For a literal source-line check, name the one source line whose text is compared to expected, not a supporting test or a list. For other observations, cite the supporting issue, log, or source location.",
 						},
 						"required": map[string]any{
 							"type":        "boolean",

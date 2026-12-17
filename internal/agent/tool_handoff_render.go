@@ -13,6 +13,22 @@ const (
 	toolHandoffRenderMaxRefs     = 12
 )
 
+// toolHandoffRepeatedWindowMeasurementLine counts the later witnesses of a
+// window-scoped table that a carrier leaves out because the handoff carries
+// the table under the observation that published it first (§391 T2/N9).
+// Model-facing; worded like the finalizer observation view's lead ("repeat a
+// window measurement that another query published first").
+const toolHandoffRepeatedWindowMeasurementLine = "  - %d observation(s) repeat a window measurement that another observation in this handoff published first; duplicate listings omitted.\n"
+
+// toolHandoffContentPublishedElsewhereLine counts the refs a carrier leaves
+// out because the fact/coverage sections publish their content under another
+// observation id: a record equal to theirs by the record guard
+// (types.TraceQueryRecordContentKey), or their window table's first witness
+// (§391 R-391-4). Model-facing. It says "repeat the content of another
+// observation", never "already published": the ref's own id is published
+// nowhere, which is what the own-id line above it says of its refs.
+const toolHandoffContentPublishedElsewhereLine = "  - %d observation(s) repeat the content of another observation published in the fact/coverage sections; duplicate identity listings omitted.\n"
+
 type toolHandoffRenderOptions struct {
 	HistoricalProducerLabels bool
 	CurrentStageAllowedTools []string
@@ -29,6 +45,14 @@ type toolHandoffRenderOptions struct {
 	// stage: with it an evidence or observation location names a capture by
 	// its trace file's name.
 	Identity *types.AnswerRequestIdentity
+	// WindowTableTwins maps a repeated publication of one window-scoped table
+	// to its first witness (§391 T2): refs are listed once per table.
+	WindowTableTwins map[string]string
+	// PresentedContentElsewhere maps a ref whose own id is not presented to a
+	// presented observation whose record carries the same content (equal
+	// non-empty record guards, types.TraceQueryRecordContentKey; §391
+	// R-391-4): such a ref takes no preview slot. nil keeps today's listing.
+	PresentedContentElsewhere map[string]string
 }
 
 func renderTypedToolHandoffCarriers(title string, carriers []types.ToolHandoffCarrier, options ...toolHandoffRenderOptions) string {
@@ -84,8 +108,38 @@ func renderTypedToolHandoffCarriers(title string, carriers []types.ToolHandoffCa
 		}
 		b.WriteString(" Do not reopen investigation from this handoff; convert unresolved prior-stage refinements into a caveat or lower-confidence structured emit.\n\n")
 	}
-	for _, carrier := range carriers {
-		line := renderTypedToolHandoffCarrierLine(carrier, opts)
+	// §391 T2: a witnessed table is listed once in the whole handoff, under
+	// the observation that published it first (its representative, the
+	// offered id); the two records are equal by the record guard but for the
+	// call's locators. The listing follows the decision, never the carriers'
+	// rank order (integration fix-up, review FACES-1 / CR-1 / CR-6):
+	//   - a representative's own ref is listed in its own carrier exactly as
+	//     before and is never counted as a repeat;
+	//   - a later witness's ref is not listed when the handoff carries its
+	//     representative's own ref, so a call's carrier (and its refinement
+	//     flags) never lists another call's observation;
+	//   - when no rendered carrier holds the representative's own ref, the
+	//     first later witness met is listed under the representative's id and
+	//     every further one is a repeat (so one carrier never lists one id
+	//     twice, inside or past its bounded preview).
+	// Refs of other records are listed exactly as before.
+	lines := make([]string, len(carriers))
+	carried := map[string]bool{}
+	for i, carrier := range carriers {
+		if lines[i] = renderTypedToolHandoffCarrierLine(carrier, opts); lines[i] == "" || len(opts.WindowTableTwins) == 0 {
+			continue
+		}
+		for _, ref := range carrier.ObservationRefs {
+			if id := strings.TrimSpace(ref.ID); id != "" {
+				if _, twin := opts.WindowTableTwins[id]; !twin {
+					carried[id] = true
+				}
+			}
+		}
+	}
+	listedByLaterWitness := map[string]bool{}
+	for i, carrier := range carriers {
+		line := lines[i]
 		if line == "" {
 			continue
 		}
@@ -96,15 +150,53 @@ func renderTypedToolHandoffCarriers(title string, carriers []types.ToolHandoffCa
 			b.WriteString(refs)
 		}
 		observationRefs := make([]types.ToolObservationRef, 0, len(carrier.ObservationRefs))
+		alreadyPublished, publishedElsewhere, repeats := 0, 0, 0
 		for _, ref := range carrier.ObservationRefs {
 			id := strings.TrimSpace(ref.ID)
-			_, hasDedicatedDetails := opts.ObservationDetails[id]
-			if !opts.PresentedObservationIDs[id] || hasDedicatedDetails {
-				observationRefs = append(observationRefs, ref)
+			presented := opts.PresentedObservationIDs[id]
+			_, elsewhere := opts.PresentedContentElsewhere[id]
+			rep, twin := opts.WindowTableTwins[id]
+			if twin {
+				id = rep
+				elsewhere = elsewhere || opts.PresentedObservationIDs[rep]
 			}
+			_, hasDedicatedDetails := opts.ObservationDetails[id]
+			// §391 R-391-4: the fact/coverage sections present this ref's
+			// content under its own id (counted as published) or under another
+			// observation id — its window table's first witness, or a record
+			// equal to its own by the record guard (counted as a repeat of that
+			// content). Either way it takes no bounded preview slot.
+			if presented && !hasDedicatedDetails {
+				alreadyPublished++
+				continue
+			}
+			if elsewhere && !hasDedicatedDetails {
+				publishedElsewhere++
+				continue
+			}
+			if twin {
+				if carried[rep] || listedByLaterWitness[rep] {
+					repeats++
+					continue
+				}
+				listedByLaterWitness[rep] = true
+				ref.ID = rep
+			}
+			observationRefs = append(observationRefs, ref)
 		}
-		if already := len(carrier.ObservationRefs) - len(observationRefs); already > 0 {
-			fmt.Fprintf(&b, "  - %d observation(s) already published in the fact/coverage sections; duplicate identity listings omitted.\n", already)
+		if alreadyPublished > 0 {
+			fmt.Fprintf(&b, "  - %d observation(s) already published in the fact/coverage sections; duplicate identity listings omitted.\n", alreadyPublished)
+		}
+		if publishedElsewhere > 0 {
+			fmt.Fprintf(&b, toolHandoffContentPublishedElsewhereLine, publishedElsewhere)
+		}
+		// §391 N9: a later witness left out because the handoff carries its
+		// table under the observation that published it first is said to be
+		// that, not "published in the sections". The line names no place in
+		// the handoff: that observation may stand in an earlier carrier, a later
+		// one, or below in this one.
+		if repeats > 0 {
+			fmt.Fprintf(&b, toolHandoffRepeatedWindowMeasurementLine, repeats)
 		}
 		if refs := renderTypedToolHandoffObservationRefs(observationRefs, maxRefs, opts.ObservationDetails, opts.Identity); refs != "" {
 			b.WriteString(refs)

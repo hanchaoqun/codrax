@@ -31,7 +31,7 @@ func TestHMC307StreamingTraceInputRejectsForeignDomainBeforeRead(t *testing.T) {
 	path := writeTraceMarkActionFilterFixture(t)
 	for _, stream := range hmc307TraceStreams() {
 		t.Run(stream.name, func(t *testing.T) {
-			for _, view := range []string{ViewPacketInventory, ViewPacketFlows} {
+			for _, view := range []string{ViewPacketInventory, ViewPacketFlows, ViewPacketDNS} {
 				t.Run(view, func(t *testing.T) {
 					for _, input := range []struct{ name, path string }{{"readable_trace", path}, {"absent_source", path + ".absent"}} {
 						t.Run(input.name, func(t *testing.T) {

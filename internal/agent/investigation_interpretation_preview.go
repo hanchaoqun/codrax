@@ -12,8 +12,14 @@ type investigationInterpretationPreview struct {
 	text                       string
 	totalBytes, publishedBytes int
 	sanitized                  bool
+	indexOnly                  bool
 	contextOmittedUnits        int
-	shown                      []int
+	partial                    bool
+	shown, unitBytes           []int
+}
+
+func investigationOmissionNotice(kind string, count int, shown []int, omitted int) string {
+	return fmt.Sprintf("Interpretation is partial: %d of %d %s shown whole (source indices %v); %d bytes omitted. Omitted material may contain essential limitations: do not treat this preview as a complete interpretation. Full original native_fact_handoff remains available for audit.\n", len(shown), count, kind, shown, omitted)
 }
 
 // Budget complete declared units, never a claim separated from its limits.
@@ -28,14 +34,108 @@ func previewInvestigationInterpretationWithNativeReferences(h *types.Investigati
 }
 
 func previewInvestigationInterpretationWithReferenceContexts(h *types.InvestigationNativeFactHandoff, budget int, sanitize func(string) string, nativeReferencesCurrent bool, contexts map[int][]investigationNativeReferenceContext) investigationInterpretationPreview {
+	return previewInvestigationFactNarrative(h, budget, sanitize, nativeReferencesCurrent, contexts, nil)
+}
+
+// Only exact selected, freshly bound measurements qualify. A whole-view
+// locator identifies the producer's table, not physical support for prose.
+// No interpretation text is parsed. Keep the older lanes for relation/frame
+// questions and for restored, stale, and legacy handoffs.
+type boundedInvestigationFactSources map[string]bool
+
+// Scope comes from the request, not the number of native fact producers.
+// Raw measurements can have exact, published row addresses without acquiring
+// the authority of a native fact set.
+func boundedInvestigationFactScope(ctx *types.AgentContext) bool {
+	request := answerDocRequestModel(ctx)
+	profile := request.RuntimeQuestionProfile
+	return profile.BoundedFactSet() && !profile.RequestsFrameCausality() && !types.RuntimeWorkRelationRequested(request)
+}
+
+func investigationFactSources(ctx *types.AgentContext, selected []types.AnswerRuntimeMeasurementReceipt) boundedInvestigationFactSources {
+	if !boundedInvestigationFactScope(ctx) {
+		return nil
+	}
+	sources := boundedInvestigationFactSources{}
+	for _, r := range selected {
+		if r.BoundTable != nil && r.BoundTable.HasNativeMeasurementFacts() {
+			sources[r.ObservationID] = true
+		}
+	}
+	return sources
+}
+
+func (s boundedInvestigationFactSources) wholeViewOnly(u types.InvestigationInterpretationUnit) bool {
+	if len(s) == 0 || len(u.NativeRefs) != 0 || len(u.Boundaries) != 0 || len(u.SupportRefs) == 0 {
+		return false
+	}
+	for _, ref := range u.SupportRefs {
+		if !s[ref] {
+			return false
+		}
+	}
+	return true
+}
+
+func previewInvestigationFactNarrative(h *types.InvestigationNativeFactHandoff, budget int, sanitize func(string) string, nativeReferencesCurrent bool, contexts map[int][]investigationNativeReferenceContext, factSources boundedInvestigationFactSources) investigationInterpretationPreview {
+	return previewInvestigationFactNarrativeWithOfferedSelectors(h, budget, sanitize, nativeReferencesCurrent, contexts, factSources, nil)
+}
+
+// investigationUnitWithOfferedSelectors is the copy of a unit a request whose
+// listings and answer schema name one selector per typed window-table
+// identity (§391 T2) prints (§391 B1): every native_refs observation_id and
+// every support_refs entry that names a later witness of a table is printed
+// as the selector the request lists for that table — the one window-table
+// twin decision (twins: RuntimeMeasurementContract.TraceWindowTableRecordTwins,
+// the map OfferedSelector reads; a native reference keeps its view). Only the
+// printed copy changes: the explorer's stored handoff, its binding and
+// digests, the unit's eligibility and budget checks and its current-address
+// status read the explorer's own selectors, and a reference's row_indices
+// stay valid because twin tables carry identical rows (the table guard). A
+// nil or empty map returns the unit unchanged.
+func investigationUnitWithOfferedSelectors(u types.InvestigationInterpretationUnit, twins map[string]string) types.InvestigationInterpretationUnit {
+	if len(twins) == 0 {
+		return u
+	}
+	out := u
+	out.NativeRefs = append([]types.InvestigationNativeRowReference(nil), u.NativeRefs...)
+	for i, ref := range out.NativeRefs {
+		if rep, twin := twins[ref.ObservationID]; twin {
+			out.NativeRefs[i].ObservationID = rep
+		}
+	}
+	out.SupportRefs = append([]string(nil), u.SupportRefs...)
+	for i, ref := range out.SupportRefs {
+		if rep, twin := twins[strings.TrimSpace(ref)]; twin {
+			out.SupportRefs[i] = rep
+		}
+	}
+	return out
+}
+
+// previewInvestigationFactNarrativeWithOfferedSelectors is
+// previewInvestigationFactNarrative for a request that lists one selector
+// per typed window-table identity: each unit is printed through
+// investigationUnitWithOfferedSelectors with that request's twin decision.
+func previewInvestigationFactNarrativeWithOfferedSelectors(h *types.InvestigationNativeFactHandoff, budget int, sanitize func(string) string, nativeReferencesCurrent bool, contexts map[int][]investigationNativeReferenceContext, factSources boundedInvestigationFactSources, twins map[string]string) investigationInterpretationPreview {
+	return previewInvestigationFactNarrativeWithRowSpace(h, budget, 0, sanitize, nativeReferencesCurrent, contexts, factSources, twins)
+}
+
+func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeFactHandoff, budget, rowSpace int, sanitize func(string) string, nativeReferencesCurrent bool, contexts map[int][]investigationNativeReferenceContext, factSources boundedInvestigationFactSources, twins map[string]string) investigationInterpretationPreview {
 	var out investigationInterpretationPreview
 	if h == nil || h.InterpretationRole == types.InvestigationNativeRestatement {
 		return out
 	}
+	if h.InterpretationRole != types.InvestigationIndependentAnalysis {
+		factSources = nil
+	}
 	budget = max(0, budget)
 	var parts []string
 	var bases, compactParts []string
+	referenceBases := make(map[int]string)
+	requiredRowBytes := make(map[int]int)
 	var eligible []bool
+	var deferred []int
 	unitMode := len(h.InterpretationUnits) > 0
 	if unitMode {
 		unchangedContent := func(s string) bool {
@@ -45,7 +145,7 @@ func previewInvestigationInterpretationWithReferenceContexts(h *types.Investigat
 			return interpretationParagraphWhitespace(sanitize(s)) == interpretationParagraphWhitespace(s)
 		}
 		for i, unit := range h.InterpretationUnits {
-			raw, _ := json.Marshal(unit)
+			raw, _ := json.Marshal(investigationUnitWithOfferedSelectors(unit, twins))
 			// A current handoff selector does not bind an unreferenced unit.
 			// Keep this status in the atomic unit, not in a shared header that
 			// could lend another unit's source identity to independent reasoning.
@@ -61,6 +161,7 @@ func previewInvestigationInterpretationWithReferenceContexts(h *types.Investigat
 			if len(unit.NativeRefs) > 0 {
 				part += "  native_reference_status=" + status + "; Address validation does not validate text, arithmetic, causality or diagram notes, and does not certify row publication.\n\n"
 				if context := contexts[i]; nativeReferencesCurrent && len(context) > 0 {
+					withoutScope := len(part)
 					if limits := investigationNativeReferenceLimits(context); len(limits) > 0 {
 						encoded, _ := json.Marshal(limits)
 						part += "  native_reference_limits=" + string(encoded) + "\n\n"
@@ -68,10 +169,23 @@ func previewInvestigationInterpretationWithReferenceContexts(h *types.Investigat
 					// Keep the original unit, status and all reference metadata atomic
 					// under the SAME existing narrative budget. No context truncation.
 					base = part
+					referenceBases[i] = part
 					encoded, _ := json.Marshal(investigationNativeReferenceNavigation(context))
 					part += "  native_reference_context=" + string(encoded) + "\n\n"
 					encoded, _ = json.Marshal(compactInvestigationNativeReferenceContexts(context))
 					compactPart = base + "  native_reference_context=" + string(encoded) + "\n\n"
+					// A group-local claim must not outlive its actual population.
+					// If even compact coordinates do not fit, omit the whole unit.
+					for _, ref := range context {
+						if ref.requireCitedRows {
+							base = compactPart
+							if len(part) <= len(base) {
+								base = part
+							}
+							requiredRowBytes[i] = len(base) - withoutScope
+							break
+						}
+					}
 				}
 			} else {
 				part += "  native_reference_status=" + status + "\n\n"
@@ -85,6 +199,10 @@ func previewInvestigationInterpretationWithReferenceContexts(h *types.Investigat
 				}
 			}
 			eligible = append(eligible, unit.Valid() && unchanged)
+			if eligible[i] && factSources.wholeViewOnly(unit) {
+				deferred = append(deferred, i)
+				eligible[i] = false
+			}
 			out.sanitized = out.sanitized || !unchanged
 		}
 	} else {
@@ -111,13 +229,28 @@ func previewInvestigationInterpretationWithReferenceContexts(h *types.Investigat
 	var b strings.Builder
 	var shown []int
 	baseBytes := 0
+	// Reserve exact-row navigation first when a bounded answer already has
+	// native facts. Preserve order within each tier and original unit indices.
+	var exact, other []int
 	for i, part := range parts {
 		out.totalBytes += len(part)
+		if unitMode && len(factSources) > 0 && nativeReferencesCurrent && len(h.InterpretationUnits[i].NativeRefs) > 0 {
+			exact = append(exact, i)
+		} else {
+			other = append(other, i)
+		}
+	}
+	for _, i := range append(exact, other...) {
+		part := parts[i]
 		if bases[i] != "" {
 			part = bases[i]
 		}
-		if eligible[i] && len(part) <= budget-baseBytes {
-			baseBytes += len(part)
+		// Charge only the mandatory row and its limit against otherwise unused
+		// space. No credit for model text, optional detail or omitted units.
+		rowBytes := min(rowSpace, requiredRowBytes[i])
+		if eligible[i] && len(part)-rowBytes <= budget-baseBytes {
+			rowSpace -= rowBytes
+			baseBytes += len(part) - rowBytes
 			shown = append(shown, i)
 		}
 	}
@@ -135,6 +268,32 @@ func previewInvestigationInterpretationWithReferenceContexts(h *types.Investigat
 				extra -= fullCost
 			case compactCost <= extra:
 				part = compactParts[i]
+				// Keep aligned producer details ahead of optional source
+				// navigation. Never abbreviate notes or displace a unit.
+				context := contexts[i]
+				rows := compactInvestigationNativeReferenceContexts(context)
+				hasDetails := false
+				for j := range rows {
+					rows[j].RowDetails = context[j].RowDetails
+					hasDetails = hasDetails || len(rows[j].RowDetails) > 0
+				}
+				if hasDetails {
+					for _, shareColumns := range []bool{false, true} {
+						if shareColumns {
+							for j := range rows {
+								if context[j].publishedInRequest {
+									rows[j].Columns, rows[j].ColumnsInView = nil, true
+								}
+							}
+						}
+						encoded, _ := json.Marshal(rows)
+						withDetails := referenceBases[i] + "  native_reference_context=" + string(encoded) + "\n\n"
+						if cost := len(withDetails) - len(bases[i]); cost <= extra {
+							part, compactCost = withDetails, cost
+							break
+						}
+					}
+				}
 				extra -= compactCost
 				out.contextOmittedUnits++
 			default:
@@ -148,12 +307,20 @@ func previewInvestigationInterpretationWithReferenceContexts(h *types.Investigat
 	if out.contextOmittedUnits > 0 {
 		fmt.Fprintf(&b, "Native reference context is compact or omitted for %d shown units under the existing budget; full source/query/notes remain in each original native table. This does not verify the interpretation.\n", out.contextOmittedUnits)
 	}
-	if len(shown) < len(parts) {
+	if len(deferred) > 0 {
+		fmt.Fprintf(&b, "Audit-only follow-ups (original unit indices %v): each supplied only a whole-view locator to a selected measurement, without row addresses, separate sources or declared limits. Use the native tables for findings; the original opinions and their source locators remain available in those investigation units.\n", deferred)
+		out.indexOnly = len(deferred) == len(parts)
+	}
+	if len(shown) < len(parts) && !out.indexOnly {
+		out.partial = true
 		kind := "legacy paragraphs"
 		if unitMode {
 			kind = "declared units"
+			for _, part := range parts {
+				out.unitBytes = append(out.unitBytes, len(part))
+			}
 		}
-		fmt.Fprintf(&b, "Interpretation is partial: %d of %d %s shown whole (source indices %v); %d bytes omitted. Omitted material may contain essential limitations: do not treat this preview as a complete interpretation. Full original native_fact_handoff remains available for audit.\n", len(shown), len(parts), kind, shown, out.totalBytes-out.publishedBytes)
+		b.WriteString(investigationOmissionNotice(kind, len(parts), shown, out.totalBytes-out.publishedBytes))
 	}
 	out.shown = shown
 	out.text = b.String()

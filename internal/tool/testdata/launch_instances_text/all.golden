@@ -1,0 +1,71 @@
+## 启动实例（launch_instances）
+查询窗口=[10.001000,10.046000]秒；来源="<capture>"；状态=available；采集范围=[10.001000,10.020000]秒；complete=true。
+实例：全采集=11，目标范围=11（其中窗口外=0），窗口内=11，列出=11，按上限省略=0。
+各进程窗口内实例数：600=3，800=2，2121=1，7000=4，7100=1（省略进程=0）。
+- 实例 container_system_launch:7000/g1:421:"launching: com.e":"9"#1；类型=container_system_launch；进程=7000 第1代 序号=1；列出依据=target_process；窗口关系=begins_before；package=com.e；reported_type_basis=no_completion_record；vendor_cold_app_start=absent。
+  启动记录："launching: " package="com.e"；TID=7001 进程=7000；begin=未记录 end=行3@10.003000秒；completion=begin_before_capture；时长=未知；窗口关系=begins_before 窗口内=2.000ms。
+  端点 system_reported_launch_complete：witnessed；依据=launching_async_end；位置=行3@10.003000秒；窗口关系=inside；记录="launching: " TID=7001 进程=7000。
+- 实例 container_system_launch:7000/g1:421:"launching: com.c":"1"#1；类型=container_system_launch；进程=7000 第1代 序号=1；列出依据=target_process；窗口关系=inside；package=com.c；reported_type=cold；reported_type_basis=relayed_from_completion_record；vendor_cold_app_start=absent。
+  启动记录："launching: " package="com.c"；TID=7001 进程=7000；begin=行4@10.004000秒 end=行36@10.036000秒；completion=closed；时长=32.000ms；窗口关系=inside 窗口内=32.000ms。
+  端点 system_reported_launch_complete：witnessed；依据=launching_async_end；位置=行36@10.036000秒；窗口关系=inside；记录="launching: " TID=7001 进程=7000。
+  关联记录："launchingActivity#" package="com.c" reported_type="cold"；TID=7001 进程=7000；begin=行35@10.035000秒 end=行35@10.035000秒；completion=instant；时长=0.000ms；窗口关系=inside 窗口内=0.000ms。
+- 实例 native_ability:2121/g1#1；类型=native_ability；进程=2121 第1代 序号=1；列出依据=target_process；窗口关系=inside；bundle=com.n.app；process_phases_at=own。
+  启动记录："OHOS::AppExecFwk::MainThread::HandleLaunchAbility" bundle="com.n.app"；TID=2121 进程=2121；begin=行7@10.007000秒 end=行8@10.008000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  派生阶段 process_create：status=end_not_witnessed；起="process start (sched_wakeup_new)" 行1@10.001000秒；止="OHOS::AppExecFwk::MainThread::HandleLaunchApplication begin" 未记录；时长=未知；窗口关系=ends_after 窗口内=未知。
+  派生阶段 app_ability_load：status=begin_not_witnessed；起="OHOS::AppExecFwk::MainThread::HandleLaunchApplication begin" 未记录；止="OHOS::AppExecFwk::MainThread::HandleLaunchAbility end" 行8@10.008000秒；时长=未知；窗口关系=end_only 窗口内=未知。
+  派生阶段 business_init：status=end_not_witnessed；起="OHOS::AppExecFwk::MainThread::HandleLaunchAbility end" 行8@10.008000秒；止="OHOS::AbilityRuntime::UIAbilityThread::HandleAbilityTransaction end" 未记录；时长=未知；窗口关系=ends_after 窗口内=未知。
+  派生阶段 page_load：status=begin_not_witnessed；起="OHOS::AbilityRuntime::UIAbilityThread::HandleAbilityTransaction end" 未记录；止="ReceiveVsync name: end" 行10@10.010000秒；时长=未知；窗口关系=end_only 窗口内=未知。
+  派生阶段 page_refresh：status=end_not_witnessed；起="ReceiveVsync name: end" 行10@10.010000秒；止=未记录；时长=未知；窗口关系=ends_after 窗口内=未知。
+  端点 native_window_first_draw_callback：witnessed；依据=first_leader_window_vsync_in_instance_segment；位置=行9@10.009000秒；窗口关系=inside；记录="ReceiveVsync name:" TID=2121 进程=2121。
+  端点 system_first_frame_report：candidate；依据=exact_reported_pid_live_generation_report_precedes_launch_anchor；顺序=before_launch_anchor；位置=行5@10.005000秒；窗口关系=inside；记录="RSJankStats::ReportEventFirstFrame app pid " TID=1800 进程=1425。
+  端点 system_first_frame_report：witnessed；依据=exact_reported_pid_live_generation_single_instance；顺序=first_after_launch_anchor；位置=行11@10.011000秒；窗口关系=inside；记录="RSJankStats::ReportEventFirstFrame app pid " TID=1800 进程=1425。
+  端点 system_first_frame_report：candidate；依据=exact_reported_pid_live_generation_later_report；顺序=after_first_report；位置=行13@10.013000秒；窗口关系=inside；记录="RSJankStats::ReportEventFirstFrame app pid " TID=1800 进程=1425。
+  端点 display_presented：not_witnessed；依据=no_exact_presentation_record。
+  端点 interactive：not_witnessed；依据=no_interactive_token_for_protocol。
+- 实例 container_process:600/g1#1；类型=container_process；进程=600 第1代 序号=1；列出依据=target_process；窗口关系=inside。
+  启动记录："ActivityThreadMain"；TID=600 进程=600；begin=行17@10.017000秒 end=行18@10.018000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  阶段："bindApplication"；TID=600 进程=600；begin=行19@10.019000秒 end=行20@10.020000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  记录间隔（unattributed）：行18@10.018000秒→行19@10.019000秒，时长=1.000ms，窗口内=1.000ms。
+- 实例 container_activity:600/g1#1；类型=container_activity；进程=600 第1代 序号=1；列出依据=target_process；窗口关系=inside；class=com.c.Trampoline；parent=container_process:600/g1#1。
+  启动记录："activityStart"；TID=600 进程=600；begin=行21@10.021000秒 end=行26@10.026000秒；completion=closed；时长=5.000ms；窗口关系=inside 窗口内=5.000ms。
+  阶段："performCreate:" class="com.c.Trampoline"；TID=600 进程=600；begin=行22@10.022000秒 end=行23@10.023000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  阶段："activityResume"；TID=600 进程=600；begin=行24@10.024000秒 end=行25@10.025000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  端点 app_first_frame_callback：not_witnessed；依据=no_leader_frame_callback_after_resume_in_instance_segment。
+  端点 app_first_content_draw：not_witnessed；依据=no_self_reported_surface_with_activity_class。
+  端点 display_presented：not_witnessed；依据=no_exact_presentation_record。
+  端点 interactive：not_witnessed；依据=no_interactive_token。
+- 实例 container_activity:600/g1#2；类型=container_activity；进程=600 第1代 序号=2；列出依据=target_process；窗口关系=inside；class=com.c.Main；parent=container_process:600/g1#1。
+  启动记录："activityStart"；TID=600 进程=600；begin=行27@10.027000秒 end=行32@10.032000秒；completion=closed；时长=5.000ms；窗口关系=inside 窗口内=5.000ms。
+  阶段："performCreate:" class="com.c.Main"；TID=600 进程=600；begin=行28@10.028000秒 end=行29@10.029000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  阶段："activityResume"；TID=600 进程=600；begin=行30@10.030000秒 end=行31@10.031000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+  端点 app_first_frame_callback：witnessed；依据=first_leader_frame_callback_after_resume_in_instance_segment；位置=行33@10.033000秒；窗口关系=inside；记录="Choreographer#doFrame " TID=600 进程=600。
+  端点 app_first_content_draw：not_witnessed；依据=no_self_reported_surface_with_activity_class。
+  端点 display_presented：not_witnessed；依据=no_exact_presentation_record。
+  端点 interactive：not_witnessed；依据=no_interactive_token。
+- 实例 container_process:800/g1#1；类型=container_process；进程=800 第1代 序号=1；列出依据=target_process；窗口关系=inside。
+  启动记录："ActivityThreadMain"；TID=800 进程=800；begin=行38@10.038000秒 end=行39@10.039000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+- 实例 container_process:800/g2#1；类型=container_process；进程=800 第2代 序号=1；列出依据=target_process；窗口关系=inside。
+  启动记录："ActivityThreadMain"；TID=800 进程=800；begin=行42@10.042000秒 end=行43@10.043000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms。
+- 实例 container_system_launch:7000/g1:421:"launching: com.j":"5"#1；类型=container_system_launch；进程=7000 第1代 序号=1；列出依据=target_process；窗口关系=ends_after；package=com.j；reported_type_basis=no_completion_record；vendor_cold_app_start=absent。
+  启动记录："launching: " package="com.j"；TID=7001 进程=7000；begin=行44@10.044000秒 end=未记录；completion=open；时长=未知；窗口关系=ends_after 窗口内=未知。
+  端点 system_reported_launch_complete：not_witnessed；依据=launching_async_end_not_in_capture:open。
+- 实例 container_system_launch:7100/g1:421:"launching: com.j":"5"#1；类型=container_system_launch；进程=7100 第1代 序号=1；列出依据=target_process；窗口关系=begins_before；package=com.j；reported_type_basis=no_completion_record；vendor_cold_app_start=absent。
+  启动记录："launching: " package="com.j"；TID=7102 进程=7100；begin=未记录 end=行45@10.045000秒；completion=begin_before_capture；时长=未知；窗口关系=begins_before 窗口内=44.000ms。
+  端点 system_reported_launch_complete：witnessed；依据=launching_async_end；位置=行45@10.045000秒；窗口关系=inside；记录="launching: " TID=7102 进程=7100。
+- 实例 container_system_launch:7000/g1:421:"launching: com.d":"8"#1；类型=container_system_launch；进程=7000 第1代 序号=1；列出依据=target_process；窗口关系=ends_after；package=com.d；reported_type_basis=no_completion_record；vendor_cold_app_start=absent。
+  启动记录："launching: " package="com.d"；TID=7001 进程=7000；begin=行46@10.046000秒 end=未记录；completion=open；时长=未知；窗口关系=ends_after 窗口内=未知。
+  端点 system_reported_launch_complete：not_witnessed；依据=launching_async_end_not_in_capture:open。
+- 进程 600 第1代：start_kind=created_in_capture（sched_wakeup_new）start=行2@10.002000秒 creator_tid=400 creator_pid=400 specialization=未记录；end_kind=alive_at_capture_end end=未记录；namespace_pid=未发布（ambiguous_not_published）；名称=new/t。
+- 进程 800 第1代：start_kind=created_in_capture（sched_wakeup_new）start=行37@10.037000秒 creator_tid=300 creator_pid=300 specialization=未记录；end_kind=died_in_capture end=行40@10.040000秒；namespace_pid=800（same_namespace）；名称=new/t/t。
+- 进程 800 第2代：start_kind=created_in_capture（sched_wakeup_new）start=行41@10.041000秒 creator_tid=301 creator_pid=300 specialization=未记录；end_kind=alive_at_capture_end end=未记录；namespace_pid=800（same_namespace）；名称=new/t。
+- 进程 2121 第1代：start_kind=created_in_capture（sched_wakeup_new）start=行1@10.001000秒 creator_tid=300 creator_pid=300 specialization=未记录；end_kind=alive_at_capture_end end=未记录；namespace_pid=2121（same_namespace）；名称=new/t。
+- 进程 7000 第1代：start_kind=existed_before_capture（present_without_creation_record）start=未记录 specialization=未记录；end_kind=alive_at_capture_end end=未记录；namespace_pid=未发布（no_leader_emission）。
+- 进程 7100 第1代：start_kind=existed_before_capture（present_without_creation_record）start=未记录 specialization=未记录；end_kind=alive_at_capture_end end=未记录；namespace_pid=未发布（no_leader_emission）。
+- 关系 same_process_generation（exact=true）：container_activity:600/g1#1 → container_process:600/g1#1。
+- 关系 same_process_generation（exact=true）：container_activity:600/g1#2 → container_process:600/g1#1。
+- 关系 time_overlap_only（exact=false）：native_ability:2121/g1#1 → container_system_launch:7000/g1:421:"launching: com.c":"1"#1；time intervals intersect; not proven to be the same launch。
+关系：窗口内=3，列出=3，按上限省略=0。
+- 未归属记录："RSJankStats::ReportEventFirstFrame app pid "；TID=1800 进程=1425；begin=行15@10.015000秒 end=行16@10.016000秒；completion=closed；时长=1.000ms；窗口关系=inside 窗口内=1.000ms；报告pid=4242。
+未归属记录：窗口内=1，列出=1，省略=0。
+- 来源表注释行（visibility=typed_comment_only）：table=app_startup row_id=3 owner_pid=600 start_ns=10010000000 end_ns=10020000000 窗口关系=inside。
+来源表注释行：窗口内=1，列出=1，省略=0，归属进程未知=0；注释行不是启动实例。

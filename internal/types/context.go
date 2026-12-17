@@ -8285,6 +8285,10 @@ type ToolEnumerationAuthority struct {
 }
 
 type ToolResult struct {
+	// Current write-analysis dispatch only. These exact objective fragments
+	// carry unresolved review debt, never an invocation, result or grant.
+	UnresolvedCommandMentions []string `json:"-"`
+
 	NativeFrameSelection *NativeFrameSelection       `json:"-"`
 	ToolName             string                      `json:"tool_name"`
 	Summary              string                      `json:"summary"`
@@ -9052,6 +9056,10 @@ type AgentContext struct {
 	// Never reuse them for tool execution, repair, or a narrowed ledger.
 	FinalizerPromptView        *AnswerSemanticView       `json:"-"`
 	FinalizerPromptProjections *TraceCausalProjectionSet `json:"-"`
+
+	// traceWindowTableTwins is the open request scope of the §391 T2 twin
+	// decision (DecideTraceWindowTableTwinsOncePerRequest); nil outside one.
+	traceWindowTableTwins *traceWindowTableTwinsScope
 
 	// Successful tool documentation is a scoped prompt input, never evidence.
 	ToolDocumentationCarriers []ToolHandoffCarrier `json:"tool_documentation_carriers,omitempty"`

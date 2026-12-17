@@ -63,7 +63,8 @@ func (e *writeAnalyzerEvaluator) ShouldStop(_ llm.Response, _ int) bool { return
 // durable typed seed, so the analyzer gets a small structured pre-scan budget
 // and then a physically emit-only tool surface. This is runtime control, not
 // prompt routing: it consumes only typed tool names and counts.
-func (e *writeAnalyzerEvaluator) FilterToolSchemas(_ *types.AgentContext, schemas []llm.ToolSchema) []llm.ToolSchema {
+func (e *writeAnalyzerEvaluator) FilterToolSchemas(ctx *types.AgentContext, schemas []llm.ToolSchema) []llm.ToolSchema {
+	schemas = withWriteMethodNavigation(ctx, schemas, "emit_write_analysis")
 	if len(schemas) == 0 || e.prescanToolCalls < writeAnalyzerPrescanToolBudget {
 		return schemas
 	}

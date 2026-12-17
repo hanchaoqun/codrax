@@ -21,11 +21,24 @@ func traceQueryIOInFlightGroup(group tracequery.IOInFlightGroup) string {
 }
 
 func traceQueryIOInFlightSummary(group tracequery.IOInFlightGroup) string {
-	if v := group.Values; v != nil {
-		return fmt.Sprintf("IO在途 peak_requests=%d mean_requests=%.9g (requests); busy_ms=%.9g ms request_ms=%.9g request·ms; 完整配对请求=%d 范围内发起=%d; 非完成次数/覆盖率；非目标等待/因果",
-			v.PeakRequests, v.MeanRequests, v.BusyMs, v.RequestMs, group.AcceptedPairCount, group.IssueCount)
+	counts := fmt.Sprintf("完整配对请求=%d 范围内发起=%d", group.AcceptedPairCount, group.IssueCount)
+	if matched, ok := traceQueryIOInFlightPairedStarts(group); ok {
+		counts = fmt.Sprintf("范围内发起=%d，其中获配=%d；相交完整配对请求=%d", group.IssueCount, matched, group.AcceptedPairCount)
 	}
-	return fmt.Sprintf("IO在途未测量 / unavailable (%s); 完整配对请求=%d 范围内发起=%d; 非完成次数/覆盖率；not measured zero or causal proof", group.ValuesUnavailableReason, group.AcceptedPairCount, group.IssueCount)
+	if v := group.Values; v != nil {
+		return fmt.Sprintf("peak_requests=%d mean_requests=%.12g requests;并集 busy_ms=%.12g ms;面积 request_ms=%.12g request·ms;%s；非完成次数/覆盖率",
+			v.PeakRequests, v.MeanRequests, v.BusyMs, v.RequestMs, counts)
+	}
+	return fmt.Sprintf("IO在途未测量 / unavailable (%s); %s; 非完成次数/覆盖率；not measured zero or causal proof", group.ValuesUnavailableReason, counts)
+}
+
+// Keep source counts and their measured intersection distinct on both
+// handoffs; a capped member preview is never used to derive this number.
+func traceQueryIOInFlightPairedStarts(g tracequery.IOInFlightGroup) (int, bool) {
+	if n := g.PairedStartsInWindow; n != nil && *n >= 0 && *n <= g.AcceptedPairCount && *n <= g.IssueCount {
+		return *n, true
+	}
+	return 0, false
 }
 
 func traceQueryDisplaySeconds(value float64) string {
@@ -55,9 +68,11 @@ func traceQueryIOInFlightBasis(stats *tracequery.IOInFlightStats) string {
 }
 
 func traceQueryIOInFlightCoverageSummary(c tracequery.IOInFlightPairingCoverage) string {
-	return fmt.Sprintf("%s %s: pairs=%d unpaired_start=%d unpaired_done=%d ambiguous_cohorts=%d pairing_suppressed=%d rejected=%d unresolved=%d; capture unknown",
-		c.Family, c.Status, c.AcceptedPairCount, c.UnpairedStartCount, c.UnpairedDoneCount,
-		c.AmbiguousCohortCount, c.PairingSuppressedCount, c.RejectedEndpointRows, c.UnresolvedSources)
+	// The reviewer sees a bounded prefix. Keep the cohort definition intact
+	// and retain the same diagnostic keys on every observation surface.
+	return fmt.Sprintf("%s %s: %spairs=%d unpaired_start=%d ambiguous_cohorts=%d pairing_suppressed=%d unpaired_done=%d rejected=%d unresolved=%d; capture unknown",
+		c.Family, c.Status, ioFamilyWindowNote(c), c.AcceptedPairCount, c.UnpairedStartCount,
+		c.AmbiguousCohortCount, c.PairingSuppressedCount, c.UnpairedDoneCount, c.RejectedEndpointRows, c.UnresolvedSources)
 }
 
 func traceQueryIOInFlightGroupCoverage(stats *tracequery.IOInFlightStats, group tracequery.IOInFlightGroup) string {
@@ -87,13 +102,26 @@ func traceQueryIOInFlightTimeline(group tracequery.IOInFlightGroup) string {
 }
 
 func traceQueryIOInFlightNotes(stats *tracequery.IOInFlightStats, group tracequery.IOInFlightGroup) []string {
+	basis := traceQueryIOInFlightBasis(stats)
+	// The bounded summary already carries peak duration and its denominator.
+	// Put the independent full measure beside the count margins, not after it.
+	scope := ioResidenceNote(group.FullResidenceMs, group.AcceptedPairCount) +
+		"values_unavailable=" + group.ValuesUnavailableReason + "; 在途按窗裁剪；行优先无时间分母；未完成不补窗尾；跨层不可加；非设备忙闲/排队或目标等待"
+	if a, ok := ioInFlightGroupEndpoints(stats, group); ok {
+		basis += fmt.Sprintf("; paired_starts_in_window=%d", a.pairedStarts())
+		// This existing same-group note has room in the compact review.
+		// Appending to the window/starts basis would truncate the count.
+		scope = fmt.Sprintf("paired_completions_in_window=%d; paired_both_in_window=%d; ", a.pairedCompletions(), a.BothInside) + scope
+	} else if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
+		basis += fmt.Sprintf("; paired_starts_in_window=%d", n)
+	}
 	notes := traceQueryTypedKVNotes([][2]string{
 		{types.TraceNoteKeyIOInFlightGroup, traceQueryIOInFlightGroup(group)},
-		{types.TraceNoteKeyIOInFlightBasis, traceQueryIOInFlightBasis(stats)},
+		{types.TraceNoteKeyIOInFlightBasis, basis},
 		{types.TraceNoteKeyIOInFlightCoverage, traceQueryIOInFlightGroupCoverage(stats, group)},
 		{"storage_source_path", group.SourcePath},
 		{types.TraceNoteKeyIOInFlightTimeline, traceQueryIOInFlightTimeline(group)},
-		{types.TraceNoteKeyIOInFlightScope, "values_unavailable=" + group.ValuesUnavailableReason + "; 完整配对区间裁入时间窗；行范围优先时无时间分母；未完成不补窗尾；跨层不可加；非目标等待"},
+		{types.TraceNoteKeyIOInFlightScope, scope},
 	})
 	return append(notes, traceQueryIOInFlightWindowNotes(stats)...)
 }
@@ -113,13 +141,25 @@ func writeTraceIOInFlight(b *strings.Builder, stats *tracequery.IOInFlightStats)
 	}
 	fmt.Fprintf(b, "- io_inflight %s; all_issuers; groups=%d omitted_groups=%d; window_unavailable=%s\n",
 		traceQueryIOInFlightBasis(stats), stats.GroupCount, stats.OmittedGroups, sanitizeForBanner(stats.WindowUnavailableReason))
+	b.WriteString("  - busy_ms = interval union, request_ms = sum over paired requests. Keep operation groups separate from their subtotal. " + types.IORequestStateBoundary + "\n")
 	for _, c := range stats.Coverage {
 		fmt.Fprintf(b, "  - pairing coverage: %s; topology_complete=%t; reasons=%s\n",
 			traceQueryIOInFlightCoverageSummary(c), c.TopologyComplete, sanitizeForBanner(strings.Join(c.Reasons, ",")))
 	}
+	for _, rollup := range stats.OperationRollups {
+		if summary := ioInFlightRollupSummary(rollup); summary != "" {
+			fmt.Fprintf(b, "  - source=%s — %s\n", sanitizeForBanner(rollup.SourcePath), summary)
+		}
+	}
 	for _, group := range stats.Groups {
 		fmt.Fprintf(b, "  - %s source=%s — %s; omitted_segments=%d\n",
 			traceQueryIOInFlightGroup(group), sanitizeForBanner(group.SourcePath), traceQueryIOInFlightSummary(group), group.OmittedSegments)
+		if note := ioInFlightEndpointNote(stats, group); note != "" {
+			fmt.Fprintf(b, "    - %s\n", note)
+		}
+		if note := ioResidenceNote(group.FullResidenceMs, group.AcceptedPairCount); note != "" {
+			fmt.Fprintf(b, "    - %s\n", note)
+		}
 		for _, segment := range group.Segments {
 			fmt.Fprintf(b, "    - [%s,%s) seconds: %d requests\n", traceQueryDisplaySeconds(segment.StartTs), traceQueryDisplaySeconds(segment.EndTs), segment.Requests)
 		}
@@ -131,6 +171,7 @@ func traceQueryTypedIOInFlightObservations(stats *tracequery.IOInFlightStats, re
 		return nil
 	}
 	var out []types.ObservationRecord
+	var groupKeys []string
 	for i, group := range stats.Groups {
 		// The physical source is part of the group identity, not a representative
 		// path copied from an arbitrary request or the bundle wrapper.
@@ -153,11 +194,15 @@ func traceQueryTypedIOInFlightObservations(stats *tracequery.IOInFlightStats, re
 			ObservedAt: at, Confidence: .72,
 		})
 		if note := traceQueryIOInFlightReceipt(out[len(out)-1], stats, group); note != "" {
+			groupKeys = append(groupKeys, out[len(out)-1].ClaimKey)
 			out[len(out)-1].RichNotes = append(out[len(out)-1].RichNotes, note)
 			if stats.Window != nil {
 				out[len(out)-1] = types.PublishRuntimeMeasurementQueryWindow(out[len(out)-1], stats.Window.StartTs, stats.Window.EndTs, false)
 			}
 		}
+	}
+	if roster, ok := traceQueryIOInFlightGroupRoster(stats, ref, scope, at, groupKeys); ok {
+		out = append(out, roster)
 	}
 	for i, c := range stats.Coverage {
 		out = append(out, types.ObservationRecord{

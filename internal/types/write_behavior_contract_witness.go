@@ -1,6 +1,9 @@
 package types
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // write_behavior_contract_witness.go — V5-1 (colleague_merge_audit §40.10):
 // the contract-kind → witness-kind matrix. A verification-confidence record
@@ -92,7 +95,38 @@ func WriteBehaviorSourceLiteralOperator(op WriteBehaviorOperator) bool {
 	}
 }
 
-const WriteBehaviorSourceOutlineTeaching = "A bare source outline (kind=file_layout with operator=satisfies or omitted) is planning context: set required=false. A source citation does not prove runtime behavior. For a required source-line check, use equals/not_equals/contains/not_contains with a concrete literal and one source location; for required runtime behavior, choose the matching runtime kind and an observable assertion. If a source-layout outcome genuinely needs executed verification, describe its independently grounded comparator, transition observation, or typed placement instead of a bare satisfies outline."
+// The display parser accepts lists and can show a representative first line.
+// A literal comparison must instead name exactly one operand in the raw ref.
+var writeSourceLineSpec = regexp.MustCompile(`^[0-9]+([[:space:]]*-[[:space:]]*[0-9]+)?$`)
+var writeSourceEmbeddedLocator = regexp.MustCompile(`:[0-9]+([[:space:]]*-[[:space:]]*[0-9]+)?[,，、;；|[:space:]]`)
+
+// ParseWriteSourceComparisonLine resolves a literal's single source operand.
+// A closed range with identical endpoints is explicit too; a citation list
+// or a second source coordinate is not, even when its first item matches.
+func ParseWriteSourceComparisonLine(ref string) (AnswerSourceLocationSurface, bool) {
+	raw := strings.Trim(strings.TrimSpace(ref), "`'\" ")
+	at := strings.LastIndexByte(raw, ':')
+	if at < 1 || !writeSourceLineSpec.MatchString(strings.TrimSpace(raw[at+1:])) {
+		return AnswerSourceLocationSurface{}, false
+	}
+	for file := raw[:at]; strings.Contains(file, ":"); {
+		span := writeSourceEmbeddedLocator.FindStringIndex(file)
+		if span == nil {
+			break
+		}
+		if HasCodeOrConfigPathSuffix(file[:span[0]]) {
+			return AnswerSourceLocationSurface{}, false
+		}
+		file = file[span[1]:]
+	}
+	loc, ok := ParseAnswerSourceLocationSurface(raw)
+	if !ok || loc.LineStart != loc.LineEnd {
+		return AnswerSourceLocationSurface{}, false
+	}
+	return loc, true
+}
+
+const WriteBehaviorSourceOutlineTeaching = "A bare source outline (kind=file_layout with operator=satisfies or omitted) is planning context: set required=false. A source citation does not prove runtime behavior. For required runtime behavior, choose the matching runtime kind and an observable assertion; do not invent a required implementation spelling. For a required source-line check, use equals/not_equals/contains/not_contains with a concrete literal and one source location: evidence_ref names the exact file:line whose post-change text is compared to expected. Tests and callers explaining the requirement are supporting context, not that operand; do not substitute their lines or a list of locations. A pre-change reference is not proof of the new text. An explicitly required source value stays required and unverified if its line cannot be mapped unambiguously. If a source-layout outcome genuinely needs executed verification, describe its independently grounded comparator, transition observation, or typed placement instead of a bare satisfies outline."
 
 // IsWriteBehaviorSourceOutline identifies the weak source-observable shape
 // only at the current analyzer admission seam. Persisted contracts and
@@ -174,6 +208,12 @@ func VerificationConfidenceRecordWitnessKind(rec VerificationConfidenceRecord) (
 // predicate: a satisfied contract-lane record whose witness kind the
 // contract's kind admits, naming the contract by exact id.
 func VerificationConfidenceRecordCoversContract(rec VerificationConfidenceRecord, contract WriteBehaviorContract) bool {
+	// Only the verified report projection carries this private contract stamp.
+	if contract.CommandObservation != nil {
+		return rec.Status == "satisfied" && rec.Category == "independent_command_observations" &&
+			len(rec.ContractRefs) == 1 && rec.ContractRefs[0] == contract.ID &&
+			rec.independentContractDigest != "" && rec.independentContractDigest == commandDigest(contract)
+	}
 	if strings.TrimSpace(rec.Status) != "satisfied" || !VerificationConfidenceRecordIsContractWitness(rec) {
 		return false
 	}
@@ -205,6 +245,23 @@ func CoveredWriteBehaviorContractIDs(contracts []WriteBehaviorContract, records 
 			}
 		}
 	}
+	// A cumulative projection may contain an older, unbound contract with
+	// the same ref. Its own observation remains valid in its own report, but
+	// the shared id alone cannot cover the independent command obligation.
+	for _, c := range contracts {
+		if c.CommandObservation != nil && IsHardRequiredWriteBehaviorContract(c) {
+			witnessed := false
+			for _, rec := range records {
+				if VerificationConfidenceRecordCoversContract(rec, c) {
+					witnessed = true
+					break
+				}
+			}
+			if !witnessed {
+				delete(out, strings.TrimSpace(c.ID))
+			}
+		}
+	}
 	return out
 }
 
@@ -222,5 +279,5 @@ func WriteBehaviorContractKindWitnessTeaching() string {
 	}
 	return "Choose kind by how the contract can be witnessed: " + strings.Join(sourceKinds, ", ") +
 		" describes what the repository must contain after the change (files, sections, declarations that must be present) and can be read from the changed files; " +
-		strings.Join(runtimeKinds, ", ") + " describe runtime facts that only an executed verification probe or project test can observe, so their expected value states the runtime outcome rather than the source text that produces it (citing the producing line in evidence_ref is fine). Execution alone does not prove a contract: the executor must supply a compatible assertion witness. A Python plain probe's changed-target execution observation is not a per-contract assertion witness; use an available native project assertion or disclose the unverified behavior boundary. Do not relabel a runtime requirement as file_layout merely to obtain a source-readable witness."
+		strings.Join(runtimeKinds, ", ") + " describe runtime facts. For ordinary contracts not bound to a separately requested invocation, use an executed verification probe or project test. State the runtime outcome rather than the source text that produces it (citing the producing line in evidence_ref is fine). Execution alone does not prove a contract: the executor must supply a compatible assertion witness. A Python plain probe's changed-target execution observation is not a per-contract assertion witness; use an available native project assertion or disclose the unverified behavior boundary. Do not relabel a runtime requirement as file_layout merely to obtain a source-readable witness."
 }

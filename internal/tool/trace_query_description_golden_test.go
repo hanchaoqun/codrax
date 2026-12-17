@@ -1,5 +1,12 @@
 package tool
 
+// EVOLUTION RECORD 2026-12-13 (HMC392): replace only the ambiguous IO
+// reader-language example in the existing shared measurement teaching.
+// No new dispatch instructions, keys, views or causal permissions. The
+// independent literal reversal pins the previous complete SHA. Regenerated
+// with the ritual below; the IO / registration pair is NOT a matched h2/h3
+// dispatch A/B and does not retire that debt.
+
 // EVOLUTION RECORD 2026-11-26 (HMC378 capability 04.7, R-378-3 ② / R-378-5
 // §C): a semantic row whose marker records a wait is a recorded wait, not
 // work its thread executed. The closed-matrix contract quotes the one teaching

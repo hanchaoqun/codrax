@@ -24,6 +24,10 @@ type IOInFlightStats struct {
 	Groups        []IOInFlightGroup           `json:"groups,omitempty"`
 	OmittedGroups int                         `json:"omitted_groups"`
 	Coverage      []IOInFlightPairingCoverage `json:"coverage"`
+	// OperationRollups are separately bounded same-domain measurements, not
+	// additional operation groups or rows to include in a grand total.
+	OperationRollups        []IOInFlightOperationRollup `json:"operation_rollups,omitempty"`
+	OmittedOperationRollups int                         `json:"omitted_operation_rollups,omitempty"`
 }
 
 // Bounds on the trace's seconds axis. IOInFlightStats.Window requires a
@@ -41,6 +45,12 @@ type IOInFlightGroup struct {
 	Dev               string `json:"dev,omitempty"`
 	Operation         string `json:"operation,omitempty"`
 	AcceptedPairCount int    `json:"accepted_pair_count"`
+	// PairedStartsInWindow is the intersection of the accepted-pair and
+	// arrival populations, not the size of either. Only a finite pure time
+	// query has this half-open-window statistic. Old publications omit it.
+	PairedStartsInWindow *int                            `json:"paired_starts_in_window,omitempty"`
+	EndpointWindowCounts *IOInFlightEndpointWindowCounts `json:"endpoint_window_counts,omitempty"`
+	FullResidenceMs      *IOInFlightResidenceRange       `json:"full_residence_ms,omitempty"`
 	// IssueCount counts admitted start endpoints inside the selected query,
 	// independently of whether they later formed an unambiguous complete pair.
 	IssueCount              int                    `json:"issue_count"`
@@ -56,6 +66,44 @@ type IOInFlightGroup struct {
 	Members                       []IOInFlightMember `json:"members,omitempty"`
 	OmittedMembers                int                `json:"omitted_members"`
 	MemberWitnessUnavailableCount int                `json:"member_witness_unavailable_count"`
+}
+
+// IOInFlightEndpointWindowCounts partitions the entire accepted pair
+// population by membership of the actual issue and completion instants in
+// [start,end). A completion at end is outside even if the request interval
+// fits exactly. NeitherInside does not imply positive residence: preserve
+// the existing matcher's boundary-touching and zero-duration admissions.
+// This is not a count of all observed (potentially unpaired) events.
+type IOInFlightEndpointWindowCounts struct {
+	BothInside    int `json:"both_inside"`
+	IssueOnly     int `json:"issue_only"`
+	CompleteOnly  int `json:"complete_only"`
+	NeitherInside int `json:"neither_inside"`
+}
+
+// IOInFlightResidenceRange measures actual issue-to-completion times of
+// every admitted pair, not their window intersections or retained witnesses.
+// Nil means empty, unmeasurable or unpublished; a zero-width range is real.
+type IOInFlightResidenceRange struct {
+	Min float64 `json:"min"`
+	Max float64 `json:"max"`
+}
+
+// IOInFlightOperationRollup combines distinct native operation partitions
+// of one source, layer, endpoint family and known device. Counts may add;
+// values are measured on the merged timeline. No detail roster is implied.
+type IOInFlightOperationRollup struct {
+	SourcePath           string                          `json:"source_path"`
+	Layer                string                          `json:"layer"`
+	EndpointFamily       string                          `json:"endpoint_family"`
+	Dev                  string                          `json:"dev"`
+	OperationCount       int                             `json:"operation_count"`
+	AcceptedPairCount    int                             `json:"accepted_pair_count"`
+	IssueCount           int                             `json:"issue_count"`
+	EndpointWindowCounts *IOInFlightEndpointWindowCounts `json:"endpoint_window_counts,omitempty"`
+	FullResidenceMs      *IOInFlightResidenceRange       `json:"full_residence_ms,omitempty"`
+	Values               *IOInFlightValues               `json:"values,omitempty"`
+	DepthDuration        *IntervalDepthDuration          `json:"depth_duration,omitempty"`
 }
 
 // IOInFlightMember preserves endpoints from the existing successful matcher.
@@ -74,6 +122,9 @@ type IOInFlightMember struct {
 	CompleteLocalLine int       `json:"complete_local_line"` // physical source-local line
 	ActualStartTs     float64   `json:"actual_start_ts"`
 	ActualEndTs       float64   `json:"actual_end_ts"`
+	// Only minted from the original accepted pair, independently of any
+	// selected window. An absent measurement is not a measured zero.
+	FullResidenceMs *float64 `json:"full_residence_ms,omitempty"`
 	// Nil contribution_ms means the selected continuous time window is not
 	// established (e.g. line-selected query), never a measured zero. A known
 	// zero has a non-nil value; its interval is nil only for disjoint bounds.
@@ -97,19 +148,28 @@ type IOInFlightSegment struct {
 	Requests int     `json:"requests"`
 }
 
+// IOInFlightWindowStarts counts endpoint events, not distinct physical IOs.
+// PairedStartsInWindow is the intersection, not all accepted pairs. A nil
+// account means no comparable time/source scope, never a measured zero.
+type IOInFlightWindowStarts struct {
+	IssueCount           int `json:"issue_count"`
+	PairedStartsInWindow int `json:"paired_starts_in_window"`
+}
+
 // Coverage belongs to the block or non-block pairing family, not an inferred
 // device group. These typed counters describe the existing pairing query
 // cohort; zero exclusions never prove that capture enabled every IO event.
 type IOInFlightPairingCoverage struct {
-	Family                 string   `json:"family"`
-	Status                 string   `json:"status"`
-	TopologyComplete       bool     `json:"topology_complete"`
-	AcceptedPairCount      int      `json:"accepted_pair_count"`
-	UnpairedStartCount     int      `json:"unpaired_start_count"`
-	UnpairedDoneCount      int      `json:"unpaired_done_count"`
-	AmbiguousCohortCount   int      `json:"ambiguous_cohort_count"`
-	PairingSuppressedCount int      `json:"pairing_suppressed_count"`
-	RejectedEndpointRows   int      `json:"rejected_endpoint_rows"`
-	UnresolvedSources      int      `json:"unresolved_sources"`
-	Reasons                []string `json:"reasons,omitempty"`
+	WindowStarts           *IOInFlightWindowStarts `json:"window_starts,omitempty"`
+	Family                 string                  `json:"family"`
+	Status                 string                  `json:"status"`
+	TopologyComplete       bool                    `json:"topology_complete"`
+	AcceptedPairCount      int                     `json:"accepted_pair_count"`
+	UnpairedStartCount     int                     `json:"unpaired_start_count"`
+	UnpairedDoneCount      int                     `json:"unpaired_done_count"`
+	AmbiguousCohortCount   int                     `json:"ambiguous_cohort_count"`
+	PairingSuppressedCount int                     `json:"pairing_suppressed_count"`
+	RejectedEndpointRows   int                     `json:"rejected_endpoint_rows"`
+	UnresolvedSources      int                     `json:"unresolved_sources"`
+	Reasons                []string                `json:"reasons,omitempty"`
 }

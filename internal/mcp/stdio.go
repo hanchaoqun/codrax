@@ -505,6 +505,10 @@ func (s *StdioServer) request(ctx context.Context, method string, params any) (j
 		s.mu.Unlock()
 		return nil, fmt.Errorf("stdio server %s not connected", s.name)
 	}
+	// Write through the handle seen under s.mu: Close may clear s.stdin
+	// concurrently (signal cleanup closes servers while calls are in flight);
+	// writing to the closed handle then fails with an error.
+	stdin := s.stdin
 	id := s.nextID.Add(1)
 	ch := make(chan rpcResponse, 1)
 	s.pending[id] = ch
@@ -523,7 +527,7 @@ func (s *StdioServer) request(ctx context.Context, method string, params any) (j
 	}
 
 	s.writeMu.Lock()
-	_, err = s.stdin.Write(append(line, '\n'))
+	_, err = stdin.Write(append(line, '\n'))
 	s.writeMu.Unlock()
 	if err != nil {
 		s.removePending(id)
@@ -563,9 +567,15 @@ func (s *StdioServer) notify(method string, params any) error {
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
+	stdin := s.stdin
+	s.mu.Unlock()
+	if stdin == nil {
+		return fmt.Errorf("stdio server %s not connected", s.name)
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err = s.stdin.Write(append(line, '\n'))
+	_, err = stdin.Write(append(line, '\n'))
 	return err
 }
 

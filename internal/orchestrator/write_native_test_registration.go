@@ -130,5 +130,5 @@ func (o *Orchestrator) verificationProofPlanningFollowupDecision(run *types.Writ
 	}
 	return verificationProofProbePlanningFollowupDecisionWithCapability(run, plan, report, func(language string) bool {
 		return plan != nil && tool.VerificationProbeRuntimeAvailable(language, plan.WorktreePath)
-	}, registrationAvailable)
+	}, registrationAvailable, o)
 }
