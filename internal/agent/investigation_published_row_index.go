@@ -17,7 +17,7 @@ type investigationOfferedView struct {
 
 type investigationViewPublications map[investigationOfferedView]bool
 
-const investigationIndexLimits = "Check each cited metric, phase and group; a difference of counts alone does not identify excluded members. Opinions cannot prove or rule out states or causes."
+const investigationIndexLimits = "Check cited metric, phase, group; a difference of counts alone does not identify excluded members. Opinions cannot prove or rule out states or causes."
 
 func unaddressedInvestigationUnits(units []types.InvestigationInterpretationUnit) bool {
 	return len(units) >= 2 && !slices.ContainsFunc(units, func(u types.InvestigationInterpretationUnit) bool {
