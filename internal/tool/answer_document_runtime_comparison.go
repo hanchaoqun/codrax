@@ -3,6 +3,7 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -138,6 +139,21 @@ func bindAnswerRuntimeComparisons(doc *types.AnswerDocumentV2, ctx *types.BusCon
 		}
 	}
 	loaded := catalog != nil
+	if verified != nil {
+		for _, block := range doc.Blocks {
+			if block.Kind != types.BlockSummary || block.SystemGeneratedKind != "" {
+				continue
+			}
+			if err := validateFrameTotalClaim(block.Text, verified); err != nil {
+				rememberRejectedAnswerDocumentDraft(ctx, doc)
+				return err, &types.ToolRepair{Code: "paired_frame_evidence", Hint: err.Error() + ". Correct only the summary using the verified signed delta."}
+			}
+		}
+		if err := bindFramePeerReferences(doc, verified); err != nil {
+			rememberRejectedAnswerDocumentDraft(ctx, doc)
+			return err, &types.ToolRepair{Code: "paired_frame_evidence", Hint: err.Error()}
+		}
+	}
 	if err := validatePairedLockWaitClaims(doc, verified); err != nil {
 		return err, nil
 	}
@@ -356,7 +372,14 @@ func renderRuntimeComparisonPrompt(catalog *types.RuntimeComparisonCatalog, evid
 		if evidence != nil {
 			fmt.Fprintf(&verified, "- %s\n", evidence.Window.Summary)
 			if paired != "" {
-				verified.WriteString("The report renders these measured differences and an evidence appendix. For this comparison emit one concise section with id pair_cause explaining WHY the leading operation differs. Explain the matched inner calls, lock sites, peer work or CPU cost; never infer dependency from wakeup alone. Use another section id pair_offset for the biggest concrete rendering change and offset. Each section must have one short paragraph in text. Lead with what changed per call or per wait segment and where the extra time went, then state any unresolved causal link. Avoid repeating generic state totals. Keep the summary, sections and appendix free of internal verification or preanalysis history. Keep inventories in other blocks. Do not repeat the table or frame totals. Never label a shader cache hit as compilation. Use the measured hit duration only; wrapper remainder is unknown. Respect distinct marker counts. Multiple sleep segments can share one marker. Explain same-count changes via longest waits or per-operation cost, without claiming more calls. Never mix parent deltas with child averages. State unresolved mechanisms once, with their precise scope. The summary must be just one sentence. The appendix already contains both measured inventories.\n" + paired)
+				verified.WriteString("The report renders these measured differences and an evidence appendix. Use your own summary. Emit a concise section with id pair_cause explaining supported changes or why attribution remains open. Consider one-sided operations without assuming zero on the other side. Do not infer regression from total cost or optimization rank. Explain the matched inner calls, lock sites, peer work or CPU cost; never infer dependency from wakeup alone. Use an optional section pair_offset for distinct offsets if material. Each section must have one short paragraph in text. Keep wait owners separate: one parent wait per peer claim. A peer lock outside that exact wait cannot explain it. Never move an unscoped wait into a named phase. Distinguish all markers from those with waits. Avoid repeating generic state totals. Keep the summary, sections and appendix free of internal verification or preanalysis history. Keep inventories in other blocks. Do not reproduce the table. Use verified numbers only. Never label a shader cache hit as compilation. Use the measured hit duration only; wrapper remainder is unknown. Respect distinct marker counts. Multiple sleep segments can share one marker. Explain same-count changes via longest waits or per-operation cost, without claiming more calls. Never mix parent deltas with child averages. State unresolved mechanisms once, with their precise scope. The summary must be just one sentence. The appendix already contains both measured inventories.\n" + paired)
+				peers := framePeerReferences(evidence)
+				if len(peers) > 0 {
+					verified.WriteString("For waker locks use only the exact reference below as a standalone sentence in section text. The renderer expands it with the bound caller and interval. Do not paraphrase a site, amount or owner in another phase. No reference proves causality.\\n")
+					for _, key := range slices.Sorted(maps.Keys(peers)) {
+						fmt.Fprintf(&verified, "%s %s\\n", key, peers[key])
+					}
+				}
 			} else {
 				verified.WriteString("Explain the leading work or dependency behind the following state changes. Show opposing changes as offsets.\n")
 			}

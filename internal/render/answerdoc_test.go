@@ -22,7 +22,7 @@ func TestRenderV2_TraceAnswerStartsWithOneConclusion(t *testing.T) {
 			Current:  &types.TraceComparisonMeasurement{ID: metric + "_target", Value: &target}}
 	}
 	pair := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{
-		{ID: "summary", Kind: types.BlockSummary, Text: "这两份 Trace 的主要差异是：目标帧比基线长 117.692 ms。\n\n" + details},
+		{ID: "summary", Kind: types.BlockSummary, Text: "目标帧的主线程睡眠更长。\n\n" + details},
 	}, VerifiedTraceComparison: &types.TraceFrameComparisonEvidence{
 		Window: fact("frame.window", 117692000, 122469000),
 		States: []*types.TraceComparisonFact{
@@ -31,19 +31,14 @@ func TestRenderV2_TraceAnswerStartsWithOneConclusion(t *testing.T) {
 		},
 	}}
 	got := RenderAnswerDocumentSurfaces(pair, "zh")
-	want := "这两份 Trace 的主要差异是目标帧比基线帧长 4.777 ms，最大增量在主线程的可中断睡眠。"
-	if !strings.HasPrefix(got.Answer, want+"\n\n"+details) || strings.Contains(got.Answer, "比基线长 117.692 ms") {
-		t.Fatalf("expected the verified comparison conclusion above its details: %s", got.Answer)
-	}
-	if strings.Contains(got.Primary, want) {
-		t.Fatal("the verified lead must remain system-owned")
+	if !strings.HasPrefix(got.Answer, pair.Blocks[0].Text) || !strings.Contains(got.Answer, "目标减基线 +4.777 ms") || !strings.Contains(got.Primary, details) {
+		t.Fatalf("keep the authored summary and independent measured delta: %s", got.Answer)
 	}
 	pair.Blocks[0].ID = types.TraceComparisonFindingBlockID
-	pair.Blocks[0].Text = "这两份 Trace 的主要差异是目标侧布局多等了同步 Binder 回复和 InternTable 锁。\n\n" + details
+	pair.Blocks[0].Text = "两侧均有睡眠，尚不能确认等待对象。"
 	got = RenderAnswerDocumentSurfaces(pair, "zh")
-	want = "这两份 Trace 的主要差异是目标侧布局多等了同步 Binder 回复和 InternTable 锁，目标帧比基线帧长 4.777 ms。"
-	if !strings.HasPrefix(got.Answer, want+"\n\n"+details) {
-		t.Fatalf("the concrete finding must precede the verified total delta: %s", got.Answer)
+	if !strings.HasPrefix(got.Answer, pair.Blocks[0].Text) || strings.Count(got.Answer, pair.Blocks[0].Text) != 1 {
+		t.Fatal(got.Answer)
 	}
 }
 

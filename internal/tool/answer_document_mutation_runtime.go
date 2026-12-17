@@ -7,6 +7,7 @@ import (
 	"github.com/hanchaoqun/codrax/internal/analysis/tracefinding"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -3214,6 +3215,15 @@ func runtimeTraceProjCompareOverviewBlocks(projections []types.TraceCausalProjec
 	chainBases := make([]runtimeTraceProjCompareCellWindowBase, 0, len(projections))
 	supplyBases := make([]runtimeTraceProjCompareCellWindowBase, 0, len(projections))
 	symptomArms := make([]runtimeTraceProjCompareSymptomArm, 0, len(projections))
+	// Group only presentation rows. Keep every original projection for the
+	// per-query evidence and never sum measurements from separate queries.
+	type windowKey struct {
+		path, artifact, thread, scope, clock string
+		pid, first, last                     int
+		start, end                           float64
+	}
+	byWindow := make(map[windowKey]int)
+	grouped := false
 	for i, projection := range projections {
 		model := buildRuntimeTraceProjTreeModel(projection, nil, zh)
 		label := strings.TrimSpace(projection.ArtifactLabel)
@@ -3279,6 +3289,30 @@ func runtimeTraceProjCompareOverviewBlocks(projections []types.TraceCausalProjec
 			cells = append(cells, runtimeTraceCausalProjectionMarkdownSafe(supplyCells[i]))
 		}
 		cells = append(cells, window)
+		if ref := projection.QuerySourceRef; ref != nil && projection.ArtifactPath != "" &&
+			ref.QueryTargetPID > 0 && types.TraceCausalProjectionWindowPresent(projection.WindowStartTs, projection.WindowEndTs) {
+			k := windowKey{projection.ArtifactPath, ref.ArtifactID, ref.QueryTargetThread, ref.QueryTargetScope, ref.TimeDomain,
+				ref.QueryTargetPID, ref.QueryLineStart, ref.QueryLineEnd, projection.WindowStartTs, projection.WindowEndTs}
+			if at, ok := byWindow[k]; ok {
+				grouped = true
+				prior := rows[at].Cells
+				for col := 1; col < len(cells)-1; col++ {
+					value := cells[col]
+					if value == dash || value == prior[col] {
+						continue
+					}
+					if prior[col] == dash {
+						prior[col] = value
+						continue
+					}
+					if !slices.Contains(strings.Split(prior[col], " / "), value) {
+						prior[col] += " / " + value
+					}
+				}
+				continue
+			}
+			byWindow[k] = len(rows)
+		}
 		rows = append(rows, types.AnswerBlockItem{
 			Cells:       cells,
 			CitationRef: -1,
@@ -3431,6 +3465,13 @@ func runtimeTraceProjCompareOverviewBlocks(projections []types.TraceCausalProjec
 	}
 	// PTV8-LAD L6: layer by importance (同类相邻), fold past the visible cap;
 	// the folded set rides the 对比注记明细 sibling whole.
+	if grouped {
+		if zh {
+			text += " 同一来源、线程与分析窗的补查合并展示，斜线分隔不同观测，不能相加。"
+		} else {
+			text += " Same-source, same-thread window queries share a row. Separate observations are not additive."
+		}
+	}
 	visibleNotes, allNotes := runtimeTraceProjCompareLayerNotes(tableNotes, zh)
 	if len(visibleNotes) > 0 {
 		text += "\n" + strings.Join(visibleNotes, "\n")
