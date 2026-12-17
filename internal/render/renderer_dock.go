@@ -207,6 +207,17 @@ func (r *Renderer) handleEvent(ev Event) {
 		}
 		r.recordOrchestratorNoticeTelemetry(ev.NoticeKind)
 		if ev.NoticeKind == NoticeFinalizing {
+			if ev.RetryReason != "" {
+				// This notice schedules a new composition. Keep the separate
+				// progress cue and use the same retry detail on both surfaces.
+				retry := fmt.Sprintf("%c %s · %s", glyphRecoverable,
+					stagePhrase("finalize", r.lang, stagePhraseRetry), attemptErrorDetail(ev.RetryReason))
+				if !r.dockEnabled && r.dock == nil {
+					r.emitNonTTYLine(retry)
+				} else {
+					r.commitLineLocked(retry)
+				}
+			}
 			r.activity = activityState{kind: activityFinalizing}
 			r.streamTail = ""
 			r.streamChars = 0

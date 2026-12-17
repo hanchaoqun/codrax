@@ -28,6 +28,15 @@ import (
 func (o *Orchestrator) executeFinalizeStageRequest(node *types.TaskNode, reasonCode string) StageExecutionResult {
 	result := o.executeStageRequest(newFinalizeStageExecutionRequest(node, reasonCode))
 	o.recordFinalizeDispatchResult(result.Err)
+	// Only an ordinary dispatch can precede forced composition. Keep the
+	// last outcome, not every failed attempt; fallback drafts never consume it.
+	if node != nil {
+		detail := ""
+		if result.Err != nil && !o.answerRequestRefusedUnsent() {
+			detail = result.Err.Error()
+		}
+		o.readStatusDebouncer.swapAnswerFailure(detail)
+	}
 	return result
 }
 
@@ -140,11 +149,12 @@ func finalizeNodeFailureText(err error, refusal *types.FinalizerRequestRefusal, 
 
 func (o *Orchestrator) emitFinalizingNotice() {
 	o.emit(render.Event{
-		Kind:       render.EventOrchestratorNotice,
-		Timestamp:  time.Now(),
-		Agent:      "orchestrator",
-		NoticeKind: render.NoticeFinalizing,
-		Reasoning:  softFinalizingMessage(o.busCtx.Language),
+		Kind:        render.EventOrchestratorNotice,
+		Timestamp:   time.Now(),
+		Agent:       "orchestrator",
+		NoticeKind:  render.NoticeFinalizing,
+		RetryReason: o.readStatusDebouncer.swapAnswerFailure(""),
+		Reasoning:   softFinalizingMessage(o.busCtx.Language),
 	})
 }
 
