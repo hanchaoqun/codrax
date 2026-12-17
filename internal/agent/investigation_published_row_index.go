@@ -17,7 +17,7 @@ type investigationOfferedView struct {
 
 type investigationViewPublications map[investigationOfferedView]bool
 
-const investigationIndexLimits = "Use table groups, units and limits; a difference of counts alone does not identify excluded members. Opinions cannot prove or rule out states or causes."
+const investigationIndexLimits = "Check each cited metric, phase and group; a difference of counts alone does not identify excluded members. Opinions cannot prove or rule out states or causes."
 
 func unaddressedInvestigationUnits(units []types.InvestigationInterpretationUnit) bool {
 	return len(units) >= 2 && !slices.ContainsFunc(units, func(u types.InvestigationInterpretationUnit) bool {
@@ -236,6 +236,11 @@ func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, b
 	ids, _ := json.Marshal(sources)
 	const inline = "[unit, refs, text, boundaries?, unverified support_refs?]. Refs"
 	if header, body, ok := investigationInlineIndex(inline, ids, units, headerBudget, bodyBudget); ok {
+		// Labels are navigation only. Spend spare header bytes after fitting
+		// all addresses and findings, never move the ID dictionary for them.
+		if legend := set.scopeLegend(ordinals, sources, headerBudget-len(header)); legend != "" {
+			header = investigationIndexHeading + legend + header[len(investigationIndexHeading):]
+		}
 		return header, body, true
 	}
 
@@ -248,8 +253,45 @@ func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, b
 	return investigationSharedAddressIndex(offered, ids, addresses, ordinals, headerBudget, bodyBudget)
 }
 
+const investigationIndexHeading = "## Independent Investigation Interpretation\n\n"
+
+// Scope is often in the native table label (e.g. starts vs completions),
+// not in its numeric rows. Key by the offered source ordinal, not the
+// original selector order. Never infer a label from a sibling view.
+func (set publishedInvestigationRows) scopeLegend(ordinals []int, sources []string, spare int) string {
+	const prefix = "scope_by_source="
+	if len(sources) < 2 || spare <= len(prefix) {
+		return ""
+	}
+	labels := make(map[int]string)
+	for _, i := range ordinals {
+		for j, ref := range set.units[i].NativeRefs {
+			c := set.contexts[i][j]
+			if !c.publishedInRequest {
+				return ""
+			}
+			if len(c.ParentGroup) != 0 || len(c.RowGroups) != 0 {
+				continue // the address already carries its group
+			}
+			index := slices.Index(sources, ref.ObservationID)
+			if prev, found := labels[index]; index < 0 || c.Label == "" || (found && prev != c.Label) {
+				return ""
+			}
+			labels[index] = c.Label
+		}
+	}
+	if len(labels) < 2 {
+		return ""
+	}
+	raw, err := json.Marshal(labels)
+	if err != nil || len(prefix)+len(raw)+1 > spare {
+		return ""
+	}
+	return prefix + string(raw) + "\n"
+}
+
 func investigationInlineIndex(schema string, ids []byte, entries any, headerBudget, bodyBudget int) (string, string, bool) {
-	header := "## Independent Investigation Interpretation\n\nAdvisory only. " + schema + " [source, view, rows, group?] index supplied tables (zero-based); [] is unaddressed. " + investigationIndexLimits + " observation_ids="
+	header := investigationIndexHeading + "Advisory. " + schema + " [source,view,rows,group?] zero-based; [] unaddressed. " + investigationIndexLimits + " observation_ids="
 	return investigationIndexPayload(header, ids, entries, headerBudget, bodyBudget)
 }
 

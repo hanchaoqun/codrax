@@ -75,7 +75,7 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 	case runtimeMeasurementReferenceSamples:
 		return "Only recorded sample points and weights. Unknown sample type does not establish running; no sample is not inactivity. Samples do not prove duration, a call, or a cause.", false
 	case runtimeMeasurementReferenceEndpoints:
-		return "Use the selected endpoint phase and group, not search hits. Direction rows partition the total; directions can span operations. Starts and completions are events, not pairs. " + IORequestStateBoundary, true
+		return "Only this phase/group, not search hits. Directions partition the total and may span operations. Event counts or differences prove neither pairs, tail state nor residence. " + IORequestStateBoundary, true
 	case runtimeMeasurementReferenceInFlight:
 		return "Separate detail/subtotal; starts/paired starts/pairs; residence/union/area. " + IORequestStateBoundary, true
 	}

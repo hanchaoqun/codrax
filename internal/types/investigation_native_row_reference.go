@@ -13,7 +13,7 @@ const (
 	MaxInvestigationNativeRowIndices    = 32
 )
 
-const InvestigationNativeRowReferenceTeaching = "For native facts used by this unit, prefer native_refs with an exact selected observation_id/view and original zero-based row_indices instead of copying values into text or aggregate_facts. Use each table's own source, subject, range, units and notes; equal values do not make different measures interchangeable. Keep independent reasoning in text. A native_ref validates only a row address, never the accompanying explanation, calculation, causal relation or diagram note. Legacy support_refs remain unverified locators."
+const InvestigationNativeRowReferenceTeaching = "For each operand cite its metric, phase and group via native_refs: selected observation_id/view and original zero-based row_indices. Split findings by measure; totals do not cite breakdowns. Use the table's source, range, units and notes. Select the right view rather than swapping evidence to repair a link. Keep reasoning in text, not copies of native facts. Addresses do not verify explanations, arithmetic, causes or diagrams. Legacy support_refs remain unverified locators."
 
 // A row address has no model-authored measurement, source alias or scope label.
 // It resolves only inside one exact current producer table and its query.
