@@ -176,7 +176,7 @@ func pairRowPreview(name dynamicContextUnitID, line string) string {
 func pairDecisionAnchor(line string) bool {
 	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
 	for _, key := range []string{
-		"#", "{", "```json", "artifact=", "rank=#", "reader_rank=", "target_state_symptom:", "typed_relation_authority:",
+		"Scoped metric references", "[[metric:", "[[peer:", "#", "{", "```json", "artifact=", "rank=#", "reader_rank=", "target_state_symptom:", "typed_relation_authority:",
 		"selected_window_authority ", "query_scope:", "工件 ", "compact_authority ", "sleep_cause_authority=",
 		"relation_authority=", "compact_unknowns:", "Principal Trace summary contract:", "Trace JSON field scope:",
 		"Modeled potential ", "Exhaustive-decomposition ceiling:", "Do not add ", "unresolved",

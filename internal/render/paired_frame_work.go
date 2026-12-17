@@ -130,22 +130,68 @@ func writePairedCost(b *strings.Builder, r frameCostPair) {
 	fmt.Fprintf(b, "| %s | %.3f | %.3f | %+.3f | %s |\n", strings.ReplaceAll(r.name, "|", "\\|"), r.target, r.base, r.delta(), counts)
 }
 
-// RenderFrameCostDifference is shared by the comparison handoff and HTML.
-// Only compare closed selected callbacks; a wider jank window stays separate.
-func RenderFrameCostDifference(e *types.TraceFrameComparisonEvidence) string {
+func closedFramePair(e *types.TraceFrameComparisonEvidence) bool {
 	if e == nil || e.Window == nil || e.Window.Delta == nil {
-		return ""
+		return false
 	}
 	base, target := e.BaselineJoint, e.CurrentJoint
 	for _, f := range []*types.TraceFrameJointAnalysis{base, target} {
 		if f == nil || f.RenderTask.EndTs <= f.RenderTask.StartTs || f.MainStatesNS == nil || f.MainStatesNS["unknown"] != 0 {
-			return ""
+			return false
 		}
 		start, end := f.Frame.Seconds()
 		if start != f.AnalysisWindow.StartTs || end != f.AnalysisWindow.EndTs {
-			return ""
+			return false
 		}
 	}
+	return true
+}
+
+// FrameMetricReferences binds each signed delta to its scope. A phase is the
+// union of its occurrences, not the longest call or the entire callback.
+func FrameMetricReferences(e *types.TraceFrameComparisonEvidence) map[string]string {
+	if !closedFramePair(e) {
+		return nil
+	}
+	base, target := e.BaselineJoint, e.CurrentJoint
+	refs := map[string]string{}
+	add := func(key, label string, delta float64) {
+		refs["[[metric:"+key+"]]"] = fmt.Sprintf("%s%+.3f ms", label, delta)
+	}
+	add("frame.wall", "整帧耗时", float64(*e.Window.Delta)/1e6)
+	for key, label := range map[string]string{"running": "运行", "s_sleep": "睡眠", "runnable": "就绪等待", "d_sleep": "非 I/O 不可中断等待", "io_wait": "I/O 等待"} {
+		a, okA := base.MainStatesNS[key]
+		b, okB := target.MainStatesNS[key]
+		if okA && okB {
+			add("frame."+key, "整帧主线程"+label, float64(b-a)/1e6)
+		}
+	}
+	for _, cur := range target.MainWork {
+		for _, ref := range base.MainWork {
+			if cur.Kind != ref.Kind || cur.Within != ref.Within {
+				continue
+			}
+			name := frameWorkName(cur.Kind)
+			if cur.Within != "" {
+				name = frameWorkName(cur.Within) + "内" + name
+			}
+			key := "phase." + cur.Within + "/" + cur.Kind + "."
+			add(key+"wall", name+"累计耗时", cur.WallMs-ref.WallMs)
+			add(key+"running", name+"内主线程运行", cur.RunningMs-ref.RunningMs)
+			add(key+"s_sleep", name+"内主线程睡眠", cur.SleepMs-ref.SleepMs)
+			add(key+"blocked", name+"内主线程 D 状态（含 I/O）", cur.BlockedMs-ref.BlockedMs)
+		}
+	}
+	return refs
+}
+
+// RenderFrameCostDifference is shared by the comparison handoff and HTML.
+// Only compare closed selected callbacks; a wider jank window stays separate.
+func RenderFrameCostDifference(e *types.TraceFrameComparisonEvidence) string {
+	if !closedFramePair(e) {
+		return ""
+	}
+	base, target := e.BaselineJoint, e.CurrentJoint
 	main := pairedOperations(base.MainWork, target.MainWork)
 	draw := pairedOperations(base.RenderWork, target.RenderWork)
 	waits := pairedPhaseWaits(base, target)

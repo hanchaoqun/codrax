@@ -144,3 +144,24 @@ func TestPairFramePagesKeepCandidateContractIntact(t *testing.T) {
 		}
 	}
 }
+
+func TestPairFrameScopedSummaryPatch(t *testing.T) {
+	ctx := traceRootCauseTestContext("compare frames")
+	rm := &ctx.AnalysisIR.RequestModel
+	side := func(s string) types.RuntimeArtifactComparisonSide {
+		return types.RuntimeArtifactComparisonSide{Path: s, RuntimeArtifactTimeWindow: types.RuntimeArtifactTimeWindow{SourceQuote: s}}
+	}
+	rm.RuntimeArtifactScopeProfile = &types.RuntimeArtifactScopeProfile{Comparison: &types.RuntimeArtifactComparisonScope{Baseline: side("a"), Current: side("b")}}
+	rm.NativeFrameSelection = &types.NativeFrameSelection{Pair: &types.TraceFramePair{Baseline: types.TraceFrameAnchor{ID: 1}, Current: types.TraceFrameAnchor{ID: 2}}}
+	ctx.Mutable.SetRequestModel(*rm)
+	call := llm.ToolCall{Name: "emit_answer_document", Params: json.RawMessage(`{"blocks":[{"id":"other","kind":"section","text":"large unseen evidence"},{"id":"lead","kind":"summary","text":"sleep 9 ms","surface_role":"principal"}]}`)}
+	r := types.ToolResult{ToolName: call.Name, Repair: &types.ToolRepair{Code: "paired_frame_evidence", Fields: []string{"summary.text"}, Metadata: map[string]string{"[[metric:frame.s_sleep]]": "整帧主线程睡眠+5.000 ms"}}}
+	p := newFrameCaliberPatch(ctx, call, r)
+	if p == nil || p.schema.Name != "emit_answer_document_patch" || strings.Contains(p.message.Content, "unseen") || !strings.Contains(p.message.Content, "[[metric:frame.s_sleep]]") {
+		t.Fatal(p)
+	}
+	out := string(p.expand(json.RawMessage(`{"text":"等待增加。","metrics":["[[metric:frame.s_sleep]]"]}`)))
+	if !strings.Contains(out, `"replace_blocks"`) || !strings.Contains(out, `"surface_role":"principal"`) || strings.Contains(out, "unseen") || strings.Contains(out, "9 ms") || !strings.Contains(out, "等待增加（[[metric:frame.s_sleep]]）。") {
+		t.Fatal(out)
+	}
+}

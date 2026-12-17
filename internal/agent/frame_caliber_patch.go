@@ -21,6 +21,7 @@ type frameCaliberPatch struct {
 	summary map[string]json.RawMessage
 	index   int
 	choices []types.TraceCausalClaimCaliber
+	metrics map[string]string
 	schema  llm.ToolSchema
 	message llm.Message
 }
@@ -32,6 +33,32 @@ func newFrameCaliberPatch(ctx *types.AgentContext, call llm.ToolCall, result typ
 	}
 	var path string
 	switch result.Repair.Code {
+	case "paired_frame_evidence":
+		if !slices.Equal(result.Repair.Fields, []string{"summary.text"}) || len(result.Repair.Metadata) == 0 {
+			return nil
+		}
+		var doc struct{ Blocks []json.RawMessage }
+		if json.Unmarshal(call.Params, &doc) != nil {
+			return nil
+		}
+		for i, raw := range doc.Blocks {
+			var block map[string]json.RawMessage
+			if json.Unmarshal(raw, &block) != nil || string(block["kind"]) != `"summary"` {
+				continue
+			}
+			var msg strings.Builder
+			msg.WriteString("Write one short qualitative sentence in the original language explaining the strongest supported difference and uncertainty. Use no measurements, tokens, or parentheses in text. Select the supporting signed differences separately in metrics, without duplicating the same observation. The reader will see each full scope and delta after your sentence. Do not add overlapping timings.\n")
+			fmt.Fprintf(&msg, "Current summary: %s\n%s\n", block["text"], result.Repair.Hint)
+			for _, key := range slices.Sorted(maps.Keys(result.Repair.Metadata)) {
+				fmt.Fprintf(&msg, "%s = %s\n", key, result.Repair.Metadata[key])
+			}
+			params, _ := json.Marshal(map[string]any{"type": "object", "additionalProperties": false, "required": []string{"text", "metrics"}, "properties": map[string]any{
+				"text":    map[string]any{"type": "string", "minLength": 1},
+				"metrics": map[string]any{"type": "array", "uniqueItems": true, "items": map[string]any{"type": "string", "enum": slices.Sorted(maps.Keys(result.Repair.Metadata))}},
+			}})
+			return &frameCaliberPatch{index: i, summary: block, metrics: result.Repair.Metadata, message: llm.Message{Role: "user", Content: msg.String()}, schema: llm.ToolSchema{Name: "emit_answer_document_patch", Description: "Replace only the saved summary with an explanation and its supporting measurements.", Parameters: params}}
+		}
+		return nil
 	case tool.InvalidTraceCaliber:
 		if len(result.Repair.Fields) != 1 {
 			return nil
@@ -74,6 +101,29 @@ func projectFrameCaliberPatch(raw json.RawMessage, index int, contract *types.Tr
 
 func (p *frameCaliberPatch) expand(raw json.RawMessage) json.RawMessage {
 	const key = "trace_causal_claim_caliber"
+	if p.schema.Name == "emit_answer_document_patch" {
+		var fields struct {
+			Text    string
+			Metrics []string
+		}
+		if json.Unmarshal(raw, &fields) != nil || strings.TrimSpace(fields.Text) == "" || strings.Contains(fields.Text, "[[metric:") {
+			return json.RawMessage("{}")
+		}
+		text := strings.TrimSpace(fields.Text)
+		for _, id := range fields.Metrics {
+			if _, ok := p.metrics[id]; !ok {
+				return json.RawMessage("{}")
+			}
+		}
+		if len(fields.Metrics) > 0 {
+			end := strings.TrimRight(text, "。.")
+			text = end + "（" + strings.Join(fields.Metrics, "，") + "）" + text[len(end):]
+		}
+		summary := maps.Clone(p.summary)
+		summary["text"], _ = json.Marshal(text)
+		out, _ := json.Marshal(map[string]any{"replace_blocks": []any{summary}})
+		return out
+	}
 	var fields map[string]types.TraceCausalClaimCaliber
 	if json.Unmarshal(raw, &fields) != nil || len(fields) != 1 || !slices.Contains(p.choices, fields[key]) {
 		return json.RawMessage("{}")

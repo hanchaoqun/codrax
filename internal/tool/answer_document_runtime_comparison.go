@@ -118,6 +118,12 @@ func markMissingFrameSubmissionComparison(doc *types.AnswerDocumentV2, catalog *
 	})
 }
 
+type frameSummaryMetricError struct{ error }
+
+func frameSummaryRepair(err error, e *types.TraceFrameComparisonEvidence) *types.ToolRepair {
+	return &types.ToolRepair{Code: "paired_frame_evidence", Hint: err.Error(), Fields: []string{"summary.text"}, Metadata: render.FrameMetricReferences(e)}
+}
+
 func bindAnswerRuntimeComparisons(doc *types.AnswerDocumentV2, ctx *types.BusContext) (error, *types.ToolRepair) {
 	var catalog *types.RuntimeComparisonCatalog
 	var verified *types.TraceFrameComparisonEvidence
@@ -146,11 +152,14 @@ func bindAnswerRuntimeComparisons(doc *types.AnswerDocumentV2, ctx *types.BusCon
 			}
 			if err := validateFrameTotalClaim(block.Text, verified); err != nil {
 				rememberRejectedAnswerDocumentDraft(ctx, doc)
-				return err, &types.ToolRepair{Code: "paired_frame_evidence", Hint: err.Error() + ". Correct only the summary using the verified signed delta."}
+				return err, frameSummaryRepair(err, verified)
 			}
 		}
 		if err := bindFramePeerReferences(doc, verified); err != nil {
 			rememberRejectedAnswerDocumentDraft(ctx, doc)
+			if _, ok := err.(*frameSummaryMetricError); ok {
+				return err, frameSummaryRepair(err, verified)
+			}
 			return err, &types.ToolRepair{Code: "paired_frame_evidence", Hint: err.Error()}
 		}
 	}
@@ -373,11 +382,16 @@ func renderRuntimeComparisonPrompt(catalog *types.RuntimeComparisonCatalog, evid
 			fmt.Fprintf(&verified, "- %s\n", evidence.Window.Summary)
 			if paired != "" {
 				verified.WriteString("The report renders these measured differences and an evidence appendix. Use your own summary. Emit a concise section with id pair_cause explaining supported changes or why attribution remains open. Consider one-sided operations without assuming zero on the other side. Do not infer regression from total cost or optimization rank. Explain the matched inner calls, lock sites, peer work or CPU cost; never infer dependency from wakeup alone. Use an optional section pair_offset for distinct offsets if material. Each section must have one short paragraph in text. Keep wait owners separate: one parent wait per peer claim. A peer lock outside that exact wait cannot explain it. Never move an unscoped wait into a named phase. Distinguish all markers from those with waits. Avoid repeating generic state totals. Keep the summary, sections and appendix free of internal verification or preanalysis history. Keep inventories in other blocks. Do not reproduce the table. Use verified numbers only. Never label a shader cache hit as compilation. Use the measured hit duration only; wrapper remainder is unknown. Respect distinct marker counts. Multiple sleep segments can share one marker. Explain same-count changes via longest waits or per-operation cost, without claiming more calls. Never mix parent deltas with child averages. State unresolved mechanisms once, with their precise scope. The summary must be just one sentence. The appendix already contains both measured inventories.\n" + paired)
+				verified.WriteString("\nScoped metric references (target minus baseline). For durations in the summary use ONLY these exact tokens or qualitative prose. Each expands to the complete scope, label and signed ms difference. Do not add numbers, units or your own labels around tokens. Use them also for state deltas in sections. Never add a phase and a state. Never transfer a phase state delta to the whole frame. Keep the interpretation in your own words.\n")
+				metrics := render.FrameMetricReferences(evidence)
+				for _, key := range slices.Sorted(maps.Keys(metrics)) {
+					fmt.Fprintf(&verified, "%s %s\n", key, metrics[key])
+				}
 				peers := framePeerReferences(evidence)
 				if len(peers) > 0 {
-					verified.WriteString("For waker locks use only the exact reference below as a standalone sentence in section text. The renderer expands it with the bound caller and interval. Do not paraphrase a site, amount or owner in another phase. No reference proves causality.\\n")
+					verified.WriteString("For waker locks use only the exact reference below as a standalone sentence in section text. The renderer expands it with the bound caller and interval. Do not paraphrase a site, amount or owner in another phase. No reference proves causality.\n")
 					for _, key := range slices.Sorted(maps.Keys(peers)) {
-						fmt.Fprintf(&verified, "%s %s\\n", key, peers[key])
+						fmt.Fprintf(&verified, "%s %s\n", key, peers[key])
 					}
 				}
 			} else {
