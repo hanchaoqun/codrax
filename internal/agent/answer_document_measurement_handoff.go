@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -240,6 +241,12 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 	seen := map[string]bool{}
 	previewed := map[string]bool{}
 	eventCatalogs := map[string]string{}
+	var frameColumns map[string]string
+	if ctx.AnswerRequestIdentity.FramePresentationEnabled() {
+		if _, _, _, bound := preparedSingleFrameTarget(ctx); bound {
+			frameColumns = make(map[string]string)
+		}
+	}
 	eventScopes := newAnswerDocEventScopeNotes(view.RuntimeMeasurementContract, choices)
 	measurementNotes := runtimeMeasurementNoteNavigation{}
 	samplingPreviews := map[string]samplingTablePreview{}
@@ -255,6 +262,20 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 		}
 		wasPreviewed := previewed[table.ObservationID]
 		count := previewCounts[i]
+		// Keep the selector, column order and original scope notes in the
+		// prompt. Only plain unselected member previews can move to recall.
+		if count > 0 && publication != nil && publication.promptBudget != nil && table.View == types.RuntimeMeasurementMembers &&
+			table.MemberSet == nil && table.EventData == nil && !table.HasNativeSamplingFacts() && !table.HasNativeResourceFacts() && contentWitnesses[i].key == "" &&
+			(previewKeys[i] == "" || !slices.Contains(previewKeys[:i], previewKeys[i]) && !slices.Contains(previewKeys[i+1:], previewKeys[i])) {
+			if review := publication.promptBudget.frameReview; review != nil && review.optional[table.ObservationID] {
+				raw, _ := json.Marshal(table.Rows[:count])
+				detail := fmt.Sprintf("- member_rows observation_id=%q view=%q; use original selector columns and scope; remaining_omitted=%d; rows=%s\n", table.ObservationID, table.View, len(table.Rows)-count, raw)
+				if review.deferDetail("members", detail) {
+					fmt.Fprintf(&b, "  read_frame_evidence for %d member preview rows of the following selector. No inference from omitted rows.\n", count)
+					count = 0
+				}
+			}
+		}
 		if count > 0 {
 			previewed[table.ObservationID] = true
 		}
@@ -339,6 +360,18 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 		}
 		rowPreview := runtimeMeasurementHandoffPreview(table, count)
 		rows := rowPreview.Rows
+		if frameColumns != nil && len(rowPreview.Columns) > 0 {
+			// Share ordered column labels only. Keep row indices, omissions,
+			// producer notes and measurement selectors on their own table.
+			key, _ := json.Marshal(rowPreview.Columns)
+			ref := frameColumns[string(key)]
+			if ref == "" {
+				ref = fmt.Sprintf("C%d", len(frameColumns)+1)
+				frameColumns[string(key)] = ref
+				fmt.Fprintf(&b, "- columns_ref %s=%s\n", ref, key)
+			}
+			rowPreview.Columns, rowPreview.ColumnsRef = nil, ref
+		}
 		previewRows += count
 		preview, _ := json.Marshal(rowPreview)
 		// Share only exact note bytes, independently of table equivalence.
@@ -354,7 +387,7 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 		var boundaryNotes []string
 		if table.View == types.RuntimeMeasurementSummary && (count > 0 || len(table.Rows) == 0) && len(generalNotes) > 2 {
 			boundaryNotes = generalNotes[2:]
-		} else if count > 0 && len(generalNotes) > 2 {
+		} else if previewCounts[i] > 0 && len(generalNotes) > 2 {
 			boundaryNotes = generalNotes[max(2, len(generalNotes)-2):]
 		}
 		scopeRefs := measurementNotes.references(&b, scopeNotes)

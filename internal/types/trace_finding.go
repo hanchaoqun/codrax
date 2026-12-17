@@ -115,6 +115,7 @@ type TraceMagnitudeComponents struct {
 }
 
 type TraceCauseDecision struct {
+	SpanSubcategory    string                   `json:"span_subcategory,omitempty"`
 	CandidateID        string                   `json:"candidate_id"`
 	Status             TraceCausalStatus        `json:"status"`
 	Token              TraceCausalTokenSnapshot `json:"token"`

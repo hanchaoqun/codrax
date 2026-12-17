@@ -1,0 +1,27 @@
+        net-100 (100) [001] .... 4.999000: sched_switch: prev_comm=idle/1 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=net next_pid=100 next_prio=120
+        net-100 (100) [001] .... 5.000500: tracing_mark_write: S|100|HttpRequest_42|42
+        net-100 (100) [001] .... 5.001000: tracing_mark_write: B|100|H:OHOS::NetStack::HttpExec::RequestCallback
+        net-100 (100) [001] .... 5.002000: tracing_mark_write: B|100|java.net.Socket#connect
+        net-100 (100) [001] .... 5.002250: tracing_mark_write: B|100|libc::getaddrinfo
+        net-100 (100) [001] .... 5.002500: tracing_mark_write: B|100|java.net.InetAddress#getAllByName
+        net-100 (100) [001] .... 5.003000: sched_switch: prev_comm=net prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=worker next_pid=200 next_prio=120
+     worker-200 (200) [001] .... 5.005000: sched_wakeup: comm=net pid=100 prio=120 target_cpu=001
+     worker-200 (200) [001] .... 5.006000: sched_switch: prev_comm=worker prev_pid=200 prev_prio=120 prev_state=S ==> next_comm=net next_pid=100 next_prio=120
+        net-100 (100) [001] .... 5.006150: tracing_mark_write: E
+        net-100 (100) [001] .... 5.006300: tracing_mark_write: E
+        net-100 (100) [001] .... 5.006400: tracing_mark_write: E
+        net-100 (100) [001] .... 5.006500: tracing_mark_write: B|100|SSL_do_handshake
+        net-100 (100) [001] .... 5.007000: sched_switch: prev_comm=net prev_pid=100 prev_prio=120 prev_state=D ==> next_comm=worker next_pid=200 next_prio=120
+     worker-200 (200) [001] .... 5.009000: sched_wakeup: comm=net pid=100 prio=120 target_cpu=001
+     worker-200 (200) [001] .... 5.010000: sched_switch: prev_comm=worker prev_pid=200 prev_prio=120 prev_state=S ==> next_comm=net next_pid=100 next_prio=120
+        net-100 (100) [001] .... 5.010500: tracing_mark_write: E
+        net-100 (100) [001] .... 5.011000: tracing_mark_write: B|100|java.net.SocketInputStream.read
+        net-100 (100) [001] .... 5.012000: sched_switch: prev_comm=net prev_pid=100 prev_prio=120 prev_state=D ==> next_comm=worker next_pid=200 next_prio=120
+     worker-200 (200) [001] .... 5.014000: sched_blocked_reason: pid=100 iowait=1 caller=wait_on_socket
+     worker-200 (200) [001] .... 5.015000: sched_wakeup: comm=net pid=100 prio=120 target_cpu=001
+     worker-200 (200) [001] .... 5.016000: sched_switch: prev_comm=worker prev_pid=200 prev_prio=120 prev_state=S ==> next_comm=net next_pid=100 next_prio=120
+        net-100 (100) [001] .... 5.017000: tracing_mark_write: E
+        net-100 (100) [001] .... 5.018000: tracing_mark_write: E
+        net-100 (100) [001] .... 5.018500: tracing_mark_write: F|100|HttpRequest_42|42
+        net-100 (100) [001] .... 5.019000: sched_switch: prev_comm=net prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=worker next_pid=200 next_prio=120
+     worker-200 (200) [001] .... 5.021000: cpu_frequency: state=2000000 cpu_id=1

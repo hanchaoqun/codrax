@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"unicode"
@@ -47,22 +48,229 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 	var b strings.Builder
 	var primary strings.Builder
 
-	renderAnswerDocV2ExactResolution(&b, doc.ExactResolution, docLang)
-	primary.WriteString(b.String())
+	var pairBody string
+	if docLang == answerDocLangZH {
+		pairBody = RenderFrameCostDifference(doc.VerifiedTraceComparison)
+	}
+	var workOpening, workDetails string
+	var mainLead *types.TraceFrameOperation
+	var correctTime func(string) string
+	var narrative map[string]string
+	var cacheAccount string
+	if f := doc.VerifiedFrameJoint; doc.VerifiedTraceComparison == nil && f != nil {
+		correctTime = frameTimeCorrections(f)
+		if docLang == answerDocLangZH {
+			workOpening, mainLead = frameWorkLead(f)
+			workDetails = frameWorkDetails(f, true)
+			if workOpening != "" {
+				narrative = map[string]string{}
+				cacheAccount = frameCacheAccount(f.RenderWork)
+				b.WriteString(workOpening)
+			}
+		}
+	}
+	var appendix strings.Builder
+	renderAnswerDocV2ExactResolution(&primary, doc.ExactResolution, docLang)
+	b.WriteString(primary.String())
 	renderedScopeDisclosures := map[types.ScopeDisclosureKind]bool{}
 	var renderedConceptualReceipts []*types.AnswerConceptualTerminalResolutionReceipt
+	comparison := types.TraceComparisonReport{VerifiedEvidence: doc.VerifiedTraceComparison}
+	var frameTraceDetails strings.Builder
+	var blockingDetails strings.Builder
+	blockingDetails.WriteString(RenderTraceBlockingDiagnosis(doc.VerifiedFrameBlocking, lang, ""))
+	if doc.VerifiedTraceComparison != nil {
+		renderTraceLockWorkLead(&blockingDetails, doc.VerifiedTraceComparison.LockWork, docLang)
+		for _, side := range doc.VerifiedTraceComparison.WaitEvidence {
+			role := side.Side
+			if docLang == answerDocLangZH {
+				if role == "baseline" {
+					role = "基线"
+				} else if role == "current" {
+					role = "目标"
+				}
+			}
+			blockingDetails.WriteString(RenderTraceBlockingDiagnosis(side.Wait.Diagnosis, lang, role+" "+filepath.Base(side.Source)))
+		}
+	}
 	for index, blk := range doc.Blocks {
-		start := b.Len()
+		authored := blk.SystemGeneratedKind == types.AnswerSystemGeneratedBlockUnknown
+		if authored && correctTime != nil {
+			blk = frameTimedBlock(blk, correctTime)
+		}
+		if narrative != nil && authored && blk.Kind == types.BlockSummary {
+			// The measured opening is authoritative.
+			blk.Text, blk.Title = "", ""
+		}
+		if doc.HideFrameIntakeReview && blk.SystemGeneratedKind == types.AnswerSystemGeneratedBlockUnknown {
+			var show bool
+			blk, show = publicFrameAnswerBlock(blk)
+			if !show {
+				continue
+			}
+		}
+		section := &b
+		var prose strings.Builder
+		slot := blk.ID
+		if pairBody != "" {
+			slot = strings.ReplaceAll(slot, "_", "-")
+			section = &appendix
+			if authored && (blk.Kind == types.BlockSummary || blk.Kind == types.BlockSection && (slot == "pair-cause" || slot == "pair-offset")) {
+				section = &prose
+			}
+		}
+		if narrative != nil {
+			section = &appendix
+			if authored && blk.Kind == types.BlockSection {
+				slot = frameProseSlot(blk, doc.VerifiedFrameJoint, doc.VerifiedFrameBlocking)
+				if narrative[slot] == "" {
+					switch slot {
+					case "frame-main", "frame-render", "frame-wait":
+						section = &prose
+						if slot == "frame-wait" {
+							blk.Title = "主线程等待与唤醒"
+						}
+					case "frame-cache":
+						if cacheAccount == "" {
+							section = &prose
+						}
+					}
+				}
+			}
+		}
+		if (doc.FrameMeasurements != nil || workOpening != "") && (blk.SystemGeneratedKind.IsRuntimeTraceSupplement() ||
+			blk.SystemGeneratedKind == types.AnswerSystemGeneratedNativeFacts) {
+			section = &frameTraceDetails
+		}
+		start := section.Len()
 		blk = stripDuplicateStructuredDiagramFencesFromBlock(blk, structuredDiagramBodies)
 		if duplicatedSectionItems[strings.TrimSpace(blk.ID)] {
 			blk.Items = nil
 		}
-		renderAnswerDocV2BlockWithNativeData(&b, blk, doc, docLang, nativeDataReuse[index])
-		renderedConceptualReceipts = renderV2ConceptualTerminalResolutionReceiptOnce(&b, blk, docLang, renderedConceptualReceipts)
-		renderAnswerDocV2ScopeDisclosure(&b, blk.ScopeDisclosure, docLang, renderedScopeDisclosures)
-		if blk.SystemGeneratedKind == types.AnswerSystemGeneratedBlockUnknown {
-			primary.WriteString(b.String()[start:])
+		if section == &prose && blk.RuntimeWorkRelation != nil {
+			renderV2RuntimeWorkRelationReceipt(&appendix, blk, docLang)
+			blk.RuntimeWorkRelation = nil
 		}
+		if section == &prose && blk.Text != "" {
+			// Keep the diagnosis readable while retaining the supporting prose,
+			// claim items and references in the same document.
+			lead, detail, _ := strings.Cut(strings.TrimSpace(blk.Text), "\n\n")
+			if slot == "frame-main" || slot == "frame-render" {
+				focus, other := frameWorkProse(slot, lead)
+				if focus != "" {
+					lead = focus
+					if other != "" {
+						detail = strings.TrimSpace(other + "\n\n" + detail)
+					}
+				}
+			}
+			if detail != "" || len(blk.Items) > 0 {
+				extra := blk
+				extra.Text = detail
+				renderV2BlockSection(&appendix, extra, doc, docLang)
+			}
+			blk.Text, blk.Items = lead, nil
+		}
+		renderAnswerDocV2BlockWithNativeData(section, blk, doc, docLang, nativeDataReuse[index])
+		if blk.RuntimeComparison != nil && blk.RuntimeComparison.Bound != nil {
+			comparison.Add(blk.RuntimeComparison.Bound)
+		}
+		renderedConceptualReceipts = renderV2ConceptualTerminalResolutionReceiptOnce(section, blk, docLang, renderedConceptualReceipts)
+		renderAnswerDocV2ScopeDisclosure(section, blk.ScopeDisclosure, docLang, renderedScopeDisclosures)
+		if blk.SystemGeneratedKind == types.AnswerSystemGeneratedBlockUnknown {
+			primary.WriteString(section.String()[start:])
+			if section == &prose && pairBody != "" {
+				b.WriteString(prose.String())
+			} else if section == &prose {
+				narrative[slot] = prose.String()
+			}
+			if workOpening == "" && workDetails != "" {
+				b.WriteString("\n\n" + workDetails)
+				workDetails = ""
+			}
+			if pairBody == "" && workOpening == "" && blockingDetails.Len() > 0 {
+				b.WriteString(blockingDetails.String())
+				blockingDetails.Reset()
+			}
+		}
+	}
+	if pairBody != "" {
+		b.WriteString(pairBody)
+		b.WriteString("## 附录 · 双帧分析明细与证据\n\n")
+		b.WriteString(framePairAppendix(doc.VerifiedTraceComparison))
+		b.WriteString(appendix.String())
+	}
+	if narrative != nil {
+		f := doc.VerifiedFrameJoint
+		if op := mainLead; op != nil {
+			if !strings.Contains(narrative["frame-main"], fmt.Sprintf("%.3f", op.RunningMs)) {
+				fmt.Fprintf(&b, "主线程 %d 在%s期间实际运行 %.3f ms", f.Frame.TID, frameWorkName(op.Kind), op.RunningMs)
+				if op.SelfRunningMs > 0 && op.SelfRunningMs < op.RunningMs && !strings.Contains(narrative["frame-main"], fmt.Sprintf("%.3f", op.SelfRunningMs)) {
+					fmt.Fprintf(&b, "，扣除子阶段后，%s自身仍占用 %.3f ms CPU 时间", frameWorkName(op.Kind), op.SelfRunningMs)
+				}
+				b.WriteString("。\n\n")
+			}
+		}
+		b.WriteString(narrative["frame-main"])
+		if mainLead != nil {
+			for _, child := range f.MainWork {
+				if child.Within != mainLead.Kind {
+					continue
+				}
+				if !frameOperationMention(narrative["frame-main"]+narrative["frame-render"], child) {
+					fmt.Fprintf(&b, "%s内耗时最长的已识别子阶段是%s，累计 %.3f ms，占该阶段的 %.2f%%。\n\n", frameWorkName(mainLead.Kind), frameWorkName(child.Kind), child.WallMs, child.WallMs*100/mainLead.WallMs)
+				}
+				break
+			}
+		}
+		b.WriteString(frameDrawFindings(f, narrative["frame-render"]))
+		b.WriteString(frameRenderPhases(f))
+		b.WriteString(frameDrawTable(f))
+		b.WriteString(cacheAccount)
+		b.WriteString(narrative["frame-cache"])
+		b.WriteString(frameWaitNarrative(f, doc.VerifiedFrameBlocking, narrative["frame-wait"]))
+		b.WriteString("## 附录 · 分析明细与证据\n\n")
+		b.WriteString(workDetails)
+		b.WriteString(appendix.String())
+		b.WriteString("\n\n### 线程状态与等待链证据\n\n")
+	}
+	b.WriteString(blockingDetails.String())
+	renderAnswerFrameMeasurements(&b, doc.FrameMeasurements, docLang)
+	b.WriteString(RenderFrameJointAnalysis(doc.VerifiedFrameJoint, lang))
+	if evidence := comparison.VerifiedEvidence; evidence != nil {
+		renderVerifiedTraceComparison(&b, evidence, docLang)
+		b.WriteString(RenderPairedFrameSpans(evidence.SpanDeltas, evidence.LockWaits, lang))
+		b.WriteString(RenderFrameExclusiveRunning(evidence.RunningDeltas, evidence.BaselineRunning, evidence.CurrentRunning, lang))
+		waitSides := append([]types.TraceFrameWaitEvidenceSide(nil), evidence.WaitEvidence...)
+		for i, side := range waitSides {
+			wait := *side.Wait
+			wait.Diagnosis = nil
+			waitSides[i].Wait = &wait
+		}
+		b.WriteString(RenderFrameWaitEvidence(waitSides, lang))
+		b.WriteString(RenderFrameDelaySections(evidence.CurrentFrameDelay, lang))
+		b.WriteString(RenderPairedFrameJointAnalysis(evidence.BaselineJoint, evidence.CurrentJoint, evidence.CurrentWideJoint, lang))
+		facts := []*types.TraceComparisonFact{evidence.Window}
+		for _, phase := range evidence.Phases {
+			facts = append(facts, phase.Duration)
+		}
+		for _, f := range facts {
+			if f == nil {
+				continue
+			}
+			found := false
+			for _, existing := range comparison.Comparisons {
+				if existing.Baseline.ID == f.Baseline.ID && existing.Current.ID == f.Current.ID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				comparison.Add(f)
+			}
+		}
+	}
+	if lead := doc.FrameComparisonLead; lead != nil {
+		renderFrameComparisonLead(&b, lead, docLang)
 	}
 
 	if len(doc.MissingRequestedRoles) > 0 {
@@ -72,6 +280,7 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 	if len(doc.Caveats) > 0 {
 		renderAnswerDocV2Caveats(&b, doc.Caveats, docLang)
 	}
+	b.WriteString(frameTraceDetails.String())
 	appendixStart := b.Len()
 
 	// Reuse V1's citation pool + snippet renderers; both already
@@ -86,10 +295,131 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 
 	primaryText := strings.TrimRight(primary.String(), "\n")
 	principalText := strings.TrimRight(primary.String()+b.String()[appendixStart:], "\n")
-	return types.AnswerRenderedSurfaces{
+	surfaces := types.AnswerRenderedSurfaces{
 		Answer:  strings.TrimRight(b.String(), "\n") + "\n",
 		Primary: primaryText, Principal: principalText,
 	}
+	if len(comparison.Comparisons) > 0 {
+		surfaces.ComparisonReport = &comparison
+	}
+	return surfaces
+}
+
+func renderVerifiedTraceComparison(b *strings.Builder, evidence *types.TraceFrameComparisonEvidence, lang answerDocLang) {
+	if window := evidence.Window; window != nil {
+		if lang == answerDocLangZH {
+			b.WriteString("\n### 已核验的帧窗量测\n\n")
+			fmt.Fprintf(b, "- 基线帧 %s，%.3f ms\n- 目标帧 %s，%.3f ms\n- 目标减基线 %+.3f ms\n\n", evidence.Pair.Baseline, float64(*window.Baseline.Value)/1e6, evidence.Pair.Current, float64(*window.Current.Value)/1e6, float64(*window.Delta)/1e6)
+		} else {
+			b.WriteString("\n### Verified frame window measurements\n\n")
+			fmt.Fprintf(b, "- Baseline %s, %.3f ms\n- Target %s, %.3f ms\n- Target minus baseline %+.3f ms\n\n", evidence.Pair.Baseline, float64(*window.Baseline.Value)/1e6, evidence.Pair.Current, float64(*window.Current.Value)/1e6, float64(*window.Delta)/1e6)
+		}
+	}
+	if evidence.SelectionGrade == "reference_only" {
+		if lang == answerDocLangZH {
+			b.WriteString("\n所选基线可作对照，逐帧对应关系仍未确认。\n\n")
+		} else {
+			b.WriteString("\nThe selected baseline is a reference. Frame correspondence remains unconfirmed.\n\n")
+		}
+	}
+	if len(evidence.States) > 0 {
+		if lang == answerDocLangZH {
+			b.WriteString("\n### 整帧调度状态变化\n\n")
+		} else {
+			b.WriteString("\n### Whole-frame scheduler state changes\n\n")
+		}
+		for _, state := range evidence.States {
+			fmt.Fprintf(b, "- `%s` %.3f ms → %.3f ms (%+.3f ms)\n", state.Metric, float64(*state.Baseline.Value)/1e6, float64(*state.Current.Value)/1e6, float64(*state.Delta)/1e6)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(renderTraceLockWorkComparisons(evidence.LockWork, lang))
+	if len(evidence.Phases) == 0 {
+		return
+	}
+	label := func(zh, en string) string {
+		if lang == answerDocLangZH {
+			return zh
+		}
+		return en
+	}
+	b.WriteString(label("\n### 已核验的内部阶段与线程状态\n\n", "\n### Verified internal phases and thread states\n\n"))
+	for _, phase := range evidence.Phases[:min(2, len(evidence.Phases))] {
+		f := phase.Duration
+		fmt.Fprintf(b, label("`%s` 从基线 %.3f ms 到目标 %.3f ms，差值 %+.3f ms。", "`%s` changed from %.3f ms on the baseline to %.3f ms on the target, a difference of %+.3f ms. "),
+			f.Metric, float64(*f.Baseline.Value)/1e6, float64(*f.Current.Value)/1e6, float64(*f.Delta)/1e6)
+		if len(phase.States) > 0 {
+			var parts []string
+			for _, state := range phase.States {
+				if *state.Delta == 0 {
+					continue
+				}
+				name := state.Metric
+				switch name {
+				case "thread.running_wall_time":
+					name = label("运行", "running")
+				case "thread.sleep_wall_time":
+					name = label("睡眠", "sleep")
+				case "thread.runnable_wall_time":
+					name = label("就绪", "runnable")
+				case "thread.d_state_excluding_io_wall_time":
+					name = label("D 态（不含 I/O）", "D state excluding I/O")
+				case "thread.scheduler_marked_io_wait_wall_time":
+					name = label("调度标记的 I/O 等待", "scheduler-marked I/O wait")
+				}
+				parts = append(parts, fmt.Sprintf("%s %+.3f ms", name, float64(*state.Delta)/1e6))
+			}
+			if len(parts) > 0 {
+				fmt.Fprintf(b, label("同阶段、同线程口径的状态差值为 %s。", "Within the same phase on the corresponding threads, state differences were %s. "), strings.Join(parts, label("，", ", ")))
+			}
+		}
+		if len(phase.Missing) > 0 {
+			b.WriteString(label("该阶段的状态分解有缺项。", "The state breakdown has gaps. "))
+		}
+		fmt.Fprintf(b, label("（基线 Trace 行 %d–%d，目标 Trace 行 %d–%d。）\n\n", "(Baseline Trace lines %d–%d, target Trace lines %d–%d.)\n\n"),
+			f.Baseline.StartLine, f.Baseline.EndLine, f.Current.StartLine, f.Current.EndLine)
+	}
+	b.WriteString(label("嵌套阶段的耗时不能相加。唤醒或时间重叠只能说明观察到的关系，等待依赖和直接帧因果仍需独立证据。\n\n",
+		"Nested phase durations overlap. A wakeup or temporal overlap establishes only the observed relation. A wait dependency or direct frame cause requires separate evidence.\n\n"))
+	for _, side := range []struct {
+		role, display string
+		tid           int
+	}{{"baseline", label("基线", "Baseline"), evidence.Pair.Baseline.TID}, {"current", label("目标", "Target"), evidence.Pair.Current.TID}} {
+		if edge, ok := FrameComparisonReportWakeup(evidence, side.role, side.tid); ok {
+			fmt.Fprintf(b, label("%s侧观察到 `%s` 唤醒 `%s`（`%s:%d`，%.6f s）。\n\n",
+				"%s: `%s` woke `%s` (`%s:%d`, %.6f s).\n\n"), side.display,
+				edge.Subject, edge.Object, filepath.Base(edge.Source), edge.Span.LineStart, edge.Span.StartTs)
+		}
+	}
+}
+
+// FrameComparisonReportWakeup returns the wakeup that the report displays for a frame side.
+func FrameComparisonReportWakeup(evidence *types.TraceFrameComparisonEvidence, side string, tid int) (types.TraceComparisonRelation, bool) {
+	if evidence == nil || len(evidence.Phases) == 0 {
+		return types.TraceComparisonRelation{}, false
+	}
+	suffix := fmt.Sprintf("-%d", tid)
+	for _, edge := range evidence.Relations {
+		if edge.Side == side && edge.Kind == "wakeup_event" && strings.HasSuffix(edge.Object, suffix) {
+			return edge, true
+		}
+	}
+	return types.TraceComparisonRelation{}, false
+}
+
+func renderFrameComparisonLead(b *strings.Builder, fact *types.TraceComparisonFact, lang answerDocLang) {
+	delta := *fact.Delta
+	verb, verbZH := "increased", "增加"
+	if delta < 0 {
+		verb, verbZH = "decreased", "缩短"
+		delta = -delta
+	}
+	baseline, current, magnitude := float64(*fact.Baseline.Value)/1e6, float64(*fact.Current.Value)/1e6, float64(delta)/1e6
+	if lang == answerDocLangZH {
+		fmt.Fprintf(b, "**目标侧 `%s` 区间耗时%s %.3f ms**，基线为 %.3f ms，目标为 %.3f ms。两侧使用各自参考帧内的测量。\n\n", fact.Metric, verbZH, magnitude, baseline, current)
+		return
+	}
+	fmt.Fprintf(b, "**The target `%s` span %s by %.3f ms**, from %.3f ms on the baseline side to %.3f ms on the target side. Each measurement is from its own reference frame.\n\n", fact.Metric, verb, magnitude, baseline, current)
 }
 
 func answerDocumentDuplicatedSectionItemBlocks(doc *types.AnswerDocumentV2) map[string]bool {
@@ -189,6 +519,17 @@ func renderAnswerDocV2Block(b *strings.Builder, blk types.AnswerBlock, doc *type
 }
 
 func renderAnswerDocV2BlockWithNativeData(b *strings.Builder, blk types.AnswerBlock, doc *types.AnswerDocumentV2, lang answerDocLang, placement nativeMeasurementDataPlacement) {
+	if blk.RuntimeComparison != nil && blk.RuntimeComparison.Bound != nil {
+		if title := strings.TrimSpace(blk.Title); title != "" {
+			fmt.Fprintf(b, "### %s\n\n", title)
+		}
+		fact := blk.RuntimeComparison.Bound
+		fmt.Fprintf(b, "%s\n\n", renderUserSurfaceProseText(fact.Summary))
+		if text := renderUserSurfaceProseText(fact.Explanation); text != "" {
+			fmt.Fprintf(b, "%s\n\n", text)
+		}
+		return
+	}
 	if renderV2RuntimeEventMeasurement(b, blk, lang) {
 		return
 	}
@@ -665,11 +1006,16 @@ func mermaidUniqueReaderLabels(body string) map[string]string {
 	return out
 }
 
-func renderV2BlockSummary(b *strings.Builder, blk types.AnswerBlock, _ answerDocLang) {
+func renderV2BlockSummary(b *strings.Builder, blk types.AnswerBlock, lang answerDocLang) {
 	if strings.TrimSpace(blk.Title) != "" {
 		fmt.Fprintf(b, "## %s\n\n", blk.Title)
 	}
 	if text := renderUserSurfaceProseText(blk.Text); text != "" {
+		if lang == answerDocLangZH {
+			if detail, ok := strings.CutPrefix(text, "这帧的主要问题是："); ok {
+				text = "这帧的主要问题是" + strings.TrimSpace(detail)
+			}
+		}
 		b.WriteString(text)
 		b.WriteString("\n\n")
 	}

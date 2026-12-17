@@ -61,16 +61,38 @@ func (t *EmitAnswerDocument) Description() string {
 // prose, or diagram labels. The shared contract below remains conditional so
 // an omitted kind is not accidentally advertised as an alternate carrier.
 func (t *EmitAnswerDocument) DescriptionFor(ctx *types.AgentContext) string {
+	return t.DescriptionForDispatch(ctx, false)
+}
+
+// DescriptionForDispatch keeps the projected schema and the common JSON,
+// binding and repair rules. A prepared causal report without a diagram or
+// enumeration does not need instructions for other document families.
+func (t *EmitAnswerDocument) DescriptionForDispatch(ctx *types.AgentContext, preparedFrame bool) string {
 	if ctx == nil {
 		return t.Description()
 	}
 	view := types.BuildAnswerSemanticViewForAgentContext(ctx)
+	var workRelationTeaching string
+	if ctx.AnalysisIR != nil && types.RuntimeWorkRelationRequested(ctx.AnalysisIR.RequestModel) && view != nil && view.RuntimeWorkRelationContract.Active() {
+		workRelationTeaching = "Submit the complete document in one call. Include blocks and a runtime_work_binding object choosing a block_id in blocks and one observation_id/conclusion pair offered for that object in the current schema. The system attaches that exact choice to the selected visible block. "
+	}
+	var contract string
+	if preparedFrame && view != nil && view.Family == types.QFRootCauseTrace && view.DiagramPlan == nil &&
+		!view.NeedsEnumerationSlate() && !view.NeedsOrderedPrincipalList() && !view.NeedsPrincipalScalar() &&
+		!view.ItemEvidenceIdentityAvailable && !view.SourceInventoryRowIdentityAvailable {
+		contract = "Use a unique stable id per block. Cover every required block kind, facet_id and requested dimension. Use surface_role and block-level claim_uses exactly as specified by Required Answer Blocks. Supply each applicable claim_form from the projected schema. Cite only published evidence through the shared citations pool. " +
+			"For a Trace causal-claim contract, " + TraceCausalClaimPrincipalSummaryShape(nil) + " Keep the summary and diagnosis within the selected caliber and typed ceiling. Do not expose internal metadata in reader text. Preserve uncertain links, competing explanations and evidence limits. " +
+			"Use runtime_measurement only with an exact offered observation_id and view. Let the renderer supply the measured rows. Use relation_claims only for supported relations at their exact endpoints. Complete any required trace_root_causes decision using current candidates. Do not repeat the supplied frame table or turn optimization potential into a measured delay."
+	} else {
+		contract = BuildAnswerDocumentSemanticContractDescription()
+	}
 	return types.AnswerDocumentJSONShapeFirstTeaching + "\n\n" +
 		"Emit the FULL final answer document as a structured blocks[] array. " +
+		workRelationTeaching +
 		"Treat the projected tool schema as the only authority for field names, value types, required fields, and enums in this dispatch. " +
 		projectedAnswerBlockKindTeaching(view) + " " +
 		"Use this on first dispatches and whenever the answer needs a complete rewrite. On retry paths where only a few blocks need editing, prefer emit_answer_document_patch which protocol-level preserves typed annotation fields on blocks you do not touch.\n\n" +
-		BuildAnswerDocumentSemanticContractDescription()
+		contract
 }
 
 func projectedAnswerBlockKindTeaching(view *types.AnswerSemanticView) string {
@@ -109,9 +131,12 @@ func (t *EmitAnswerDocument) ParametersFor(ctx *types.AgentContext) json.RawMess
 	view := types.BuildAnswerSemanticViewForAgentContext(ctx)
 	parameters := BuildAnswerDocumentParametersFor(view, runtimeDiagramRelationsForContext(agentBusContextForAnswerPatchScope(ctx)))
 	if ctx.Mutable != nil {
-		parameters = projectTraceRootCauseReport(parameters, ctx.Mutable.TraceFindingContract(), false)
+		rm := ctx.Mutable.RequestModel()
+		_, _, _, knownFrame := types.KnownSingleFrameTraceTarget(rm)
+		parameters = projectTraceRootCauseReport(parameters, ctx.Mutable.TraceFindingContract(), false, knownFrame &&
+			ctx.Mutable.TraceRootCauseReport() == nil && ctx.Mutable.PendingTraceRootCauseReport() == nil, frameSelectionTableAvailable(rm))
 	}
-	return parameters
+	return projectAnswerRuntimeComparison(parameters, agentBusContextForAnswerPatchScope(ctx), "blocks")
 }
 
 func (t *EmitAnswerDocument) canonicalParameters() json.RawMessage {
@@ -183,6 +208,13 @@ func (t *EmitAnswerDocument) canonicalParameters() json.RawMessage {
       "type": "array",
       "description": "Shared pool of file-line citations. Per-item citation_ref and citation_refs values are zero-based indexes into this array.",
       "items": {"type": "object"}
+    },
+    "runtime_work_binding": {
+      "type": "object",
+      "description": "First select the visible answer block and one exact observation_id/conclusion pair offered by blocks[].runtime_work_relation. Select all three fields yourself; the system binds that choice and supplies its block ownership metadata.",
+      "properties": {"block_id":{"type":"string"},"observation_id":{"type":"string"},"conclusion":{"type":"string"}},
+      "required": ["block_id","observation_id","conclusion"],
+      "additionalProperties": false
     },
     "exact_resolution": {"type": "object", "description": "Optional exact-resolution contract result (status / anchor / context_mode)."},
     "missing_requested_roles": {

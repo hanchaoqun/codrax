@@ -5801,7 +5801,10 @@ func runtimeTraceProjRowValidSeat(row runtimeTraceProjTreeRow) (int, bool) {
 		// — 「佩戴=有效持席,lane 合法性是席位有效性组件」(§29.30.1 对
 		// §29.27.1 的精化非反转) — with the inversion badge arm as the one
 		// user-ruled, typed, board-published exception beside it.
-		if !runtimeTraceProjSelfCauseFamilyRow(row) {
+		measuredMarker := types.TraceMeasuredMarkerMechanism(row.Node.TypeToken) &&
+			(row.Node.OnChainBasis == types.TraceCausalOnChainBasisSelfDeterministicSpan ||
+				types.TraceMeasuredMarkerWallClockMechanism(row.Node.TypeToken) && row.Node.OnChainBasis == types.TraceCausalOnChainBasisSelfWallClockInterval)
+		if !runtimeTraceProjSelfCauseFamilyRow(row) && !measuredMarker {
 			return 0, false
 		}
 	case runtimeTraceProjTreeRowSemantic:
@@ -17918,6 +17921,9 @@ func runtimeTraceProjPeriodicHeadlineMS(node types.TraceCausalProjectionNode, ra
 // the chain cumulative leads, then the display-impact fallback chain names
 // its own source. Word "" only when no magnitude exists at all.
 func runtimeTraceProjConclusionMagnitude(primary types.TraceCausalProjectionNode, zh bool) (float64, string, bool, bool) {
+	if types.TraceMeasuredMarkerMechanism(primary.TypeToken) {
+		return primary.EffectiveImpactMS, runtimeTraceProjMeasuredMarkerWord(primary.TypeToken, zh), false, false
+	}
 	if primary.PeriodicSource {
 		word := tracefence.ImpactCaliberEffectiveZH
 		if !zh {
@@ -18581,6 +18587,50 @@ func runtimeTraceProjSelfSemanticCredentialWord(waits, zh bool) string {
 		return tracefence.CredentialTierTargetSelfZH + "·确定性优化"
 	}
 	return tracefence.CredentialTierTargetSelfEN + "·deterministic-optimization"
+}
+
+func runtimeTraceProjMeasuredMarkerWord(token string, zh bool) string {
+	if types.TraceSchedulerEstimateMechanism(token) {
+		if zh {
+			return "估算频率缺口"
+		}
+		return "estimated frequency deficit"
+	}
+	if types.TraceSchedulerOverlapMechanism(token) {
+		if zh {
+			return "实测重叠"
+		}
+		return "measured overlap"
+	}
+	if token == types.TraceDatabaseCommit {
+		if zh {
+			return "实测事务阶段耗时"
+		}
+		return "measured transaction stage duration"
+	}
+	if types.TraceMeasuredMarkerWaitMechanism(token) && token != types.TraceStorageSync {
+		if zh {
+			return "实测线程等待"
+		}
+		return "measured thread wait"
+	}
+	if types.TraceMeasuredMarkerExclusiveRunningMechanism(token) {
+		if zh {
+			return "实测排他 Running"
+		}
+		return "measured exclusive Running CPU"
+	}
+	switch token {
+	case types.TraceStorageSync:
+		if zh {
+			return "实测同步等待"
+		}
+		return "measured synchronization wait"
+	}
+	if zh {
+		return "实测 Running"
+	}
+	return "measured Running CPU"
 }
 
 // runtimeTraceProjSelfSemanticBasisMark is the reading-note mark of that

@@ -34,6 +34,7 @@ type dynamicContextUnitNotExecuted struct {
 
 var (
 	dynamicUnitRetryState                           = dynamicContextUnit{ID: "retry_state"}
+	dynamicUnitSavedFrameEvidence                   = dynamicContextUnit{ID: "saved_frame_evidence"}
 	dynamicUnitSemanticView                         = dynamicContextUnit{ID: "semantic_view"}
 	dynamicUnitBlockContract                        = dynamicContextUnit{ID: "block_contract"}
 	dynamicUnitExclusionPolicy                      = dynamicContextUnit{ID: "exclusion_policy"}
@@ -106,6 +107,7 @@ var (
 // it applies is decided where it registers.
 var answerDocDynamicContextUnits = []dynamicContextUnit{
 	dynamicUnitRetryState,
+	dynamicUnitSavedFrameEvidence,
 	dynamicUnitSemanticView,
 	dynamicUnitBlockContract,
 	dynamicUnitExclusionPolicy,

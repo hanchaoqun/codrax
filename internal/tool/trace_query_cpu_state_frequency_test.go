@@ -7,6 +7,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -111,6 +113,14 @@ func TestCPUStateFrequencyBoundedHandoffKeepsDenominator(t *testing.T) {
 	if text := TraceCPUStateFrequencyText(got, 8); !strings.Contains(text, "展示CPU=8，省略=12") || !strings.Contains(text, "全部核时间=800") {
 		t.Fatalf("lost preview omissions: %s", text)
 	}
+	full, prompt := TraceCPUStateFrequencyText(got, 8), TraceCPUStateFrequencyFramePrompt(got, 8)
+	numbers := regexp.MustCompile(`[0-9]+(?:\.[0-9]+)?`)
+	if len(prompt) >= len(full) || strings.Count(prompt, "每核完整窗占比") != 1 ||
+		!slices.Equal(numbers.FindAllString(full, -1), numbers.FindAllString(prompt, -1)) ||
+		!strings.HasSuffix(prompt, full[strings.Index(full, "展示CPU="):]) {
+		t.Fatalf("frame preview changed measurements or caveats: %s", prompt)
+	}
+	t.Logf("frame CPU preview bytes %d -> %d", len(full), len(prompt))
 }
 
 func TestCPUStateFrequencySQLiteIntervalUnknownIsNotZero(t *testing.T) {

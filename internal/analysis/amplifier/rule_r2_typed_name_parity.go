@@ -253,6 +253,12 @@ func r2TypedNameParitySubTopics(in types.RequestModel, out *types.RequestModel, 
 	if len(out.SubTopics) > 0 {
 		return nil
 	}
+	if selection := out.NativeFrameSelection; selection != nil && selection.Workbench != nil {
+		return nil
+	}
+	if _, paired := out.RequestedTraceFramePair(); paired {
+		return nil
+	}
 	if runtimeMeasurementsShareInvestigation(*out, facts) {
 		return nil
 	}

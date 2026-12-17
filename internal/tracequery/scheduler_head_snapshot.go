@@ -350,6 +350,9 @@ func schedulerHeadForQuery(idx *Index, q Query) *schedulerHeadSnapshot {
 	if q.runCancel.fired() {
 		return nil
 	}
+	if head := q.statsSchedulerHead; head != nil && head.BoundaryTs == q.TimeStart {
+		return head
+	}
 	base := idx.schedulerHeadAt(q.TimeStart)
 	if base == nil {
 		return nil
@@ -988,6 +991,7 @@ func scanSourceSchedulerHead(ctx context.Context, source TraceArtifactSource, f 
 	parseFailure := false
 	orderCPU, orderPID := newSchedulerOrderTracker(), newSchedulerOrderTracker()
 	var schedulerViolation *schedulerOrderViolation
+	var scan lineScan
 	for lineNo := 1; ; lineNo++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -995,7 +999,8 @@ func scanSourceSchedulerHead(ctx context.Context, source TraceArtifactSource, f 
 		line, readErr := readStreamScanPhysicalLine(reader, attachment.TracePhysicalLineMaxBytes)
 		if len(line) > 0 {
 			trimmed := strings.TrimRight(line, "\r\n")
-			ts, hasTS := parseLineTimestamp(trimmed)
+			scan.reset(lineNo, trimmed)
+			ts, hasTS := scan.timestamp()
 			if hasTS {
 				if lastTsSet && ts < lastTs {
 					regressions++
@@ -1006,8 +1011,6 @@ func scanSourceSchedulerHead(ctx context.Context, source TraceArtifactSource, f 
 				}
 			}
 			if schedulerHeadRawCandidate(trimmed) {
-				var scan lineScan
-				scan.reset(lineNo, trimmed)
 				match := scan.match()
 				// Match the main parser's physical-header discriminator. Free prose
 				// that merely quotes a scheduler event name is not a rejected row.

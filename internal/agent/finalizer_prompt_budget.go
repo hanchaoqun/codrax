@@ -50,6 +50,8 @@ type finalizerPromptBudget struct {
 	UnitsNotExecuted        []dynamicContextUnitNotExecuted `json:"units_not_executed,omitempty"`
 	EquivalentGroups        int                             `json:"equivalent_groups_compacted,omitempty"`
 	EquivalentSavedBytes    int                             `json:"equivalent_bytes_saved,omitempty"`
+	PairPageCount           int                             `json:"pair_page_count,omitempty"`
+	PairPageSavedBytes      int                             `json:"pair_page_saved_bytes,omitempty"`
 	NativeLedgerPlan        *finalizerNativeLedgerPlan      `json:"native_ledger_plan,omitempty"`
 	// Planned repair frame, enforce policy only (all zero otherwise). The
 	// envelope is what one repair round is planned to add. The dividend is the
@@ -124,6 +126,9 @@ type finalizerPromptBudget struct {
 	Identity                  *types.AnswerRequestIdentityReceipt `json:"identity,omitempty"`
 	measureFirstRequestSchema func() int
 	protectedDynamicBytes     int
+	frameInterpretationSpare  int
+	frameReadLimit            int
+	frameReview               *frameEvidenceReview
 }
 
 // recordFirstRequestGuard keeps the byte guard's figures for the dispatch's
@@ -163,7 +168,11 @@ func (p *finalizerPromptBudget) planRepairFrame(teaching *finalizerRepairTeachin
 	}
 	p.RepairFrameEnvelopeBytes, p.RepairTeachingDividendBytes = p.WindowDerivedBytes/8, 0
 	if teaching != nil && teaching.patchSystem != "" {
-		p.RepairTeachingDividendBytes = max(0, len(teaching.draftSystem)-len(teaching.patchSystem))
+		draft := teaching.draftSystem
+		if teaching.frameDraft != "" {
+			draft = teaching.frameDraft
+		}
+		p.RepairTeachingDividendBytes = max(0, len(draft)-len(teaching.patchSystem))
 	}
 	p.RepairFrameReserveBytes = max(0, p.RepairFrameEnvelopeBytes-p.RepairTeachingDividendBytes)
 }
@@ -202,11 +211,36 @@ func (b *BaseAgent) firstRequestToolSchemas(ctx *types.AgentContext, sk *skill.C
 		effective = filter.FilterToolSchemas(ctx, effective)
 	}
 	effective, _ = filterExploreToolSchemasByBudget(ctx, effective)
-	return base, llm.CompactToolSchemas(effective)
+	return base, requestToolSchemas(ctx, effective)
 }
 
-func (b *BaseAgent) initialFinalizerBudget(ctx *types.AgentContext, sk *skill.Config, messages []llm.Message) *finalizerPromptBudget {
+func (b *BaseAgent) initialFinalizerBudget(ctx *types.AgentContext, sk *skill.Config, messages []llm.Message, teaching *finalizerRepairTeaching) *finalizerPromptBudget {
 	base, effective := b.firstRequestToolSchemas(ctx, sk)
+	// A relationship or overview needs no ranking board. Limit this shorter
+	// teaching to the actual draft tool and retain full history for repairs.
+	if rm := requestModelFromContext(ctx); teaching != nil && frameAnalysisRequest(rm) && !ctx.Mode.IsWrite() {
+		reason := "selected"
+		switch {
+		case teaching.draftSystem == "":
+			reason = "custom_teaching"
+		case len(effective) != 1 || effective[0].Name != "emit_answer_document":
+			reason = "tool_set"
+		case !rm.ExternalObservationPolicy.ExcludesCurrentSource() && !runtimeObservationOnlyForAnswerDoc(ctx):
+			reason = "source_scope"
+		default:
+			short := promptctx.AnswerDocumentTraceDraftSystemTeaching(teaching.initialContext, sk)
+			if short != "" {
+				short = b.appendMCPExternalGuidance([]llm.Message{{Role: "system", Content: short}}, ctx)[0].Content
+			}
+			if short == "" || len(short) >= len(teaching.draftSystem) {
+				reason = "no_saving"
+			} else {
+				teaching.frameDraft = short
+				messages = teaching.projectFrameDraft(messages, effective)
+			}
+		}
+		logging.Debug("[diag finalizer] phase=frame_draft_teaching reason=%s original_bytes=%d selected_bytes=%d", reason, len(teaching.draftSystem), len(teaching.frameDraft))
+	}
 	var tails []llm.Message
 	var surface toolSurfaceTransition
 	if message, ok := surface.message(ctx, base, effective); ok {
@@ -218,7 +252,31 @@ func (b *BaseAgent) initialFinalizerBudget(ctx *types.AgentContext, sk *skill.Co
 			tails = append(tails, llm.Message{Role: "user", Content: nudge})
 		}
 	}
-	p := measureContextRequestPressure(b.deps.LLM, messages, effective)
+	budget := b.finalizerBudget(messages, effective, tails)
+	if budget == nil {
+		return nil
+	}
+	rounds := b.deps.MaxIterations
+	if ctx.MaxIterOverride > 0 {
+		rounds = ctx.MaxIterOverride
+	}
+	if rounds > 1 && ctx.EmitStageRetryAttempt == 0 && len(effective) == 1 && effective[0].Name == "emit_answer_document" {
+		budget.frameReadLimit = b.toolHistoryBudget()
+	}
+	// The answer schema is compiled from decisions the plan makes while it
+	// builds the dynamic context (whether the request lists the event tables'
+	// row IDs). The schema charged above is the one before those decisions;
+	// the plan measures the schema of the request it chose once they are made,
+	// where the loop builds it (closeFirstRequest).
+	budget.measureFirstRequestSchema = func() int {
+		_, effective := b.firstRequestToolSchemas(ctx, sk)
+		return llm.EstimateToolSchemasBytes(effective)
+	}
+	return budget
+}
+
+func (b *BaseAgent) finalizerBudget(messages []llm.Message, tools []llm.ToolSchema, tails []llm.Message) *finalizerPromptBudget {
+	p := measureContextRequestPressure(b.deps.LLM, messages, tools)
 	if p.WindowBytes <= 0 {
 		return nil
 	}
@@ -241,15 +299,6 @@ func (b *BaseAgent) initialFinalizerBudget(ctx *types.AgentContext, sk *skill.Co
 	budget.OptionalTargetBytes = min(budget.RequestAllocationBytes, int(float64(p.WindowBytes)*soft))
 	fixed := budget.StaticBytes + budget.SchemaBytes + budget.TailBytes + len("user")
 	budget.DynamicAllocatedBytes = max(0, budget.RequestAllocationBytes-fixed)
-	// The answer schema is compiled from decisions the plan makes while it
-	// builds the dynamic context (whether the request lists the event tables'
-	// row IDs). The schema charged above is the one before those decisions;
-	// the plan measures the schema of the request it chose once they are made,
-	// where the loop builds it (closeFirstRequest).
-	budget.measureFirstRequestSchema = func() int {
-		_, effective := b.firstRequestToolSchemas(ctx, sk)
-		return llm.EstimateToolSchemasBytes(effective)
-	}
 	return budget
 }
 
@@ -273,6 +322,7 @@ func (p *finalizerPromptBudget) requiredFits(nativeBytes int) bool {
 type AnswerContextByteBudgetError struct {
 	ActualBytes    int
 	AllocatedBytes int
+	FrameGroups    *FrameGroupAssessment
 	// RequestsSent counts the requests the dispatch had already sent to the
 	// model when this one was refused. Zero means the refused request was the
 	// dispatch's first and nothing of the dispatch reached the model. The
@@ -306,9 +356,22 @@ func (e *answerDocumentEvaluator) finalizerRequestByteError(ctx *types.AgentCont
 // call, validation feedback and evidence stay intact.
 type finalizerRepairTeaching struct {
 	draftSystem    string
+	frameDraft     string
 	patchSystem    string
 	followUpSystem func(operations []string) string
+	initialContext *types.PromptContext
+	promptSkill    *skill.Config
 	history        finalizerRepairHistory
+}
+
+func (t *finalizerRepairTeaching) projectFrameDraft(messages []llm.Message, tools []llm.ToolSchema) []llm.Message {
+	if t.frameDraft == "" || len(tools) != 1 || tools[0].Name != "emit_answer_document" ||
+		messages[0].Role != "system" || messages[0].Content != t.draftSystem {
+		return messages
+	}
+	out := append([]llm.Message(nil), messages...)
+	out[0].Content = t.frameDraft
+	return out
 }
 
 // project applies the repair ladder to one request. A request that fits is
@@ -328,14 +391,15 @@ type finalizerRepairTeaching struct {
 // arguments, its paired result and every correction. They give up the content
 // channel only: reasoning a provider returned on its own channel stays with
 // its tool call, so the request size still grows with that channel. What is
-// still over the allocation afterwards is refused by the unchanged dispatch
-// guard. With an accepted answer, the only request is the follow-up (HMC
-// §377 D1); the accepted answer itself is never part of any projection.
+// still over the allocation can compact optional first-draft context before
+// the dispatch guard. With an accepted answer, only the follow-up is projected
+// (HMC §377 D1); the accepted answer itself stays intact.
 func (t *finalizerRepairTeaching) project(ctx *types.AgentContext, eval Evaluator, messages []llm.Message, tools []llm.ToolSchema) []llm.Message {
 	e, ok := eval.(*answerDocumentEvaluator)
 	if !ok || e == nil || ctx == nil || ctx.Mutable == nil || len(messages) == 0 {
 		return messages
 	}
+	messages = t.projectFrameDraft(messages, tools)
 	err, over := e.finalizerRequestByteError(ctx, messages, tools).(*AnswerContextByteBudgetError)
 	followUp := e.keepAcceptedAnswerUnderPressure(ctx)
 	if !over || (ctx.Mutable.AnswerDocumentV2() != nil && !followUp) {
@@ -381,6 +445,81 @@ func (t *finalizerRepairTeaching) project(ctx *types.AgentContext, eval Evaluato
 			out = projected
 		}
 	}
+	out = t.compactInitialContext(ctx, e, out, tools)
+	if e.finalizerRequestByteError(ctx, out, tools) != nil && ctx.TraceRootCauseBoard != "" &&
+		len(tools) == 1 && tools[0].Name == "emit_answer_document" &&
+		out[0].Role == "system" && out[0].Content == t.draftSystem &&
+		(answerDocRequestModel(ctx).ExternalObservationPolicy.ExcludesCurrentSource() || runtimeObservationOnlyForAnswerDoc(ctx)) {
+		if compact := promptctx.AnswerDocumentTraceDraftSystemTeaching(t.initialContext, t.promptSkill); compact != "" && len(compact) < len(t.draftSystem) {
+			before := llm.EstimateRequestBytes(out, tools)
+			out = append([]llm.Message(nil), out...)
+			out[0].Content = compact
+			logging.Debug("[diag finalizer] phase=trace_draft_teaching_compaction previous_bytes=%d current_bytes=%d allocation_bytes=%d",
+				before, llm.EstimateRequestBytes(out, tools), err.AllocatedBytes)
+		}
+	}
+	return out
+}
+
+// Work from builder-owned sections, so a heading supplied by the user or an
+// artifact cannot become a deletion boundary. The request, answer contract,
+// evidence pool, runtime decision inputs and source-bound qualifiers stand.
+func (t *finalizerRepairTeaching) compactInitialContext(ctx *types.AgentContext, e *answerDocumentEvaluator, messages []llm.Message, tools []llm.ToolSchema) []llm.Message {
+	if t.initialContext == nil || ctx.Mutable.AnswerDocumentV2() != nil {
+		return messages
+	}
+	err, over := e.finalizerRequestByteError(ctx, messages, tools).(*AnswerContextByteBudgetError)
+	if !over {
+		return messages
+	}
+	pc := *t.initialContext
+	userIndex := 0
+	if len(pc.SystemSections) > 0 {
+		userIndex = 1
+	}
+	// The canonical renderer installs these sections as the first user
+	// message. Later user messages carry the dynamic instruction and tails.
+	if len(pc.UserSections) == 0 || userIndex >= len(messages) || messages[userIndex].Role != "user" {
+		return messages
+	}
+	priority := []string{promptctx.SectionUnverifiedLeads, promptctx.SectionUnverifiedAnalyzer,
+		promptctx.SectionAnalyzerPrescan, promptctx.SectionSubjectMatchSummary, promptctx.SectionRelevantFiles,
+		promptctx.SectionRelationDossier}
+	if ctx.TraceRootCauseBoard != "" && (answerDocRequestModel(ctx).ExternalObservationPolicy.ExcludesCurrentSource() || runtimeObservationOnlyForAnswerDoc(ctx)) {
+		// The scoped Trace board, accepted closure/ledger and user question
+		// are retained. Earlier prose reports and general fact dumps are
+		// supplementary for this artifact-only diagnosis.
+		priority = append(priority, promptctx.SectionKnownFacts, promptctx.SectionPriorStageFindings)
+	}
+	limit := len(messages[userIndex].Content) - (err.ActualBytes - err.AllocatedBytes)
+	sections := append([]types.PromptSection(nil), pc.UserSections...)
+	pc.SystemSections = nil
+	bytes := -len("\n\n")
+	for _, s := range sections {
+		bytes += len("## ") + len(s.Title) + len("\n") + len(s.Content) + len("\n\n")
+	}
+	var omitted []string
+	for _, title := range priority {
+		if bytes <= limit || len(sections) <= 1 {
+			break
+		}
+		for i, s := range sections {
+			if s.Title == title {
+				sections = append(sections[:i], sections[i+1:]...)
+				bytes -= len("## ") + len(s.Title) + len("\n") + len(s.Content) + len("\n\n")
+				omitted = append(omitted, title)
+				break
+			}
+		}
+	}
+	if len(omitted) == 0 || bytes >= len(messages[userIndex].Content) {
+		return messages
+	}
+	pc.UserSections = sections
+	out := append([]llm.Message(nil), messages...)
+	out[userIndex].Content = promptctx.ToMessages(&pc)[0].Content
+	logging.Debug("[diag finalizer] phase=initial_context_compaction previous_bytes=%d current_bytes=%d allocation_bytes=%d omitted_sections=%q",
+		err.ActualBytes, llm.EstimateRequestBytes(out, tools), err.AllocatedBytes, omitted)
 	return out
 }
 
@@ -473,8 +612,8 @@ func selectEquivalentFinalizerSections(full string, sections []finalizerEquivale
 //     request carries and placed after the head note (stateIdentities); the
 //     ledger computed it per alternative when it decided its preview;
 //   - forms (phase 5): with every byte known, units that registered an
-//     equivalent shorter form are carried in it where the dynamic text is
-//     over its share less the repair reserve, largest saving first.
+//     equivalent shorter form use it for frames, or when the dynamic text
+//     exceeds its share less the repair reserve, largest saving first.
 //
 // The account of the dynamic context closes here; the account of the first
 // request closes where the dispatch's loop builds that request's tool
@@ -526,6 +665,12 @@ func (t *answerDocDynamicTrace) renderSecondPass(base string) (string, []finaliz
 			continue
 		}
 		stop := t.startSection(string(section.unit.ID))
+		if section.unit.ID == dynamicUnitInvestigationNarrativeHandoff.ID {
+			// Spend only unused soft allocation after the ledger, base text,
+			// narrative/boundary allowance and repair reserve are protected.
+			target := min(p.DynamicAllocatedBytes-p.RepairFrameReserveBytes, p.OptionalTargetBytes-(p.RequestAllocationBytes-p.DynamicAllocatedBytes))
+			p.frameInterpretationSpare = max(0, target-p.protectedDynamicBytes-(out.Len()-pos))
+		}
 		text := t.render(section.render)
 		stop()
 		appendAnswerDocDynamicSectionOutput(&out, text)
@@ -547,7 +692,13 @@ func (t *answerDocDynamicTrace) renderSecondPass(base string) (string, []finaliz
 func (t *answerDocDynamicTrace) chooseForms(expanded string, relocated []finalizerEquivalentSection) string {
 	p := t.promptBudget
 	planned := p.DynamicAllocatedBytes - p.RepairFrameReserveBytes
-	instruction, compacted, saved := selectEquivalentFinalizerSections(expanded, relocated, planned)
+	// Frame candidates often share the same window and scope note. Use
+	// every registered lossless reference even when the expanded copy fits.
+	target := planned
+	if len(relocated) > 0 && frameAnalysisRequest(requestModelFromContext(t.ctx)) {
+		target = 0
+	}
+	instruction, compacted, saved := selectEquivalentFinalizerSections(expanded, relocated, target)
 	p.EquivalentSavedBytes, p.EquivalentGroups, p.minimalSavingBytes = saved, 0, 0
 	for i, section := range relocated {
 		if taken := i < len(compacted) && compacted[i]; !taken {
@@ -602,14 +753,19 @@ func (p *finalizerPromptBudget) closeFirstRequest() {
 	if p == nil {
 		return
 	}
-	p.PlannedSchemaBytes = p.SchemaBytes
+	size := p.SchemaBytes
 	if p.measureFirstRequestSchema != nil {
-		p.PlannedSchemaBytes = p.measureFirstRequestSchema()
+		size = p.measureFirstRequestSchema()
 	}
+	p.closeFirstRequestWithSchema(size)
+}
+
+func (p *finalizerPromptBudget) closeFirstRequestWithSchema(size int) {
+	p.PlannedSchemaBytes = size
 	p.PlannedRequestBytes = p.plannedMessageBytes + p.PlannedSchemaBytes
 	// Every unit in its expanded form: the request without the forms phase 5
 	// chose.
-	p.ExpandedRequestBytes = p.PlannedRequestBytes + p.EquivalentSavedBytes
+	p.ExpandedRequestBytes = p.PlannedRequestBytes + p.EquivalentSavedBytes + p.PairPageSavedBytes
 	// Every unit in its smallest registered form, and the floor the batch
 	// gate holds that form to: reporting only, the plan's target is still
 	// the allocation less the planned repair reserve.
@@ -659,6 +815,8 @@ func finalizerUnitAccounts(units []DynamicContextUnit) []finalizerUnitAccount {
 		switch {
 		case unit.NotBuilt:
 			account.Form = finalizerUnitFormNotBuilt
+		case unit.Paged:
+			account.Form, account.ExpandedBytes = "paged", len(unit.Expanded)
 		case unit.Expanded != "":
 			account.Form, account.ExpandedBytes = finalizerUnitFormShorter, len(unit.Expanded)
 		case unit.Text == "":
@@ -694,6 +852,7 @@ func cloneNativePresentationReceipt(p *answerDocNativePresentationReceipt) *answ
 }
 
 type answerDocNativeDeferredGroups struct {
+	singleFrame                                      bool
 	inventory, measurements, business, genericOffset int
 	destination, inventoryPublication                *answerDocNativePresentationReceipt
 	inventoryText                                    string

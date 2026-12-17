@@ -316,13 +316,13 @@ func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeF
 		kind := "legacy paragraphs"
 		if unitMode {
 			kind = "declared units"
-			out.shown = shown
 			for _, part := range parts {
 				out.unitBytes = append(out.unitBytes, len(part))
 			}
 		}
 		b.WriteString(investigationOmissionNotice(kind, len(parts), shown, out.totalBytes-out.publishedBytes))
 	}
+	out.shown = shown
 	out.text = b.String()
 	return out
 }

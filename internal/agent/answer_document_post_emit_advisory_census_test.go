@@ -28,7 +28,7 @@ import (
 //  ③ One latch: answerDocumentEvaluator has exactly one field named
 //     postEmitAdvisoryDelivered, no field whose name ends in "Hinted", and
 //     the latch is assigned only in postEmitAdvisorySignal (set) and
-//     BuildInitialInstruction (reset).
+//     resetInitialInstruction (reset).
 //
 // Self-red (TestPostEmitAdvisoryCensusFlagsEachEvasionShape): a second
 // sequential arm, a stray latch, a table/constant count mismatch and a latch
@@ -46,6 +46,7 @@ const (
 	postEmitAdvisoryEvaluatorType = "answerDocumentEvaluator"
 	postEmitAdvisoryLatchField    = "postEmitAdvisoryDelivered"
 	postEmitAdvisorySignalFunc    = "postEmitAdvisorySignal"
+	postEmitAdvisoryResetFunc     = "resetInitialInstruction"
 	postEmitAdvisoryTableVar      = "postEmitAdvisoryLanes"
 	postEmitAdvisoryKindType      = "postEmitAdvisoryLaneKind"
 )
@@ -155,11 +156,11 @@ func runPostEmitAdvisoryCensus(fset *token.FileSet, files []*ast.File) *postEmit
 		c.offenders = append(c.offenders, fmt.Sprintf("%s has %d rows but %d %s constants exist — the table must be the closed set", postEmitAdvisoryTableVar, c.laneRows, c.kindConst, postEmitAdvisoryKindType))
 	}
 	for name, n := range latchWriters {
-		if name != postEmitAdvisorySignalFunc && name != "BuildInitialInstruction" {
-			c.offenders = append(c.offenders, fmt.Sprintf("%s writes %s (%d×); only %s (set) and BuildInitialInstruction (reset) own the latch", name, postEmitAdvisoryLatchField, n, postEmitAdvisorySignalFunc))
+		if name != postEmitAdvisorySignalFunc && name != postEmitAdvisoryResetFunc {
+			c.offenders = append(c.offenders, fmt.Sprintf("%s writes %s (%d×); only %s (set) and %s (reset) own the latch", name, postEmitAdvisoryLatchField, n, postEmitAdvisorySignalFunc, postEmitAdvisoryResetFunc))
 		}
 	}
-	for _, owner := range []string{postEmitAdvisorySignalFunc, "BuildInitialInstruction"} {
+	for _, owner := range []string{postEmitAdvisorySignalFunc, postEmitAdvisoryResetFunc} {
 		if latchWriters[owner] == 0 {
 			c.offenders = append(c.offenders, fmt.Sprintf("%s must write %s", owner, postEmitAdvisoryLatchField))
 		}
@@ -355,9 +356,8 @@ type answerDocumentEvaluator struct {
 	postEmitAdvisoryDelivered bool
 }
 
-func (e *answerDocumentEvaluator) BuildInitialInstruction() string {
+func (e *answerDocumentEvaluator) resetInitialInstruction() {
 	e.postEmitAdvisoryDelivered = false
-	return ""
 }
 
 func (e *answerDocumentEvaluator) Observe(obs LoopObservation) LoopSignal {

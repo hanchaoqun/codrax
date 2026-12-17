@@ -16,6 +16,7 @@ import (
 // opens a current-source lane"; it does not decide the final answer and must not
 // be derived from model prose.
 type RuntimeArtifactPreflightProfile struct {
+	WorkbenchFrame           *NativeFrameSelection              `json:"-"`
 	Active                   bool                               `json:"active,omitempty"`
 	SourceNavigationOptional bool                               `json:"source_navigation_optional,omitempty"`
 	ReasonCode               string                             `json:"reason_code,omitempty"`
@@ -49,7 +50,13 @@ func (c RuntimeArtifactRepoSourceCensus) ZeroCurrentSourceRepo() bool {
 // artifact. This is the single chokepoint gates use to recognize a repository
 // where current-source citations cannot exist.
 func (profile RuntimeArtifactPreflightProfile) ZeroCurrentSourceRepo() bool {
-	return profile.RepoSourceCensus.ZeroCurrentSourceRepo() && profile.HasRuntimeArtifact()
+	census := profile.RepoSourceCensus
+	if census.ZeroCurrentSourceRepo() {
+		return profile.HasRuntimeArtifact()
+	}
+	// A Workbench capture may reside outside the checkout. Its verified
+	// selection supplies the trace while the census establishes source absence.
+	return census.Completed && census.SourceFiles == 0 && profile.WorkbenchFrame.HasVerifiedWorkbenchFrame() && profile.HasTraceArtifact()
 }
 
 type RuntimeArtifactPreflightArtifact struct {
@@ -65,6 +72,7 @@ const RuntimeArtifactPreflightReasonDetected = "runtime_artifact_preflight_detec
 func NormalizeRuntimeArtifactPreflightProfile(profile RuntimeArtifactPreflightProfile) RuntimeArtifactPreflightProfile {
 	seen := map[string]bool{}
 	out := RuntimeArtifactPreflightProfile{
+		WorkbenchFrame:   profile.WorkbenchFrame,
 		ReasonCode:       strings.TrimSpace(profile.ReasonCode),
 		RepoSourceCensus: profile.RepoSourceCensus,
 	}

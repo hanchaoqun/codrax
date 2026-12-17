@@ -15,6 +15,40 @@ const traceEventInventoryPromptRowLimit = 32
 const traceEventInventoryPromptRawLimit = 512
 const traceEventInventoryPromptByteLimit = 128 * 1024
 
+// Only contiguous markers declared by this query's producer share a
+// description. Unbound notes and source-local coordinates stay verbatim.
+func frameInventoryCaveats(record types.ObservationRecord) []string {
+	forms := make(map[string]types.TraceIntegrityCaveatForm, len(record.TraceIntegrityCaveatForms))
+	for _, form := range record.TraceIntegrityCaveatForms {
+		forms[form.Text] = form
+	}
+	notes := record.EventSearchInventory.Caveats
+	var out []string
+	for len(notes) > 0 {
+		first, ok := forms[notes[0]]
+		if !ok || first.Locus != "" {
+			out = append(out, notes[0])
+			notes = notes[1:]
+			continue
+		}
+		group := []types.TraceIntegrityCaveatForm{first}
+		for _, note := range notes[1:] {
+			next, ok := forms[note]
+			if !ok || next.Group != first.Group || next.Locus != "" {
+				break
+			}
+			group = append(group, next)
+		}
+		if text, ok := types.TraceIntegrityCaveatGroupText(group); ok {
+			out = append(out, text)
+		} else {
+			out = append(out, notes[:len(group)]...)
+		}
+		notes = notes[len(group):]
+	}
+	return out
+}
+
 // The inventory is a read-only writing reference, not a validator of prose or
 // an answer generator. Keep each producer query's count and members together;
 // neither the general top-observation budget nor a model aggregate owns them.
@@ -44,7 +78,7 @@ func renderAnswerDocTraceEventInventoryPublicationViewWithPublication(ledger typ
 // the preview is decided on the expanded source, so the rows and metadata
 // shown are today's; an object whose metadata the bounder had to cut keeps
 // its source as it stands.
-func renderAnswerDocTraceEventInventoryPublicationViewWithIdentity(ledger types.ObservationLedger, bridge traceEventPublicationBridge, publication *answerDocNativePresentationReceipt, identity *types.AnswerRequestIdentity, requests ...*types.RequestModel) (string, map[string]bool) {
+func renderAnswerDocTraceEventInventoryPublicationViewWithIdentity(ledger types.ObservationLedger, bridge traceEventPublicationBridge, publication *answerDocNativePresentationReceipt, ctx *types.AgentContext, requests ...*types.RequestModel) (string, map[string]bool) {
 	var records []types.ObservationRecord
 	var aliases [][]types.ObservationRecord
 	seen := make(map[string]int)
@@ -199,18 +233,22 @@ func renderAnswerDocTraceEventInventoryPublicationViewWithIdentity(ledger types.
 		rowBudget = remaining/rowCount - 64 // object ID/envelope and array separators
 	}
 	metadataOmissions := 0
+	frame := frameAnalysisRequest(requestModelFromContext(ctx))
 	for n := range records {
 		if views[n]["prompt_metadata_omission"] != nil {
 			metadataOmissions++
 		}
 		written := views[n]
-		if identity != nil && views[n]["prompt_metadata_omission"] == nil {
-			written = make(map[string]any, len(views[n]))
-			for key, value := range views[n] {
-				written[key] = value
+		if ctx != nil && views[n]["prompt_metadata_omission"] == nil {
+			if ctx.AnswerRequestIdentity != nil {
+				// The same object form the bounder gave every other value.
+				written["source"] = traceEventInventoryPromptObjectValue(ctx.AnswerRequestIdentity.JSONRef(records[n].SourceRef))
 			}
-			// The same object form the bounder gave every other value.
-			written["source"] = traceEventInventoryPromptObjectValue(identity.JSONRef(records[n].SourceRef))
+			// This is the bounded JSON copy. Keep query identity, metadata
+			// budgets and selection based on the original inventory above.
+			if frame && len(records[n].TraceIntegrityCaveatForms) > 1 {
+				written["inventory"].(map[string]any)["caveats"] = frameInventoryCaveats(records[n])
+			}
 		}
 		data, _ := json.Marshal(written)
 		b.WriteString("- ")

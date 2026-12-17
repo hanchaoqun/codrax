@@ -1,0 +1,29 @@
+# tracer: nop
+holder-730 (730) [002] .... 23.996000: cpu_frequency: state=1000000 cpu_id=2
+idle-0 (0) [002] .... 23.997000: sched_switch: prev_comm=swapper/2 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=holder next_pid=730 next_prio=120
+holder-730 (730) [002] .... 23.997200: print: I|730|lock_acquired lock=Store.commit.monitor
+idle-0 (0) [001] .... 23.998000: sched_switch: prev_comm=swapper/1 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=ui next_pid=110 next_prio=120
+ui-110 (110) [001] .... 24.000000: print: B|110|Choreographer#doFrame 901
+holder-730 (730) [002] .... 24.000500: print: B|730|process_batch_item
+holder-730 (730) [002] .... 24.001000: print: E|730
+ui-110 (110) [001] .... 24.002000: print: B|110|monitor contention with owner holder (730) at Store.commit(Store.java:12) waiters=1 blocking from Ui.refresh(Ui.java:10)
+ui-110 (110) [001] .... 24.002010: print: I|110|lock_wait_begin lock=Store.commit.monitor owner_tid=730
+ui-110 (110) [001] .... 24.002100: sched_switch: prev_comm=ui prev_pid=110 prev_prio=120 prev_state=S ==> next_comm=swapper/1 next_pid=0 next_prio=120
+unrelated-400 (400) [003] .... 24.003500: print: B|400|process_batch_item
+holder-730 (730) [002] .... 24.004000: print: B|730|process_batch_item
+unrelated-400 (400) [003] .... 24.004500: print: E|400
+holder-730 (730) [002] .... 24.016000: print: E|730
+holder-730 (730) [002] .... 24.016500: cpu_frequency: state=1000000 cpu_id=2
+holder-730 (730) [002] .... 24.017000: print: B|730|process_batch_item
+holder-730 (730) [002] .... 24.029000: print: E|730
+holder-730 (730) [002] .... 24.029500: cpu_frequency: state=1000000 cpu_id=2
+holder-730 (730) [002] .... 24.030000: print: B|730|process_batch_item
+holder-730 (730) [002] .... 24.042000: print: E|730
+holder-730 (730) [002] .... 24.042990: print: I|730|lock_released lock=Store.commit.monitor
+holder-730 (730) [002] .... 24.043000: sched_wakeup: comm=ui pid=110 prio=120 target_cpu=001
+idle-0 (0) [001] .... 24.043100: sched_switch: prev_comm=swapper/1 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=ui next_pid=110 next_prio=120
+ui-110 (110) [001] .... 24.043190: print: I|110|lock_acquired lock=Store.commit.monitor
+ui-110 (110) [001] .... 24.043200: print: E|110
+ui-110 (110) [001] .... 24.043300: print: I|110|lock_released lock=Store.commit.monitor
+ui-110 (110) [001] .... 24.044000: print: E|110
+holder-730 (730) [002] .... 24.045000: sched_switch: prev_comm=holder prev_pid=730 prev_prio=120 prev_state=S ==> next_comm=swapper/2 next_pid=0 next_prio=120

@@ -2,7 +2,9 @@ package types
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"math"
 	"strings"
 )
@@ -32,9 +34,26 @@ type TraceBusinessSpanCandidate struct {
 // closure or root-cause authority. Its original physical source read is never
 // replaced by a later receipt for the same path.
 type TraceBusinessSpanRef struct {
-	token  string
-	data   TraceBusinessSpanCandidate
-	source TraceQuerySourceReadRef
+	token       string
+	data        TraceBusinessSpanCandidate
+	source      TraceQuerySourceReadRef
+	queryDigest string
+}
+
+// Diagnostic coordinates only. A replay must get a fresh token from a new
+// native query. The physical generation fingerprint is not a content hash.
+type TraceBusinessSpanReplayLocator struct {
+	Old, SourceVersion, QueryDigest string
+	TID, StartLine, EndLine         int
+	Start, End                      float64
+}
+
+func (r TraceBusinessSpanRef) ReplayLocator() TraceBusinessSpanReplayLocator {
+	version := sha256.Sum256([]byte(r.source.Path() + "\x00" + r.source.GenerationCacheKey()))
+	return TraceBusinessSpanReplayLocator{
+		Old: r.token, SourceVersion: hex.EncodeToString(version[:]), QueryDigest: r.queryDigest,
+		TID: r.data.TID, StartLine: r.data.StartLine, EndLine: r.data.EndLine, Start: r.data.StartTs, End: r.data.EndTs,
+	}
 }
 
 func (r TraceBusinessSpanRef) Token() string                    { return r.token }
@@ -90,6 +109,10 @@ func validTraceBusinessSpanCandidate(candidate TraceBusinessSpanCandidate, sourc
 // fresh, non-reconstructible tokens but does not publish them into the state.
 // Memo hits never mint or carry references into a new publication.
 func (m *MutableState) StampTraceBusinessSpanRefs(result *ToolResult) {
+	m.StampTraceBusinessSpanRefsForQuery(result, nil)
+}
+
+func (m *MutableState) StampTraceBusinessSpanRefsForQuery(result *ToolResult, params json.RawMessage) {
 	if result == nil {
 		return
 	}
@@ -101,6 +124,11 @@ func (m *MutableState) StampTraceBusinessSpanRefs(result *ToolResult) {
 	if m == nil || result.ReusedFromRunMemo || len(result.TraceBusinessSpanCandidates) == 0 ||
 		!traceQueryPublishesSource(*result, result.TraceQuerySourceRead) {
 		return
+	}
+	var digest string
+	if len(params) > 0 {
+		sum := sha256.Sum256(params)
+		digest = hex.EncodeToString(sum[:])
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -123,7 +151,7 @@ func (m *MutableState) StampTraceBusinessSpanRefs(result *ToolResult) {
 			return
 		}
 		result.TraceBusinessSpanRefs = append(result.TraceBusinessSpanRefs, TraceBusinessSpanRef{
-			token: "business-span:" + hex.EncodeToString(random[:]), data: data, source: source,
+			token: "business-span:" + hex.EncodeToString(random[:]), data: data, source: source, queryDigest: digest,
 		})
 	}
 }

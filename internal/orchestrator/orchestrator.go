@@ -68,6 +68,7 @@ type Orchestrator struct {
 	attachedHitrace       string         // HiTrace / atrace excerpt attached via --htrace / /htrace
 	attachedHitraceSource string         // advisory trace flavor/source hint from --htrace/--atrace spelling
 	attachedTraceMaterial *attachment.TraceMaterial
+	workbenchFrame        *types.NativeFrameSelection
 	traceRuntimeAnchor    string // stable derived trace root; never the temporary WorkDir
 	// presentationDirective is a per-run typed display requirement
 	// from the REPL turn policy. It is intentionally not concatenated
@@ -1620,13 +1621,15 @@ func (o *Orchestrator) Run(request string, repoRoot string, branch string) (*typ
 		PresentationDiagramRequired: presentationDiagramRequired,
 		TurnRouteHint:               turnRouteHint,
 		// Fresh per Run, shared by all agents/tools inside this Run only.
-		TraceInputPreparer: o.newTraceInputPreparer(),
-		DeliveryRoot:       tracecatalog.NewManagedExportRoot(o.traceRuntimeAnchor),
+		TraceInputPreparer:     o.newTraceInputPreparer(),
+		PipelineMaxParallelism: o.orchestratorMaxParallelism(),
+		DeliveryRoot:           tracecatalog.NewManagedExportRoot(o.traceRuntimeAnchor),
 		RuntimeArtifactPreflight: runtimeArtifactPreflightProfileForRun(
 			request,
 			repoRoot,
 			o.attachedLog,
 			o.attachedHitrace,
+			runtimeArtifactsFromWorkbenchFrame(o.workbenchFrame)...,
 		),
 		// Mode normalization turns zero-value ("") into ModeRead so
 		// downstream switch equality is exact. The L1 red line
@@ -1664,6 +1667,11 @@ func (o *Orchestrator) Run(request string, repoRoot string, branch string) (*typ
 		o.busCtx.Ctx = reviewed.Bind(o.busCtx.Ctx)
 	}
 	o.busCtx.PipelineExports = tracecatalog.NewPipelineExports(o.busCtx.DeliveryRoot)
+	if o.workbenchFrame != nil {
+		o.busCtx.Mutable.SetPreparedNativeFrameSelection(o.workbenchFrame)
+		o.busCtx.RuntimeArtifactPreflight.WorkbenchFrame = o.workbenchFrame
+		o.workbenchFrame = nil
+	}
 	defer o.persistReadRunSnapshot()
 	outputBus = o.busCtx
 	if transcriptRequest := strings.TrimSpace(o.outputTranscriptRequest); transcriptRequest != "" {
@@ -1858,7 +1866,8 @@ func (o *Orchestrator) Run(request string, repoRoot string, branch string) (*typ
 	// path. Skipped when Mode != ModeRead — write modes hit
 	// planPreHook / applyPreHook which produce their own
 	// authorization message via bareDirAuthorizationMessage.
-	if o.busCtx.Mode == types.ModeRead && !o.hasRuntimeAttachment() && dirIsEffectivelyEmpty(repoRoot) {
+	if o.busCtx.Mode == types.ModeRead && !o.hasRuntimeAttachment() &&
+		o.busCtx.Mutable.PreparedNativeFrameSelection() == nil && dirIsEffectivelyEmpty(repoRoot) {
 		msg := emptyRepoReadIntro(o.busCtx.Language, repoRoot)
 		logging.Info("[orchestrator] target %s is effectively empty; read-mode short-circuit with intro message", repoRoot)
 		o.busCtx.Mutable.SetResultPlain(msg)
@@ -3821,6 +3830,7 @@ func (o *Orchestrator) runReadSchedulerLoop(stepBudget int) int {
 
 	stepsUsed := 0
 	var lastFinalize *agent.StageOutput
+	var finalizeBudgetError *agent.AnswerContextByteBudgetError
 	var firstFinalize firstFinalizeDraftRecord
 	var firstFinalizeConcerns []types.Violation
 	firstFinalizeRejectedForRewrite := false
@@ -4876,6 +4886,7 @@ func (o *Orchestrator) runReadSchedulerLoop(stepBudget int) int {
 				o.emitNodeEnd(fin.ID, true, "")
 				break
 			}
+			errors.As(err, &finalizeBudgetError)
 			state.markFailed(fin.ID)
 			o.emitNodeEnd(fin.ID, false, finalizeNodeFailureText(err, finalizeRefusalOf(o.busCtx), o.busCtx.Language))
 			break
@@ -5700,6 +5711,14 @@ contractFailureBreak:
 	// §40.43 F-orch Q backstop: a retained contract-rejected draft never
 	// ships bare (blocked DAG / stall / step drain / transient delivery).
 	o.applyRetainedRejectedDraftCaveats(lastFinalize, retainedRejectedDraft)
+	if lastFinalize == nil && finalizeBudgetError != nil {
+		// The finalizer already exhausted its request projections for this
+		// exact dispatch. A forced dispatch with the same evidence cannot
+		// recover a local byte allocation failure.
+		o.busCtx.Mutable.SetResult("")
+		o.busCtx.TaskState.LastError = forcedFinalizeFailureMessage(finalizeBudgetError, finalizeRefusalOf(o.busCtx), o.busCtx.Language)
+		return stepsUsed
+	}
 	if lastFinalize == nil {
 		// Force one finalize dispatch so the task always terminates
 		// with a Result.

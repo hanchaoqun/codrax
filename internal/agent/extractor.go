@@ -3797,6 +3797,12 @@ func (e *extractorEvaluator) extractorInvestigationEmpty(ctx *types.AgentContext
 // producer-owned native measurement products. Keep the consumer context: a
 // serialized success flag or an old producer's Report() is not current work.
 func InvestigationStructurallyEmptyWithRuntime(ta *types.TurnAArtifacts, evidence []types.EvidenceItem, input types.ObservationLedgerInput) bool {
+	if input.RequestModel != nil {
+		if selection := input.RequestModel.NativeFrameSelection; selection != nil && selection.Workbench != nil &&
+			len(selection.Workbench.Observations()) > 0 {
+			return false
+		}
+	}
 	return InvestigationStructurallyEmpty(ta, evidence) && !types.HasCurrentNativeMeasurementInvestigation(input)
 }
 

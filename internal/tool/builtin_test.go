@@ -620,13 +620,6 @@ func TestReadFilePathMissIncludesSourceInventorySameScopeHint(t *testing.T) {
 	}
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 func TestListFiles(t *testing.T) {
 	t.Run("list files in directory", func(t *testing.T) {
 		tmpDir := t.TempDir()

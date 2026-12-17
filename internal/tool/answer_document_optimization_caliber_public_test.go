@@ -21,12 +21,17 @@ import (
 // publication, the full/reader legends and an unchanged-block patch.
 func optimizationCaliberPublicQuery(t *testing.T, trace string, pid int, start, end float64) (*types.BusContext, string) {
 	t.Helper()
+	return optimizationCaliberPublicQueryWithTopology(t, trace, pid, start, end, "")
+}
+
+func optimizationCaliberPublicQueryWithTopology(t *testing.T, trace string, pid int, start, end float64, topology string) (*types.BusContext, string) {
+	t.Helper()
 	ctx, path := businessRefTestContext(t, trace)
 	for _, view := range []string{"window_stats", "wakeup_chain", "root_cause_rank"} {
 		result := businessRefTestQuery(t, ctx, map[string]any{
 			"source": "path", "path": path, "view": view, "pid": pid,
 			"time_start": start, "time_end": end, "max_depth": 8, "limit": 32,
-			"trace_flavor": "harmony_hitrace",
+			"trace_flavor": "harmony_hitrace", "core_topology": topology,
 		})
 		if !result.Success || len(result.Observations) == 0 {
 			t.Fatalf("native %s query failed or published no evidence: %s", view, result.Summary)

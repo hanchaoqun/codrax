@@ -7,6 +7,69 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+func TestRenderV2_TraceAnswerStartsWithOneConclusion(t *testing.T) {
+	const details = "帧内各阶段的量测见下文。"
+	single := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{
+		{ID: "summary", Kind: types.BlockSummary, Text: "这帧的主要问题是主线程计算量过高：布局阶段独占 113.437 ms CPU 时间。\n\n" + details},
+	}}
+	if got := RenderAnswerDocument(single, "zh"); !strings.HasPrefix(got, "这帧的主要问题是主线程计算量过高：布局阶段独占 113.437 ms CPU 时间。\n\n"+details) {
+		t.Fatalf("expected the named work to remain in the opening sentence: %s", got)
+	}
+	fact := func(metric string, baseline, target int64) *types.TraceComparisonFact {
+		delta := target - baseline
+		return &types.TraceComparisonFact{Metric: metric, Status: "available", Delta: &delta,
+			Baseline: &types.TraceComparisonMeasurement{ID: metric + "_baseline", Value: &baseline},
+			Current:  &types.TraceComparisonMeasurement{ID: metric + "_target", Value: &target}}
+	}
+	pair := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{
+		{ID: "summary", Kind: types.BlockSummary, Text: "目标帧的主线程睡眠更长。\n\n" + details},
+	}, VerifiedTraceComparison: &types.TraceFrameComparisonEvidence{
+		Window: fact("frame.window", 117692000, 122469000),
+		States: []*types.TraceComparisonFact{
+			fact("thread.running_wall_time", 47145000, 48424000),
+			fact("thread.sleep_wall_time", 69543000, 73048000),
+		},
+	}}
+	got := RenderAnswerDocumentSurfaces(pair, "zh")
+	if !strings.HasPrefix(got.Answer, pair.Blocks[0].Text) || !strings.Contains(got.Answer, "目标减基线 +4.777 ms") || !strings.Contains(got.Primary, details) {
+		t.Fatalf("keep the authored summary and independent measured delta: %s", got.Answer)
+	}
+	pair.Blocks[0].ID = types.TraceComparisonFindingBlockID
+	pair.Blocks[0].Text = "两侧均有睡眠，尚不能确认等待对象。"
+	got = RenderAnswerDocumentSurfaces(pair, "zh")
+	if !strings.HasPrefix(got.Answer, pair.Blocks[0].Text) || strings.Count(got.Answer, pair.Blocks[0].Text) != 1 {
+		t.Fatal(got.Answer)
+	}
+}
+
+func TestRenderV2_FrameComparisonEvidenceFollowsAuthoredConclusion(t *testing.T) {
+	baseline, current, delta := int64(4_781_000), int64(27_157_000), int64(22_376_000)
+	fact := &types.TraceComparisonFact{
+		Metric: "measure", Status: "available", CausalStatus: "unresolved", Delta: &delta,
+		Baseline: &types.TraceComparisonMeasurement{Value: &baseline},
+		Current:  &types.TraceComparisonMeasurement{Value: &current},
+		Summary:  "Existing measurement detail.",
+	}
+	doc := &types.AnswerDocumentV2{FrameComparisonLead: fact, Blocks: []types.AnswerBlock{
+		{ID: "lead", Kind: types.BlockSummary, Text: "Existing model summary."},
+		{ID: "measure", Kind: types.BlockSection, RuntimeComparison: &types.AnswerRuntimeComparisonReceipt{Bound: fact}},
+	}}
+	got := RenderAnswerDocumentSurfaces(doc, "zh-CN")
+	want := "**目标侧 `measure` 区间耗时增加 22.376 ms**，基线为 4.781 ms，目标为 27.157 ms。"
+	if !strings.HasPrefix(got.Answer, doc.Blocks[0].Text) || !strings.Contains(got.Answer, want) ||
+		strings.Contains(got.Answer, "差异原因尚未证实") || !strings.Contains(got.Answer, fact.Summary) {
+		t.Fatalf("authored conclusion or comparison evidence missing: %q", got.Answer)
+	}
+	doc.FrameComparisonLead = nil
+	withoutLead := RenderAnswerDocumentSurfaces(doc, "zh-CN")
+	if got.Primary != withoutLead.Primary || got.Principal != withoutLead.Principal ||
+		got.ComparisonReport == nil || len(got.ComparisonReport.Comparisons) != 1 ||
+		*got.ComparisonReport.Comparisons[0].Delta != delta ||
+		got.ComparisonReport.Comparisons[0].CausalStatus != "unresolved" {
+		t.Fatalf("presentation changed report evidence or model-owned surfaces: %+v", got)
+	}
+}
+
 // ── B5-T8 V2 renderer per-BlockKind 单测 ───────────────────────────
 
 func TestRenderV2_BlockSummary(t *testing.T) {

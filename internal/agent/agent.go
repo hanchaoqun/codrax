@@ -8,11 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	promptctx "github.com/hanchaoqun/codrax/internal/context"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/hanchaoqun/codrax/internal/analysis/hint"
+	promptctx "github.com/hanchaoqun/codrax/internal/context"
 	"github.com/hanchaoqun/codrax/internal/llm"
 	"github.com/hanchaoqun/codrax/internal/logging"
 	"github.com/hanchaoqun/codrax/internal/mcp"
@@ -854,6 +855,14 @@ func sanitizeToolCallsForHistory(calls []llm.ToolCall) []llm.ToolCall {
 	return calls
 }
 
+func truncatedToolCallsForHistory(calls []llm.ToolCall) []llm.ToolCall {
+	out := append([]llm.ToolCall(nil), calls...)
+	for i := range out {
+		out[i].Params = json.RawMessage(`{}`)
+	}
+	return out
+}
+
 func toolCallParamsValidForHistory(params json.RawMessage) bool {
 	if strings.TrimSpace(string(params)) == "" {
 		return false
@@ -879,7 +888,7 @@ func llmOutputTruncatedToolCallResult(tc llm.ToolCall) *types.ToolResult {
 		ToolName: tc.Name,
 		Success:  false,
 		Summary: "not executed: your response hit the output-token limit before it finished, so the arguments of this tool call may be incomplete even if they look valid. " +
-			"No tool in this batch was executed. Re-issue the calls you still need in your next response — fewer calls per response, or smaller argument payloads, so the whole batch fits.",
+			"No tool in this batch was executed. Re-issue the calls you still need with fewer calls or smaller arguments. Use only declared schema fields and omit optional fields that are not needed.",
 		Timestamp: time.Now(),
 		Repair: &types.ToolRepair{
 			Code:   toolRepairCodeLLMOutputTruncated,
@@ -1569,6 +1578,13 @@ const (
 	toolHistoryNavigationCheckpointScopeLimit     = 3
 )
 
+func (b *BaseAgent) toolHistoryBudget() int {
+	if limit := b.deps.AgentSettings.MaxToolHistoryBytes; limit > 0 {
+		return limit
+	}
+	return 150 * 1024
+}
+
 func pruneToolHistory(messages []llm.Message, budget int) bool {
 	total := 0
 	cutoff := -1
@@ -2189,9 +2205,32 @@ func requestToolChoice(ctx *types.AgentContext, toolsDisabled bool, tools []llm.
 // debug-gated logging so the same trace can be reproduced on demand by
 // running with `-log-level debug` without polluting normal runs.
 func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOutput, error) {
+	return b.execute(ctx, sk, nil)
+}
+
+// The explicit first-request hook is used by the Finalizer prototype replay.
+func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFinalizerRequest func() ([]llm.Message, []llm.ToolSchema, error)) (*StageOutput, error) {
+	if b.name == types.AgentAnalyzer && ctx != nil && ctx.Mutable != nil && ctx.Mode == types.ModeRead && ctx.Mutable.PreparedNativeFrameSelection() == nil {
+		if selection := tool.PrepareNativeFrameSelection(b.buildToolBusContext(ctx), types.StripConversationPrefix(ctx.Objective)); selection != nil {
+			ctx.Mutable.SetPreparedNativeFrameSelection(selection)
+		}
+	}
 	if b.name == types.AgentFinalizer {
 		if err := prepareTraceFindingContract(ctx); err != nil {
 			return nil, err
+		}
+	}
+	var boundFrameFields []string
+	if b.name == types.AgentAnalyzer && ctx != nil && ctx.Mutable != nil && ctx.Mode == types.ModeRead {
+		boundFrameFields = tool.FrameAnalysisBoundFields(b.buildToolBusContext(ctx))
+	}
+	var allToolResults []types.ToolResult
+	if b.name == types.AgentExplorer && ctx != nil && ctx.Mutable != nil {
+		if result, ok := tool.MeasurePreparedFramePair(b.buildToolBusContext(ctx)); ok {
+			allToolResults = append(allToolResults, result)
+		}
+		if result, ok := tool.MeasurePreparedFrameDelay(b.buildToolBusContext(ctx)); ok {
+			allToolResults = append(allToolResults, result)
 		}
 	}
 	// Pre-flight watchdog around the first schema build — kept here
@@ -2201,14 +2240,35 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 	// gates inside buildToolSchemas (notably
 	// answerDocumentPatchBaseAvailable) flip ON as ctx.Mutable
 	// accumulates state.
-	stopPreflight := b.startPreflightWatchdog(ctx, "tool_schemas")
-	_ = b.buildToolSchemas(sk, ctx)
-	stopPreflight()
-
-	// Initialize message history
-	stopPreflight = b.startPreflightWatchdog(ctx, "initial_messages")
-	messages, repairTeaching := b.buildInitialMessagesAndRepairTeaching(ctx, sk)
-	stopPreflight()
+	var messages []llm.Message
+	var repairTeaching *finalizerRepairTeaching
+	var firstTools []llm.ToolSchema
+	var frameHistory frameBundleHistory
+	var frameReadPending bool
+	var frameReview *frameEvidenceReview
+	var pairReadStart int
+	if firstFinalizerRequest == nil {
+		// Frame finalization prices the schema inside initialFinalizerBudget and
+		// rebuilds it after the presentation plan. Avoid a discarded third build.
+		if b.name != types.AgentFinalizer || !b.finalizerContentBudget || !frameAnalysisRequest(requestModelFromContext(ctx)) {
+			stopPreflight := b.startPreflightWatchdog(ctx, "tool_schemas")
+			_ = b.buildToolSchemas(sk, ctx)
+			stopPreflight()
+		}
+		stopPreflight := b.startPreflightWatchdog(ctx, "initial_messages")
+		messages, repairTeaching = b.buildInitialPrompt(ctx, sk, &frameHistory)
+		stopPreflight()
+	} else {
+		stopPreflight := b.startPreflightWatchdog(ctx, "prototype_first_request")
+		var err error
+		messages, firstTools, err = firstFinalizerRequest()
+		stopPreflight()
+		if err != nil {
+			return nil, err
+		}
+		e := b.eval.(*answerDocumentEvaluator)
+		e.resetInitialInstruction(ctx)
+	}
 
 	// A dispatch cancelled while it built its dynamic context has no request:
 	// a context that stopped at a unit boundary lacks facts and boundaries,
@@ -2238,8 +2298,43 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 	// The plan of the first request closes on the input its byte guard's
 	// request is built from: the messages above and the tool schemas the
 	// loop builds from here on.
-	if plan, ok := b.eval.(finalizerFirstRequestPlan); ok {
-		plan.closeFirstRequestPlan()
+	if plan, ok := b.eval.(finalizerFirstRequestPlan); ok && firstFinalizerRequest == nil {
+		if e, ok := b.eval.(*answerDocumentEvaluator); ok && e.promptBudget != nil && constructionStopped == nil &&
+			frameAnalysisRequest(requestModelFromContext(ctx)) && !ctx.Mode.IsWrite() {
+			// The plan now sees the final evidence and the reset dispatch buffer.
+			// Keep the canonical tools only for iteration zero. Local repairs
+			// still use the ungrouped schema and later iterations rebuild it.
+			var wire []llm.ToolSchema
+			firstTools, wire = b.firstRequestToolSchemas(ctx, sk)
+			if e.promptBudget.Policy == types.FinalizerRequestByteEnforce && e.promptBudget.frameReview == nil &&
+				pairedFrameEvidenceRequest(ctx) && len(wire) == 1 && wire[0].Name == "emit_answer_document" &&
+				len(messages) > 0 && messages[len(messages)-1].Content == e.dynamicContext {
+				messages[len(messages)-1].Content = e.planPairEvidence(e.dynamicContext, llm.EstimateToolSchemasBytes(wire))
+			}
+			frameReview = e.promptBudget.frameReview
+			wire = frameReview.projectSchemas(wire)
+			if frameReview != nil && (frameReview.pair != nil || len(frameReview.details) > 0) {
+				wire = append(wire, frameReview.readSchema())
+				if len(frameReview.requested) > 0 {
+					p := e.promptBudget
+					spare := min(p.OptionalTargetBytes, p.RequestAllocationBytes-p.RepairFrameReserveBytes) - p.plannedMessageBytes - llm.EstimateToolSchemasBytes(wire)
+					if extra := frameReview.prefill(spare); extra != "" {
+						// buildInitialPrompt ends with the budgeted dynamic instruction.
+						messages[len(messages)-1].Content += extra
+						p.plannedMessageBytes += len(extra)
+						p.DynamicPublishedBytes += len(extra)
+						p.BytesOutsideUnits += len(extra)
+						wire = wire[:len(wire)-1]
+						if len(frameReview.details) > 0 {
+							wire = append(wire, frameReview.readSchema())
+						}
+					}
+				}
+			}
+			e.promptBudget.closeFirstRequestWithSchema(llm.EstimateToolSchemasBytes(wire))
+		} else {
+			plan.closeFirstRequestPlan()
+		}
 	}
 	if constructionStopped != nil {
 		logging.Info("[diag %s] phase=initial_messages dispatch cancelled while its dynamic context was built, no request is sent: %v", b.name, constructionStopped)
@@ -2253,7 +2348,12 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 			b.name, m.Role, len(m.Content), m.Content)
 	}
 
-	var allToolResults []types.ToolResult
+	var pendingMeasurementPatch *explorerMeasurementPatch
+	var pendingAnalyzerPatch *analyzerDecisionPatch
+	var pendingCaliberPatch *frameCaliberPatch
+	var previousFramePrefix [][32]byte
+	var pendingRuntimeReceiptPatch *finalizerRuntimeReceiptPatch
+	runtimeReceiptPatchUsed := false
 	var allMCPResponses []types.MCPResponse
 	var toolSurfaceState toolSurfaceTransition
 	mcpRenderSeen := map[string]struct{}{}
@@ -2323,15 +2423,25 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 				return nil, err
 			}
 		}
+		requestCtx := ctx.Context()
+		var optionalPatchDeadline time.Time
+		if evaluator, ok := b.eval.(*answerDocumentEvaluator); ok &&
+			requestCtx.Err() == nil && !slices.Contains(evaluator.postEmitAdvisoryKinds, postEmitAdvisoryRequestedDimensions) && evaluator.keepAcceptedAnswerUnderPressure(ctx) {
+			optionalPatchDeadline = time.Now().Add(postEmitMaxPatchTime)
+			if deadline, ok := requestCtx.Deadline(); ok && deadline.Add(-postEmitPublishReserve).Before(optionalPatchDeadline) {
+				optionalPatchDeadline = deadline.Add(-postEmitPublishReserve)
+			}
+			if time.Until(optionalPatchDeadline) < postEmitMinPatchTime {
+				logging.Info("[finalizer] optional post-emit patch skipped: insufficient time before publication deadline")
+				break
+			}
+		}
 		// Prune older "tool" role messages in-place so cumulative tool
 		// output never blows the model's context window on long
 		// investigations. Runs every iteration because a single late
 		// read_file batch can push us over the budget; the stub is
 		// idempotent so already-pruned messages are skipped.
-		toolHistBudget := b.deps.AgentSettings.MaxToolHistoryBytes
-		if toolHistBudget <= 0 {
-			toolHistBudget = 150 * 1024
-		}
+		toolHistBudget := b.toolHistoryBudget()
 		if pruneToolHistory(messages, toolHistBudget) {
 			logging.Debug("[diag %s] iter=%d phase=prune TOOL HISTORY PRUNED (budget=%d bytes)",
 				b.name, i, toolHistBudget)
@@ -2371,9 +2481,26 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 		// once a rejected draft exists, and a ToolSchemaFilter (T2)
 		// can then narrow the surface confident the alternative tool
 		// is actually present.
-		iterToolSchemas := b.buildToolSchemas(sk, ctx)
+		projectedFirst := i == 0 && firstFinalizerRequest != nil
+		iterToolSchemas := firstTools
+		firstTools = nil
+		if !projectedFirst && iterToolSchemas == nil {
+			iterToolSchemas = b.buildToolSchemas(sk, ctx)
+		}
 		effectiveTools := iterToolSchemas
-		if filter, ok := b.eval.(ToolSchemaFilter); ok {
+		frameExplorer := b.name == types.AgentExplorer && frameAnalysisRequest(requestModelFromContext(ctx))
+		requestMessages := messages
+		var queryTail string
+		if explorer, ok := b.eval.(*explorerEvaluator); ok && frameExplorer && !ctx.Mode.IsWrite() {
+			var visible map[string]int
+			requestMessages, visible = compactFrameQueryHistory(messages)
+			effectiveTools = explorer.filterToolSchemasWithTail(ctx, iterToolSchemas, visible, &queryTail)
+			if runtimeSourceNavigationPhaseForExplorer(ctx, true).CurrentSourceLane == types.CurrentSourceLaneExcluded && toolSchemaNameSet(effectiveTools)["trace_query"] {
+				effectiveTools = slices.DeleteFunc(slices.Clone(effectiveTools), func(s llm.ToolSchema) bool {
+					return s.Name == "repo_map" || s.Name == "emit_evidence"
+				})
+			}
+		} else if filter, ok := b.eval.(ToolSchemaFilter); ok {
 			effectiveTools = filter.FilterToolSchemas(ctx, iterToolSchemas)
 		}
 		// Keep the schema shown to the model and the execution-time explore
@@ -2402,13 +2529,43 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 			break
 		}
 		effectiveToolNames := toolSchemaNameSet(effectiveTools)
-		// The wire projection only shares exact repeated schema nodes. Local
+		if i == 0 && maxIter > 1 && frameExplorer && ctx.Mutable != nil {
+			if call, result := b.preparedFrameBundle(ctx, effectiveToolNames); result != nil {
+				attached := types.AttachToolHandoffCarrier(*result)
+				appendTypedToolRefinementFeedback(&attached)
+				b.observeToolRepairPackEmitted(ctx, &attached)
+				ctx.Mutable.AppendDispatchToolResult(attached)
+				allToolResults = append(allToolResults, attached)
+				if attached.Success && len(attached.TraceFrameBundleCoveredViews) != 0 && attached.TraceFrameBundleReview != "" {
+					review := "Frame review. Call read_frame_evidence alone to restore omitted call paths, locators and caveats. Omission never means absence.\n" + attached.TraceFrameBundleReview
+					if len(review) < len(attached.Summary) {
+						frameHistory.id, frameHistory.full, frameHistory.review = call.ID, attached.Summary, review
+					}
+				}
+				messages = append(messages,
+					llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}},
+					llm.Message{Role: "tool", ToolCallID: call.ID, Content: attached.Summary})
+				logging.Info("[frame_preflight] selected frame bundle success=%t covered_views=%d", attached.Success, len(attached.TraceFrameBundleCoveredViews))
+				continue // Rebuild the surface with this evidence and remaining budget.
+			}
+		}
+		// Wire projections share repeated schema nodes and teaching. Local
 		// normalization still requires the complete canonical tree: its schema
 		// walker does not resolve wire-only $defs/$ref references.
 		canonicalEffectiveTools := effectiveTools
-		effectiveTools = llm.CompactToolSchemas(effectiveTools)
+		if projectedFirst {
+			// The prototype adapter expands compact arguments into the native call.
+			canonicalEffectiveTools = nil
+		}
+		var frameRefs map[string]string
+		if frameExplorer && !ctx.Mode.IsWrite() && pendingMeasurementPatch == nil && effectiveToolNames[explorerCompletionToolName] {
+			effectiveTools, frameRefs = frameMeasurementChoices(effectiveTools, frameHistory.id != "")
+		}
+		if len(boundFrameFields) > 0 {
+			effectiveTools = frameAnalysisSchemas(effectiveTools, boundFrameFields)
+		}
+		effectiveTools = frameReview.projectSchemas(requestToolSchemas(ctx, effectiveTools))
 
-		requestMessages := messages
 		if directive, ok := toolSurfaceState.message(ctx, iterToolSchemas, effectiveTools); ok {
 			requestMessages = append(requestMessages, directive)
 			logging.Debug("[diag %s] iter=%d phase=tool_surface directive injected tools=%s",
@@ -2427,10 +2584,144 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 				requestMessages = append(requestMessages, llm.Message{Role: "user", Content: nudge})
 			}
 		}
+		frameAnalyzer := false
+		if queryTail != "" && effectiveToolNames["trace_query"] {
+			requestMessages = append(requestMessages, llm.Message{Role: "user", Content: queryTail})
+		}
+		if frameExplorer && pendingMeasurementPatch == nil && effectiveToolNames[explorerCompletionToolName] {
+			teaching := frameSubmissionTeaching
+			if len(frameRefs) > 0 {
+				teaching += " Use this call's m-keys for measurement_refs, observation_id or support_refs. A support key expands to the observation ID alone. Keep view and row_indices exact. support_refs alone do not select a measurement."
+			}
+			requestMessages = append(requestMessages, llm.Message{Role: "user", Content: teaching})
+		}
+		if b.name == types.AgentAnalyzer && ctx.Mutable != nil {
+			_, saved := ctx.AttachedLogCatalog.PreparedFrameFact()
+			_, paired := types.ParseTraceFramePair(ctx.Objective)
+			frameAnalyzer = saved || paired || ctx.Mutable.PreparedNativeFrameSelection() != nil
+			if len(boundFrameFields) > 0 {
+				requestMessages = append(requestMessages, llm.Message{Role: "user", Content: "The host supplies these fields from the bound request. Omit them even if earlier instructions ask for them: " + strings.Join(boundFrameFields, ", ")})
+			}
+			if frameAnalyzer {
+				requestMessages = append(requestMessages, llm.Message{Role: "user", Content: "Classify the selected frame investigation once. Keep the required typed profiles, exact user targets, scope, causal dimensions and explicit requests. For negative decisions keep explicit flags and required confidence, without repeated rationales. Omit unrelated optional profiles, repeated keywords and sub_topics that only restate the same frame or split its two sides. Leave measured rows and diagnosis to the investigation."})
+			}
+		}
+		if projectedFirst {
+			// The explicit frame request already contains its evidence. Price its
+			// messages, projected schema and appended tails before the pressure check.
+			e := b.eval.(*answerDocumentEvaluator)
+			e.promptBudget = b.finalizerBudget(messages, effectiveTools, requestMessages[len(messages):])
+			if p := e.promptBudget; p != nil {
+				p.plannedMessageBytes = p.StaticBytes + p.TailBytes
+				p.closeFirstRequest()
+			}
+		}
 		if repairTeaching != nil {
 			requestMessages = repairTeaching.project(ctx, b.eval, requestMessages, effectiveTools)
 		}
+		var rootCausePatch *rootCauseIDPatch
+		analyzerPatch := pendingAnalyzerPatch
+		pendingAnalyzerPatch = nil
+		if analyzerPatch != nil {
+			if schema, ok := analyzerPatch.project(canonicalEffectiveTools); ok {
+				requestMessages = []llm.Message{analyzerPatch.message}
+				effectiveTools = []llm.ToolSchema{schema}
+				effectiveToolNames = toolSchemaNameSet(effectiveTools)
+				logging.Debug("[diag %s] iter=%d phase=compact_analyzer_patch fields=%v", b.name, i, analyzerPatch.fields)
+			} else {
+				analyzerPatch = nil
+			}
+		}
+		measurementPatch := pendingMeasurementPatch
+		pendingMeasurementPatch = nil
+		if measurementPatch != nil && effectiveToolNames[measurementPatch.schema.Name] {
+			if measurementPatch.keepHistory {
+				requestMessages = append(requestMessages, measurementPatch.message)
+			} else {
+				requestMessages = []llm.Message{measurementPatch.message}
+			}
+			effectiveTools = []llm.ToolSchema{measurementPatch.schema}
+			effectiveToolNames = toolSchemaNameSet(effectiveTools)
+			if measurementPatch.schema.Name == "trace_query" {
+				logging.Debug("[diag %s] iter=%d phase=compact_trace_scope_patch", b.name, i)
+			} else {
+				logging.Debug("[diag %s] iter=%d phase=compact_measurement_patch", b.name, i)
+			}
+		} else {
+			measurementPatch = nil
+		}
+		receiptPatch := pendingRuntimeReceiptPatch
+		pendingRuntimeReceiptPatch = nil
+		var receiptChoices map[string]json.RawMessage
+		if receiptPatch != nil {
+			for _, schema := range canonicalEffectiveTools {
+				if schema.Name != "emit_answer_document_patch" {
+					continue
+				}
+				compact, message, choices := receiptPatch.project(ctx, schema)
+				if len(choices) > 0 {
+					requestMessages = []llm.Message{message}
+					effectiveTools = []llm.ToolSchema{compact}
+					effectiveToolNames = toolSchemaNameSet(effectiveTools)
+					receiptChoices = choices
+					runtimeReceiptPatchUsed = true
+					logging.Debug("[diag %s] iter=%d phase=compact_runtime_receipt_patch", b.name, i)
+				}
+				break
+			}
+		}
+		if evaluator, ok := b.eval.(*answerDocumentEvaluator); ok {
+			if len(receiptChoices) == 0 {
+				rootCausePatch = evaluator.compactRejectedRootCausePatch(ctx, messages, effectiveTools)
+			}
+			if rootCausePatch != nil {
+				requestMessages = rootCausePatch.messages
+				effectiveTools = []llm.ToolSchema{rootCausePatch.schema}
+				evaluator.followUpPublishedOperations = []string{"replacement_candidate_id"}
+				logging.Debug("[diag %s] iter=%d phase=compact_root_cause_patch", b.name, i)
+			}
+		}
 
+		caliberPatch := pendingCaliberPatch
+		pendingCaliberPatch = nil
+		if caliberPatch != nil && effectiveToolNames[caliberPatch.schema.Name] && rootCausePatch == nil && len(receiptChoices) == 0 {
+			requestMessages = []llm.Message{caliberPatch.message}
+			effectiveTools = []llm.ToolSchema{caliberPatch.schema}
+			effectiveToolNames = toolSchemaNameSet(effectiveTools)
+			logging.Debug("[diag %s] iter=%d phase=compact_caliber_patch block=%d", b.name, i, caliberPatch.index)
+		} else {
+			caliberPatch = nil
+		}
+		if (frameAnalyzer || frameExplorer) && !ctx.Mode.IsWrite() {
+			var frameViewHelp bool
+			if frameExplorer && effectiveToolNames["trace_capabilities"] && ctx.ExploreDispatchKind != types.NodeValidate {
+				_, _, _, frameViewHelp = preparedSingleFrameTarget(ctx)
+			}
+			effectiveTools = compactFrameToolTeaching(requestMessages, effectiveTools, frameViewHelp)
+		}
+		frameBatchLimit := 0
+		if frameExplorer && !ctx.Mode.IsWrite() && ctx.ExploreDispatchKind != types.NodeValidate && measurementPatch == nil && effectiveToolNames["trace_query"] {
+			effectiveTools, frameBatchLimit = offerFrameQueryBatch(ctx, effectiveTools)
+		}
+		// A read is a request-local change of presentation, not a new
+		// measurement. Keep the normal tool set for validation and repairs.
+		offerRead := frameReview != nil && (frameReview.pair != nil || len(frameReview.details) > 0) && (requestsSent == 0 || frameReadPending) && i+1 < maxIter && effectiveToolNames["emit_answer_document"]
+		frameReadPending = false
+		if frameHistory.restore || (frameHistory.id != "" && requestsSent > 0 && i+1 < maxIter && measurementPatch == nil &&
+			ctx.EmitStageRetryAttempt == 0 && effectiveToolNames[explorerCompletionToolName] && !ctx.CompletionOnlySurface) {
+			requestMessages, offerRead = frameHistory.project(requestMessages)
+			if (offerRead || frameHistory.restore) && effectiveToolNames["trace_query"] && frameHistory.followup != "" {
+				requestMessages = frameHistory.projectFollowup(requestMessages)
+			}
+			frameHistory.restore = false
+		}
+		if offerRead {
+			read := readFrameEvidence
+			if frameReview != nil {
+				read = frameReview.readSchema()
+			}
+			effectiveTools = append(slices.Clone(effectiveTools), read)
+		}
 		// Account for the same catalog and ephemeral tails that Chat receives,
 		// not merely durable history. Known output capacity shares this window;
 		// zero output cap is unknown server policy, never a known zero reserve.
@@ -2452,6 +2743,9 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 					b.name, i, pressure.promptBytes(), pressure.WindowBytes, pressure.MessageBytes, pressure.ToolBytes, pressure.OutputTokens, pressure.OutputKnown, ratio*100, hard*100)
 				directive := llm.Message{Role: "user", Content: contextRequestPressureDirective(b.name, pressure, hard)}
 				requestMessages = append(append([]llm.Message(nil), requestMessages...), directive)
+				if repairTeaching != nil {
+					requestMessages = repairTeaching.project(ctx, b.eval, requestMessages, effectiveTools)
+				}
 				messages = append(messages, directive)
 				forceStop = true
 			case soft > 0 && ratio >= soft:
@@ -2480,7 +2774,22 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 			}
 		}
 
+		toolChoice := requestToolChoice(ctx, disableToolsThisTurn, effectiveTools)
+		if !disableToolsThisTurn && len(effectiveTools) > 0 &&
+			(measurementPatch != nil || analyzerPatch != nil || caliberPatch != nil || len(receiptChoices) > 0) {
+			toolChoice = "required"
+		}
 		// Reason — call LLM
+		if !optionalPatchDeadline.IsZero() {
+			if !effectiveToolNames["emit_answer_document_patch"] {
+				logging.Info("[finalizer] optional post-emit patch skipped: patch tool unavailable")
+				break
+			}
+			if time.Until(optionalPatchDeadline) < postEmitMinPatchTime {
+				logging.Info("[finalizer] optional post-emit patch skipped: insufficient time before publication deadline")
+				break
+			}
+		}
 		if guard, ok := b.eval.(interface {
 			finalizerRequestByteError(*types.AgentContext, []llm.Message, []llm.ToolSchema) error
 		}); ok && b.finalizerContentBudget {
@@ -2495,7 +2804,7 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 				// it with. A refused request is marshalled by no one.
 				var wire *int
 				if guardErr == nil {
-					if n, sized := llm.RequestBodyBytes(b.deps.LLM, requestMessages, effectiveTools, llm.ChatOptions{ToolChoice: requestToolChoice(ctx, disableToolsThisTurn, effectiveTools)}); sized {
+					if n, sized := llm.RequestBodyBytes(b.deps.LLM, requestMessages, effectiveTools, llm.ChatOptions{ToolChoice: toolChoice}); sized {
 						wire = &n
 					}
 				}
@@ -2513,6 +2822,17 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 				}
 			}
 			if err := guardErr; err != nil {
+				if over, ok := err.(*AnswerContextByteBudgetError); ok && frameAnalysisRequest(requestModelFromContext(ctx)) {
+					logging.Warning("[finalizer] frame request refused: sent=%d bytes=%d allocation=%d shortfall=%d messages=%d tools=%d",
+						requestsSent, over.ActualBytes, over.AllocatedBytes, over.ActualBytes-over.AllocatedBytes, len(requestMessages), len(effectiveTools))
+					if requestsSent == 0 && !ctx.Mode.IsWrite() && ctx.Mutable != nil && len(effectiveTools) == 1 && effectiveTools[0].Name == "emit_answer_document" {
+						_, paired := requestModelFromContext(ctx).RequestedTraceFramePair()
+						assessment := assessFrameGroups(ctx.Mutable.TraceFindingContract(), paired, maxIter-i)
+						over.FrameGroups = &assessment
+						logging.Warning("[finalizer] frame group assessment: candidates=%d groups=%d largest=%d missing_evidence=%d minimum_requests=%d remaining_requests=%d stopped=%s",
+							assessment.Candidates, assessment.Groups, assessment.LargestGroup, assessment.MissingEvidence, assessment.MinimumRequests, assessment.RemainingRequests, assessment.Reason)
+					}
+				}
 				if keeper, accepted := b.eval.(acceptedAnswerPressureKeeper); accepted && keeper.keepAcceptedAnswerUnderPressure(ctx) {
 					logging.Warning("[agent %s] finalizer byte allocation exhausted during optional repair; preserving accepted answer", b.name)
 					if recorder, ok := b.eval.(acceptedFollowUpRecorder); ok {
@@ -2528,6 +2848,11 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 			}
 		}
 		telemetry := llm.BuildRequestTelemetry(b.deps.LLM, requestMessages, effectiveTools)
+		if logging.IsDebug() && !ctx.Mode.IsWrite() && (frameAnalyzer || frameExplorer || ctx.Stage == types.StageFinalize && frameAnalysisRequest(requestModelFromContext(ctx))) {
+			current, firstChange := frameRequestPrefix(previousFramePrefix, requestMessages, effectiveTools)
+			logging.Debug("[diag %s] iter=%d phase=frame_prefix tools_sha256=%x first_change=%s", b.name, i, current[0][:8], firstChange)
+			previousFramePrefix = current
+		}
 		// round= is the 1-based counter the CLI shows as "第 N 轮"
 		// (renderer derives round := iteration + 1). Logged alongside
 		// the 0-based iter= so an operator cross-referencing the CLI
@@ -2615,7 +2940,6 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 				DispatchKind:    string(ctx.ExploreDispatchKind),
 			})
 		}
-		toolChoice := requestToolChoice(ctx, disableToolsThisTurn, effectiveTools)
 		requestTimeout := time.Duration(0)
 		if budgetCtrl, ok := b.eval.(LLMRequestBudgetController); ok {
 			if timeout, reason := budgetCtrl.LLMRequestTimeout(ctx, LLMRequestBudgetObservation{
@@ -2637,8 +2961,12 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 		streamActivity := &llmStreamActivityTracker{}
 		stopLLMRequestWatchdog := b.startLLMRequestWatchdog(ctx, i, telemetry, streamActivity)
 		readDeliverySnapshot := repositoryReadDelivery.snapshot(requestMessages)
+		cancelRequest := func() {}
+		if !optionalPatchDeadline.IsZero() {
+			requestCtx, cancelRequest = context.WithDeadline(requestCtx, optionalPatchDeadline)
+		}
 		requestsSent++
-		resp, err := llm.ChatWithRequestBudget(ctx.Context(), b.deps.LLM, requestMessages, effectiveTools, llm.ChatOptions{
+		resp, err := llm.ChatWithRequestBudget(requestCtx, b.deps.LLM, requestMessages, effectiveTools, llm.ChatOptions{
 			ToolChoice:       toolChoice,
 			OnContentDelta:   streamBuf.onDelta,
 			OnReasoningDelta: streamBuf.onDelta,
@@ -2647,6 +2975,10 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 			OnRetry:          onRetry,
 			OnFallback:       onFallback,
 		}, requestTimeout)
+		if !optionalPatchDeadline.IsZero() && err == nil {
+			err = requestCtx.Err()
+		}
+		cancelRequest()
 		stopLLMRequestWatchdog()
 		// HMC377 F6: the follow-up receipt records the request's outcome. It
 		// is sent only once the provider answered; a request that failed
@@ -2677,6 +3009,16 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 			UsageOutputTokens: resp.Usage.OutputTokens,
 		})
 		if err != nil {
+			if !optionalPatchDeadline.IsZero() && ctx.Context().Err() == nil {
+				rm := requestModelFromContext(ctx)
+				workbenchFrame := rm != nil && rm.NativeFrameSelection != nil && rm.NativeFrameSelection.Workbench != nil
+				// A locally expired publication budget or an explicit frame request can
+				// deliver its accepted answer. Other provider failures reach the caller.
+				if requestCtx.Err() == context.DeadlineExceeded || workbenchFrame || firstFinalizerRequest != nil {
+					logging.Warning("[finalizer] optional post-emit patch request failed; publishing accepted answer: %v", err)
+					break
+				}
+			}
 			// Salvage accumulated side-effects before bubbling the LLM
 			// error. Without this, an upstream 429 / 5xx / context-length
 			// spike in the middle of a long explore window erases every
@@ -2715,22 +3057,109 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 		}
 
 		repositoryReadDelivery.commit(ctx, readDeliverySnapshot)
-		resp.ToolCalls = b.normalizeToolCallParamsWithContext(ctx, resp.ToolCalls, canonicalEffectiveTools)
-		resp.ToolCalls = pruneAnalyzerPrescanBatchBeforeHistory(ctx, resp.ToolCalls)
+		// A capped batch may have valid JSON and still be incomplete. Keep
+		// its original diagnostics, but skip compatibility repair and pruning.
+		ctx.LLMOutputTruncatedBatch = resp.OutputTruncated() && len(resp.ToolCalls) > 0
+		if offerRead && !ctx.LLMOutputTruncatedBatch && len(resp.ToolCalls) == 1 && resp.ToolCalls[0].Name == readFrameEvidence.Name {
+			call := ensureToolInvocationID(resp.ToolCalls[0])
+			var content string
+			if frameReview != nil {
+				if frameReview.pair != nil {
+					// Replace just the previous page exchange. Keep all other
+					// messages, including directives added between reads.
+					if pairReadStart > 0 {
+						messages = slices.Delete(messages, pairReadStart, pairReadStart+2)
+					}
+					pairReadStart = len(messages)
+				}
+				content = frameReview.read(&call)
+				frameReadPending = true
+			} else {
+				call.Params = json.RawMessage("{}")
+				// Restore even if pruning replaced the original tool message.
+				frameHistory.restore = true
+				content = "The original frame bundle is restored in its trace_query message above. No new measurement."
+			}
+			messages = append(messages, llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}},
+				llm.Message{Role: "tool", ToolCallID: call.ID, Content: content})
+			logging.Debug("[diag %s] iter=%d phase=frame_evidence_read bytes=%d", b.name, i, len(content))
+			continue
+		}
 		var toolBatchGuardHint string
-		resp.ToolCalls, toolBatchGuardHint = pruneExploreToolBatchBeforeHistory(ctx, resp.ToolCalls)
-		// PIB-3: stamp the whole-batch refusal signal for this round.
-		// finish_reason=length means the model ran out of output budget
-		// mid-response; any tool call in the batch may carry arguments
-		// that parse but are semantically incomplete. executeTool
-		// refuses each call on this flag instead of executing/repairing
-		// it. Re-stamped every round (false clears a prior round's
-		// flag). degenerate_repetition deliberately keeps its existing
-		// soft-stop lane (customer-validated) and is not gated here.
-		ctx.LLMOutputTruncatedBatch = resp.StopReason == "length" && len(resp.ToolCalls) > 0
 		if ctx.LLMOutputTruncatedBatch {
-			logging.Warning("[agent %s] iter=%d refusing %d tool call(s): response truncated by output-token limit (finish_reason=length)",
-				b.name, i, len(resp.ToolCalls))
+			logging.Warning("[agent %s] iter=%d refusing %d tool call(s): response truncated by output-token limit (stop_reason=%s)",
+				b.name, i, len(resp.ToolCalls), resp.StopReason)
+		} else {
+			// Tool history below records the merged call. Measure the model's
+			// arguments before local patch expansion, without logging their text.
+			if logging.IsDebug() && (frameExplorer || frameAnalyzer || ctx.Stage == types.StageFinalize && frameAnalysisRequest(requestModelFromContext(ctx))) {
+				for j, call := range resp.ToolCalls {
+					logging.Debug("[diag %s] iter=%d phase=frame_reply call[%d] tool=%s argument_bytes=%d", b.name, i, j, call.Name, len(call.Params))
+				}
+			}
+			if caliberPatch != nil {
+				for i := range resp.ToolCalls {
+					if resp.ToolCalls[i].Name == caliberPatch.schema.Name {
+						resp.ToolCalls[i].Params = caliberPatch.expand(resp.ToolCalls[i].Params)
+					}
+				}
+			}
+			if analyzerPatch != nil {
+				for i := range resp.ToolCalls {
+					if resp.ToolCalls[i].Name == "emit_analysis" {
+						resp.ToolCalls[i].Params = analyzerPatch.expand(resp.ToolCalls[i].Params)
+					}
+				}
+			}
+			if measurementPatch != nil {
+				if len(measurementPatch.traceBatch) != 0 {
+					if len(resp.ToolCalls) == 1 && resp.ToolCalls[0].Name == measurementPatch.schema.Name {
+						resp.ToolCalls = measurementPatch.expandTraceScopeBatch(resp.ToolCalls[0])
+					}
+				} else {
+					for i := range resp.ToolCalls {
+						if resp.ToolCalls[i].Name == measurementPatch.schema.Name {
+							resp.ToolCalls[i].Params = measurementPatch.expand(resp.ToolCalls[i].Params)
+						}
+					}
+				}
+			}
+			if rootCausePatch != nil {
+				for i := range resp.ToolCalls {
+					if resp.ToolCalls[i].Name == rootCausePatch.schema.Name {
+						resp.ToolCalls[i].Params = rootCausePatch.expand(resp.ToolCalls[i].Params)
+					}
+				}
+			}
+			if len(receiptChoices) > 0 {
+				for i := range resp.ToolCalls {
+					if resp.ToolCalls[i].Name == "emit_answer_document_patch" {
+						resp.ToolCalls[i].Params = receiptPatch.expand(resp.ToolCalls[i].Params, receiptChoices)
+					}
+				}
+			}
+			if len(frameRefs) > 0 {
+				for i := range resp.ToolCalls {
+					if resp.ToolCalls[i].Name == explorerCompletionToolName {
+						resp.ToolCalls[i].Params = expandFrameMeasurementRefs(resp.ToolCalls[i].Params, frameRefs)
+					}
+				}
+			}
+			if frameBatchLimit > 0 {
+				resp.ToolCalls = expandFrameQueries(resp.ToolCalls, frameBatchLimit)
+			}
+			if e, ok := b.eval.(*answerDocumentEvaluator); ok && !projectedFirst && (e.frameUnits != nil || frameReview != nil) {
+				for i := range resp.ToolCalls {
+					if resp.ToolCalls[i].Name == "emit_answer_document" {
+						frameReview.restoreReceipt(&resp.ToolCalls[i])
+						_, _, _, single := preparedSingleFrameTarget(ctx)
+						expandFrameAnswer(&resp.ToolCalls[i], e.frameUnits, single)
+					}
+				}
+			}
+			resp.ToolCalls = b.normalizeToolCallParamsWithContext(ctx, resp.ToolCalls, canonicalEffectiveTools)
+			resp.ToolCalls = pruneAnalyzerPrescanBatchBeforeHistory(ctx, resp.ToolCalls)
+			resp.ToolCalls, toolBatchGuardHint = pruneExploreToolBatchBeforeHistory(ctx, resp.ToolCalls)
 		}
 
 		// DIAGNOSTIC — dump assistant response (debug only).
@@ -2799,7 +3228,14 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 			logging.Debug("[diag %s] iter=%d phase=toolcall call[%d] tool=%s params=%s",
 				b.name, i, j, tc.Name, string(tc.Params))
 		}
-		historyToolCalls := sanitizeToolCallsForHistory(resp.ToolCalls)
+		var historyToolCalls []llm.ToolCall
+		historyContent, historyReasoning := resp.Content, resp.ReasoningContent
+		if ctx.LLMOutputTruncatedBatch {
+			historyToolCalls = truncatedToolCallsForHistory(resp.ToolCalls)
+			historyContent, historyReasoning = "", ""
+		} else {
+			historyToolCalls = sanitizeToolCallsForHistory(resp.ToolCalls)
+		}
 
 		emitRequiredNoToolNotice := func() {
 			// Must-emit stage visibility: when the stage's tool_choice
@@ -2843,7 +3279,7 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 		}
 
 		// Hard stop from the evaluator (e.g., finalizer always stops at iter=0).
-		if !routeNoToolThroughController && !routeEmptyNoToolThroughController && b.eval.ShouldStop(resp, i) {
+		if !ctx.LLMOutputTruncatedBatch && !routeNoToolThroughController && !routeEmptyNoToolThroughController && b.eval.ShouldStop(resp, i) {
 			messages = append(messages, llm.Message{
 				Role:             "assistant",
 				Content:          resp.Content,
@@ -3003,8 +3439,8 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 		answerAttemptStart := len(messages)
 		messages = append(messages, llm.Message{
 			Role:             "assistant",
-			Content:          resp.Content,
-			ReasoningContent: resp.ReasoningContent,
+			Content:          historyContent,
+			ReasoningContent: historyReasoning,
 			ToolCalls:        historyToolCalls,
 		})
 
@@ -3052,7 +3488,9 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 					defer wg.Done()
 					var r *types.ToolResult
 					var m *types.MCPResponse
-					if !toolCallAvailableInCurrentSurface(call, effectiveToolNames) {
+					if ctx.LLMOutputTruncatedBatch {
+						r = llmOutputTruncatedToolCallResult(call)
+					} else if !toolCallAvailableInCurrentSurface(call, effectiveToolNames) {
 						b.observeToolRejected(ctx, call, "tool_not_available_in_surface", "tool_unavailable")
 						r = unavailableToolResult(ctx, call, effectiveToolNames)
 					} else {
@@ -3081,7 +3519,7 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 					repositoryReadDelivery.observe(tc.ID, *er.result)
 					messages = append(messages, llm.Message{
 						Role:       "tool",
-						Content:    er.result.Summary,
+						Content:    toolHistorySummary(ctx, messages, er.result),
 						ToolCallID: tc.ID,
 					})
 					logging.Debug("[diag %s] iter=%d phase=toolresult TOOLRESULT %s ok=%v len=%d:\n%s\n---",
@@ -3137,7 +3575,9 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 
 				var result *types.ToolResult
 				var mcpResp *types.MCPResponse
-				if terminal := validateExplorerTraceQueryTerminalAdmissionRepair(ctx, tc); terminal != nil {
+				if ctx.LLMOutputTruncatedBatch {
+					result = llmOutputTruncatedToolCallResult(tc)
+				} else if terminal := validateExplorerTraceQueryTerminalAdmissionRepair(ctx, tc); terminal != nil {
 					result = terminal
 				} else if skipped := analyzerSameBatchStalePrescanSkipResult(ctx, tc, analyzerPrescanClosedThisBatch); skipped != nil {
 					result = skipped
@@ -3163,7 +3603,7 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 					repositoryReadDelivery.observe(tc.ID, *result)
 					messages = append(messages, llm.Message{
 						Role:       "tool",
-						Content:    result.Summary,
+						Content:    toolHistorySummary(ctx, messages, result),
 						ToolCallID: tc.ID,
 					})
 					logging.Debug("[diag %s] iter=%d phase=toolresult TOOLRESULT %s ok=%v len=%d:\n%s\n---",
@@ -3214,6 +3654,32 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 		}
 
 		currentToolResults := allToolResults[toolResultsStart:]
+		if b.name == types.AgentAnalyzer && analyzerPatch == nil && len(currentToolResults) == 1 && len(resp.ToolCalls) == 1 {
+			pendingAnalyzerPatch = newAnalyzerDecisionPatch(ctx, resp.ToolCalls[0], currentToolResults[0])
+		}
+		if b.name == types.AgentExplorer && measurementPatch != nil && measurementPatch.retainedFields &&
+			len(currentToolResults) == 1 && len(resp.ToolCalls) == 1 {
+			// A corrected fact may expose the next gate for the first time.
+			// Bind receipts against the rechecked draft, not the patch envelope.
+			result := currentToolResults[0]
+			if result.Repair != nil && (result.Repair.Code == "native_fact_handoff" || result.Repair.Code == "managed_delivery_native_handoff") {
+				call := resp.ToolCalls[0]
+				call.Params, _ = ctx.Mutable.InvestigationCompletionDraft()
+				pendingMeasurementPatch = newExplorerMeasurementPatch(types.ToolBusContext(ctx, types.AgentExplorer), call, result)
+			}
+		} else if b.name == types.AgentExplorer && measurementPatch == nil {
+			if len(currentToolResults) == 1 && len(resp.ToolCalls) == 1 {
+				pendingMeasurementPatch = newExplorerMeasurementPatch(types.ToolBusContext(ctx, types.AgentExplorer), resp.ToolCalls[0], currentToolResults[0])
+			} else {
+				pendingMeasurementPatch = newExplorerTraceScopeBatchPatch(ctx.Objective, resp.ToolCalls, currentToolResults)
+			}
+		}
+		if b.name == types.AgentFinalizer && !runtimeReceiptPatchUsed && len(currentToolResults) == 1 && len(resp.ToolCalls) == 1 {
+			pendingRuntimeReceiptPatch = newFinalizerRuntimeReceiptPatch(currentToolResults[0], resp.ToolCalls[0])
+			if caliberPatch == nil && pendingRuntimeReceiptPatch == nil {
+				pendingCaliberPatch = newFrameCaliberPatch(ctx, resp.ToolCalls[0], currentToolResults[0])
+			}
+		}
 		currentMCPResponses := allMCPResponses[mcpResponsesStart:]
 		if observer, ok := b.eval.(ToolResultObserver); ok {
 			observer.ObserveToolResults(ctx, LoopObservation{
@@ -3328,7 +3794,7 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 	// request, but it can be non-trivial on large evidence pools. Keep
 	// the same watchdog shape as prompt preflight so stalls are
 	// diagnosable and Ctrl+C/cancel checkpoints have a visible owner.
-	stopPreflight = b.startPreflightWatchdog(ctx, "parse_output")
+	stopPreflight := b.startPreflightWatchdog(ctx, "parse_output")
 	output, err := b.eval.ParseOutput(ctx, messages, allToolResults, allMCPResponses)
 	stopPreflight()
 	if err != nil {
@@ -3983,6 +4449,9 @@ func (b *BaseAgent) buildToolSchemas(sk *skill.Config, ctx *types.AgentContext) 
 				continue
 			}
 			desc := t.Description()
+			if toolName == "trace_query" && b.name == types.AgentExplorer && ctx != nil && !ctx.Mode.IsWrite() && frameAnalysisRequest(requestModelFromContext(ctx)) {
+				desc = frameQueryDescription
+			}
 			if c := t.Confidence(); c >= 0.8 {
 				desc += " [high-confidence evidence]"
 			} else if c >= 0.3 {
@@ -3996,7 +4465,11 @@ func (b *BaseAgent) buildToolSchemas(sk *skill.Config, ctx *types.AgentContext) 
 			// actually uses.
 			params := toolParametersForDispatch(t, ctx)
 			if ead, ok := t.(*tool.EmitAnswerDocument); ok {
-				desc = ead.DescriptionFor(ctx)
+				var bound bool
+				if ctx != nil && ctx.Stage == types.StageFinalize && !ctx.Mode.IsWrite() {
+					_, _, _, bound = preparedSingleFrameTarget(ctx)
+				}
+				desc = ead.DescriptionForDispatch(ctx, bound)
 			}
 			if patch, ok := t.(*tool.EmitAnswerDocumentPatch); ok {
 				desc = patch.DescriptionFor(ctx)
@@ -4078,6 +4551,15 @@ func (b *BaseAgent) buildToolSchemas(sk *skill.Config, ctx *types.AgentContext) 
 func (b *BaseAgent) skillForPrompt(ctx *types.AgentContext, sk *skill.Config) *skill.Config {
 	if sk == nil {
 		return nil
+	}
+	if b.name == types.AgentExplorer && ctx != nil && ctx.Stage == types.StageExplore && !ctx.Mode.IsWrite() &&
+		ctx.ExploreDispatchKind != types.NodeValidate && !ctx.CompletionOnlySurface {
+		if _, _, _, bound := preparedSingleFrameTarget(ctx); bound {
+			phase := runtimeSourceNavigationPhaseForExplorer(ctx, true)
+			if phase.TraceQueryAvailable && phase.CurrentSourceLane != types.CurrentSourceLaneRequired && !phase.SourceOwnerRequired && phase.CurrentSourceRequirement == types.RuntimeSourceRequirementNone {
+				sk = sk.SingleFrameInvestigation()
+			}
+		}
 	}
 	visible := b.visibleSkillToolSuggestions(sk, ctx)
 	if sameStringSlice(visible, sk.ToolSuggestions) {
@@ -4194,6 +4676,9 @@ func (b *BaseAgent) normalizeToolCallParamsWithContext(ctx *types.AgentContext, 
 	offered := answerOfferedSelectorsForRepairCheck(ctx)
 	var out []llm.ToolCall
 	for i, call := range calls {
+		if call.ParamSchemaValidationError != "" {
+			continue
+		}
 		schema := byName[call.Name]
 		normalized, changed := b.normalizeOneToolCallParams(call, schema, cfg, offered)
 		fingerprint := toolParamSchemaFingerprint(schema)
@@ -4204,6 +4689,7 @@ func (b *BaseAgent) normalizeToolCallParamsWithContext(ctx *types.AgentContext, 
 				}
 				out[i].ParamSchemaFingerprint = fingerprint
 				out[i].ParamSchemaValidationError = ""
+				out[i].ParamSchemaValidationPath = ""
 			}
 			continue
 		}
@@ -4304,6 +4790,10 @@ func (b *BaseAgent) normalizeOneToolCallParams(call llm.ToolCall, schema json.Ra
 	if err := toolparam.ValidateRepairs(checked, schema, schemaReport); err != nil {
 		out.ParamSchemaFingerprint = ""
 		out.ParamSchemaValidationError = err.Error()
+		var violation *toolparam.SchemaViolation
+		if errors.As(err, &violation) {
+			out.ParamSchemaValidationPath = violation.Path
+		}
 	}
 	if restoreRootCauseParams != nil {
 		out.Params = restoreRootCauseParams(current)
@@ -4662,22 +5152,16 @@ func (b *BaseAgent) toolParamCompatConfig() types.ToolParamCompatConfig {
 	return types.ToolParamCompatConfig{}
 }
 
-func (b *BaseAgent) normalizeToolCallParamsFromRegistry(ctx *types.AgentContext, tc llm.ToolCall) (llm.ToolCall, bool) {
-	if b == nil || b.deps == nil {
-		return tc, false
-	}
+func (b *BaseAgent) normalizeToolCallParamsForSchema(ctx *types.AgentContext, tc llm.ToolCall, schema json.RawMessage) (llm.ToolCall, bool) {
 	cfg := b.toolParamCompatConfig()
 	mode := cfg.NormalizedMode()
 	if mode != types.ToolParamCompatAudit && mode != types.ToolParamCompatRepair {
 		return tc, false
 	}
-	if schema, ok := b.toolParamSchemaFromRegistry(ctx, tc.Name); ok {
-		if tc.ParamSchemaFingerprint != "" && tc.ParamSchemaFingerprint == toolParamSchemaFingerprint(schema) {
-			return tc, false
-		}
-		return b.normalizeOneToolCallParams(tc, schema, cfg, answerOfferedSelectorsForRepairCheck(ctx))
+	if tc.ParamSchemaFingerprint != "" && tc.ParamSchemaFingerprint == toolParamSchemaFingerprint(schema) {
+		return tc, false
 	}
-	return tc, false
+	return b.normalizeOneToolCallParams(tc, schema, cfg, answerOfferedSelectorsForRepairCheck(ctx))
 }
 
 // Keep schema display, execution fallback, and argument-envelope inspection on
@@ -4801,6 +5285,10 @@ func (b *BaseAgent) buildInitialMessages(ctx *types.AgentContext, sk *skill.Conf
 }
 
 func (b *BaseAgent) buildInitialMessagesAndRepairTeaching(ctx *types.AgentContext, sk *skill.Config) ([]llm.Message, *finalizerRepairTeaching) {
+	return b.buildInitialPrompt(ctx, sk, nil)
+}
+
+func (b *BaseAgent) buildInitialPrompt(ctx *types.AgentContext, sk *skill.Config, history *frameBundleHistory) ([]llm.Message, *finalizerRepairTeaching) {
 	promptSkill := b.skillForPrompt(ctx, sk)
 	// The three phases below run inside Execute's initial_messages phase,
 	// which shows the reader the progress of the whole construction; each
@@ -4812,6 +5300,9 @@ func (b *BaseAgent) buildInitialMessagesAndRepairTeaching(ctx *types.AgentContex
 	// 2. Render the PromptContext as the llm.Message slice.
 	stopPreflight = b.startNestedPreflightWatchdog(ctx, "prompt_render")
 	messages := b.deps.PromptAssembler.RenderMessages(pc)
+	if _, canonical := b.deps.PromptAssembler.(defaultPromptAssembler); canonical && history != nil && b.name == types.AgentExplorer && pc != nil && frameAnalysisRequest(requestModelFromContext(ctx)) {
+		history.prepareFollowup(pc, messages)
+	}
 	messages = b.appendMCPExternalGuidance(messages, ctx)
 	stopPreflight()
 	// 3. Append evaluator instruction (evaluator's dynamic supplement,
@@ -4826,26 +5317,27 @@ func (b *BaseAgent) buildInitialMessagesAndRepairTeaching(ctx *types.AgentContex
 	if b.finalizerContentBudget && ctx != nil && ctx.Stage == types.StageFinalize &&
 		finalizerRequestBytePolicy(b.deps.AgentSettings) == types.FinalizerRequestByteEnforce {
 		repairTeaching = &finalizerRepairTeaching{}
-		if _, canonical := b.deps.PromptAssembler.(defaultPromptAssembler); canonical && len(messages) > 0 && messages[0].Role == "system" {
-			if patch := promptctx.AnswerDocumentPatchSystemTeaching(pc, promptSkill); patch != "" && len(patch) < len(messages[0].Content) {
-				repairTeaching.draftSystem, repairTeaching.patchSystem = messages[0].Content, patch
-				// The follow-up representation is planned by the same frame:
-				// it is used only while it is no longer than the patch one.
-				// It is rendered for the operations the follow-up request
-				// publishes, which exist only once the offer is latched.
-				system := &types.PromptContext{Stage: pc.Stage, SystemSections: pc.SystemSections}
-				repairTeaching.followUpSystem = func(operations []string) string {
-					if followUp := promptctx.AnswerDocumentFollowUpSystemTeaching(system, promptSkill, operations); len(followUp) <= len(patch) {
-						return followUp
+		if _, canonical := b.deps.PromptAssembler.(defaultPromptAssembler); canonical && pc != nil {
+			repairTeaching.initialContext = pc
+			repairTeaching.promptSkill = promptSkill
+			if len(messages) > 0 && messages[0].Role == "system" {
+				if patch := promptctx.AnswerDocumentPatchSystemTeaching(pc, promptSkill); patch != "" && len(patch) < len(messages[0].Content) {
+					repairTeaching.draftSystem, repairTeaching.patchSystem = messages[0].Content, patch
+					// Render the follow-up for the actual offer while staying within the planned patch frame.
+					system := &types.PromptContext{Stage: pc.Stage, SystemSections: pc.SystemSections}
+					repairTeaching.followUpSystem = func(operations []string) string {
+						if followUp := promptctx.AnswerDocumentFollowUpSystemTeaching(system, promptSkill, operations); len(followUp) <= len(patch) {
+							return followUp
+						}
+						return ""
 					}
-					return ""
 				}
 			}
 		}
 	}
 	if evaluator, ok := b.eval.(budgetedInitialInstructionEvaluator); ok && b.finalizerContentBudget && ctx != nil && ctx.Stage == types.StageFinalize {
 		instruction := evaluator.BuildInitialInstructionWithBudget(ctx, promptSkill, func() *finalizerPromptBudget {
-			budget := b.initialFinalizerBudget(ctx, promptSkill, messages)
+			budget := b.initialFinalizerBudget(ctx, promptSkill, messages, repairTeaching)
 			budget.planRepairFrame(repairTeaching)
 			return budget
 		})
@@ -5140,10 +5632,10 @@ func (b *BaseAgent) executeTool(ctx *types.AgentContext, tc llm.ToolCall, curren
 			b.observeToolRejected(ctx, tc, "tool_params_schema_rejected", "ambiguous_argument_envelope")
 			return toolParamsSchemaInvalidResult(tc, err.Error()), nil
 		}
-	}
-	if normalized, ok := b.normalizeToolCallParamsFromRegistry(ctx, tc); ok {
-		b.observeToolParamsNormalized(ctx, tc, tc.Params, normalized.Params, "tool_param_schema_normalized")
-		tc = normalized
+		if normalized, changed := b.normalizeToolCallParamsForSchema(ctx, tc, schema); changed {
+			b.observeToolParamsNormalized(ctx, tc, tc.Params, normalized.Params, "tool_param_schema_normalized")
+			tc = normalized
+		}
 	}
 	prescanGrepNormalized := false
 	if normalized, ok := b.normalizeAnalyzerPrescanGrepCompat(ctx, tc); ok {
@@ -5664,6 +6156,7 @@ func appendTypedToolRefinementFeedback(result *types.ToolResult) {
 const (
 	exploreValidateTraceQueryBatchCap = 3
 	exploreDefaultTraceQueryBatchCap  = 4
+	exploreFrameTraceQueryBatchCap    = 8
 )
 
 type exploreToolBatchPruneReport struct {
@@ -5758,12 +6251,7 @@ func pruneExploreHeavyToolBatch(ctx *types.AgentContext, calls []llm.ToolCall, r
 			capByTool:           map[string]int{},
 		}
 	}
-	perToolCap := map[string]int{}
-	if ctx.ExploreDispatchKind == types.NodeValidate {
-		perToolCap["trace_query"] = exploreValidateTraceQueryBatchCap
-	} else {
-		perToolCap["trace_query"] = exploreDefaultTraceQueryBatchCap
-	}
+	perToolCap := map[string]int{"trace_query": frameQueryLimit(ctx)}
 	used := map[string]int{}
 	out := make([]llm.ToolCall, 0, len(calls))
 	for _, call := range calls {
@@ -7469,7 +7957,7 @@ func requestModelHasRuntimeTraceArtifactCarrier(ctx *types.AgentContext, rm *typ
 	if rm == nil {
 		return false
 	}
-	if rm.PerfTrace != nil {
+	if rm.PerfTrace != nil || rm.NativeFrameSelection.HasVerifiedWorkbenchFrame() {
 		return true
 	}
 	if rm.RuntimeArtifactPathReferenceKind() == "trace" {

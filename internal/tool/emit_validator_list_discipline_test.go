@@ -311,7 +311,7 @@ func TestNormalizeCompletionAggregateFacts_CollectFirstElementMatchesSerialGate(
 	if serialErr == nil {
 		t.Fatal("serial gate must reject the witness facts")
 	}
-	violations := completionAggregateFactsCollectViolations(bus, facts)
+	violations, _ := completionAggregateFactsCollectViolations(bus, facts)
 	if len(violations) < 2 {
 		t.Fatalf("collector must report more than the first failing entry, got %v", violations)
 	}

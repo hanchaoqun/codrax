@@ -22,6 +22,7 @@ import (
 
 	"github.com/hanchaoqun/codrax/internal/attachment"
 	"github.com/hanchaoqun/codrax/internal/filegeneration"
+	"github.com/hanchaoqun/codrax/internal/logging"
 	"github.com/hanchaoqun/codrax/internal/tracebundle"
 	"github.com/hanchaoqun/codrax/internal/tracewire"
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -389,6 +390,7 @@ type BuildOptions struct {
 	LinePaddingAfter   int
 	AllowWindowedParse bool
 	MaxEvents          int
+	WorkbenchFunctions *WorkbenchFunctionScope
 	// CollectBlockInFlight retains an independently bounded physical endpoint
 	// projection for explicit time-window IO census. It never makes the
 	// cropped Events slice complete for any latency or causal query.
@@ -579,6 +581,28 @@ func buildIndexWithObserver(ctx context.Context, path string, opts BuildOptions,
 		ctx = context.Background()
 	}
 	path = strings.TrimSpace(path)
+	started := time.Now()
+	var timing *indexTiming
+	if logging.IsDebug() {
+		attachmentID := logging.TraceTimingAttachment(path)
+		timing = &indexTiming{cache: "unresolved"}
+		defer func() {
+			var first, last float64
+			var events, lines int
+			var windowed bool
+			var capEvents, stopLine int
+			if idx != nil {
+				first, last = idx.FirstTs, idx.LastTs
+				events, lines, windowed = len(idx.Events), idx.ScannedLineCount, idx.Windowed
+			} else if limit := (*IndexEventLimitError)(nil); errors.As(err, &limit) {
+				first, last = limit.FirstTs, limit.LastTs
+				events, lines, windowed = limit.Events, limit.ScannedLines, limit.Windowed
+				capEvents, stopLine = limit.MaxEvents, limit.Line
+			}
+			logging.TraceTiming(ctx, "phase=index attachment=%q cache=%q cacheable=%t physical_bytes=%d events=%d lines=%d windowed=%t relation_scoped=%t scope_pid=%d event_limit=%d stop_line=%d observed_start=%.9f observed_end=%.9f observed_span_s=%.9f success=%t elapsed=%s",
+				attachmentID, timing.cache, timing.cacheable, timing.bytes, events, lines, windowed, opts.RelationScoped, opts.ScopePID, capEvents, stopLine, first, last, last-first, err == nil, time.Since(started))
+		}()
+	}
 	if path == "" {
 		return nil, fmt.Errorf("trace path is empty")
 	}
@@ -612,6 +636,9 @@ func buildIndexWithObserver(ctx context.Context, path string, opts BuildOptions,
 	opts = normalizeBuildOptions(opts)
 	windowKey := opts.cacheKey()
 	cacheable := shouldCacheTraceIndex(sourceBytes, opts)
+	if timing != nil {
+		timing.bytes, timing.cacheable = sourceBytes, cacheable
+	}
 	key := parseCacheKey{
 		path:      path,
 		size:      size,
@@ -625,6 +652,9 @@ func buildIndexWithObserver(ctx context.Context, path string, opts BuildOptions,
 	}
 	if cacheable {
 		if idx, ok := indexCache.Load(key); ok {
+			if timing != nil {
+				timing.cache = "hit"
+			}
 			if err := selection.finish(context.WithoutCancel(ctx), idx); err != nil {
 				indexCache.Delete(key)
 				return nil, err
@@ -639,6 +669,36 @@ func buildIndexWithObserver(ctx context.Context, path string, opts BuildOptions,
 	if err := ctx.Err(); err != nil {
 		return nil, selection.closeAfter(err)
 	}
+	frameView, _ := ctx.Value(frameWindowIndexViewKey{}).(string)
+	var frameMemo *indexLimitMemo
+	var frameSource parseCacheKey
+	if frameView != "" && opts.WorkbenchFunctions == nil && !selection.bundleSet && len(selection.universe.entries) == 1 &&
+		opts.windowed() && !opts.relationScoped() && opts.ScopePID > 0 &&
+		opts.TimeStartSet && opts.TimeEndSet && opts.TimeEnd > opts.TimeStart &&
+		opts.LineStart == 0 && opts.LineEnd == 0 {
+		frameMemo, _ = ctx.Value(activeIndexLimitMemoKey{}).(*indexLimitMemo)
+		frameSource = key
+		frameSource.windowKey = ""
+		if frameMemo != nil {
+			if shared, exact := frameMemo.loadFrameWindow(frameSource, opts, frameView); shared != nil {
+				window := shared
+				// Keep the timeline's normal padding. Otherwise the wider
+				// index may close a tail interval the timeline left open.
+				if !exact {
+					window = deriveWindowedIndex(shared, opts)
+					window.platformSurfaces = shared.platformSurfaces.clone()
+					window.setSchedulerHead(shared.schedulerHeadAt(opts.TimeStart))
+				}
+				if timing != nil {
+					timing.cache = "frame_window_hit"
+				}
+				if err := selection.finish(ctx, window); err != nil {
+					return nil, err
+				}
+				return window, nil
+			}
+		}
+	}
 	// A relation-scoped index must be built by pruning during the streamed
 	// parse; deriving it from a cached FULL index would hand back the unpruned
 	// window (correct data, but defeats the memory goal and misses the point).
@@ -652,6 +712,9 @@ func buildIndexWithObserver(ctx context.Context, path string, opts BuildOptions,
 			sourceKey: sourceKey,
 		}
 		if idx, ok := indexCache.Load(fullKey); ok {
+			if timing != nil {
+				timing.cache = "derived_from_full"
+			}
 			if err := selection.validate(context.WithoutCancel(ctx)); err != nil {
 				indexCache.Delete(fullKey)
 				return nil, selection.closeAfter(err)
@@ -768,7 +831,17 @@ func buildIndexWithObserver(ctx context.Context, path string, opts BuildOptions,
 			return derived, nil
 		}
 	}
-	return buildIndexSingleflight(ctx, key, selection, opts, cacheable, observer)
+	idx, err = buildIndexSingleflight(ctx, key, selection, opts, cacheable, observer, timing)
+	if err == nil && frameMemo != nil && frameView != "thread_timeline" {
+		frameMemo.storeFrameWindow(frameSource, opts, idx)
+	}
+	return idx, err
+}
+
+type indexTiming struct {
+	bytes     int64
+	cache     string
+	cacheable bool
 }
 
 func shouldCacheTraceIndex(size int64, opts BuildOptions) bool {
@@ -817,15 +890,37 @@ func canonicalTraceIndexPath(path string) string {
 	return path
 }
 
-func buildIndexSingleflight(ctx context.Context, key parseCacheKey, selection *traceIndexSelection, opts BuildOptions, cacheable bool, observer traceIndexBuildObserver) (*Index, error) {
+func buildIndexSingleflight(ctx context.Context, key parseCacheKey, selection *traceIndexSelection, opts BuildOptions, cacheable bool, observer traceIndexBuildObserver, timing *indexTiming) (*Index, error) {
+	memo, _ := ctx.Value(activeIndexLimitMemoKey{}).(*indexLimitMemo)
+	memoKey := indexLimitMemoKey{source: key, opts: opts}
 	indexBuildMu.Lock()
+	if memo != nil {
+		if limit, ok := memo.get(memoKey); ok {
+			indexBuildMu.Unlock()
+			if err := selection.validate(ctx); err != nil {
+				return nil, err
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if timing != nil {
+				timing.cache = "limit_verdict_hit"
+			}
+			return nil, selection.closeAfter(&limit)
+		}
+	}
 	if call := indexBuilds[key]; call != nil {
 		indexBuildMu.Unlock()
+		if timing != nil {
+			timing.cache = "wait"
+		}
 		if observer != nil {
 			observer(traceIndexPhaseSingleflightJoined, key)
 		}
+		waitStarted := time.Now()
 		select {
 		case <-call.done:
+			logging.TraceTiming(ctx, "phase=index_wait success=%t elapsed=%s", call.err == nil, time.Since(waitStarted))
 			if call.err == nil {
 				if err := selection.finish(ctx, call.idx); err != nil {
 					indexCache.Delete(key)
@@ -836,6 +931,7 @@ func buildIndexSingleflight(ctx context.Context, key parseCacheKey, selection *t
 			}
 			return call.idx, call.err
 		case <-ctx.Done():
+			logging.TraceTiming(ctx, "phase=index_wait success=false elapsed=%s", time.Since(waitStarted))
 			return nil, ctx.Err()
 		}
 	}
@@ -843,7 +939,12 @@ func buildIndexSingleflight(ctx context.Context, key parseCacheKey, selection *t
 	indexBuilds[key] = call
 	indexBuildMu.Unlock()
 
+	if timing != nil {
+		timing.cache = "build"
+	}
+	parsed := time.Now()
 	call.idx, call.err = parseSelectedFile(ctx, selection, opts)
+	logging.TraceTiming(ctx, "phase=parse success=%t elapsed=%s", call.err == nil, time.Since(parsed))
 	if call.err == nil && opts.windowed() {
 		if call.err = populateWindowPerfGenerationHeads(ctx, call.idx); call.err != nil {
 			call.idx = nil
@@ -873,7 +974,12 @@ func buildIndexSingleflight(ctx context.Context, key parseCacheKey, selection *t
 	if call.err == nil && cacheable {
 		indexCache.Store(key, call.idx)
 	} else if call.err != nil {
+		limit, limited := call.err.(*IndexEventLimitError)
+		recordLimit := memo != nil && limited && ctx.Err() == nil && selection.validate(ctx) == nil
 		call.err = selection.closeAfter(call.err)
+		if recordLimit && call.err == limit && ctx.Err() == nil {
+			memo.put(memoKey, *limit)
+		}
 		indexCache.Delete(key)
 	}
 	indexBuildMu.Lock()
@@ -1018,7 +1124,9 @@ func deriveWindowedIndex(full *Index, opts BuildOptions) *Index {
 	if out.ScannedLineCount < 0 {
 		out.ScannedLineCount = 0
 	}
-	seedPerfGenerationHeadsFromFull(out, full)
+	if !full.Windowed {
+		seedPerfGenerationHeadsFromFull(out, full)
+	}
 	return out
 }
 
@@ -1051,6 +1159,9 @@ func normalizeBuildOptions(opts BuildOptions) BuildOptions {
 	}
 	if !opts.AllowWindowedParse {
 		return BuildOptions{MaxEvents: opts.MaxEvents}
+	}
+	if !opts.windowed() {
+		opts.WorkbenchFunctions = nil
 	}
 	if opts.TimePaddingBefore < 0 {
 		opts.TimePaddingBefore = 0
@@ -1095,6 +1206,9 @@ func (opts BuildOptions) cacheKey() string {
 		opts.TimePaddingBefore, opts.TimePaddingAfter,
 		opts.LineStart, opts.LineEnd, opts.LinePaddingBefore, opts.LinePaddingAfter,
 		opts.MaxEvents)
+	if s := opts.WorkbenchFunctions; s != nil {
+		key += fmt.Sprintf(";workbench_functions=%d/%d/%d/%d", s.MainTID, s.RenderTID, s.ProcessID, s.FrameID)
+	}
 	// Isolate pid-relation-scoped indices in their own cache slot. A pruned
 	// index is NOT a valid answer for a different pid or for an unscoped query,
 	// so it must never collide with them. Non-scoped keys are byte-identical to
@@ -1146,6 +1260,21 @@ var ftraceHeaderGrammarObserver func(line string)
 func matchFtraceLineIndex(line string) []int {
 	if ftraceHeaderGrammarObserver != nil {
 		ftraceHeaderGrammarObserver(line)
+	}
+	// A sole CPU bracket fixes the only possible CPU column. For an
+	// unambiguous comm, match the existing tail grammar from its PID
+	// delimiter, without backtracking through the event payload as comm.
+	if bracket := strings.IndexByte(line, '['); bracket > 0 && strings.IndexByte(line[bracket+1:], '[') < 0 {
+		prefix := line[:bracket]
+		if tgid := strings.LastIndexByte(prefix, '('); tgid >= 0 {
+			prefix = prefix[:tgid]
+		}
+		start, delimiter := ftraceLineTrimStart(line), strings.LastIndexByte(prefix, '-')
+		if delimiter > start && !strings.ContainsAny(line[:delimiter], "[]:\n\f\r") {
+			if tail := ftraceStrictCanonicalPIDTailRE.FindStringSubmatchIndex(line[delimiter:]); len(tail) == 14 {
+				return assemblePIDFtraceLineIndexes(line, start, delimiter, tail)
+			}
+		}
 	}
 	match := ftraceLineRE.FindStringSubmatchIndex(line)
 	if len(match) < 4 {
@@ -1821,10 +1950,15 @@ func parseSingleTraceFile(ctx context.Context, path string, size int64, modUnix 
 	buildReachedEOF := false
 	seenTimeWindow := false
 	lastParsedTs := float64(0)
+	workbenchPhysicalRows := 0
 	schedulerAuditCPU := newSchedulerOrderTracker()
 	schedulerAuditPID := newSchedulerOrderTracker()
 	durationAudit := newDurationOrderTracker()
 	auditIntern := newStringInterner()
+	if opts.WorkbenchFunctions != nil {
+		// Off-window rows feed the audits but never enter the participant index.
+		auditIntern = newNonRetainingStringInterner()
+	}
 	auditScratch := &Index{}
 	auditQ := Query{TimeStart: idx.IndexTimeStart, TimeEnd: idx.IndexTimeEnd, LineStart: idx.IndexLineStart, LineEnd: idx.IndexLineEnd}
 	var scan lineScan
@@ -2036,7 +2170,12 @@ func parseSingleTraceFile(ctx context.Context, path string, size int64, modUnix 
 				if relScope != nil && !relScope.keep(&ev) {
 					goto nextLine
 				}
-				if opts.MaxEvents > 0 && len(idx.Events) >= opts.MaxEvents {
+				physicalRows := len(idx.Events)
+				if opts.WorkbenchFunctions != nil {
+					physicalRows = workbenchPhysicalRows
+					workbenchPhysicalRows++
+				}
+				if opts.MaxEvents > 0 && physicalRows >= opts.MaxEvents {
 					// Padding-tail graceful degrade (berlin.systrace, 2026-07-03):
 					// the index window is the caller's request window plus safety
 					// padding. When the budget trips only inside the padding
@@ -2122,7 +2261,16 @@ func parseSingleTraceFile(ctx context.Context, path string, size int64, modUnix 
 						// record (the next eligible complete scan will).
 						anchorCache.store(anchorKey, recorder.set)
 					}
-					return nil, newIndexEventLimitError(path, idx, opts, lineNo, len(idx.Events))
+					return nil, newIndexEventLimitError(path, idx, opts, lineNo, physicalRows)
+				}
+				if s := opts.WorkbenchFunctions; s != nil {
+					keep, err := s.keep(ev)
+					if err != nil {
+						return nil, err
+					}
+					if !keep {
+						goto nextLine
+					}
 				}
 				idx.RetainedSideTableBytes += eventSideTableBytes(&ev)
 				idx.Events = append(idx.Events, ev)

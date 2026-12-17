@@ -413,6 +413,19 @@ func TestR2_PerMemberTableWithoutCoupledDiagramStillAllowsAffixLanes(t *testing.
 	}
 }
 
+func TestR2_WorkbenchMetricsShareOneInvestigation(t *testing.T) {
+	request := types.RequestModel{AnalyzerHints: types.AnalyzerHints{Entities: []string{"main.io", "main.d"}}}
+	ordinary := request
+	if r2TypedNameParitySubTopics(request, &ordinary, PlanningFacts{}) == nil || len(ordinary.SubTopics) != 2 {
+		t.Fatalf("expected the ordinary affix-grouped lanes, got %+v", ordinary.SubTopics)
+	}
+	request.NativeFrameSelection = &types.NativeFrameSelection{Workbench: &types.WorkbenchFrameResult{}}
+	workbench := request
+	if r2TypedNameParitySubTopics(request, &workbench, PlanningFacts{}) != nil || len(workbench.SubTopics) != 0 {
+		t.Fatalf("metrics on one Workbench frame pair must stay in one investigation: %+v", workbench.SubTopics)
+	}
+}
+
 func TestR2_RequiredDiagramDoesNotHideExplicitCrossComponentEnumeration(t *testing.T) {
 	rm := types.RequestModel{
 		Intent: types.IntentExplain,

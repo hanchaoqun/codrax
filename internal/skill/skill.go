@@ -40,6 +40,7 @@ type Config struct {
 	// Non-serialized ownership of the built-in first-draft teaching. A
 	// same-named custom skill does not delegate its rules to this projection.
 	answerDocumentDraftTeaching *[32]byte
+	explorerTeaching            *[32]byte
 }
 
 // TierBItem is one applicability-gated rule (Workflow or

@@ -4,10 +4,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hanchaoqun/codrax/internal/analysis/tracefinding"
+	"github.com/hanchaoqun/codrax/internal/llm"
 	"github.com/hanchaoqun/codrax/internal/logging"
 	"github.com/hanchaoqun/codrax/internal/types"
+)
+
+const (
+	// The archived Yuanbao run took about 83 seconds from patch settlement
+	// through final contract checks, rendering and artifact publication.
+	postEmitPublishReserve = 90 * time.Second
+	postEmitMinPatchTime   = 5 * time.Second
+	postEmitMaxPatchTime   = 30 * time.Second
 )
 
 // answer_document_post_emit_advisory.go — V3-3 (§40.51): the finalizer's
@@ -169,6 +179,7 @@ func (e *answerDocumentEvaluator) postEmitAdvisorySignal(ctx *types.AgentContext
 	if e == nil || e.postEmitAdvisoryDelivered || doc == nil {
 		return LoopSignal{}
 	}
+	doc = types.AnswerRuntimeComparisonSnapshot(doc, types.ToolBusContext(ctx, types.AgentFinalizer))
 	lang := e.language
 	if strings.TrimSpace(lang) == "" {
 		lang = extractAnswerDocLang(ctx)
@@ -268,6 +279,133 @@ func postEmitAdvisoryOffersRootCauseSelection(kinds []postEmitAdvisoryLaneKind) 
 		}
 	}
 	return false
+}
+
+type rootCauseIDPatch struct {
+	messages []llm.Message
+	schema   llm.ToolSchema
+	entries  []struct {
+		CandidateID string `json:"candidate_id"`
+		Description string `json:"description,omitempty"`
+	}
+	invalidIndex int
+	blockIDs     []string
+	choices      map[string]bool
+}
+
+func (p *rootCauseIDPatch) expand(raw json.RawMessage) json.RawMessage {
+	var response struct {
+		ID string `json:"replacement_candidate_id"`
+	}
+	if json.Unmarshal(raw, &response) != nil || !p.choices[response.ID] {
+		return json.RawMessage(`{"replacement_candidate_id":null}`)
+	}
+	entries := append(p.entries[:0:0], p.entries...)
+	if response.ID == "no_match" {
+		entries = append(entries[:p.invalidIndex], entries[p.invalidIndex+1:]...)
+	} else {
+		entries[p.invalidIndex].CandidateID = response.ID
+	}
+	out, _ := json.Marshal(map[string]any{
+		"unchanged_block_ids": p.blockIDs,
+		"replace_trace_root_causes": map[string]any{
+			"schema_version": types.TraceRootCauseReportSchemaVersion, "root_causes": entries,
+		},
+	})
+	return out
+}
+
+func (e *answerDocumentEvaluator) compactRejectedRootCausePatch(ctx *types.AgentContext, history []llm.Message, schemas []llm.ToolSchema) *rootCauseIDPatch {
+	if (len(e.postEmitAdvisoryKinds) != 1 || e.postEmitAdvisoryKinds[0] != postEmitAdvisoryTraceRootCauseSelection) || !ctx.Mutable.TraceRootCauseSelectorRejected() ||
+		len(schemas) != 1 || schemas[0].Name != "emit_answer_document_patch" {
+		return nil
+	}
+	var base struct {
+		Blocks []struct {
+			ID string `json:"id"`
+		} `json:"blocks"`
+		Selection json.RawMessage `json:"trace_root_causes"`
+	}
+	for i := len(history) - 1; i >= 0 && len(base.Selection) == 0; i-- {
+		for _, call := range history[i].ToolCalls {
+			if call.Name == "emit_answer_document" && json.Unmarshal(call.Params, &base) == nil {
+				break
+			}
+		}
+	}
+	if len(base.Blocks) == 0 || len(base.Selection) == 0 {
+		return nil
+	}
+	patch := &rootCauseIDPatch{invalidIndex: -1}
+	var selection struct {
+		Version json.RawMessage `json:"schema_version"`
+		Entries json.RawMessage `json:"root_causes"`
+	}
+	entries := base.Selection
+	if json.Unmarshal(base.Selection, &selection) == nil {
+		if len(selection.Version) != 0 {
+			var version int
+			if json.Unmarshal(selection.Version, &version) != nil || version != types.TraceRootCauseReportSchemaVersion {
+				return nil
+			}
+		}
+		entries = selection.Entries
+	}
+	if json.Unmarshal(entries, &patch.entries) != nil {
+		return nil
+	}
+	selectable := tracefinding.SelectableRootCauseCandidates(ctx.Mutable.TraceFindingContract())
+	allowed := make(map[string]bool, len(selectable))
+	for _, candidate := range selectable {
+		allowed[candidate.Decision.CandidateID] = true
+	}
+	keep := make(map[string]bool, len(patch.entries))
+	for i, item := range patch.entries {
+		if allowed[item.CandidateID] && !keep[item.CandidateID] {
+			keep[item.CandidateID] = true
+		} else if allowed[item.CandidateID] || patch.invalidIndex >= 0 {
+			return nil
+		} else {
+			patch.invalidIndex = i
+		}
+	}
+	if patch.invalidIndex < 0 || patch.entries[patch.invalidIndex].Description == "" {
+		return nil
+	}
+	for _, block := range base.Blocks {
+		patch.blockIDs = append(patch.blockIDs, block.ID)
+	}
+	// Reuse the frozen candidate roster, projecting only matching evidence.
+	var candidates []traceRootCauseRosterRow
+	ids := []string{"no_match"}
+	patch.choices = map[string]bool{"no_match": true}
+	for _, candidate := range selectable {
+		d := candidate.Decision
+		if keep[d.CandidateID] {
+			continue
+		}
+		ids = append(ids, d.CandidateID)
+		patch.choices[d.CandidateID] = true
+		candidates = append(candidates, traceRootCauseRosterRow{
+			CandidateID: d.CandidateID, ArtifactLabel: d.ArtifactLabel, CauseKind: d.Token.Token,
+			Subject: d.SubjectName, Resource: d.ResourceName, Phase: d.PhaseName, ImpactMS: d.Magnitude.Value,
+			ImpactCaliber: d.Magnitude.Caliber, CausalQualifier: d.CausalQualifier, EvidenceRefs: d.EvidenceRefs,
+		})
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	roster, _ := json.Marshal(candidates)
+	params, _ := json.Marshal(map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"replacement_candidate_id": map[string]any{"type": "string", "enum": ids}},
+		"required":   []string{"replacement_candidate_id"}, "additionalProperties": false,
+	})
+	item := patch.entries[patch.invalidIndex]
+	patch.messages = []llm.Message{{Role: "user", Content: "Repair this single mistyped Trace candidate ID in an accepted report. Choose the exact candidate whose subject, work, impact and evidence match the existing description, or choose no_match if none matches. A frame_unproven candidate may still match. Submit only the replacement ID using the tool.\nInvalid ID: " +
+		item.CandidateID + "\nExisting description: " + item.Description + "\nSelectable candidates:\n" + string(roster)}}
+	patch.schema = llm.ToolSchema{Name: schemas[0].Name, Description: "Select the replacement ID for one rejected root-cause entry.", Parameters: params}
+	return patch
 }
 
 func postEmitAdvisoryLangIsZH(lang string) bool {

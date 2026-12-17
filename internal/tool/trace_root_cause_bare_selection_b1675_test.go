@@ -244,3 +244,22 @@ func TestB1675BareSelectionCannotEnableContract(t *testing.T) {
 		}
 	}
 }
+
+func TestRootCauseSelectionVersionIsOnlySuppliedForUnambiguousWrapper(t *testing.T) {
+	const field = "replace_trace_root_causes"
+	raw := json.RawMessage(`{"unchanged_block_ids":["lead"],"replace_trace_root_causes":{"root_causes":[{"candidate_id":"candidate-sched"}]}}`)
+	got, changed := normalizeBareTraceRootCauseSelectionCarrier(raw, field)
+	if !changed || !strings.Contains(string(got), `"schema_version":2`) || !strings.Contains(string(got), `"unchanged_block_ids":["lead"]`) {
+		t.Fatalf("missing fixed version or altered document operations: %s", got)
+	}
+	for _, wrapper := range []string{
+		`{"schema_version":0,"root_causes":[{"candidate_id":"candidate-sched"}]}`,
+		`{"root_causes":[]}`,
+		`{"root_causes":[{"candidate_id":"candidate-sched"}],"other":[]}`,
+	} {
+		raw := json.RawMessage(`{"replace_trace_root_causes":` + wrapper + `}`)
+		if _, changed := normalizeBareTraceRootCauseSelectionCarrier(raw, field); changed {
+			t.Fatalf("accepted explicit or ambiguous input: %s", raw)
+		}
+	}
+}

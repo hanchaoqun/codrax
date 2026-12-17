@@ -1,0 +1,8 @@
+ idle-0 (0) [000] .... 4.997000: cpu_frequency: state=1400000 cpu_id=0
+ idle-0 (0) [001] .... 4.998000: cpu_frequency: state=2600000 cpu_id=1
+ other-200 (200) [001] .... 4.999000: sched_switch: prev_comm=other prev_pid=200 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120
+ app-100 (100) [000] .... 5.001000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=100 next_prio=53 next_info=3,4,1,0,0 cg=top-app
+ idle-0 (0) [001] .... 5.006000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=other next_pid=200 next_prio=120
+ other-200 (200) [001] .... 5.011000: sched_switch: prev_comm=other prev_pid=200 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120
+ app-100 (100) [000] .... 5.019000: sched_switch: prev_comm=app prev_pid=100 prev_prio=53 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120
+ idle-0 (0) [001] .... 5.021000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=other next_pid=200 next_prio=120

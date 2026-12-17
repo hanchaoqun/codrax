@@ -1,0 +1,11 @@
+        app-100 (100) [001] .... 4.999000: sched_switch: prev_comm=idle/1 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=100 next_prio=120
+        app-100 (100) [001] .... 5.002000: tracing_mark_write: B|100|AppImage:Updating
+        app-100 (100) [001] .... 5.003000: tracing_mark_write: B|100|AppImage:Updating
+        app-100 (100) [001] .... 5.005000: tracing_mark_write: E|100
+        app-100 (100) [001] .... 5.006000: sched_switch: prev_comm=app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=worker next_pid=200 next_prio=120
+     worker-200 (200) [001] .... 5.011000: sched_wakeup: comm=app pid=100 prio=120 target_cpu=001
+     worker-200 (200) [001] .... 5.012000: sched_switch: prev_comm=worker prev_pid=200 prev_prio=120 prev_state=S ==> next_comm=app next_pid=100 next_prio=120
+        app-100 (100) [001] .... 5.017000: tracing_mark_write: E|100
+        app-100 (100) [001] .... 5.019000: sched_switch: prev_comm=app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=idle/1 next_pid=0 next_prio=120
+     idle/1-0 (-----) [001] .... 5.021000: sched_switch: prev_comm=idle/1 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=worker next_pid=200 next_prio=120
+     worker-200 (200) [001] .... 5.201000: cpu_frequency: state=2000000 cpu_id=1

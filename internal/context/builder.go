@@ -83,16 +83,17 @@ func BuildAgentContext(bus *types.BusContext, agentName types.AgentName, stage t
 		// calls in the loop see it. The orchestrator's Run-entry
 		// allocation is the single owning channel; ToolBusContext
 		// passes this pointer on to every per-tool-call projection.
-		TypedDenials:          bus.TypedDenials,
-		AnalysisIR:            bus.AnalysisIR,
-		AttachedLog:           bus.AttachedLog,
-		AttachedLogCatalog:    bus.AttachedLogCatalog,
-		UserPinnedFiles:       bus.UserPinnedFiles,
-		AttachedHitrace:       bus.AttachedHitrace,
-		AttachedTraceMaterial: bus.AttachedTraceMaterial,
-		AttachedTraceExcerpt:  bus.AttachedTraceExcerpt,
-		TraceInputPreparer:    bus.TraceInputPreparer,
-		AttachedHitraceSource: bus.AttachedHitraceSource,
+		TypedDenials:           bus.TypedDenials,
+		AnalysisIR:             bus.AnalysisIR,
+		AttachedLog:            bus.AttachedLog,
+		AttachedLogCatalog:     bus.AttachedLogCatalog,
+		UserPinnedFiles:        bus.UserPinnedFiles,
+		AttachedHitrace:        bus.AttachedHitrace,
+		AttachedTraceMaterial:  bus.AttachedTraceMaterial,
+		AttachedTraceExcerpt:   bus.AttachedTraceExcerpt,
+		TraceInputPreparer:     bus.TraceInputPreparer,
+		PipelineMaxParallelism: bus.PipelineMaxParallelism,
+		AttachedHitraceSource:  bus.AttachedHitraceSource,
 		// Mirror BusContext.Mode onto the agent view so the analyzer
 		// can route mode-conditional behaviour (read-mode quality
 		// gate vs write-mode classifier-only) without reaching back
@@ -645,7 +646,6 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 			Content: formatBulletList(prohibitionList),
 		})
 	}
-
 	// User sections — task-specific context. RetryHint comes first
 	// so the LLM cannot ignore it; if the previous dispatch of this
 	// same stage flagged itself as insufficient, the corrective
@@ -819,7 +819,10 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 	// parallel goroutines), so adding it alongside the raw section
 	// is a small prompt-budget cost in exchange for consistent
 	// causality rendering in downstream answers.
-	if ac.AgentName != types.AgentLogTriager && !finalizerUsesTypedAnswerSupport(ac) {
+	typedAnswerSupport := finalizerUsesTypedAnswerSupport(ac)
+	rawTraceSuppressed := shouldSuppressAttachedRuntimeTrace(ac, typedAnswerSupport)
+	rawLogSuppressed := shouldSuppressAttachedRuntimeLog(ac, typedAnswerSupport)
+	if ac.AgentName != types.AgentLogTriager && !typedAnswerSupport {
 		// Render-time drift surface (Step 2 2026-05-10): pass the
 		// AgentContext's MultiGraph through so the renderer can run
 		// drift detection per frame and warn when a log frame's path
@@ -838,7 +841,7 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 	}
 	if ac.AgentName != types.AgentPerfTriager {
 		locator := authority.LocatorFromMultiGraph(ac.MultiGraph)
-		rawTraceVisible := !shouldSuppressAttachedRuntimeTrace(ac) && strings.TrimSpace(ac.AttachedHitrace) != ""
+		rawTraceVisible := !rawTraceSuppressed && strings.TrimSpace(ac.AttachedHitrace) != ""
 		if section := formatPerfTriageStructured(perfTriageBundleForPrompt(ac), locator, perfTriageStructuredRenderOptions{
 			RawTraceVisible:             rawTraceVisible,
 			DeterministicQueryAuthority: finalizerHasDeterministicRuntimeQuery(ac),
@@ -850,7 +853,20 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 			})
 		}
 	}
-	if section := strings.TrimSpace(formatRuntimeArtifactSelection(ac) + "\n" + formatTraceCatalogs(ac)); section != "" {
+	runtimeArtifacts := types.RuntimeArtifactSelectionViewFromAgentContext(ac)
+	// A bound comparison can read two independent paths without registering
+	// either as an attachment. Give it the same single writing contract.
+	traceWriting := runtimeArtifacts.TraceCount > 0
+	if ac.Stage == types.StageFinalize && !traceWriting && ac.AnalysisIR != nil && !ac.Mode.IsWrite() {
+		_, traceWriting = ac.AnalysisIR.RequestModel.RequestedTraceFramePair()
+	}
+	if ac.Stage == types.StageFinalize && traceWriting {
+		pc.SystemSections = append(pc.SystemSections, types.PromptSection{
+			Title:   "Writing the Trace analysis",
+			Content: TraceAnalysisWritingGuidance,
+		})
+	}
+	if section := strings.TrimSpace(formatRuntimeArtifactSelection(ac, runtimeArtifacts) + "\n" + formatTraceCatalogs(ac)); section != "" {
 		section = sanitiseSectionForLLM(section, ac)
 		pc.UserSections = append(pc.UserSections, types.PromptSection{
 			Title:   SectionRuntimeArtifactChoice,
@@ -875,8 +891,8 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 	//     when the projected stage schema actually includes read_file.
 	//
 	// Empty AttachedLog is a no-op.
-	if !shouldSuppressAttachedRuntimeLog(ac) || ac.AttachedLogCatalog != nil {
-		if section := formatAttachedLogContext(ac, availableTools); section != "" {
+	if !rawLogSuppressed || ac.AttachedLogCatalog != nil {
+		if section := formatAttachedLogContext(ac, availableTools, rawLogSuppressed); section != "" {
 			// This is the original artifact, not a current-source claim. Its
 			// preamble/gutter retain that boundary; source denials must not
 			// rewrite observed names (and still govern repository tool calls).
@@ -896,7 +912,7 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 	// is even denser in tuple-shaped tokens (thread ids, hex
 	// timestamps, event ids) that bait the LLM into spurious
 	// caller-provenance claims.
-	if !shouldSuppressAttachedRuntimeTrace(ac) {
+	if !rawTraceSuppressed {
 		if section := formatAttachedTrace(ac.AttachedHitrace, ac.WorkDir, attachedTraceTriageState(ac), preStageDegradationSummaryFor(ac, types.StagePerfTriage), attachedTraceRenderOptions{
 			Material:          ac.AttachedTraceMaterial,
 			Excerpt:           ac.AttachedTraceExcerpt,
@@ -1000,7 +1016,7 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 	// or the expected subject is SubjectUnknown/SubjectGeneric. Generic
 	// subject matches are intentionally weak, passive hints; rendering
 	// their uniform scores as a ranking directive amplifies noise.
-	if (ac.Stage == types.StageExtract || ac.Stage == types.StageFinalize) && !suppressSubjectMatchSummaryForTypedSupportFinalizer(ac) {
+	if (ac.Stage == types.StageExtract || ac.Stage == types.StageFinalize) && !typedAnswerSupport {
 		if sm := formatSubjectMatchSummary(ac.SubjectMatches, ac.ExpectedAnswerSubject); sm != "" {
 			pc.UserSections = append(pc.UserSections, types.PromptSection{
 				Title:   SectionSubjectMatchSummary,
@@ -1062,7 +1078,7 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 	// prompt, diluting the load-bearing signal.
 	skipForExtractor := isExtractorSkill(sk)
 
-	if !skipForExtractor && len(ac.RelevantFacts) > 0 && !suppressKnownFactsForTypedSupportFinalizer(ac) {
+	if !skipForExtractor && len(ac.RelevantFacts) > 0 && !typedAnswerSupport {
 		pc.UserSections = append(pc.UserSections, types.PromptSection{
 			Title:   SectionKnownFacts,
 			Content: factObservationBoundary + strings.Join(ac.RelevantFacts, "\n"),
@@ -1097,7 +1113,7 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 	// partial LLM-derived allowlist can no longer be sold as a
 	// verified complete answer unless the producer explicitly claims
 	// complete AND the claim survives Phase 9 validation.
-	if len(ac.AnswerSymbols) > 0 && ac.AnswerSymbolCompleteness == types.CompletenessComplete && !suppressAnswerSymbolsForTypedSupportFinalizer(ac) {
+	if len(ac.AnswerSymbols) > 0 && ac.AnswerSymbolCompleteness == types.CompletenessComplete && !typedAnswerSupport {
 		var symContent strings.Builder
 		symContent.WriteString("The prior analysis phase has already identified the answer to this question. " +
 			"Your task is to render these symbols as prose. You MUST NOT add or remove symbols; your " +
@@ -1117,7 +1133,7 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 			Title:   SectionAnswerSymbolsAuth,
 			Content: symContent.String(),
 		})
-	} else if len(ac.AnswerSymbols) > 0 && ac.AnswerSymbolCompleteness == types.CompletenessLowerBound && !suppressAnswerSymbolsForTypedSupportFinalizer(ac) {
+	} else if len(ac.AnswerSymbols) > 0 && ac.AnswerSymbolCompleteness == types.CompletenessLowerBound && !typedAnswerSupport {
 		var symContent strings.Builder
 		symContent.WriteString(fmt.Sprintf(
 			"The prior analysis phase has confirmed the following symbols as part of the answer, "+
@@ -1171,7 +1187,7 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 		ExactResolutionScenario:   exactResolutionScenarioForRender(ac),
 		TypedRelationHints:        ac.TypedRelationHints,
 	}
-	if finalizerUsesTypedAnswerSupport(ac) {
+	if typedAnswerSupport {
 		evidenceItems = typedSupportFinalizerEvidencePool(ac, evidenceItems)
 		evidencePreamble = typedSupportKnowledgePoolPreamble()
 		evidenceOpts.AuthoritativeSurface = true
@@ -1235,14 +1251,14 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 	// is explicitly told not to cite them. The extractor also benefits
 	// from the visibility: it can mention a lead in reasoning text
 	// without pulling it into emit_answer_symbol.
-	if leads := formatUnverifiedLeads(ac.EvidenceItems, 12, strictEvidenceLoc); leads != "" && !suppressUnverifiedLeadsForTypedSupportFinalizer(ac) {
+	if leads := formatUnverifiedLeads(ac.EvidenceItems, 12, strictEvidenceLoc); leads != "" && !typedAnswerSupport {
 		pc.UserSections = append(pc.UserSections, types.PromptSection{
 			Title:   SectionUnverifiedLeads,
 			Content: leads,
 		})
 	}
 
-	if shouldRenderStandaloneDataflowFindings(ac, findings) {
+	if strings.TrimSpace(findings) != "" && !typedAnswerSupport {
 		pc.UserSections = append(pc.UserSections, types.PromptSection{
 			Title:   SectionDataflowFindings,
 			Content: findings,
@@ -1259,7 +1275,7 @@ func BuildPromptContext(ac *types.AgentContext, sk *skill.Config) *types.PromptC
 	// Mutable for this kind of late read. Legacy paths without the
 	// extractor simply produce an empty buffer and the section is
 	// dropped.
-	if ac.Mutable != nil && !finalizerUsesTypedAnswerSupport(ac) {
+	if ac.Mutable != nil && !typedAnswerSupport {
 		if verdicts := ac.Mutable.EmittedHypothesisVerdicts(); len(verdicts) > 0 {
 			var vc strings.Builder
 			vc.WriteString("The prior extraction pass reached the following verdicts on the hypotheses posed during classification. " +
@@ -1343,14 +1359,14 @@ func agentIdentityPrompt(name types.AgentName, stage types.PipelineStage) string
 	return "You are " + role + "."
 }
 
-func shouldSuppressAttachedRuntimeLog(ac *types.AgentContext) bool {
+func shouldSuppressAttachedRuntimeLog(ac *types.AgentContext, typedAnswerSupport bool) bool {
 	if ac == nil {
 		return false
 	}
 	if ac.AgentName == types.AgentLogTriager {
 		return false
 	}
-	if finalizerUsesTypedAnswerSupport(ac) {
+	if typedAnswerSupport {
 		return true
 	}
 	bundle := ac.LogTriage
@@ -1378,14 +1394,17 @@ func shouldSuppressAttachedRuntimeLog(ac *types.AgentContext) bool {
 // the authoritative anchor set, and the raw trace's tuple-dense
 // payload (thread ids, hex addresses, μs timestamps) only bait the
 // LLM into rationalising those numbers as causation.
-func shouldSuppressAttachedRuntimeTrace(ac *types.AgentContext) bool {
+func shouldSuppressAttachedRuntimeTrace(ac *types.AgentContext, typedAnswerSupport bool) bool {
+	if os.Getenv("CODRAX_OMIT_TRACE_ATTACHMENT_PREVIEW") == "1" {
+		return true
+	}
 	if ac == nil {
 		return false
 	}
 	if ac.AgentName == types.AgentPerfTriager {
 		return false
 	}
-	if finalizerUsesTypedAnswerSupport(ac) {
+	if typedAnswerSupport {
 		return true
 	}
 	if ac.AgentName == types.AgentFinalizer && ac.Stage == types.StageFinalize &&
@@ -1513,10 +1532,19 @@ func shouldSuppressPerfTriageResidueInPrompt(ac *types.AgentContext) bool {
 	return ledger.HasDeterministicRuntimeQueryObservation()
 }
 
-func formatRuntimeArtifactSelection(ac *types.AgentContext) string {
-	view := types.RuntimeArtifactSelectionViewFromAgentContext(ac)
+func formatRuntimeArtifactSelection(ac *types.AgentContext, view types.RuntimeArtifactSelectionView) string {
 	if !view.ShouldRender() {
 		return ""
+	}
+	if os.Getenv("CODRAX_OMIT_TRACE_ATTACHMENT_PREVIEW") == "1" {
+		if item, ok := view.SingleTraceArtifact(); ok {
+			for _, carrier := range item.Carriers {
+				if carrier == "attached_trace" {
+					return "One local trace attachment is available. In exploration use trace_query with source=attached_trace and omit path."
+				}
+			}
+		}
+		return fmt.Sprintf("Local artifacts: %d traces, %d logs. Use only the role-specific paths supplied by the investigation request.", view.TraceCount, view.LogCount)
 	}
 	analyzeStage := ac != nil && (ac.Stage == types.StageAnalyze || ac.AgentName == types.AgentAnalyzer)
 	lines := []string{
@@ -1582,6 +1610,14 @@ func formatRuntimeArtifactSelection(ac *types.AgentContext) string {
 	return strings.Join(lines, "\n")
 }
 
+// TraceAnalysisWritingGuidance applies to both full and compact Trace requests.
+const TraceAnalysisWritingGuidance = "Write the opening summary as a short conclusion in prose. In the first sentence, use the user's scenario to state the most important supported finding. Quantify the finding beside the judgment, then give the most useful next check or supported optimization. " +
+	"Reserve frame and thread IDs, exact timestamps, and event inventories for supporting detail. Keep only figures needed to understand the finding in the summary. " +
+	"Organize the body around findings. Answer related parts of the request together when they rely on the same evidence. Discuss competing explanations and missing evidence where they affect a judgment. " +
+	"For each finding that materially affects the outcome, explain the magnitude alongside the finding and give the optimization supported by the evidence or the specific check needed to decide one. " +
+	"Attribute scheduler states to a mechanism only when the evidence establishes the link. A wakeup edge identifies a waker; it does not verify a lock holder or a blocking mechanism. " +
+	"Put full thread timelines and raw lines in the supporting detail."
+
 func renderSystemSections(sections []types.PromptSection) string {
 	var systemParts []string
 	for _, s := range sections {
@@ -1604,8 +1640,15 @@ func AnswerDocumentFollowUpSystemTeaching(pc *types.PromptContext, sk *skill.Con
 	return answerDocumentLaneSystemTeaching(pc, sk.AnswerDocumentFollowUpTeaching(operations))
 }
 
-func answerDocumentLaneSystemTeaching(pc *types.PromptContext, patch *skill.Config) string {
-	if pc == nil || pc.Stage != types.StageFinalize || patch == nil {
+func AnswerDocumentTraceDraftSystemTeaching(pc *types.PromptContext, sk *skill.Config) string {
+	if pc == nil || pc.Stage != types.StageFinalize {
+		return ""
+	}
+	return answerDocumentLaneSystemTeaching(pc, sk.AnswerDocumentTraceDraftTeaching())
+}
+
+func answerDocumentLaneSystemTeaching(pc *types.PromptContext, teaching *skill.Config) string {
+	if pc == nil || pc.Stage != types.StageFinalize || teaching == nil {
 		return ""
 	}
 	sections := make([]types.PromptSection, 0, len(pc.SystemSections))
@@ -1614,11 +1657,11 @@ func answerDocumentLaneSystemTeaching(pc *types.PromptContext, patch *skill.Conf
 		case SectionThinkAloud:
 			continue // This lane needs one patch call, not a second draft.
 		case SectionSkillGoal:
-			section.Content = patch.Goal
+			section.Content = teaching.Goal
 		case SectionWorkflow:
-			section.Content = formatNumberedList(patch.Workflow)
+			section.Content = formatNumberedList(teaching.Workflow)
 		case SectionOutputFormat:
-			section.Content = patch.OutputFormat
+			section.Content = teaching.OutputFormat
 		}
 		sections = append(sections, section)
 	}
@@ -5649,29 +5692,6 @@ func typedSupportFinalizerSupportCeiling(ac *types.AgentContext) (map[string]boo
 	return allowedLocations, allowedFiles
 }
 
-func suppressKnownFactsForTypedSupportFinalizer(ac *types.AgentContext) bool {
-	return ac != nil && ac.AgentName == types.AgentFinalizer && finalizerUsesTypedAnswerSupport(ac)
-}
-
-func suppressAnswerSymbolsForTypedSupportFinalizer(ac *types.AgentContext) bool {
-	return ac != nil && ac.AgentName == types.AgentFinalizer && finalizerUsesTypedAnswerSupport(ac)
-}
-
-func suppressSubjectMatchSummaryForTypedSupportFinalizer(ac *types.AgentContext) bool {
-	return ac != nil && ac.AgentName == types.AgentFinalizer && finalizerUsesTypedAnswerSupport(ac)
-}
-
-func suppressUnverifiedLeadsForTypedSupportFinalizer(ac *types.AgentContext) bool {
-	return ac != nil && ac.AgentName == types.AgentFinalizer && finalizerUsesTypedAnswerSupport(ac)
-}
-
-func shouldRenderStandaloneDataflowFindings(ac *types.AgentContext, findings string) bool {
-	if strings.TrimSpace(findings) == "" {
-		return false
-	}
-	return ac == nil || ac.AgentName != types.AgentFinalizer || !finalizerUsesTypedAnswerSupport(ac)
-}
-
 func supportPlanEntryFile(location string) string {
 	location = strings.TrimSpace(strings.ReplaceAll(location, `\`, `/`))
 	if location == "" {
@@ -6209,7 +6229,7 @@ func formatEvidenceOriginBoundaryHint(ac *types.AgentContext) string {
 	}
 	switch ac.Stage {
 	case types.StageExplore:
-		b.WriteString("- Use each origin's own producer (VCS tools, trace_query, log/perf triage, exec_command, grep or repo_map). Follow the current emit_investigation_complete schema: prefer matching native measurements; use aggregate_facts for independent counts, lists, scalars, absences or groupings.\n")
+		b.WriteString("- Use each origin's own producer (VCS tools, trace_query, log/perf triage, exec_command, grep or repo_map). Hand off findings once in the current completion narrative (native interpretation units when selected, otherwise reason). Follow the current emit_investigation_complete schema: prefer matching native measurements; use aggregate_facts for independent counts, lists, scalars, absences or groupings.\n")
 		b.WriteString("- Use `emit_evidence` only when you have a real current-checkout source anchor to cite. Old/deleted diff lines, stack-frame coordinates, command output rows, and zero-result searches are not current-source anchors.\n")
 	case types.StageExtract:
 		b.WriteString("- During extraction, preserve the origin label and requested output together. A VCS/diff/log/command aggregate can be principal without becoming an answer-symbol file:line slate.\n")

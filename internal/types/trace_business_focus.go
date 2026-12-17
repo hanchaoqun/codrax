@@ -102,6 +102,21 @@ func (m *MutableState) AcceptInvestigationCompleteWithBusinessSpanRef(reason str
 	return true
 }
 
+// HasAcceptedModelInvestigationCompletion distinguishes the validated tool
+// decision from a system completion such as the convergence-stall fallback.
+func (m *MutableState) HasAcceptedModelInvestigationCompletion() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	decision := m.traceBusinessFocus.active
+	if decision == nil {
+		decision = m.traceBusinessFocus.pending
+	}
+	return m.investigationComplete && decision != nil && decision.completionGeneration == m.investigationCompleteGeneration
+}
+
 // SettleTraceBusinessFocusDispatch is called only after the worker returns.
 // A failure consumes the ticket too: a later replay cannot revive its pending
 // choice. The caller supplies exact worker/error/output/cancellation checks.

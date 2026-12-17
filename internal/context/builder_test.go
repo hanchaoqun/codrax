@@ -11,6 +11,15 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+func TestOmitTraceAttachmentPreview(t *testing.T) {
+	t.Setenv("CODRAX_OMIT_TRACE_ATTACHMENT_PREVIEW", "1")
+	for _, name := range []types.AgentName{types.AgentPerfTriager, types.AgentExplorer, types.AgentFinalizer} {
+		if !shouldSuppressAttachedRuntimeTrace(&types.AgentContext{AgentName: name}, false) {
+			t.Fatalf("raw trace preview enabled for %s", name)
+		}
+	}
+}
+
 func TestBuildAgentContext(t *testing.T) {
 	bus := &types.BusContext{
 		PipelineStage:      types.StageExplore,
@@ -4941,10 +4950,10 @@ func TestShouldSuppressAttachedRuntimeLog_CompleteExternalStructuredFrames(t *te
 	if !bundle.IsExternalSource() {
 		t.Fatal("fixture must exercise an external structured log")
 	}
-	if !shouldSuppressAttachedRuntimeLog(&types.AgentContext{AgentName: types.AgentAnalyzer, LogTriage: bundle}) {
+	if !shouldSuppressAttachedRuntimeLog(&types.AgentContext{AgentName: types.AgentAnalyzer, LogTriage: bundle}, false) {
 		t.Fatal("complete artifact-local frame bundle should suppress the weaker raw-log channel")
 	}
-	if shouldSuppressAttachedRuntimeLog(&types.AgentContext{AgentName: types.AgentLogTriager, LogTriage: bundle}) {
+	if shouldSuppressAttachedRuntimeLog(&types.AgentContext{AgentName: types.AgentLogTriager, LogTriage: bundle}, false) {
 		t.Fatal("log producer must still receive the raw attachment")
 	}
 }

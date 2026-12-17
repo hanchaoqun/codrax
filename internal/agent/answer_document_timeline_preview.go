@@ -9,7 +9,8 @@ import "github.com/hanchaoqun/codrax/internal/types"
 type measurementHandoffPreview struct {
 	// Addresses original producer rows, not their position in a sample.
 	Grouping               *types.RuntimeMeasurementGrouping `json:"grouping,omitempty"`
-	Columns                []string                          `json:"columns"`
+	Columns                []string                          `json:"columns,omitempty"`
+	ColumnsRef             string                            `json:"columns_ref,omitempty"`
 	Rows                   [][]string                        `json:"rows"`
 	SourceRowIndices       []int                             `json:"source_row_indices,omitempty"`
 	RowIndexBase           *int                              `json:"row_index_base,omitempty"`
