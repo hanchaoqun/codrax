@@ -15,6 +15,8 @@ type DynamicContextUnit struct {
 	// Deferred is true for a unit the first pass only positions and the
 	// second pass renders.
 	Deferred bool
+	// Paged means Expanded remains available through read_frame_evidence.
+	Paged bool
 	// Text is the unit as the request carries it: what its producer returned,
 	// or what a unit that writes for itself wrote. It is empty when the
 	// producer had nothing to say for this dispatch.

@@ -730,7 +730,7 @@ func (e *answerDocumentEvaluator) buildInitialInstruction(ctx *types.AgentContex
 	defer func() {
 		instruction = trace.finishBudgeted(instruction)
 		e.dynamicContextStop, e.dynamicUnitsNotExecuted = trace.endOfConstruction(), trace.unitsNotExecuted()
-		if e.observeRequests {
+		if e.observeRequests || e.promptBudget != nil && pairedFrameEvidenceRequest(ctx) {
 			e.dynamicContext, e.dynamicUnits = instruction, trace.units
 		}
 	}()

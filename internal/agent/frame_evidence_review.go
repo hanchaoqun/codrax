@@ -84,6 +84,7 @@ func (h frameBundleHistory) project(messages []llm.Message) ([]llm.Message, bool
 }
 
 type frameEvidenceReview struct {
+	pair                 *pairEvidencePages
 	optional             map[string]bool
 	familyCount          int
 	publication          string
@@ -183,6 +184,9 @@ func (r *frameEvidenceReview) prefill(spare int) string {
 // Offer only unresolved groups. Keep every row of a selected group and
 // preserve producer order even when the caller lists groups out of order.
 func (r *frameEvidenceReview) readSchema() llm.ToolSchema {
+	if r.pair != nil {
+		return r.pair.schema()
+	}
 	var groups []string
 	for _, part := range r.details {
 		if !slices.Contains(groups, part.group) {
@@ -198,6 +202,9 @@ func (r *frameEvidenceReview) readSchema() llm.ToolSchema {
 }
 
 func (r *frameEvidenceReview) read(call *llm.ToolCall) string {
+	if r.pair != nil {
+		return r.pair.read(call)
+	}
 	var args struct {
 		Groups []string `json:"groups"`
 	}
