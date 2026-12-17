@@ -28,6 +28,7 @@ const (
 )
 
 type privateConversionDirPlatformState struct {
+	managed       bool
 	guard         *os.File
 	parent        windows.Handle
 	leaf          string
@@ -782,7 +783,18 @@ func clearPrivateConversionDirWindowsReadOnly(handle windows.Handle) error {
 	return nil
 }
 
+func prepareManagedOutputGuard(state *privateConversionDirPlatformState) error {
+	state.managed = true
+	return switchConversionDeleteAccess(&state.guard, true, false)
+}
+
 func removePrivateConversionDirRootPlatform(path string, identity os.FileInfo, state *privateConversionDirPlatformState) error {
+	if state.managed {
+		if err := switchConversionDeleteAccess(&state.guard, true, true); err != nil {
+			return err
+		}
+		state.managed = false
+	}
 	if err := validatePrivateConversionDirIdentityPlatform(path, identity, state); err != nil {
 		return err
 	}

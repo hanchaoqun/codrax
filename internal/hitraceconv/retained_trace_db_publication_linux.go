@@ -163,7 +163,7 @@ func publishSealedConversionFilePlatform(
 	}
 	if linkErr != nil && linked {
 		borrowed := publishedConversionFilePlatformState{parentFD: outputParent.parentFD}
-		linkErr = traceDBJoinPreservingSingle(linkErr, removePublishedConversionFilePlatform(&borrowed, leaf, temp, kind))
+		linkErr = traceDBJoinPreservingSingle(linkErr, removePublishedConversionFilePlatform(&borrowed, leaf, &temp, kind))
 	}
 	if linkErr != nil {
 		return nil, fmt.Errorf("atomically publish %s generation: %w", kind.diagnosticName(), linkErr)
@@ -171,7 +171,7 @@ func publishSealedConversionFilePlatform(
 	platform, err := duplicatePublishedConversionParentPlatform(outputParent, kind)
 	if err != nil {
 		borrowed := publishedConversionFilePlatformState{parentFD: outputParent.parentFD}
-		removeErr := removePublishedConversionFilePlatform(&borrowed, leaf, temp, kind)
+		removeErr := removePublishedConversionFilePlatform(&borrowed, leaf, &temp, kind)
 		return nil, traceDBJoinPreservingSingle(err, removeErr)
 	}
 	publication, err = newRetainedTraceDBPublication(temp, platform, kind, leaf, bindingPath, authorityPath, source.Size())
@@ -257,7 +257,7 @@ func publishLinuxNamedPublicationTemp(parentFD int, tempLeaf, finalLeaf string, 
 	if err := unix.Unlinkat(parentFD, tempLeaf, 0); err != nil {
 		return traceDBJoinPreservingSingle(
 			fmt.Errorf("detach named %s publication compatibility binding: %w", kind.diagnosticName(), err),
-			removePublishedConversionFilePlatform(&borrowed, finalLeaf, file, kind),
+			removePublishedConversionFilePlatform(&borrowed, finalLeaf, &file, kind),
 		)
 	}
 	return nil
