@@ -2,7 +2,6 @@ package render
 
 import (
 	"fmt"
-	"math"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -49,13 +48,9 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 	var b strings.Builder
 	var primary strings.Builder
 
-	frameDifference := renderTraceFrameOpening(doc.VerifiedTraceComparison, doc.Blocks, docLang)
 	var pairBody string
 	if docLang == answerDocLangZH {
-		if pair := RenderFrameCostDifference(doc.VerifiedTraceComparison); pair != "" {
-			frameDifference, pairBody, _ = strings.Cut(pair, "\n\n")
-			frameDifference += "\n\n"
-		}
+		pairBody = RenderFrameCostDifference(doc.VerifiedTraceComparison)
 	}
 	var workOpening, workDetails string
 	var mainLead *types.TraceFrameOperation
@@ -75,7 +70,6 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 		}
 	}
 	var appendix strings.Builder
-	b.WriteString(frameDifference)
 	renderAnswerDocV2ExactResolution(&primary, doc.ExactResolution, docLang)
 	b.WriteString(primary.String())
 	renderedScopeDisclosures := map[types.ScopeDisclosureKind]bool{}
@@ -107,13 +101,6 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 			// The measured opening is authoritative.
 			blk.Text, blk.Title = "", ""
 		}
-		if pairBody != "" && authored && blk.Kind == types.BlockSummary {
-			_, blk.Text, _ = strings.Cut(strings.TrimSpace(blk.Text), "\n\n")
-			blk.Title = ""
-		} else if frameDifference != "" && blk.Kind == types.BlockSummary && strings.HasPrefix(strings.TrimSpace(blk.Text), "这两份 Trace 的主要差异是") {
-			// The verified delta owns the opening. Keep any later model prose.
-			_, blk.Text, _ = strings.Cut(strings.TrimSpace(blk.Text), "\n\n")
-		}
 		if doc.HideFrameIntakeReview && blk.SystemGeneratedKind == types.AnswerSystemGeneratedBlockUnknown {
 			var show bool
 			blk, show = publicFrameAnswerBlock(blk)
@@ -127,7 +114,7 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 		if pairBody != "" {
 			slot = strings.ReplaceAll(slot, "_", "-")
 			section = &appendix
-			if authored && blk.Kind == types.BlockSection && (slot == "pair-cause" || slot == "pair-offset") {
+			if authored && (blk.Kind == types.BlockSummary || blk.Kind == types.BlockSection && (slot == "pair-cause" || slot == "pair-offset")) {
 				section = &prose
 			}
 		}
@@ -316,102 +303,6 @@ func RenderAnswerDocumentSurfaces(doc *types.AnswerDocumentV2, lang string) type
 		surfaces.ComparisonReport = &comparison
 	}
 	return surfaces
-}
-
-func renderTraceFrameOpening(evidence *types.TraceFrameComparisonEvidence, blocks []types.AnswerBlock, lang answerDocLang) string {
-	if lang != answerDocLangZH || evidence == nil || evidence.Window == nil || evidence.Window.Delta == nil {
-		return ""
-	}
-	delta := *evidence.Window.Delta
-	prefix := "这两份 Trace 的主要差异是"
-	direction, factorWord := "长", "增量"
-	if delta < 0 {
-		direction, factorWord = "短", "降幅"
-	}
-	var duration string
-	if delta == 0 {
-		duration = "两个所选帧总时长相同"
-	} else {
-		duration = fmt.Sprintf("目标帧比基线帧%s %.3f ms", direction, math.Abs(float64(delta))/1e6)
-	}
-	// Lock-holder evidence also exists for frames without a render task.
-	// Compare only waits at the same site with work aligned on both captures.
-	var lockLead string
-	var largest float64
-	for _, lock := range evidence.LockWork {
-		wait := lock.Current.WaitMs - lock.Baseline.WaitMs
-		if wait*float64(delta) <= 0 || math.Abs(wait) <= largest {
-			continue
-		}
-		change := "增加"
-		if wait < 0 {
-			change = "减少"
-		}
-		for _, group := range lock.Groups {
-			if !group.Paired {
-				continue
-			}
-			var running float64
-			for i, item := range group.Current {
-				running += item.RunningMs - group.Baseline[i].RunningMs
-			}
-			if running*wait <= 0 {
-				continue
-			}
-			largest = math.Abs(wait)
-			lockLead = fmt.Sprintf("%s%s，目标线程 %d 等待线程 %d 释放锁的时间%s %.3f ms，等待期间持锁方执行 %s 的 CPU 时间%s %.3f ms。\n\n", prefix, duration, lock.Current.WaiterTID, lock.Current.HolderTID, change, largest, group.Name, change, math.Abs(running))
-			break
-		}
-	}
-	if lockLead != "" {
-		return lockLead
-	}
-	for _, block := range blocks {
-		if block.Kind != types.BlockSummary || block.ID != types.TraceComparisonFindingBlockID {
-			continue
-		}
-		first, _, _ := strings.Cut(strings.TrimSpace(block.Text), "\n\n")
-		finding, ok := strings.CutPrefix(first, prefix)
-		finding = strings.Trim(finding, " ：。")
-		if ok && finding != "" {
-			return prefix + finding + "，" + duration + "。\n\n"
-		}
-	}
-	lead := prefix + duration
-	if delta != 0 && evidence.BaselineJoint != nil && evidence.BaselineJoint.EffectiveStatesNS != nil &&
-		evidence.CurrentJoint != nil && evidence.CurrentJoint.EffectiveStatesNS != nil {
-		return lead + "。\n\n"
-	}
-	var dominant *types.TraceComparisonFact
-	for _, state := range evidence.States {
-		if state.Delta != nil && *state.Delta != 0 && (delta == 0 || (*state.Delta > 0) == (delta > 0)) &&
-			(dominant == nil || math.Abs(float64(*state.Delta)) > math.Abs(float64(*dominant.Delta))) {
-			dominant = state
-		}
-	}
-	if dominant != nil {
-		names := map[string]string{
-			"thread.running_wall_time":                  "运行时间",
-			"thread.sleep_wall_time":                    "可中断睡眠",
-			"thread.runnable_wall_time":                 "等 CPU 的时间",
-			"thread.d_state_excluding_io_wall_time":     "不可中断等待",
-			"thread.scheduler_marked_io_wait_wall_time": "调度器标记的 I/O 等待",
-		}
-		if name := names[dominant.Metric]; name != "" {
-			if delta == 0 {
-				change := "增加"
-				if *dominant.Delta < 0 {
-					change = "减少"
-				}
-				return fmt.Sprintf("%s总时长相同，主线程的%s%s %.3f ms。\n\n", prefix, name, change, math.Abs(float64(*dominant.Delta))/1e6)
-			}
-			lead += "，最大" + factorWord + "在主线程的" + name
-		}
-	}
-	if delta == 0 {
-		return "这两份 Trace 的所选帧总时长相同。\n\n"
-	}
-	return lead + "。\n\n"
 }
 
 func renderVerifiedTraceComparison(b *strings.Builder, evidence *types.TraceFrameComparisonEvidence, lang answerDocLang) {
@@ -1121,11 +1012,8 @@ func renderV2BlockSummary(b *strings.Builder, blk types.AnswerBlock, lang answer
 	}
 	if text := renderUserSurfaceProseText(blk.Text); text != "" {
 		if lang == answerDocLangZH {
-			for _, prefix := range []string{"这帧的主要问题是", "这两份 Trace 的主要差异是"} {
-				if detail, ok := strings.CutPrefix(text, prefix+"："); ok {
-					text = prefix + strings.TrimSpace(detail)
-					break
-				}
+			if detail, ok := strings.CutPrefix(text, "这帧的主要问题是："); ok {
+				text = "这帧的主要问题是" + strings.TrimSpace(detail)
 			}
 		}
 		b.WriteString(text)

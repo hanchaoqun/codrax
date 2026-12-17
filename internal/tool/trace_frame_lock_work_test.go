@@ -172,7 +172,7 @@ func TestPreparedFramePairPublishesRepeatedLockHolderWork(t *testing.T) {
 	const lockLead = "**目标帧发生锁竞争，帧线程 TID 110 被持锁线程 TID 730 阻塞 40.900 ms。**"
 	beforeLock, lockSection, foundLock := strings.Cut(strings.TrimSpace(surfaces.Answer), lockLead)
 	lead, _, _ := strings.Cut(lockSection, "\n\n")
-	if !foundLock || !strings.HasPrefix(beforeLock, "这两份 Trace 的主要差异是目标帧比基线帧长 11.000 ms，目标线程 110 等待线程 730 释放锁的时间增加 11.000 ms，等待期间持锁方执行 process_batch_item 的 CPU 时间增加 11.000 ms。\n\n"+opening+"\n\n") ||
+	if !foundLock || !strings.HasPrefix(beforeLock, opening+"\n\n") ||
 		strings.Contains(beforeLock, "### 双侧锁等待与持锁侧证据") ||
 		!strings.Contains(lead, "持锁线程的供给差异体现在频率上") ||
 		!strings.Contains(lead, "各次运行时加权频率均为 1000 MHz、耗时均为 12.000 ms。基线也发生锁竞争") ||

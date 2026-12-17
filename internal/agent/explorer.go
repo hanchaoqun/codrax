@@ -3865,7 +3865,7 @@ func renderExplorerTraceFramePairGuide(ctx *types.AgentContext) string {
 	} else if !pair.BaselineSpecified {
 		b.WriteString("- Use trace_query comparison with target_frame_vsync and two frame_catalog sides to lock a native reference. Reuse its exact frame windows and native statistics throughout this pass.\n")
 	}
-	b.WriteString("- Explain which concrete work or dependency changed between the selected frames. Account for scheduler state deltas within that work and show what offset them. When the prepared comparison already locates those changes, use it directly. Only investigate an uncovered material contributor.\n")
+	b.WriteString("- Explain which concrete work or dependency changed between the selected frames. Account for scheduler state deltas within that work and show what offset them. When the prepared comparison already locates those changes, use it directly. Before each follow-up identify a missing operand or dependency that could change the explanation. Look for one-sided work as well as matched differences. Missing markers are not zero. Check relevant coverage and the actual wait endpoint on its own side. Do not repeat a query with the same scope and inputs. If no available probe can resolve the gap, report it and close.\n")
 	if prepared {
 		fmt.Fprintf(&b, "- Start with the bound comparison evidence below. Reuse its phases, states, and source references. When those answer the requested axes, close now. If a necessary fact is uncovered, query that fact only. The host hands the receipts to Finalizer directly.\n%s\n", measurement.Summary)
 	} else if pair.Current.HasWindow() && pair.Baseline.HasWindow() {

@@ -8,7 +8,7 @@ func RuntimeNativeFactDisplaySelections(rm *RequestModel, contract *RuntimeMeasu
 		return nil
 	}
 	var selected []AnswerRuntimeMeasurementReceipt
-	choices := contract.Choices()
+	choices := contract.Offer()
 	defaults := map[string]int{}
 	for _, table := range choices {
 		if table.DefaultPresentation {

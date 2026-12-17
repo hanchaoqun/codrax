@@ -51,6 +51,9 @@ func materializeNativeFactDisplay(doc *types.AnswerDocumentV2, ctx *types.BusCon
 				}
 				canonical := receipt
 				canonical.EventSelection = nil
+				// Only the display key uses the representative. The authored
+				// block stays bound to its original witness and receipt.
+				canonical.ObservationID, canonical.View = view.RuntimeMeasurementContract.OfferedSelector(canonical.ObservationID, canonical.View)
 				key := types.RuntimeMeasurementDisplayKey(canonical, view.RuntimeMeasurementContract)
 				selected[key] = append(selected[key], *receipt.BoundTable)
 			}

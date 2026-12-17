@@ -67,7 +67,7 @@ func TestTraceAnswerStartsWithOneUntitledConclusion(t *testing.T) {
 	ctx.AttachedHitrace = "trace.ftrace"
 	rm := &ctx.AnalysisIR.RequestModel
 	const frame = "这帧的主要问题是"
-	const comparison = "这两份 Trace 的主要差异是"
+	const comparison = "Choose the strongest supported comparison in your own words"
 	for _, test := range []struct {
 		name       string
 		frame      bool
@@ -85,7 +85,7 @@ func TestTraceAnswerStartsWithOneUntitledConclusion(t *testing.T) {
 			rm.RuntimeQuestionProfile = &types.RuntimeQuestionProfile{FrameCausalityRequested: test.frame}
 			rm.RuntimeArtifactScopeProfile.Comparison = test.comparison
 			got := (&answerDocumentEvaluator{}).BuildInitialInstruction(ctx, nil)
-			for _, phrase := range []string{frame, comparison} {
+			for _, phrase := range []string{frame, comparison, "这两份 Trace 的主要差异是"} {
 				if strings.Contains(got, phrase) != (phrase == test.want) {
 					t.Fatalf("opening guidance %q: %s", phrase, got)
 				}

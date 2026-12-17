@@ -188,3 +188,84 @@ func pairedLockWaitConflict(block, claim string, pair types.TraceFrameLockWaitCo
 	return fmt.Errorf("block %q: %q contradicts the verified actual lock-wait delta %+.3f ms for %s. State the verified actual waiter-side measurement, and leave priority-inversion candidate attribution separately qualified",
 		block, claim, *pair.DeltaMs, strings.Join(pair.Path, " / "))
 }
+
+// A citation belongs to one capture, one scheduler wait and one peer span.
+// Native binding has already checked containment and waker identity.
+func framePeerReferences(e *types.TraceFrameComparisonEvidence) map[string]string {
+	refs := map[string]string{}
+	for i, f := range []*types.TraceFrameJointAnalysis{e.BaselineJoint, e.CurrentJoint} {
+		if f == nil {
+			continue
+		}
+		for _, w := range f.PhaseWaits {
+			for _, l := range w.WakerLocks {
+				key := fmt.Sprintf("[[peer:%s:%d:%d]]", []string{"baseline", "target"}[i], w.Wait.LineStart, l.Span.LineStart)
+				phase := w.Phase
+				if phase == "" {
+					phase = "未定位阶段"
+				}
+				refs[key] = fmt.Sprintf("%s帧 %d（%s）%s 等待 [%.6f, %.6f) 秒内，唤醒线程 %s-%d 在 %s 的锁竞争打点为 %.3f ms（L%d–%d）。时间重叠不足以证明因果。", []string{"基线", "目标"}[i], f.Frame.ID, phase, w.Object, w.Wait.StartTs, w.Wait.EndTs, w.Waker.Comm, w.Waker.PID, l.Site, (l.Span.EndTs-l.Span.StartTs)*1000, l.Span.LineStart, l.Span.LineEnd)
+			}
+		}
+	}
+	return refs
+}
+
+// Match only an explicit comparison of the two whole frames, never a
+// phase duration, percentage, unlabelled magnitude or secondary interval.
+var frameTotalClaim = regexp.MustCompile(`目标帧\s*([0-9]*)\s*比基线帧\s*([0-9]*)\s*(慢|快|长|短)\s*([0-9]+(?:\.[0-9]+)?)\s*(?:ms\b|毫秒)`)
+
+func validateFrameTotalClaim(text string, e *types.TraceFrameComparisonEvidence) error {
+	if e.Window == nil || e.Window.Delta == nil {
+		return nil
+	}
+	for _, m := range frameTotalClaim.FindAllStringSubmatch(text, -1) {
+		if m[1] != "" && m[1] != strconv.FormatUint(e.Pair.Current.ID, 10) || m[2] != "" && m[2] != strconv.FormatUint(e.Pair.Baseline.ID, 10) {
+			return fmt.Errorf("summary names an unbound frame in %q; use target %d and baseline %d", m[0], e.Pair.Current.ID, e.Pair.Baseline.ID)
+		}
+		want := float64(*e.Window.Delta) / 1e6
+		if m[3] == "快" || m[3] == "短" {
+			want = -want
+		}
+		_, fraction, _ := strings.Cut(m[4], ".")
+		got, err := strconv.ParseFloat(m[4], 64)
+		if err != nil || want <= 0 || math.Abs(got-want) > 0.5*math.Pow10(-len(fraction)) {
+			return fmt.Errorf("summary frame difference %q conflicts with verified target minus baseline %+.6f ms", m[0], float64(*e.Window.Delta)/1e6)
+		}
+	}
+	return nil
+}
+
+func bindFramePeerReferences(doc *types.AnswerDocumentV2, e *types.TraceFrameComparisonEvidence) error {
+	var refs map[string]string
+	pending := map[int]string{}
+	for i, b := range doc.Blocks {
+		if b.SystemGeneratedKind != "" || !strings.Contains(b.Text, "[[peer:") {
+			continue
+		}
+		if refs == nil {
+			refs = framePeerReferences(e)
+		}
+		var out strings.Builder
+		rest := b.Text
+		for {
+			before, after, found := strings.Cut(rest, "[[peer:")
+			out.WriteString(before)
+			if !found {
+				break
+			}
+			id, tail, closed := strings.Cut(after, "]]")
+			fact, ok := refs["[[peer:"+id+"]]"]
+			if !closed || !ok || b.Kind != types.BlockSection {
+				return fmt.Errorf("block %q: use only a supplied peer reference in a section, keeping its side, wait line and peer lock line together, or omit the unsupported claim", b.ID)
+			}
+			out.WriteString("\n\n" + fact + "\n\n")
+			rest = tail
+		}
+		pending[i] = strings.TrimSpace(out.String())
+	}
+	for i, text := range pending {
+		doc.Blocks[i].Text = text
+	}
+	return nil
+}
