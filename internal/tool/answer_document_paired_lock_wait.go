@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hanchaoqun/codrax/internal/render"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -236,11 +237,47 @@ func validateFrameTotalClaim(text string, e *types.TraceFrameComparisonEvidence)
 	return nil
 }
 
+var metricReference = regexp.MustCompile(`\[\[metric:[^\]\n]*\]\]`)
+var explicitMilliseconds = regexp.MustCompile(`[0-9]\s*(?:ms\b|毫秒)`)
+
 func bindFramePeerReferences(doc *types.AnswerDocumentV2, e *types.TraceFrameComparisonEvidence) error {
+	metrics := render.FrameMetricReferences(e)
 	var refs map[string]string
 	pending := map[int]string{}
 	for i, b := range doc.Blocks {
-		if b.SystemGeneratedKind != "" || !strings.Contains(b.Text, "[[peer:") {
+		if b.SystemGeneratedKind != "" {
+			continue
+		}
+		if len(metrics) > 0 && b.Kind == types.BlockSummary && explicitMilliseconds.MatchString(b.Text) {
+			// A retained draft may already contain the expanded measurements.
+			rest := b.Text
+			for _, label := range metrics {
+				rest = strings.ReplaceAll(rest, label, "")
+			}
+			if explicitMilliseconds.MatchString(rest) {
+				return &frameSummaryMetricError{fmt.Errorf("block %q: use the supplied [[metric:...]] references for summary durations or omit the numbers. Keep scope and delta together", b.ID)}
+			}
+		}
+		if strings.Contains(b.Text, "[[metric:") {
+			if b.Kind != types.BlockSummary && b.Kind != types.BlockSection {
+				return fmt.Errorf("block %q: metric references require summary or section text", b.ID)
+			}
+			b.Text = metricReference.ReplaceAllStringFunc(b.Text, func(key string) string {
+				if v, ok := metrics[key]; ok {
+					return v
+				}
+				return key
+			})
+			if strings.Contains(b.Text, "[[metric:") {
+				err := fmt.Errorf("block %q: unknown scope or metric, use a supplied reference or omit it", b.ID)
+				if b.Kind == types.BlockSummary {
+					return &frameSummaryMetricError{err}
+				}
+				return err
+			}
+			pending[i] = b.Text
+		}
+		if !strings.Contains(b.Text, "[[peer:") {
 			continue
 		}
 		if refs == nil {

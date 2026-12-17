@@ -2684,7 +2684,7 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 
 		caliberPatch := pendingCaliberPatch
 		pendingCaliberPatch = nil
-		if caliberPatch != nil && effectiveToolNames["emit_answer_document"] && rootCausePatch == nil && len(receiptChoices) == 0 {
+		if caliberPatch != nil && effectiveToolNames[caliberPatch.schema.Name] && rootCausePatch == nil && len(receiptChoices) == 0 {
 			requestMessages = []llm.Message{caliberPatch.message}
 			effectiveTools = []llm.ToolSchema{caliberPatch.schema}
 			effectiveToolNames = toolSchemaNameSet(effectiveTools)

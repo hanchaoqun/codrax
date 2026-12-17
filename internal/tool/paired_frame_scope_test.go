@@ -49,3 +49,34 @@ func TestPairedFrameSignedTotal(t *testing.T) {
 		}
 	}
 }
+
+func TestPairedFrameBoundMetricScopes(t *testing.T) {
+	frame := func(sleep int64, phaseSleep float64) *types.TraceFrameJointAnalysis {
+		return &types.TraceFrameJointAnalysis{
+			Frame:          types.TraceFrameAnchor{StartNS: 1e9, EndNS: 2e9, TID: 18},
+			AnalysisWindow: types.ObservationSpan{StartTs: 1, EndTs: 2},
+			RenderTask:     types.ObservationSpan{StartTs: 1.1, EndTs: 1.5},
+			MainStatesNS:   map[string]int64{"s_sleep": sleep},
+			MainWork:       []types.TraceFrameOperation{{Kind: "layout", Within: "draw", Count: 2, SleepMs: phaseSleep}},
+		}
+	}
+	d := int64(0)
+	e := &types.TraceFrameComparisonEvidence{Window: &types.TraceComparisonFact{Delta: &d}, BaselineJoint: frame(12e6, 8), CurrentJoint: frame(16e6, 5)}
+	doc := &types.AnswerDocumentV2{Blocks: []types.AnswerBlock{{Kind: types.BlockSummary, Text: "[[metric:frame.s_sleep]]，但[[metric:phase.draw/layout.s_sleep]]。"}}}
+	for range 2 {
+		if err := bindFramePeerReferences(doc, e); err != nil || doc.Blocks[0].Text != "整帧主线程睡眠+4.000 ms，但绘制阶段内布局内主线程睡眠-3.000 ms。" {
+			t.Fatalf("%v %v", err, doc.Blocks[0].Text)
+		}
+	}
+	for _, bad := range []string{"整帧睡眠减少 3 ms", "[[metric:frame.running]]", "[[metric:phase./layout.s_sleep]]", "[[metric:frame.s_sleep"} {
+		doc.Blocks[0].Text = bad
+		if bindFramePeerReferences(doc, e) == nil {
+			t.Fatal(bad)
+		}
+	}
+	doc.Blocks[0].Text = "[[metric:frame.s_sleep]]"
+	e.CurrentJoint.AnalysisWindow.EndTs = 3
+	if bindFramePeerReferences(doc, e) == nil {
+		t.Fatal("wide window accepted")
+	}
+}
