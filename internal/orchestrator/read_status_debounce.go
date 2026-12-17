@@ -28,6 +28,11 @@ func (o *Orchestrator) SetEmitter(emit render.EventEmitter) {
 		if o.suppressReadStatusEvent(ev) {
 			return
 		}
+		// Stage and node endings precede retry policy. Only a subsequent
+		// retry notice or adapter event can announce another attempt.
+		if ev.Error != "" && (ev.Kind == render.EventStageEnd || ev.Kind == render.EventTaskNodeEnd) {
+			ev.AttemptOnly = true
+		}
 		emit(ev)
 	}
 }

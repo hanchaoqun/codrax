@@ -36,6 +36,7 @@ const (
 	activityRepoMapScanning                // local repomap index parse (with file counts)
 	activityLightRoute                     // REPL light route with no LLM/pipeline task rows
 	activityErrorRecoverable               // EventTaskNodeEnd with recoverable error, before requeue
+	activityAttemptEnded                   // a failed attempt, no retry decision
 	activityErrorFatal                     // terminal error before StopSpinner
 	activityCancelled                      // Ctrl+C path before StopSpinner
 )
@@ -188,6 +189,8 @@ func activityPhrase(s activityState, lang string) string {
 			return "错误恢复中"
 		}
 		return "Recovering"
+	case activityAttemptEnded:
+		return stagePhrase("", lang, stagePhraseAttempt)
 	case activityErrorFatal:
 		if zh {
 			return "已失败"
@@ -296,11 +299,14 @@ type activityGlyphKind int
 const (
 	activityGlyphSpinner     activityGlyphKind = iota // animated braille frame
 	activityGlyphRecoverable                          // ↻ yellow frozen
+	activityGlyphWarning                              // neutral warning
 	activityGlyphFatal                                // ✗ red frozen
 )
 
 func activityGlyphFor(kind activityKind) activityGlyphKind {
 	switch kind {
+	case activityAttemptEnded:
+		return activityGlyphWarning
 	case activityRetrying, activitySwitchingProvider, activityErrorRecoverable:
 		return activityGlyphRecoverable
 	case activityErrorFatal, activityCancelled:

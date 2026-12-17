@@ -44,6 +44,7 @@ type taskRow struct {
 	endTime     time.Time // zero while running
 	okFinished  bool      // true when endTime > 0 and error == ""
 	errorMsg    string    // populated by EventStageEnd with non-empty Error
+	attemptOnly bool      // retry disposition not yet known
 	detail      string    // latest tool/iteration/sub-task description
 	detailDone  bool      // true when detail refers to a completed tool call
 	detailStart time.Time // for the "current detail elapsed" display

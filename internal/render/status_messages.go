@@ -121,6 +121,7 @@ const (
 	stagePhrasePending
 	stagePhraseFailed
 	stagePhraseRetry
+	stagePhraseAttempt
 )
 
 // stagePhrase returns the localized "primary" label for a normalized
@@ -156,6 +157,12 @@ const (
 // label like "ExtractorAgent(extract)".
 func stagePhrase(key string, lang string, state stagePhraseState) string {
 	zh := isZh(lang)
+	if state == stagePhraseAttempt {
+		if zh {
+			return "本次尝试未完成"
+		}
+		return "Attempt did not complete"
+	}
 	type quint struct{ run, done, pending, failed, retry string }
 	// Label vocabulary discipline (post-2026-04-30 audit triggered
 	// by user feedback "整理结论 / 校核分析结论 / 生成最终答案

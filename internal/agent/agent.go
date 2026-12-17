@@ -2687,11 +2687,10 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 			// "No transcript available", and trips R4 fail-loud for
 			// a worthless final answer.
 			//
-			// Side-effect only: ParseOutput writes onto the shared
-			// ctx.Mutable (SetTurnAArtifacts / EvidenceClosure / etc.).
-			// The returned StageOutput is discarded; the original LLM
-			// error still propagates so the orchestrator treats the
-			// window as failed and the force-finalize path engages.
+			// Preserve shared state and the structured StageOutput, but
+			// not a completion diagnosis made from an interrupted turn.
+			// In particular, a missing emit is only authoritative after
+			// a completed response, never after a failed request.
 			//
 			// Finalizer preview chunks remain UI-only on transient
 			// EOF/stall. Do not synthesize an assistant message from a
@@ -2706,9 +2705,7 @@ func (b *BaseAgent) Execute(ctx *types.AgentContext, sk *skill.Config) (*StageOu
 			if output == nil {
 				output = &StageOutput{}
 			}
-			if output.Error == "" {
-				output.Error = fmt.Sprintf("LLM call failed: %v", err)
-			}
+			output.Error = fmt.Sprintf("LLM call failed: %v", err)
 			output.ToolResults = allToolResults
 			output.MCPResponses = allMCPResponses
 			if output.MissingPiece == "" {
