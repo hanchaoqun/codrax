@@ -13,7 +13,9 @@ import (
 	"fmt"
 	"io"
 	mrand "math/rand/v2"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strings"
@@ -385,7 +387,7 @@ func (o *OpenAIAdapter) StreamingLivenessWatchdogEnabled() bool {
 }
 
 // RetryMaxAttempts returns the resolved attempt count for the
-// transient-error retry loop (429 / 5xx).
+// transient-error retry loop.
 func (o *OpenAIAdapter) RetryMaxAttempts() int { return o.retryMaxAttempts }
 
 // StreamFirstByteTimeout implements StreamFirstByteTimeoutReporter:
@@ -408,6 +410,9 @@ func retryReasonForError(err error) string {
 	}
 	if errors.Is(err, ErrStreamEmpty) {
 		return "empty stream"
+	}
+	if errors.Is(err, errUndeliveredTLSTimeout) {
+		return "TLS handshake timeout"
 	}
 	if ae, ok := err.(*apiError); ok {
 		if ae.QuotaError {
@@ -505,6 +510,8 @@ func (o *OpenAIAdapter) Chat(ctx context.Context, messages []Message, tools []To
 		// L1 retry policy:
 		//   - HTTP 429 / 5xx (isRetryable): always — provider may
 		//     clear after backoff (rate limit / deployment rotation)
+		//   - TLS handshake timeout before any connection delivery:
+		//     the POST could not have reached the model.
 		//   - ErrStreamFirstByteTimeout: provably safe — by
 		//     definition no callback fired before this error so a
 		//     fresh attempt cannot duplicate user-visible state
@@ -521,8 +528,12 @@ func (o *OpenAIAdapter) Chat(ctx context.Context, messages []Message, tools []To
 		//     duplicate. Outer layers (force-finalize) handle these
 		//     after L1 returns, with the streaming partial-salvage
 		//     path picking up whatever was already streamed.
-		if !isRetryable(err) && !errors.Is(err, ErrStreamFirstByteTimeout) && !errors.Is(err, ErrStreamEmpty) {
+		if !isRetryable(err) && !errors.Is(err, ErrStreamFirstByteTimeout) && !errors.Is(err, ErrStreamEmpty) &&
+			!errors.Is(err, errUndeliveredTLSTimeout) {
 			return Response{}, err
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			return Response{}, cerr
 		}
 
 		// Backoff schedule (last attempt fires without a trailing sleep):
@@ -582,13 +593,42 @@ func (o *OpenAIAdapter) Chat(ctx context.Context, messages []Message, tools []To
 	return Response{}, fmt.Errorf("%w: %w", ErrAllRetriesExhausted, lastErr)
 }
 
+var errUndeliveredTLSTimeout = errors.New("TLS timed out before request delivery")
+
+// Go's TLS handshake timeout type is private. Require the actual error
+// reported by TLSHandshakeDone in this Do, not a timeout string or a generic
+// net.Error. A connection acquired on ANY hop (including a redirect) vetoes
+// replay. Hooks may run concurrently or outlive Do on speculative dials.
+func doChatHTTP(client *http.Client, req *http.Request) (*http.Response, error) {
+	var delivered atomic.Bool
+	var handshakeTimeout atomic.Pointer[error]
+	trace := &httptrace.ClientTrace{
+		GotConn:      func(httptrace.GotConnInfo) { delivered.Store(true) },
+		WroteHeaders: func() { delivered.Store(true) },
+		WroteRequest: func(httptrace.WroteRequestInfo) { delivered.Store(true) },
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				handshakeTimeout.Store(&err)
+			}
+		},
+	}
+	resp, err := client.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	if err != nil && resp == nil && req.Context().Err() == nil && !delivered.Load() &&
+		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		if cause := handshakeTimeout.Load(); cause != nil && errors.Is(err, *cause) {
+			return nil, fmt.Errorf("%w: %w", errUndeliveredTLSTimeout, err)
+		}
+	}
+	return resp, err
+}
+
 func (o *OpenAIAdapter) doRequest(ctx context.Context, bodyBytes []byte) (Response, error) {
 	for authAttempt := 0; authAttempt < 2; authAttempt++ {
 		req, err := o.newChatRequest(ctx, bodyBytes, false)
 		if err != nil {
 			return Response{}, err
 		}
-		httpResp, err := o.httpClient.Do(req)
+		httpResp, err := doChatHTTP(o.httpClient, req)
 		if err != nil {
 			return Response{}, fmt.Errorf("http request: %w", err)
 		}
@@ -702,7 +742,7 @@ func (o *OpenAIAdapter) doStreamRequestOnce(ctx context.Context, bodyBytes []byt
 		logging.Warning("[llm/stream] no response headers for %v (firstByteTimeout=%v); aborting", time.Since(preHeaderStart), firstByteTimeout)
 		cancel()
 	})
-	httpResp, err := o.streamHTTPClient.Do(req)
+	httpResp, err := doChatHTTP(o.streamHTTPClient, req)
 	if !preHeaderTimer.Stop() {
 		<-preHeaderDone
 	}
