@@ -16,11 +16,25 @@ type TraceRuntimeAccountScope struct {
 	WindowKnown                         bool
 }
 
+// FormatTraceTimeRange preserves the established microsecond display where
+// it round-trips, and keeps finer native endpoints distinguishable otherwise.
+// The caller owns validity, selection and inclusion of the endpoints.
+func FormatTraceTimeRange(start, end float64, separator string) string {
+	format := func(v float64) string {
+		s := strconv.FormatFloat(v, 'f', 6, 64)
+		if back, err := strconv.ParseFloat(s, 64); err == nil && back == v {
+			return s
+		}
+		return strconv.FormatFloat(v, 'g', -1, 64)
+	}
+	return format(start) + separator + format(end)
+}
+
 // FormatTraceRuntimeAccountWindow formats only a producer-owned query ruler;
 // absent endpoints must not render as a fictitious zero-length window.
 func FormatTraceRuntimeAccountWindow(start, end float64, lang string) string {
 	if traceQueryScopeWindowPresent(start, end) {
-		return fmt.Sprintf("%.6f..%.6f", start, end)
+		return FormatTraceTimeRange(start, end, "..")
 	}
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "zh") {
 		return "查询范围未明确"

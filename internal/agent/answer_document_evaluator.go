@@ -7260,7 +7260,7 @@ func answerDocRuntimeFactAuthorityRowWithIdentity(record types.ObservationRecord
 		}
 		queryWindow := "unknown"
 		if start, end, known := types.TraceObservationContinuousQueryWindow(ref); known {
-			queryWindow = fmt.Sprintf("%.6f..%.6f", start, end)
+			queryWindow = types.FormatTraceTimeRange(start, end, "..")
 			if answerDocSchedulerConcurrencyPredicate(predicate) {
 				queryWindow = answerDocCausalIOQueryWindow(record)
 			}
@@ -7278,7 +7278,7 @@ func answerDocRuntimeFactAuthorityRowWithIdentity(record types.ObservationRecord
 		}
 	}
 	if record.Span.EndTs > record.Span.StartTs {
-		parts = append(parts, fmt.Sprintf("%s=`%.6f..%.6f`", intervalLabel, record.Span.StartTs, record.Span.EndTs))
+		parts = append(parts, fmt.Sprintf("%s=`%s`", intervalLabel, types.FormatTraceTimeRange(record.Span.StartTs, record.Span.EndTs, "..")))
 	}
 	appendNote := func(label, key string) {
 		if value := traceQueryObservationSupplementNoteValue(record, key); value != "" {
