@@ -3781,7 +3781,7 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 					Severity:     "warning",
 					ReasonCode:   "verification_probe_missing_soft_contract_ref",
 					ContractRefs: missing,
-					Detail:       "passed verification probes did not supply admissible observations for every soft or fallback expected outcome",
+					Detail:       "passed probes supplied no admissible witness for these required behavior contracts; soft_required still needs compatible evidence for a verified close",
 				})
 			}
 			if len(matched) > 0 {
@@ -3793,7 +3793,7 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 					ReasonCode:   "verification_probe_soft_contract_ref_covered",
 					ContractRefs: matched,
 					WitnessKind:  types.WriteBehaviorWitnessVerificationProbe,
-					Detail:       "passed identity-coupled verification probes covered soft or fallback expected outcomes",
+					Detail:       "passed identity-coupled verification probes supplied observations for these required behavior contracts (soft_required)",
 				})
 			}
 		}

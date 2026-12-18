@@ -482,14 +482,8 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 					fmt.Fprintf(&b, " placement_delimiter=%s", c.Placement.Delimiter)
 				}
 			}
-			if types.IsPlanningOnlyWriteBehaviorContract(c) {
-				b.WriteString(" planning_only=true")
-			} else if c.Required {
-				if types.IsHardRequiredWriteBehaviorContract(c) {
-					b.WriteString(" hard_required=true")
-				} else {
-					b.WriteString(" soft_required=true (still required for verified close)")
-				}
+			if requirement := c.RequirementForDisplay(); requirement != "" {
+				b.WriteString(" " + requirement)
 			}
 			if c.EvidenceRef != "" {
 				fmt.Fprintf(&b, " evidence_ref=%s", c.EvidenceRef)

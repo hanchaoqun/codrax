@@ -2761,14 +2761,8 @@ func renderWriteBehaviorContractContext(c WriteBehaviorContract) string {
 	parts := []string{}
 	// Authority must survive the bounded display even when a model-authored
 	// identity, subject or expected value consumes the remaining text budget.
-	if IsPlanningOnlyWriteBehaviorContract(c) {
-		parts = append(parts, "planning_only=true")
-	} else if c.Required && c.Polarity != WriteBehaviorPolarityObserved {
-		if IsHardRequiredWriteBehaviorContract(c) {
-			parts = append(parts, "hard_required=true")
-		} else {
-			parts = append(parts, "soft_required=true")
-		}
+	if requirement := c.RequirementForDisplay(); requirement != "" {
+		parts = append(parts, requirement)
 	}
 	if c.Polarity != "" {
 		parts = append(parts, "polarity="+string(c.Polarity))

@@ -500,7 +500,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 					"properties": map[string]any{
 						"id": map[string]any{
 							"type":        "string",
-							"description": "Stable unique ID. Reference ordinary checks in verification_probes.contract_refs; independent comparisons in command_invocations by string ID. Never redeclare a report_as ID here.",
+							"description": "Stable unique ID. For ordinary checks use project_test_observations[].contract_refs or verification_probes[].contract_refs as applicable. Reference independent comparisons in command_invocations by string ID. Never redeclare a report_as ID here.",
 						},
 						"kind": map[string]any{
 							"type": "string",

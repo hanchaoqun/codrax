@@ -675,6 +675,21 @@ func RequiredWriteBehaviorContractIDs(contracts []WriteBehaviorContract, include
 	return ids
 }
 
+// RequirementForDisplay keeps planning, controller and compact handoffs in
+// sync. Soft describes the assertion form, not a waiver of completion proof.
+func (c WriteBehaviorContract) RequirementForDisplay() string {
+	switch {
+	case IsPlanningOnlyWriteBehaviorContract(c):
+		return "planning_only=true"
+	case !c.Required || c.Polarity == WriteBehaviorPolarityObserved || strings.TrimSpace(c.ID) == "":
+		return ""
+	case IsHardRequiredWriteBehaviorContract(c):
+		return "hard_required=true"
+	default:
+		return "soft_required=true proof=required"
+	}
+}
+
 func IsHardRequiredWriteBehaviorContract(c WriteBehaviorContract) bool {
 	if !c.Required || strings.TrimSpace(c.ID) == "" {
 		return false
