@@ -872,6 +872,7 @@ func walkStructDetailWithPolicy(v reflect.Value, path string, emit func(string),
 		}
 		return
 	case reflect.TypeOf(tracequery.IOActivityStats{}), reflect.TypeOf(tracequery.IOActivityCoverage{}), reflect.TypeOf(tracequery.IOActivityWindow{}),
+		reflect.TypeOf(tracequery.IOActivityEndpointCounts{}),
 		reflect.TypeOf(tracequery.IOActivityGroup{}), reflect.TypeOf(tracequery.IOActivityDirection{}), reflect.TypeOf(tracequery.IOActivityValues{}),
 		reflect.TypeOf(tracequery.IOActivitySizeBucket{}), reflect.TypeOf(tracequery.IOActivityRates{}), reflect.TypeOf(tracequery.IOActivityReadWriteRatio{}), reflect.TypeOf(tracequery.IOActivityBucket{}):
 		renderIOActivityDetail(v, path, emit, depth, policy)

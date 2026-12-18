@@ -14,11 +14,16 @@ import (
 // one scope rule so legal arithmetic and its authority boundary cannot drift.
 const traceIOActivityScopeTeaching = "All issuing threads; independently observed endpoint events, not unique logical requests or complete pairs. Disjoint device/operation groups with the same source, endpoint family, phase, byte caliber and query scope may form a qualified subtotal of endpoint counts or known bytes. Do not add an all-operations total to its operation rows, overlapping groups, or unlike sources, endpoint families, phases, byte calibers or query scopes. Such a subtotal is not unique logical requests and does not prove target waiting, response impact, hardware bandwidth or root cause. Capture completeness is unknown."
 
-func traceQueryIOActivityLabel(g tracequery.IOActivityGroup) string {
-	family := map[string]string{"block_rq": "RQ", "block_bio": "BIO", "mmc_request": "MMC", "f2fs_sync_file": "F2FS file sync", "f2fs_direct_io": "F2FS direct IO", "f2fs_write": "F2FS write"}[g.EndpointFamily]
+func ioEndpointFamilyLabel(key string) string {
+	family := map[string]string{"block_rq": "RQ", "block_bio": "BIO", "mmc_request": "MMC", "f2fs_sync_file": "F2FS file sync", "f2fs_direct_io": "F2FS direct IO", "f2fs_write": "F2FS write"}[key]
 	if family == "" {
 		family = "IO endpoints"
 	}
+	return family
+}
+
+func traceQueryIOActivityLabel(g tracequery.IOActivityGroup) string {
+	family := ioEndpointFamilyLabel(g.EndpointFamily)
 	phase := map[string]string{"start": "starts", "done": "completions"}[g.Phase]
 	caliber := map[string]string{"request_bytes": "requested bytes", "sector_bytes": "sectors × 512 bytes", "transferred_bytes": "reported transferred bytes", "copied_bytes": "reported copied bytes", "unspecified": "size not reported"}[g.ByteCaliber]
 	return fmt.Sprintf("%s %s — device %s — %s", family, phase, g.Dev, caliber)
@@ -57,6 +62,9 @@ func traceQueryIOActivityReceipt(r types.ObservationRecord, s *tracequery.IOActi
 	summary := table(types.RuntimeMeasurementSummary,
 		[]string{"Operation", "Endpoint events", "Known-size events", "Known bytes", "Mean known size (B)", "Events/s", "Known bytes/s"}, rows,
 		"Rates use the entire wall-clock window including idle time, not summed request durations. Known bytes include known-size events only; missing/invalid/overflow sizes are not zero or estimated. Partial-size byte rates are not full throughput.")
+	if margin := ioActivityEndpointScope(s, &g); margin != "" {
+		summary.Notes = append(summary.Notes, margin)
+	}
 	addStatus := func(label string, v tracequery.IOActivityValues) {
 		summary.Notes = append(summary.Notes, fmt.Sprintf("%s size coverage: known %d, unknown %d, invalid %d, overflow %d; sum overflow %t.", label, v.KnownByteEventCount, v.UnknownByteEventCount, v.InvalidByteEventCount, v.OverflowByteEventCount, v.BytesOverflow))
 	}

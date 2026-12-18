@@ -95,12 +95,27 @@ func computeIOActivity(idx *Index, q Query) *IOActivityStats {
 		out.Coverage.Reasons = append(out.Coverage.Reasons, "physical_source_unresolved")
 	}
 	keys := make([]ioActivityGroupKey, 0, len(groups))
-	for key := range groups {
+	// Fold the admitted groups once, before the preview cap. Keys come from
+	// the closed endpoint registry, so neither devices nor sources multiply
+	// the number of coverage rows. Never mix in retrieval or pairing counts.
+	byFamily := make(map[[2]string]IOActivityEndpointCounts)
+	for key, group := range groups {
 		if q.runCancel.tick() {
 			return nil
 		}
 		keys = append(keys, key)
+		id := [2]string{key.layer, key.family}
+		row := byFamily[id]
+		row.Layer, row.EndpointFamily = key.layer, key.family
+		switch PairingEndpointPhase(key.phase) {
+		case PairingEndpointStart:
+			row.StartCount += group.population.total.events
+		case PairingEndpointDone:
+			row.DoneCount += group.population.total.events
+		}
+		byFamily[id] = row
 	}
+	out.Coverage.setEndpointCounts(byFamily)
 	sort.Slice(keys, func(i, j int) bool { return ioActivityKeyLess(keys[i], keys[j]) })
 	out.GroupCount = len(keys)
 	if len(keys) > IOActivityGroupLimit {
@@ -140,6 +155,25 @@ func computeIOActivity(idx *Index, q Query) *IOActivityStats {
 		return nil
 	}
 	return out
+}
+
+func (c *IOActivityCoverage) setEndpointCounts(byFamily map[[2]string]IOActivityEndpointCounts) {
+	var rows []IOActivityEndpointCounts
+	total := 0
+	for _, row := range byFamily {
+		total += row.StartCount + row.DoneCount
+		rows = append(rows, row)
+	}
+	if total != c.SupportedEndpointCount {
+		return // an unclassified phase must never publish a partial partition
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Layer != rows[j].Layer {
+			return rows[i].Layer < rows[j].Layer
+		}
+		return rows[i].EndpointFamily < rows[j].EndpointFamily
+	})
+	c.EndpointCounts = rows
 }
 
 func ioActivityEventSelected(ev Event, q Query) bool {

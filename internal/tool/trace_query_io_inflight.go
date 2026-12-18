@@ -81,7 +81,7 @@ func traceQueryIOInFlightCoverageSummary(stats *tracequery.IOInFlightStats, c tr
 	}
 	// The reviewer sees a bounded prefix. Keep the cohort definition intact
 	// and retain the same diagnostic keys on every observation surface.
-	return fmt.Sprintf("%s %s: %spairs=%d unpaired_start=%d ambiguous_cohorts=%d pairing_suppressed=%d unpaired_done=%d rejected=%d unresolved=%d; capture unknown",
+	return fmt.Sprintf("%s %s: %spairs=%d unpaired_start=%d ambiguous_cohorts=%d pairing_suppressed=%d (starts, not cohorts) unpaired_done=%d rejected=%d unresolved=%d; capture unknown",
 		c.Family, c.Status, ioFamilyWindowNote(c), c.AcceptedPairCount, c.UnpairedStartCount,
 		c.AmbiguousCohortCount, c.PairingSuppressedCount, c.UnpairedDoneCount, c.RejectedEndpointRows, c.UnresolvedSources)
 }
