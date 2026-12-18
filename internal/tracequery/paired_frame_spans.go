@@ -42,9 +42,13 @@ func CollectPairedFrameSpans(idx *Index, q Query, result Result) []types.TraceFr
 	if len(nodes) == 0 {
 		return nil
 	}
-	contentions := make(map[int]TraceSpanSummary)
-	for _, span := range stats.traceSpanFullInventory {
-		if span.Thread.PID == q.PID && span.Kind == "sync" {
+	contentions := make(map[int]*TraceSpanSummary, len(nodes))
+	for i := range nodes {
+		contentions[nodes[i].StartLine] = nil
+	}
+	for i := range stats.traceSpanFullInventory {
+		span := &stats.traceSpanFullInventory[i]
+		if _, selected := contentions[span.StartLine]; selected && span.Thread.PID == q.PID && span.Kind == "sync" {
 			contentions[span.StartLine] = span
 		}
 	}
@@ -58,10 +62,10 @@ func CollectPairedFrameSpans(idx *Index, q Query, result Result) []types.TraceFr
 		label := node.Name
 		span := types.ObservationSpan{StartTs: node.ActualStartTs, EndTs: *node.ActualEndTs, LineStart: node.StartLine, LineEnd: node.EndLine}
 		var wait *types.TraceFrameLockWait
-		if raw, ok := contentions[node.StartLine]; ok {
+		if raw := contentions[node.StartLine]; raw != nil {
 			if info, classified := parseLockContentionPayload(raw.Name); classified && info.Kind != "" {
-				if info.BlockingFromSite != "" || info.HolderSite != "" || info.WaitObject != "" {
-					label = info.Kind + ": " + firstNonEmpty(info.BlockingFromSite, info.WaitObject) + " → " + info.HolderSite
+				if from := firstNonEmpty(info.BlockingFromSite, info.WaitObject); from != "" && info.HolderSite != "" {
+					label = info.Kind + ": " + from + " → " + info.HolderSite
 				}
 				if waiter == nil {
 					if result.FrameRootCauseBundle != nil {
@@ -72,7 +76,7 @@ func CollectPairedFrameSpans(idx *Index, q Query, result Result) []types.TraceFr
 						waiter = &timeline
 					}
 				}
-				wait = measurePairedFrameLockWait(idx, q, stats, waiter, raw, info, span)
+				wait = measurePairedFrameLockWait(idx, q, stats, waiter, *raw, info, span)
 			}
 		}
 		path := append(append([]string(nil), paths[node.ParentID]...), label)
