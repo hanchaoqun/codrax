@@ -177,9 +177,8 @@ func (t *TraceQuery) executeMeasurementPair(ctx *types.BusContext, raw json.RawM
 		}
 		sideCtx := ctx
 		if logging.IsDebug() && ctx != nil {
-			side := *ctx
-			side.Ctx = logging.TraceTimingRole(contextFromBus(ctx), [...]string{"baseline", "current"}[i])
-			sideCtx = &side
+			sideCtx = ctx.ShallowClone()
+			sideCtx.Ctx = logging.TraceTimingRole(contextFromBus(ctx), [...]string{"baseline", "current"}[i])
 		}
 		childTool := *t
 		childTool.collectFrameLockWork = false

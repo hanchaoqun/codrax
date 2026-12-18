@@ -223,6 +223,42 @@ type threadStateFallthroughDecl struct {
 }
 
 var threadStateSwitchFallthroughLedger = map[string]threadStateFallthroughDecl{
+	"dependency_mechanisms.go:measureGCDependencyWork#1": {
+		missing: "running,runnable,stopped,dead,unknown",
+		why:     "GC dependency admission requires a qualifying marker overlapping an observed sleep, not merely a scheduled or terminal state.",
+	},
+	"frame_delay_account.go:FrameDelaySections#1": {
+		missing: "stopped,dead,unknown",
+		why:     "The five measured lanes are subtracted from phase duration; the remainder stays in UnknownMs.",
+	},
+	"frame_lock_work.go:measureLockWorkInstance#1": {
+		missing: "s_sleep,d_sleep,io_wait,stopped,dead,unknown",
+		why:     "Only running and runnable measure CPU demand. Other known states contribute scheduler coverage only; unknown is skipped upstream.",
+	},
+	"frame_operations.go:frameOperations#1": {
+		missing: "runnable,stopped,dead,unknown",
+		why:     "Operation wall time includes these intervals but none is running, sleeping or blocked.",
+	},
+	"paired_frame_spans.go:measurePairedFrameLockWait#1": {
+		missing: "running,runnable,stopped,dead,unknown",
+		why:     "Only scheduler sleeps are counted as blocked lock time. Coverage is checked separately and excludes unknown.",
+	},
+	"paired_frame_spans.go:measurePairedFrameLockWait#2": {
+		missing: "stopped,dead,unknown",
+		why:     "Holder state totals cover the five measured lanes only; terminal states add coverage but no work or wait, unknown is excluded upstream.",
+	},
+	"storage_sync.go:measureStorageSync#1": {
+		missing: "running,runnable,stopped,dead,unknown",
+		why:     "Storage call wall time is not itself a wait; only an intersecting scheduler sleep qualifies.",
+	},
+	"wait_contribution.go:dependencyWaitAccount#1": {
+		missing: "running,runnable,stopped,dead,unknown",
+		why:     "The denominator is the union of target sleeps, not all off-CPU or elapsed time.",
+	},
+	"wait_contribution.go:dependencyWaitAccount#2": {
+		missing: "stopped,dead,unknown",
+		why:     "Only the five measured peer lanes can cover a target wait; absent evidence must remain uncovered.",
+	},
 	// AUD-04(b) (§14.5, 2026-07-25): the pacing idle-cadence admission —
 	// S-sleep admits directly, d_sleep only through the timer closed-set
 	// credential; every OTHER state is deliberately ineligible: io_wait and
@@ -308,6 +344,20 @@ var threadStateSwitchFallthroughLedger = map[string]threadStateFallthroughDecl{
 // (universe order) and default marker: "<members>" or "<members>|default".
 // Deleting a case is red HERE even when the switch carries a default.
 var threadStateSwitchSiteGolden = map[string]string{
+	// Frame, dependency and paired-workbench views. The two explicit
+	// defaults leave unaccounted time outside measured states.
+	"dependency_mechanisms.go:measureGCDependencyWork#1":             "s_sleep,d_sleep,io_wait",
+	"frame_blocking_diagnosis.go:MeasureFrameBlockingDiagnosis#1":    "running,runnable,s_sleep,d_sleep,io_wait|default",
+	"frame_delay_account.go:FrameDelaySections#1":                    "running,runnable,s_sleep,d_sleep,io_wait",
+	"frame_lock_work.go:measureLockWorkInstance#1":                   "running,runnable",
+	"frame_operations.go:frameOperations#1":                          "running,s_sleep,d_sleep,io_wait",
+	"paired_frame_spans.go:measurePairedFrameLockWait#1":             "s_sleep,d_sleep,io_wait",
+	"paired_frame_spans.go:measurePairedFrameLockWait#2":             "running,runnable,s_sleep,d_sleep,io_wait",
+	"storage_sync.go:measureStorageSync#1":                           "s_sleep,d_sleep,io_wait",
+	"wait_contribution.go:dependencyWaitAccount#1":                   "s_sleep,d_sleep,io_wait",
+	"wait_contribution.go:dependencyWaitAccount#2":                   "running,runnable,s_sleep,d_sleep,io_wait",
+	"workbench_frame_difference.go:MeasureWorkbenchPairedEvidence#1": "running,runnable,s_sleep,d_sleep,io_wait|default",
+
 	// Profile groups only waiting states; all other states remain in the
 	// shared complete state account, never reclassified as sleeps.
 	"process_profile.go:processProfileSleepGroups#1":      "s_sleep,d_sleep,io_wait|default",
@@ -608,6 +658,22 @@ type threadStateComparisonSite struct {
 // doc-comment line, TSH F8); tampering one member or adding/removing a
 // comparison is a drift that must be reviewed against §7.11 B-1 semantics.
 var threadStateComparisonSiteGolden = map[string]string{
+	// Frame and dependency filters distinguish sleep-only handoff, full
+	// wait classes, and execution on a known CPU. Pin each predicate set.
+	"buffer_wait.go:collectBufferWaits":                            "s_sleep,d_sleep,io_wait#3",
+	"frame_blocking_work.go:blockingWaitMarker":                    "running#2",
+	"frame_joint_analysis.go:frameDelegatedSleep":                  "s_sleep#1",
+	"frame_joint_analysis.go:frameJointCandidates":                 "s_sleep#1",
+	"frame_joint_analysis.go:jointStateTotals":                     "unknown#1",
+	"frame_lock_work.go:CollectFrameLockWork":                      "s_sleep,d_sleep,io_wait#3",
+	"frame_lock_work.go:measureLockWorkInstance":                   "unknown#1",
+	"harmony_fine_render.go:harmonyFineRenderMarkers":              "running,runnable,s_sleep,d_sleep,io_wait#5",
+	"network_mechanisms.go:measureNetworkMechanisms":               "running,s_sleep,d_sleep,io_wait#4",
+	"paired_frame_spans.go:measurePairedFrameLockWait":             "io_wait,unknown#3",
+	"scheduler_mechanisms.go:measureSchedulerMechanisms":           "running#1",
+	"wait_contribution.go:shortWaitPeerImpacts":                    "s_sleep#1",
+	"workbench_frame_difference.go:MeasureWorkbenchPairedEvidence": "d_sleep#1",
+
 	"cpu_occupancy.go:computeIdleRunnableMismatchMs": "runnable#1",
 	// §29.27② (COV-4, 2026-07-11): the four-state account's deterministic-
 	// running intersection selects the target's RUNNING intervals only —

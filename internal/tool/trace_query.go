@@ -307,9 +307,8 @@ func (t *TraceQuery) Parameters() json.RawMessage {
 
 func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out types.ToolResult, executeErr error) {
 	if logging.IsDebug() && ctx != nil {
-		copied := *ctx
-		copied.Ctx = logging.TraceTimingCall(contextFromBus(ctx))
-		ctx = &copied
+		ctx = ctx.ShallowClone()
+		ctx.Ctx = logging.TraceTimingCall(contextFromBus(ctx))
 	}
 	timingCtx := contextFromBus(ctx)
 	callStart := time.Now()
@@ -11110,6 +11109,7 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 	// roster/chain authority merely by sharing a subject and time window.
 	out = append(out, types.MarkTraceWindowTableFace(traceQuerySleepInventoryObservations(traceQueryTargetWindowStatesAccount(result), ref, scope, at), result.WindowTableFaces().Target)...)
 	out = append(out, types.MarkTraceWindowTableFace(traceQueryBinderWaitInventoryObservations(traceQueryTargetWindowStatesAccount(result), ref, scope, at), result.WindowTableFaces().Target)...)
+	out = appendTraceComparisonObservation(out, result, ref, scope, at)
 
 	// NEW-9 (adversarial re-review 2026-07-04): a capacity-truncated result
 	// (typed per-view compaction channel non-empty — row budgets cut the TAIL;
@@ -11125,14 +11125,6 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 		types.StampTraceQueryCallCapacityTruncated(out)
 	}
 
-	if measurements := traceQueryComparisonMeasurements(result, ref); len(measurements) > 0 {
-		for i := range out {
-			if out[i].SourceRef.Path == ref.Path && out[i].SourceRef.QueryScopeID == ref.QueryScopeID {
-				out[i].TraceComparisonMeasurements = measurements
-				break
-			}
-		}
-	}
 	out = traceQueryApplyArtifactProvenance(result, out)
 	traceQueryBindFirstDispatches(result, out)
 	out = traceQueryResourceMeasurementPublications(out)

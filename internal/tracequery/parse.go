@@ -33,9 +33,12 @@ var (
 	// Ambiguous rows are resolved by enumerating only -PID delimiters inside
 	// the canonical 15-rune comm prefix. Once the delimiter is fixed, these
 	// tail grammars cannot cross the outer event column into body text.
-	ftraceStrictCanonicalPIDTailRE = regexp.MustCompile(`^-(\d+)(?:\s+\(\s*([0-9-]+)\))?\s+\[(\d+)\]\s+\S+\s+([0-9]+(?:\.[0-9]+)?):\s+([A-Za-z0-9_./:-]+):?\s*(.*)$`)
-	ftraceLooseCanonicalPIDTailRE  = regexp.MustCompile(`^-(\d+)(?:\s+\(\s*([^\s()]+)\s*\))?\s+\[([^\[\]\r\n]+?)\]?\s+\S+\s+([^\s:]+):\s+([^\s:]+):\s*(.*)$`)
-	ftraceLooseAnyPIDTailRE        = regexp.MustCompile(`^-([^\s]+)(?:\s+\(\s*([^\s()]+)\s*\))?\s+\[([^\[\]\r\n]+?)\]?\s+\S+\s+([^\s:]+):\s+([^\s:]+):\s*(.*)$`)
+	// Capture the delimiter as the comm slot. This gives every PID tail
+	// the full header's index layout, so even short matches need only the
+	// regexp's one result slice, not another allocation for assembly.
+	ftraceStrictCanonicalPIDTailRE = regexp.MustCompile(`^(-)(\d+)(?:\s+\(\s*([0-9-]+)\))?\s+\[(\d+)\]\s+\S+\s+([0-9]+(?:\.[0-9]+)?):\s+([A-Za-z0-9_./:-]+):?\s*(.*)$`)
+	ftraceLooseCanonicalPIDTailRE  = regexp.MustCompile(`^(-)(\d+)(?:\s+\(\s*([^\s()]+)\s*\))?\s+\[([^\[\]\r\n]+?)\]?\s+\S+\s+([^\s:]+):\s+([^\s:]+):\s*(.*)$`)
+	ftraceLooseAnyPIDTailRE        = regexp.MustCompile(`^(-)([^\s]+)(?:\s+\(\s*([^\s()]+)\s*\))?\s+\[([^\[\]\r\n]+?)\]?\s+\S+\s+([^\s:]+):\s+([^\s:]+):\s*(.*)$`)
 	// Missing PID keeps only family/header provenance. The bracket candidate
 	// must still follow a non-empty canonical-length comm.
 	ftraceLooseMissingPIDTailRE = regexp.MustCompile(`^\[([^\[\]\r\n]+?)\]?\s+\S+\s+([^\s:]+):\s+([^\s:]+):\s*(.*)$`)
@@ -1271,7 +1274,7 @@ func matchFtraceLineIndex(line string) []int {
 		}
 		start, delimiter := ftraceLineTrimStart(line), strings.LastIndexByte(prefix, '-')
 		if delimiter > start && !strings.ContainsAny(line[:delimiter], "[]:\n\f\r") {
-			if tail := ftraceStrictCanonicalPIDTailRE.FindStringSubmatchIndex(line[delimiter:]); len(tail) == 14 {
+			if tail := ftraceStrictCanonicalPIDTailRE.FindStringSubmatchIndex(line[delimiter:]); len(tail) == 16 {
 				return assemblePIDFtraceLineIndexes(line, start, delimiter, tail)
 			}
 		}
@@ -1386,7 +1389,7 @@ func boundedPIDFtraceLineIndex(line string, tailRE *regexp.Regexp) []int {
 			continue
 		}
 		tail := tailRE.FindStringSubmatchIndex(line[delimiter:])
-		if len(tail) != 14 || tail[0] != 0 || tail[1] != len(line)-delimiter {
+		if len(tail) != 16 || tail[0] != 0 || tail[1] != len(line)-delimiter {
 			continue
 		}
 		return assemblePIDFtraceLineIndexes(line, start, delimiter, tail)
@@ -1407,7 +1410,7 @@ func unboundedSafePIDFtraceLineIndex(line string, tailRE *regexp.Regexp) []int {
 			continue
 		}
 		tail := tailRE.FindStringSubmatchIndex(line[delimiter:])
-		if len(tail) != 14 || tail[0] != 0 || tail[1] != len(line)-delimiter ||
+		if len(tail) != 16 || tail[0] != 0 || tail[1] != len(line)-delimiter ||
 			ftraceCommMayContainHeader(line[start:delimiter]) {
 			continue
 		}
@@ -1417,21 +1420,14 @@ func unboundedSafePIDFtraceLineIndex(line string, tailRE *regexp.Regexp) []int {
 }
 
 func assemblePIDFtraceLineIndexes(line string, commStart, delimiter int, tail []int) []int {
-	indexes := make([]int, 16)
-	for index := range indexes {
-		indexes[index] = -1
-	}
-	indexes[0], indexes[1] = 0, len(line)
-	indexes[2], indexes[3] = commStart, delimiter
-	for tailGroup := 1; tailGroup <= 6; tailGroup++ {
-		source := tailGroup * 2
-		destination := (tailGroup + 1) * 2
-		if tail[source] >= 0 {
-			indexes[destination] = delimiter + tail[source]
-			indexes[destination+1] = delimiter + tail[source+1]
+	tail[0], tail[1] = 0, len(line)
+	tail[2], tail[3] = commStart, delimiter
+	for i := 4; i < len(tail); i++ {
+		if tail[i] >= 0 { // Preserve -1 for absent TGID.
+			tail[i] += delimiter
 		}
 	}
-	return indexes
+	return tail
 }
 
 // loosePhysicalFtraceLineIndex returns the rightmost structurally complete

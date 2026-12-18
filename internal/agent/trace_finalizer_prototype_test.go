@@ -68,8 +68,7 @@ func TestSingleFrameTraceFinalizerPrototypeAB(t *testing.T) {
 	supplementResults := frozen.Mutable.SystemTraceSupplementResults()
 	var runs []traceFinalizerPrototypeRun
 	for _, arm := range []string{"prototype", "baseline"} {
-		copy := *frozen
-		ac := &copy
+		ac := frozen.ShallowClone()
 		ac.Mutable = frozen.Mutable.ForkForExploreDispatch()
 		for _, result := range dispatch {
 			ac.Mutable.AppendDispatchToolResult(result)
