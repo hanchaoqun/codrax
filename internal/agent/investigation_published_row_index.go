@@ -241,6 +241,7 @@ func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, b
 		if legend := set.scopeLegend(ordinals, sources, headerBudget-len(header)); legend != "" {
 			header = investigationIndexHeading + legend + header[len(investigationIndexHeading):]
 		}
+		header, body = set.withSharedRowLimit(ordinals, header, body, headerBudget, bodyBudget)
 		return header, body, true
 	}
 
@@ -254,6 +255,45 @@ func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, b
 }
 
 const investigationIndexHeading = "## Independent Investigation Interpretation\n\n"
+
+// This is optional guidance from the exact cited publications. It can
+// consume spare space only after the index fits. Never displace a finding,
+// move a limitation away from its unit, or share a rule across scopes.
+func (set publishedInvestigationRows) withSharedRowLimit(ordinals []int, header, body string, headerBudget, bodyBudget int) (string, string) {
+	var basis investigationNativeReferenceLimitBasis
+	var refs int
+	for _, i := range ordinals {
+		contexts := set.contexts[i]
+		if len(contexts) == 0 || len(contexts) != len(set.units[i].NativeRefs) {
+			return header, body
+		}
+		for _, c := range contexts {
+			current := investigationNativeReferenceLimitBasis{c.QueryWindow, c.QuerySelection, c.ThreadTID, c.UseLimit}
+			if !c.publishedInRequest || c.UseLimit == "" || refs > 0 && current != basis {
+				return header, body
+			}
+			basis = current
+			refs++
+		}
+	}
+	if refs < 2 {
+		return header, body
+	}
+	encoded, err := json.Marshal(basis.UseLimit)
+	if err != nil {
+		return header, body
+	}
+	line := "All cited rows: use_limit=" + string(encoded) + "\n"
+	intro := investigationIndexHeading + line
+	tail := header[len(investigationIndexHeading):]
+	if len(intro)+len(tail) <= headerBudget {
+		return intro + tail, body
+	}
+	if len(intro) <= headerBudget && len(tail)+len(body) <= bodyBudget {
+		return intro, tail + body
+	}
+	return header, body
+}
 
 // Scope is often in the native table label (e.g. starts vs completions),
 // not in its numeric rows. Key by the offered source ordinal, not the
