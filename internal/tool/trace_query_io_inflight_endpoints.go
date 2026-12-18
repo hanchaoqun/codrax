@@ -113,7 +113,7 @@ func ioResidenceNote(r *tracequery.IOInFlightResidenceRange, count int) string {
 	return fmt.Sprintf("完整驻留 %.12g–%.12g ms（未裁窗）；", r.Min, r.Max)
 }
 
-const ioDepthBoundary = "面积逐笔累计，并集只计一次。峰值不代表设备排队深度；不能据此判断设备排队与否、忙闲或线程等待。"
+const ioDepthBoundary = "面积逐笔累计，并集只计一次。零贡献是本组没有已配对请求在途的时间。峰值不代表设备排队深度；不能据此判断设备排队与否、忙闲或线程等待。"
 
 // Explain the measured ratio, not a synthetic request or a device state.
 // Use the sweep's own denominator, even if the table shows only one group.
@@ -126,39 +126,55 @@ func ioAreaNote(v *tracequery.IOInFlightValues, d *tracequery.IntervalDepthDurat
 	return fmt.Sprintf("%.12g 请求·ms ÷ %.12g ms ≈ %.12g 个。", v.RequestMs, d.WindowMs, v.MeanRequests)
 }
 
+// A subtotal has its own sweep. Keep the measured zero time and the two
+// different rulers together even when a preview cuts off the count margins.
+func ioSweepNote(v *tracequery.IOInFlightValues, d *tracequery.IntervalDepthDuration, standalone bool) string {
+	if d == nil || !(d.WindowMs > 0 && d.ZeroContributionMs >= 0 && d.ZeroContributionMs <= d.WindowMs) || math.IsInf(d.WindowMs, 0) {
+		return ""
+	}
+	note := fmt.Sprintf("本组零贡献 %.12g ms。", d.ZeroContributionMs)
+	// The table already has separate union and mean columns.
+	if standalone && v != nil && v.BusyMs >= 0 && v.BusyMs <= d.WindowMs {
+		note += fmt.Sprintf("并集 %.12g ms。", v.BusyMs)
+	}
+	if area := ioAreaNote(v, d); area != "" {
+		if standalone {
+			note += "平均在途 "
+		}
+		note += area
+	}
+	return note + disjointPeakDuration(d)
+}
+
+func ioGroupAddress(layer, family, device, operation string) string {
+	return sanitizeForBanner(layer) + "/" + sanitizeForBanner(family) + " " + sanitizeForBanner(device) + " " + sanitizeForBanner(operation)
+}
+
 // Native notes use one-based display positions like the endpoint margins.
 // Include only rows in this view: a rollup has no position on the roster.
 func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups bool) []string {
 	var rows []string
-	add := func(i int, r *tracequery.IOInFlightResidenceRange, count int, account ioInFlightEndpointAccount, ok bool, values *tracequery.IOInFlightValues, depth *tracequery.IntervalDepthDuration) {
-		note := ioResidenceNote(r, count)
+	add := func(i int, address string, r *tracequery.IOInFlightResidenceRange, count int, account ioInFlightEndpointAccount, ok bool, values *tracequery.IOInFlightValues, depth *tracequery.IntervalDepthDuration) {
+		note := ioSweepNote(values, depth, includeRollups && i >= len(stats.Groups)) + ioResidenceNote(r, count)
 		if ok {
 			note += account.balanceNote()
 			if !includeRollups { // distribution rows already contain all four cells
 				note += account.partitionNote()
 			}
 		}
-		// Read from this group's sweep (including the rollup's own sweep),
-		// never from rounded busy time, peak duration or another row.
-		if depth != nil && depth.WindowMs > 0 && !math.IsInf(depth.WindowMs, 0) &&
-			depth.ZeroContributionMs >= 0 && depth.ZeroContributionMs <= depth.WindowMs {
-			note += fmt.Sprintf("本组零贡献 %.12g ms。", depth.ZeroContributionMs)
-			note += disjointPeakDuration(depth)
-			note += ioAreaNote(values, depth)
-		}
 		if note != "" {
-			note = fmt.Sprintf("第 %d 行 %s", i+1, note)
+			note = fmt.Sprintf("第 %d 行 %s：%s", i+1, address, note)
 		}
 		rows = append(rows, note)
 	}
 	for i, g := range stats.Groups {
 		a, ok := ioInFlightGroupEndpoints(stats, g)
-		add(i, g.FullResidenceMs, g.AcceptedPairCount, a, ok, g.Values, g.DepthDuration)
+		add(i, ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, g.Operation), g.FullResidenceMs, g.AcceptedPairCount, a, ok, g.Values, g.DepthDuration)
 	}
 	if includeRollups {
 		for i, g := range stats.OperationRollups {
 			a, ok := ioInFlightEndpoints(g.EndpointWindowCounts, g.AcceptedPairCount, g.IssueCount, nil)
-			add(len(stats.Groups)+i, g.FullResidenceMs, g.AcceptedPairCount, a, ok && ioInFlightHasEndpointWindow(stats), g.Values, g.DepthDuration)
+			add(len(stats.Groups)+i, ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, "合并"), g.FullResidenceMs, g.AcceptedPairCount, a, ok && ioInFlightHasEndpointWindow(stats), g.Values, g.DepthDuration)
 		}
 	}
 	return rows
@@ -170,10 +186,11 @@ func ioInFlightRollupSummary(g tracequery.IOInFlightOperationRollup) string {
 		return ""
 	}
 	v := ioInFlightValueCells(g.Values)
-	return a.countsNote(g.Layer, g.EndpointFamily, g.Dev, fmt.Sprintf("同层同设备 %d 种操作合并", g.OperationCount)) +
-		ioResidenceNote(g.FullResidenceMs, g.AcceptedPairCount) + a.balanceNote() + disjointPeakDuration(g.DepthDuration) +
-		fmt.Sprintf("配对 %d；均在窗内 %d，仅发起 %d，仅完成 %d，两端均在窗外 %d；在途并集 %s ms，累计 %s 请求·ms，峰值 %s 请求，平均 %s 请求。不能据此判断设备排队。",
-			g.AcceptedPairCount, a.BothInside, a.IssueOnly, a.CompleteOnly, a.NeitherInside, v[2], v[3], v[0], v[1])
+	return fmt.Sprintf("%s（%d 种操作）：", ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, "合并"), g.OperationCount) +
+		ioSweepNote(g.Values, g.DepthDuration, true) +
+		fmt.Sprintf("峰值 %s 请求，平均 %s 请求。", v[0], v[1]) + a.balanceNote() +
+		fmt.Sprintf("窗内发起 %d，其中获配 %d；相交配对 %d，配对中窗内完成 %d。", g.IssueCount, a.pairedStarts(), g.AcceptedPairCount, a.pairedCompletions()) +
+		a.partitionNote() + ioResidenceNote(g.FullResidenceMs, g.AcceptedPairCount) + "不能据此判断设备排队。"
 }
 
 // Both views use the same parent dimensions as the accepted-pair witnesses.

@@ -77,7 +77,7 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 	case runtimeMeasurementReferenceEndpoints:
 		return "Cited endpoint phase/group, not search hits. Directions partition totals and may span operations. Event counts or deltas cannot establish pairs, tail state or residence. " + IORequestStateBoundary, true
 	case runtimeMeasurementReferenceInFlight:
-		return "Separate detail/subtotal; starts/paired starts/pairs; residence/union/area. " + IORequestStateBoundary, true
+		return "Split totals; starts/matched/pairs; union/area. Requests neither confirm nor rule out device queues, saturation, idle or thread waits.", true
 	}
 	return "", false
 }
