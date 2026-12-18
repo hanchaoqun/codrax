@@ -211,7 +211,7 @@ func renderAnswerFrameMeasurements(b *strings.Builder, m *types.AnswerFrameMeasu
 			if row.Kind == types.WorkbenchIOIRQSleep || row.Kind == types.WorkbenchIOMarkedD {
 				sources := []string{label("其中的唤醒线程", "Recorded waking threads")}
 				if row.Kind == types.WorkbenchIOMarkedD {
-					sources[0] = label("其中的等待函数", tracefence.RecordedWaitHeadEN + " callers")
+					sources[0] = label("其中的等待函数", tracefence.RecordedWaitHeadEN+" callers")
 				}
 				hasSources := false
 				for _, c := range row.Cells {

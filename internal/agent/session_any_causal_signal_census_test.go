@@ -33,7 +33,7 @@ func TestSessionAnyCausalSignalFeedsAdvisoryLanesOnly(t *testing.T) {
 		{"internal/agent/answer_document_evaluator.go", "renderAnswerDocRuntimeTraceAnswerGuidance"}: true,
 		{"internal/agent/answer_document_evaluator.go", "answerDocRuntimeTraceGuidanceView"}:         true,
 		// finalizer decision-boundary prose (advisory teaching, no gate)
-		{"internal/agent/answer_document_final_decision_boundary.go", "renderAnswerDocTraceFinalDecisionBoundary"}: true,
+		{"internal/agent/answer_document_final_decision_boundary.go", "renderAnswerDocTraceFinalDecisionBoundaryWithRows"}: true,
 		// A→B handoff prose (advisory)
 		{"internal/agent/answer_document_trace_decision_handoff.go", "renderAnswerDocTraceDecisionHandoffSetWithAggregateFacts"}: true,
 	}
