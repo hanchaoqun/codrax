@@ -177,7 +177,7 @@ func renderJointFrameEvidence(ledger types.ObservationLedger) string {
 	jointGuidance := false
 	for _, row := range ledger.Records {
 		frame := row.TraceFrameJoint
-		if row.Producer != "trace_query" || frame == nil || seen[row.ID] {
+		if !types.RuntimeObservationProducerIsDeterministicQuery(row.Producer) || frame == nil || seen[row.ID] {
 			continue
 		}
 		if !jointGuidance {

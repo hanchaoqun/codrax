@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hanchaoqun/codrax/internal/tracefence"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -21,7 +22,7 @@ func appendWorkbenchIOAttribution(b *strings.Builder, side *types.WorkbenchFrame
 		kind   string
 		label  string
 		source string
-	}{{types.WorkbenchIOIRQSleep, "IRQ-woken S", "recorded waker"}, {types.WorkbenchIOMarkedD, "associated iowait D", "recorded wait caller"}} {
+	}{{types.WorkbenchIOIRQSleep, "IRQ-woken S", "recorded waker"}, {types.WorkbenchIOMarkedD, "associated iowait D", tracefence.RecordedWaitEN + " caller"}} {
 		summary := d.SummarizeKind(group.kind, side.Frame.StartNS, side.Frame.EndNS)
 		fmt.Fprintf(b, "  %s: %d intervals, %.3f ms in the analysis window, %.3f ms overlapping the closed frame",
 			group.label, summary.Count, float64(summary.TotalNS)/1e6, float64(summary.OverlapNS)/1e6)

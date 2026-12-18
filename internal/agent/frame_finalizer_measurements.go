@@ -120,7 +120,7 @@ func frameFinalizerMeasurements(frame *types.WorkbenchFrameResult, facts []types
 				default:
 					continue
 				}
-				if r.Producer != "trace_query" || !ref.QueryWindowKnown ||
+				if !types.RuntimeObservationProducerIsDeterministicQuery(r.Producer) || !ref.QueryWindowKnown ||
 					(!types.RuntimeArtifactComparisonPathEqual(ref.Path, side.Path, "") && !types.RuntimeArtifactComparisonPathEqual(ref.CaptureIdentityPath, side.Path, "")) {
 					continue
 				}

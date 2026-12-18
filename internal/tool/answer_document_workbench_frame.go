@@ -433,7 +433,7 @@ func WorkbenchFrameAnswerEvidence(frame *types.WorkbenchFrameResult, records []t
 		seen := make(map[string]bool)
 		for _, record := range records {
 			ref := record.SourceRef
-			if record.Producer != "trace_query" || ref.QueryTargetPID != a.TID || !ref.QueryWindowKnown ||
+			if !types.RuntimeObservationProducerIsDeterministicQuery(record.Producer) || ref.QueryTargetPID != a.TID || !ref.QueryWindowKnown ||
 				(record.Predicate != "target_cpu_running" && !types.TraceObservationHasStateAccounting(record)) ||
 				(!types.RuntimeArtifactComparisonPathEqual(ref.Path, side.Path, "") && !types.RuntimeArtifactComparisonPathEqual(ref.CaptureIdentityPath, side.Path, "")) {
 				continue
