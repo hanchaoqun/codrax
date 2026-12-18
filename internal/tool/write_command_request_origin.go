@@ -100,7 +100,7 @@ const writeConstraintCommandLiteral = "command_request_literal"
 
 // One wire shape for the schema and the repair path. It is a sibling
 // constraint, not a property of a command or its report channel.
-const writeCommandOriginTeaching = `Optional in top-level constraints[], never command_invocations[]: {"kind":"` + writeConstraintCommandLiteral + `","target":"<actual channel ID>","note":"<whole command verbatim from request>"}. Copy one actual channel ID (including report_as); only a single cd DIR && command span cites cwd. ` +
+const writeCommandOriginTeaching = `Optional in top-level constraints[], never command_invocations[]: {"kind":"` + writeConstraintCommandLiteral + `","target":"<actual channel ID>","note":"<whole command verbatim from request>"}. At most one citation per invocation, not per channel. For stdout and exit together, target either ID (including report_as) and keep both channel links. Only a single cd DIR && command span cites cwd. ` +
 	"If argv/cwd is unclear, omit the invocation; use constraints[] kind=" + types.WriteConstraintUnresolvedCommand + ", target=unbound explicit stdout/command_result contract ID, note=unique verbatim current-request excerpt."
 
 func commandFragmentBounds(raw, fragment string) (left, right string, unique bool) {
@@ -134,77 +134,109 @@ func completeCommandFragment(raw, fragment string) bool {
 	return strings.TrimSpace(left) == "" && strings.TrimSpace(right) == ""
 }
 
-// Optional note selects exactly one span from the CURRENT objective. With
-// "cd <dir> && <argv>", both fields are in that same span. Otherwise cwd
-// remains a proposal; never borrow a path from elsewhere in the request.
-func mixedInvocationOrigin(raw string, spec writeRequestedInvocation, constraints []types.WriteConstraint) (origin, quote string, err error) {
-	for _, c := range constraints {
-		if c.Kind != writeConstraintCommandLiteral || c.Target != spec.StdoutRef && c.Target != spec.ExitCodeRef {
+// Keep the input addresses, not positions in the normalized constraint list.
+// Both channels of a command refer to the same source span. Before ownership
+// validation a channel collision may still identify more than one proposal.
+type writeCommandCitation struct {
+	wireIndex int
+	note      string
+}
+
+type writeCommandCitations struct {
+	byInvocation [][]writeCommandCitation
+	orphaned     []int
+}
+
+func indexWriteCommandCitations(specs []writeRequestedInvocation, wire []emitWriteAnalysisConstraint) writeCommandCitations {
+	out := writeCommandCitations{byInvocation: make([][]writeCommandCitation, len(specs))}
+	for i, hint := range wire {
+		if strings.TrimSpace(hint.Kind) != writeConstraintCommandLiteral {
 			continue
 		}
-		if origin != "" || c.Target == "" || c.Note == "" || len(c.Note) > 16384 {
-			return "", "", fmt.Errorf("command_request_literal needs one nonempty citation for one channel of the invocation (up to 16384 bytes)")
-		}
-		quote = c.Note
-		if !completeCommandFragment(raw, c.Note) {
-			if canonicalCommandMention(raw, spec.Argv) != c.Note {
-				return "", "", fmt.Errorf("command_request_literal must cite one complete command in the current request, without added arguments or directory; if argv is unclear keep the outcome as an unresolved_command_request")
+		target := strings.TrimSpace(hint.Target)
+		found := false
+		for j, s := range specs {
+			if target != "" && (target == s.StdoutRef || target == s.ExitCodeRef) {
+				out.byInvocation[j] = append(out.byInvocation[j], writeCommandCitation{i, strings.TrimSpace(hint.Note)})
+				found = true
 			}
-			origin = types.WriteCommandArgvMention
-			continue
 		}
-		if fixedArgvSpelled(c.Note, spec.Argv) {
-			origin = types.WriteCommandArgvMention
-			continue
-		}
-		prefix, command, ok := strings.Cut(c.Note, "&&")
-		if ok && fixedArgvSpelled(strings.TrimSpace(prefix), []string{"cd", spec.WorkingDir}) && fixedArgvSpelled(strings.TrimSpace(command), spec.Argv) {
-			origin = types.WriteCommandScopedMention
-			continue
-		}
-		return "", "", fmt.Errorf("command_request_literal must exactly spell the proposed arguments; a directory can be cited only in the same cd-and-command fragment")
-	}
-	if origin == "" {
-		quote = canonicalCommandMention(raw, spec.Argv)
-		if quote != "" {
-			origin = types.WriteCommandArgvMention
+		if !found {
+			out.orphaned = append(out.orphaned, i)
 		}
 	}
-	return origin, quote, nil
+	return out
+}
+
+// Validate the span independently of declaration cardinality. Multiple
+// declarations are always rejected by bindWriteCommandOrigins; a uniquely
+// grounded identical span can still be retained as unresolved debt.
+func mixedInvocationOrigin(raw string, spec writeRequestedInvocation, citations []writeCommandCitation) (origin, quote string, err error) {
+	if len(citations) == 0 {
+		if quote = canonicalCommandMention(raw, spec.Argv); quote != "" {
+			return types.WriteCommandArgvMention, quote, nil
+		}
+		return "", "", nil
+	}
+	quote = citations[0].note
+	for _, c := range citations[1:] {
+		if c.note != quote {
+			return "", "", fmt.Errorf("conflicting command_request_literal citations for one invocation")
+		}
+	}
+	if quote == "" || len(quote) > 16384 {
+		return "", "", fmt.Errorf("command_request_literal needs one nonempty citation for one channel of the invocation (up to 16384 bytes)")
+	}
+	if !completeCommandFragment(raw, quote) {
+		if canonicalCommandMention(raw, spec.Argv) != quote {
+			return "", "", fmt.Errorf("command_request_literal must cite one complete command in the current request, without added arguments or directory; if argv is unclear keep the outcome as an unresolved_command_request")
+		}
+		return types.WriteCommandArgvMention, quote, nil
+	}
+	if fixedArgvSpelled(quote, spec.Argv) {
+		return types.WriteCommandArgvMention, quote, nil
+	}
+	// Only one cd-and-command span can attest cwd; never borrow a path.
+	prefix, command, ok := strings.Cut(quote, "&&")
+	if ok && fixedArgvSpelled(strings.TrimSpace(prefix), []string{"cd", spec.WorkingDir}) && fixedArgvSpelled(strings.TrimSpace(command), spec.Argv) {
+		return types.WriteCommandScopedMention, quote, nil
+	}
+	return "", "", fmt.Errorf("command_request_literal must exactly spell the proposed arguments; a directory can be cited only in the same cd-and-command fragment")
 }
 
 // File-selected testing may coexist with a separate command. In that mixed
 // case do not give an inferred test runner the identity of a user-named
 // invocation. A described independent outcome can remain explicit debt
 // without inventing a fully specified process.
-func bindWriteCommandOrigins(raw string, existingTests int, specs []writeRequestedInvocation, constraints []types.WriteConstraint, contracts []types.WriteBehaviorContract) *types.ToolRepair {
+func bindWriteCommandOrigins(raw string, existingTests int, specs []writeRequestedInvocation, citations writeCommandCitations, contracts []types.WriteBehaviorContract) *types.ToolRepair {
 	var problems []string
 	var repair types.ToolRepair
-	literals := make([][]types.WriteConstraint, len(specs))
-	for i, hint := range constraints {
-		if hint.Kind != writeConstraintCommandLiteral {
-			continue
-		}
-		found := false
-		for j, s := range specs {
-			if hint.Target != "" && (hint.Target == s.StdoutRef || hint.Target == s.ExitCodeRef) {
-				literals[j] = append(literals[j], hint)
-				found = true
-				break
-			}
-		}
-		if !found {
-			field := fmt.Sprintf("constraints[%d].target", i)
-			repair.Fields = append(repair.Fields, field)
-			problems = append(problems, field+": command_request_literal needs a channel reference on its concrete invocation")
-		}
+	for _, i := range citations.orphaned {
+		field := fmt.Sprintf("constraints[%d].target", i)
+		repair.Fields = append(repair.Fields, field)
+		problems = append(problems, field+": command_request_literal needs a channel reference on its concrete invocation")
 	}
 	for i, s := range specs {
-		if existingTests == 0 && len(literals[i]) == 0 {
+		rows := citations.byInvocation[i]
+		if existingTests == 0 && len(rows) == 0 {
 			continue
 		}
-		origin, _, err := mixedInvocationOrigin(raw, s, literals[i])
+		origin, _, err := mixedInvocationOrigin(raw, s, rows)
 		prefix := fmt.Sprintf("command_invocations[%d]", i)
+		if len(rows) > 1 {
+			var fields []string
+			for _, row := range rows {
+				fields = append(fields, fmt.Sprintf("constraints[%d]", row.wireIndex))
+			}
+			if err == nil {
+				repair.Fields = append(repair.Fields, fields[1:]...)
+				problems = append(problems, prefix+": keep "+fields[0]+" and all channel links; remove only duplicate citations "+strings.Join(fields[1:], ", "))
+			} else {
+				repair.Fields = append(repair.Fields, fields...)
+				problems = append(problems, prefix+" ("+strings.Join(fields, ", ")+"): "+err.Error()+"; replace with one valid citation")
+			}
+			continue
+		}
 		var links []string
 		for j := range contracts {
 			c := &contracts[j]
@@ -287,10 +319,10 @@ func bindUnresolvedCommandRequests(raw string, constraints []types.WriteConstrai
 // collision. A mention cannot attest the channel. Keep the same literal
 // boundary and unresolved-quote budget as a normal declaration. No cwd,
 // channel, expected output or identifiers survive a failed proposal.
-func unboundCommandMentions(raw string, specs []writeRequestedInvocation, constraints []types.WriteConstraint) []string {
+func unboundCommandMentions(raw string, specs []writeRequestedInvocation, citations writeCommandCitations) []string {
 	var mentions []string
-	for _, spec := range specs {
-		_, quote, err := mixedInvocationOrigin(raw, spec, constraints)
+	for i, spec := range specs {
+		_, quote, err := mixedInvocationOrigin(raw, spec, citations.byInvocation[i])
 		if err != nil {
 			continue
 		}

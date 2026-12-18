@@ -261,9 +261,10 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 	if err := validateWriteInvocationSpecs(invocations, p.BehaviorContracts); err != nil {
 		return errResult(t.Name(), "emit_write_analysis rejected: "+err.Error()), nil
 	}
+	citations := indexWriteCommandCitations(invocations, p.Constraints)
 	if repair := writeInvocationOwnershipRepair(invocations, p.BehaviorContracts, p.Constraints); repair != nil {
 		r, err := failEmitWithRepair(t.Name(), time.Now(), repair, "emit_write_analysis rejected: %s", repair.Hint)
-		r.UnresolvedCommandMentions = unboundCommandMentions(currentObjective, invocations, constraints)
+		r.UnresolvedCommandMentions = unboundCommandMentions(currentObjective, invocations, citations)
 		return r, err
 	}
 	p.BehaviorContracts = append(p.BehaviorContracts, reports...)
@@ -275,10 +276,10 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 	// conservative accounting if the stage ultimately has to fall back.
 	defer func() {
 		if !result.Success {
-			result.UnresolvedCommandMentions = unboundCommandMentions(currentObjective, invocations, constraints)
+			result.UnresolvedCommandMentions = unboundCommandMentions(currentObjective, invocations, citations)
 		}
 	}()
-	if repair := bindWriteCommandOrigins(currentObjective, existingTests, invocations, constraints, p.BehaviorContracts); repair != nil {
+	if repair := bindWriteCommandOrigins(currentObjective, existingTests, invocations, citations, p.BehaviorContracts); repair != nil {
 		return failEmitWithRepair(t.Name(), time.Now(), repair, "emit_write_analysis rejected: %s", repair.Hint)
 	}
 	pending, err := bindUnresolvedCommandRequests(currentObjective, constraints, p.BehaviorContracts)
