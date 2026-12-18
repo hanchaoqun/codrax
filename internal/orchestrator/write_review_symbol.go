@@ -161,12 +161,15 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 	if owner == nil || owner.ID != plan.ID || !sameReviewDeclarations(owner, plan) {
 		return rows
 	}
-	// A synthetic review may have no equivalent source PatchReview. Only
-	// retire its exact provisional file request, never a graph or behavior
-	// obligation, and never use the file as evidence for a named callable.
+	// A synthetic review may have no equivalent source PatchReview. Never
+	// infer graph coverage from the provisional file request alone.
 	if len(covered) > 0 {
 		paths := reviewPathCriteria(run, owner, report, scope)
+		executed := executedGraphRequests(plan, owner, report, ledger, rows, covered, missing)
 		rows = slices.DeleteFunc(slices.Clone(rows), func(row string) bool {
+			if executed[row] {
+				return true
+			}
 			ref := paths[row]
 			return covered[ref] && !missing[ref] &&
 				reviewExecutedTarget(owner, report, ref, strings.TrimPrefix(ref, "path:"), "", "") != nil
