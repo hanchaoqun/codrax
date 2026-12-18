@@ -90,14 +90,10 @@ func traceQueryIOInFlightGroupCoverage(stats *tracequery.IOInFlightStats, group 
 		family, status, stats.GroupCount, stats.OmittedGroups, group.OmittedSegments)
 }
 
-// A compact prompt's note budget is smaller than the public timeline. Reserve
-// whole retained endpoints before filling the prefix, and publish their source
-// row indices: a gap between sampled rows is not a continuous interval. Neither
-// selection nor the original producer's omissions change the measurement.
 func traceQueryIOInFlightTimeline(group tracequery.IOInFlightGroup) string {
-	return traceQueryCompactTimeline(types.TraceNoteKeyIOInFlightTimeline, "requests", len(group.Segments), group.OmittedSegments, func(index int) string {
+	return traceQueryCompactTimeline(types.TraceNoteKeyIOInFlightTimeline, "requests", len(group.Segments), group.OmittedSegments, func(index int) (float64, float64, int) {
 		s := group.Segments[index]
-		return fmt.Sprintf("[%s,%s):%d", traceQueryDisplaySeconds(s.StartTs), traceQueryDisplaySeconds(s.EndTs), s.Requests)
+		return s.StartTs, s.EndTs, s.Requests
 	})
 }
 

@@ -72,9 +72,9 @@ func traceQuerySchedulerConcurrencyExclusions(c tracequery.SchedulerConcurrencyC
 }
 
 func traceQuerySchedulerConcurrencyTimeline(group tracequery.SchedulerConcurrencyGroup) string {
-	return traceQueryCompactTimeline(types.TraceNoteKeySchedulerConcurrencyTimeline, "threads", len(group.Segments), group.OmittedSegments, func(index int) string {
+	return traceQueryCompactTimeline(types.TraceNoteKeySchedulerConcurrencyTimeline, "threads", len(group.Segments), group.OmittedSegments, func(index int) (float64, float64, int) {
 		s := group.Segments[index]
-		return fmt.Sprintf("[%s,%s):%d", traceQueryDisplaySeconds(s.StartTs), traceQueryDisplaySeconds(s.EndTs), s.Threads)
+		return s.StartTs, s.EndTs, s.Threads
 	})
 }
 
