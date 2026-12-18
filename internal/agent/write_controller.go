@@ -165,6 +165,25 @@ func NewWriteControllerAgent(deps *Dependencies) Agent {
 	return &writeController{base: base}
 }
 
+// Keep the task declaration and the independent command evidence on the same
+// active generation. A rebase takes its contracts from the accepted plan.
+func writeControllerContractGeneration(ctx *types.AgentContext) types.WriteBehaviorContractResolution {
+	generation := ctx.Mutable.ProjectBehaviorContractGeneration(nil, nil)
+	if plan := ctx.Mutable.ChangePlan(); plan != nil && (ctx.Mutable.WriteAnalysisIR() == nil || plan.BehaviorContractGeneration == types.WriteBehaviorContractGenerationPlanAcceptanceRebase) {
+		retired := map[string]bool{}
+		for _, tombstone := range generation.Tombstones {
+			retired[tombstone.ID] = true
+		}
+		generation.Contracts = nil
+		for _, contract := range types.ChangePlanVerificationBehaviorContracts(plan) {
+			if !retired[strings.TrimSpace(contract.ID)] {
+				generation.Contracts = append(generation.Contracts, contract)
+			}
+		}
+	}
+	return generation
+}
+
 func renderWriteControllerTaskSection(ctx *types.AgentContext) string {
 	ir := ctx.Mutable.WriteAnalysisIR()
 	if ir == nil {
@@ -185,21 +204,11 @@ func renderWriteControllerTaskSection(ctx *types.AgentContext) string {
 	// the planner framing reads — so the two surfaces cannot disagree on any
 	// replan round. A rebased current plan supplies the active contracts
 	// (its rows plus cumulative scope) minus anything that projection retired.
-	generation := ctx.Mutable.ProjectBehaviorContractGeneration(nil, nil)
+	generation := writeControllerContractGeneration(ctx)
 	behaviorContracts := generation.Contracts
 	tombstones := generation.Tombstones
 	if plan := ctx.Mutable.ChangePlan(); plan != nil && plan.BehaviorContractGeneration == types.WriteBehaviorContractGenerationPlanAcceptanceRebase {
 		expectedOutcomes = plan.AcceptanceTests
-		retired := map[string]bool{}
-		for _, tombstone := range tombstones {
-			retired[tombstone.ID] = true
-		}
-		behaviorContracts = behaviorContracts[:0:0]
-		for _, contract := range types.ChangePlanVerificationBehaviorContracts(plan) {
-			if !retired[strings.TrimSpace(contract.ID)] {
-				behaviorContracts = append(behaviorContracts, contract)
-			}
-		}
 		fmt.Fprintf(&b, "- behavior_contract_generation: %s\n", plan.BehaviorContractGeneration)
 	}
 	for _, tombstone := range tombstones {
@@ -211,7 +220,12 @@ func renderWriteControllerTaskSection(ctx *types.AgentContext) string {
 	if len(behaviorContracts) > 0 {
 		b.WriteString("- behavior_contracts:\n")
 		for _, c := range behaviorContracts {
-			fmt.Fprintf(&b, "  - id=%s kind=%s operator=%s expected=%s", c.ID, c.Kind, c.Operator, c.ExpectedForDisplay())
+			fmt.Fprintf(&b, "  - id=%s kind=%s operator=%s", c.ID, c.Kind, c.Operator)
+			if c.CommandObservation != nil && c.Operator == types.WriteBehaviorOpSatisfies && c.Expected == "" && c.Comparator == nil && c.Placement == nil && c.Transition == nil {
+				b.WriteString(" report_only=true")
+			} else {
+				fmt.Fprintf(&b, " expected=%s", c.ExpectedForDisplay())
+			}
 			if c.CommandObservation != nil {
 				fmt.Fprintf(&b, " %s", c.CommandObservation.Framing())
 			}
@@ -488,6 +502,12 @@ func renderWriteControllerProofScope(plan *types.ChangePlan, report *types.Chang
 			break
 		}
 		item := row.item
+		// The same observed bytes can occur in several missing ledger rows.
+		// Keep their exact diagnostics, but only the active contract join
+		// below can publish the independent process's untrusted output.
+		if item.ReasonCode == "independent_command_assertion_unverified" {
+			item.Detail = "Observed process output did not establish this plan's assertion."
+		}
 		fmt.Fprintf(&b, "- verification_proof_unresolved: axis=%s kind=%s status=%s category=%s reason_code=%s contract_ref=%q report_plan_id=%q path=%q detail=%q\n",
 			row.axis, limitWriteControllerText(item.Kind, 80), item.Status,
 			limitWriteControllerText(item.Category, 80), limitWriteControllerText(item.ReasonCode, 100),
