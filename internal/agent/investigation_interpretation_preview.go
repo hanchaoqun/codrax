@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -133,6 +134,7 @@ func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeF
 	var parts []string
 	var bases, compactParts []string
 	referenceBases := make(map[int]string)
+	publishedBases := make(map[int]string)
 	requiredRowBytes := make(map[int]int)
 	var eligible []bool
 	var deferred []int
@@ -159,17 +161,28 @@ func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeF
 			part := fmt.Sprintf("- unit[%d]: %s\n\n", i, raw)
 			var base, compactPart string
 			if len(unit.NativeRefs) > 0 {
-				part += "  native_reference_status=" + status + "; Address validation does not validate text, arithmetic, causality or diagram notes, and does not certify row publication.\n\n"
+				part += "  native_reference_status=" + status + "; Address validation does not validate text, arithmetic, causality or diagram notes"
+				confirmed := part + ".\n\n"
+				part += ", and does not certify row publication.\n\n"
 				if context := contexts[i]; nativeReferencesCurrent && len(context) > 0 {
 					withoutScope := len(part)
 					if limits := investigationNativeReferenceLimits(context); len(limits) > 0 {
 						encoded, _ := json.Marshal(limits)
 						part += "  native_reference_limits=" + string(encoded) + "\n\n"
+						confirmed += "  native_reference_limits=" + string(encoded) + "\n\n"
 					}
 					// Keep the original unit, status and all reference metadata atomic
 					// under the SAME existing narrative budget. No context truncation.
 					base = part
 					referenceBases[i] = part
+					// Publication is witnessed separately, for every cited
+					// view in this request. Only then is a second warning
+					// about missing publication redundant.
+					if len(context) == len(unit.NativeRefs) && !slices.ContainsFunc(context, func(c investigationNativeReferenceContext) bool {
+						return !c.publishedInRequest
+					}) {
+						publishedBases[i] = confirmed
+					}
 					encoded, _ := json.Marshal(investigationNativeReferenceNavigation(context))
 					part += "  native_reference_context=" + string(encoded) + "\n\n"
 					encoded, _ = json.Marshal(compactInvestigationNativeReferenceContexts(context))
@@ -281,7 +294,13 @@ func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeF
 					// Only the exact view already published in this request
 					// can supply its own header. Share columns first, then
 					// its display title; never drop a coordinate or row note.
-					for header := 0; header < 3; header++ {
+					for header := 0; header < 4; header++ {
+						prefix := referenceBases[i]
+						if header == 3 {
+							if prefix = publishedBases[i]; prefix == "" {
+								break
+							}
+						}
 						if header > 0 {
 							for j := range rows {
 								if context[j].publishedInRequest {
@@ -293,7 +312,7 @@ func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeF
 							}
 						}
 						encoded, _ := json.Marshal(rows)
-						withDetails := referenceBases[i] + "  native_reference_context=" + string(encoded) + "\n\n"
+						withDetails := prefix + "  native_reference_context=" + string(encoded) + "\n\n"
 						if cost := len(withDetails) - len(bases[i]); cost <= extra {
 							part, compactCost = withDetails, cost
 							break
