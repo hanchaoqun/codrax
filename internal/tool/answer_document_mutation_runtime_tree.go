@@ -3868,6 +3868,10 @@ func buildRuntimeTraceProjTreeModel(projection types.TraceCausalProjection, evid
 	}
 
 	// Target's own rows (state / blocked-wait views of the focused thread).
+	// Keep the published rank order, but allocate references for secondary
+	// running measurements after the base accounts. Adding a finer CPU
+	// breakdown must not renumber every upstream and cross-board link.
+	var runningDetails []int
 	if targetKey != "" {
 		for _, node := range bySubject[targetKey] {
 			consume(node)
@@ -3893,10 +3897,13 @@ func buildRuntimeTraceProjTreeModel(projection types.TraceCausalProjection, evid
 					continue
 				}
 			}
-			model.SelfRows = append(model.SelfRows, runtimeTraceProjTreeRow{
-				Node: node, Kind: runtimeTraceProjTreeRowSelf, HasData: true,
-				EvidenceTag: runtimeTraceProjEvidenceTag(node, evidence, zh),
-			})
+			row := runtimeTraceProjTreeRow{Node: node, Kind: runtimeTraceProjTreeRowSelf, HasData: true}
+			if runtimeTraceProjTargetRunningDetail(node) {
+				runningDetails = append(runningDetails, len(model.SelfRows))
+			} else {
+				row.EvidenceTag = runtimeTraceProjEvidenceTag(node, evidence, zh)
+			}
+			model.SelfRows = append(model.SelfRows, row)
 		}
 	}
 
@@ -4673,6 +4680,13 @@ func buildRuntimeTraceProjTreeModel(projection types.TraceCausalProjection, evid
 		attach(model.TreeRows)
 		attach(model.Adjacent)
 		attach(model.Background)
+	}
+
+	// SelfRows is append-only up to this point. Resolve every deferred
+	// locator before the first mirror, relation, or relocation pass.
+	for _, i := range runningDetails {
+		row := &model.SelfRows[i]
+		row.EvidenceTag = runtimeTraceProjEvidenceTag(row.Node, evidence, zh)
 	}
 
 	// CR-2 组② P5 family arm (F-1 残口, donghu E8/E9): mark a merged
@@ -20202,6 +20216,14 @@ func runtimeTraceProjResolvedCounterpartObject(object string) bool {
 	return false
 }
 
+// A registered execution, overlap or frequency estimate inside the target's
+// own running intervals explains that time; it is not another elapsed wait.
+// Never infer this from a label, a matching duration, or the host alone.
+func runtimeTraceProjTargetRunningDetail(node types.TraceCausalProjectionNode) bool {
+	return node.OnChainBasis == types.TraceCausalOnChainBasisSelfDeterministicSpan &&
+		types.TraceMeasuredMarkerMechanism(node.TypeToken) && !types.TraceMeasuredMarkerWallClockMechanism(node.TypeToken)
+}
+
 // runtimeTraceProjTargetSelfNumeratorAdmits reports whether a target-self row
 // (model.SelfRows) is admissible into the coverage numerator (P0-A2 §12.3-4
 // 裁定4②, coordinator lane ruling 2026-07-07). SelfRows are the 🎯 target's own
@@ -20214,7 +20236,8 @@ func runtimeTraceProjResolvedCounterpartObject(object string) bool {
 //   - Edge != own (F4/NEW-6: own-process IO caliber is the residual-overlap lane
 //     the coverage sentence already discloses as double-count-avoided);
 //   - EffectiveImpactMS > 0 (a real attribution caliber, not a bare state view);
-//   - the influence point Object is a resolved thread identity (F6).
+//   - the influence point Object is a resolved thread identity (F6), not
+//     the label of a measured running detail that happens to end in a PID.
 func runtimeTraceProjTargetSelfNumeratorAdmits(row runtimeTraceProjTreeRow) bool {
 	if !row.HasData || row.Edge == runtimeTraceProjTreeEdgeOwn {
 		return false
@@ -20222,7 +20245,7 @@ func runtimeTraceProjTargetSelfNumeratorAdmits(row runtimeTraceProjTreeRow) bool
 	if row.Node.EffectiveImpactMS <= 0 {
 		return false
 	}
-	return runtimeTraceProjResolvedCounterpartObject(row.Node.Object)
+	return !runtimeTraceProjTargetRunningDetail(row.Node) && runtimeTraceProjResolvedCounterpartObject(row.Node.Object)
 }
 
 // runtimeTraceProjAdmittedTargetSelfNumeratorMS is the admitted target-self lane
@@ -20279,6 +20302,20 @@ func runtimeTraceProjAdmittedTargetSelfNumeratorMS(model runtimeTraceProjTreeMod
 // count, not as 1 (F8). N==0 → no disclosure (byte-identity for the P0-A1
 // depthless-free witness).
 func runtimeTraceProjUnadmittedOnChainDisclosure(model runtimeTraceProjTreeModel) (int, float64, bool) {
+	d := runtimeTraceProjCoverageRemainderFor(model)
+	return d.rows, d.maxMS, d.folded
+}
+
+type runtimeTraceProjCoverageRemainder struct {
+	rows, measured, estimated int
+	maxMS                     float64
+	folded                    bool
+}
+
+// Use one board scope for the uncounted wall-clock rows and the separate
+// running breakdown. Neither moves any ranked seat or changes its evidence.
+func runtimeTraceProjCoverageRemainderFor(model runtimeTraceProjTreeModel) runtimeTraceProjCoverageRemainder {
+	var d runtimeTraceProjCoverageRemainder
 	count := 0
 	maxMS := 0.0
 	folded := false
@@ -20358,6 +20395,17 @@ func runtimeTraceProjUnadmittedOnChainDisclosure(model runtimeTraceProjTreeModel
 		if runtimeTraceProjTargetSelfStateViewRow(row) {
 			continue
 		}
+		if runtimeTraceProjTargetRunningDetail(row.Node) {
+			if foreignBoard(row.Node) {
+				continue
+			}
+			if types.TraceSchedulerEstimateMechanism(row.Node.TypeToken) {
+				d.estimated++
+			} else {
+				d.measured++
+			}
+			continue
+		}
 		consider(row.Node)
 	}
 	for _, row := range model.TreeRows {
@@ -20411,25 +20459,33 @@ func runtimeTraceProjUnadmittedOnChainDisclosure(model runtimeTraceProjTreeModel
 			}
 		}
 	}
-	return count, maxMS, folded
+	d.rows, d.maxMS, d.folded = count, maxMS, folded
+	return d
 }
 
 // runtimeTraceProjUnadmittedOnChainDisclosureNote renders the P0-A2 §12.3-4
-// 裁定4① disclosure sentence, or "" when no on-chain row was left out of the
-// numerator. Pure additive wording (zero-caliber risk) — it states N items,
-// their largest single magnitude X, and that wall clock is not summable; it
-// never changes the numerator or the percentages the coverage sentence printed.
+// 裁定4① disclosure and, independently, a breakdown of the target's running time.
+// Only uncounted wall-clock rows compete for the largest single magnitude.
 // F8: plain-language "未计入的链上行" (no internal 行话); the "见明细表/树"
 // pointer keeps the reader on an in-answer surface.
 func runtimeTraceProjUnadmittedOnChainDisclosureNote(model runtimeTraceProjTreeModel, zh bool) string {
-	n, x, _ := runtimeTraceProjUnadmittedOnChainDisclosure(model)
-	if n <= 0 || x <= 0 {
-		return ""
+	d := runtimeTraceProjCoverageRemainderFor(model)
+	var notes []string
+	if d.rows > 0 && d.maxMS > 0 {
+		if zh {
+			notes = append(notes, fmt.Sprintf("另有 %d 条链上行未计入上句覆盖数值(单项最大 %.3fms;墙钟不可加和,详见明细/树)。", d.rows, d.maxMS))
+		} else {
+			notes = append(notes, fmt.Sprintf("A further %d on-chain row(s) are not counted in the coverage figure above (single largest %.3fms; wall clock not summable, see the detail blocks/tree).", d.rows, d.maxMS))
+		}
 	}
-	if zh {
-		return fmt.Sprintf("另有 %d 条链上行未计入上句覆盖数值(单项最大 %.3fms;墙钟不可加和,详见明细/树)。", n, x)
+	if d.measured+d.estimated > 0 {
+		if zh {
+			notes = append(notes, fmt.Sprintf("目标线程运行明细：实测 %d 项，频率缺口估算 %d 项。各项可能重叠，不可相加，也不代表额外等待；详见明细/树。", d.measured, d.estimated))
+		} else {
+			notes = append(notes, fmt.Sprintf("Target running time: %d measured detail(s), %d frequency deficit estimate(s). These may overlap; do not add them or treat them as extra waits (see details/tree).", d.measured, d.estimated))
+		}
 	}
-	return fmt.Sprintf("A further %d on-chain row(s) are not counted in the coverage figure above (single largest %.3fms; wall clock not summable, see the detail blocks/tree).", n, x)
+	return strings.Join(notes, "\n- ")
 }
 
 // --- lossless detail table ------------------------------------------------------
