@@ -688,10 +688,17 @@ func renderResultDetail(res *tracequery.Result, emit func(string)) {
 }
 
 func renderNonEventResultDetail(res *tracequery.Result, emit func(string)) {
-	var pending []deferredDetail
+	var support, pending []deferredDetail
 	policy := nonEventDetailPolicy
 	policy.deferredQueue = &pending
+	if policy.selectedView = selectedDetailView(res); policy.selectedView != "" {
+		policy.afterView = &support
+	}
 	renderResultDetailWithPolicy(res, emit, &policy)
+	policy.afterView = nil
+	for _, item := range support {
+		walkDetailWithPolicy(item.value, item.path, item.emit, item.depth, &policy)
+	}
 	// Retain every deferred line and its original source path/header. Only
 	// scheduling changes; the body sink still applies/counts the same cap.
 	policy.deferredQueue = nil
@@ -721,7 +728,9 @@ func renderResultDetailWithPolicy(res *tracequery.Result, emit func(string), pol
 			}
 			emit(s)
 		}
-		walkDetailWithPolicy(fv, path, lazyEmit, 0, policy)
+		if !policy.deferSupport(v, field, deferredDetail{value: fv, path: path, emit: lazyEmit}) {
+			walkDetailWithPolicy(fv, path, lazyEmit, 0, policy)
+		}
 	}
 }
 
@@ -970,8 +979,12 @@ func walkStructDetailWithPolicy(v reflect.Value, path string, emit func(string),
 			if field.Anonymous {
 				childPath = path
 			}
+			item := deferredDetail{value: fv, path: childPath, emit: emit, depth: depth + 1}
 			if policy != nil && policy.deferredQueue != nil && policy.deferredBulk[t][field.Name] {
-				*policy.deferredQueue = append(*policy.deferredQueue, deferredDetail{value: fv, path: childPath, emit: emit, depth: depth + 1})
+				*policy.deferredQueue = append(*policy.deferredQueue, item)
+				continue
+			}
+			if policy.deferSupport(v, field, item) {
 				continue
 			}
 			walkDetailWithPolicy(fv, childPath, emit, depth+1, policy)

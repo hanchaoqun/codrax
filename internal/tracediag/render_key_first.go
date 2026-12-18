@@ -25,6 +25,11 @@ type detailRenderPolicy struct {
 	// must follow ordinary detail across the entire result, not merely across
 	// its immediate siblings (a WindowStats can precede RootCauseRank).
 	deferredQueue *[]deferredDetail
+	// The selected view and its source/quality header precede ordinary
+	// supporting profiles, even when a profile is a pointer rather than a
+	// slice. Both tiers precede optional bulk, independent of the line cap.
+	selectedView string
+	afterView    *[]deferredDetail
 }
 
 type deferredDetail struct {
@@ -32,6 +37,57 @@ type deferredDetail struct {
 	path  string
 	emit  func(string)
 	depth int
+}
+
+// Require a populated, exact top-level payload. An omitted view or a
+// metadata-only response must not move the only available window detail.
+func selectedDetailView(res *tracequery.Result) string {
+	if res.View == "" || res.View == "window_stats" {
+		return ""
+	}
+	v := reflect.ValueOf(res).Elem()
+	t := v.Type()
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if f.PkgPath == "" && !resultMetaFields[f.Name] && !jsonExcluded(f) &&
+			jsonTagName(f) == res.View && !isZeroValue(v.Field(i)) {
+			return res.View
+		}
+	}
+	return ""
+}
+
+func (p *detailRenderPolicy) deferSupport(v reflect.Value, f reflect.StructField, item deferredDetail) bool {
+	if p == nil || p.afterView == nil {
+		return false
+	}
+	switch v.Type() {
+	case reflect.TypeOf(tracequery.Result{}):
+		// The window itself supplies the query bounds and the qualified IO
+		// index. Its large children get separate scheduling below.
+		if jsonTagName(f) == p.selectedView || f.Name == "WindowStats" || f.Name == "TargetScope" || f.Name == "ThreadSelection" {
+			return false
+		}
+	case reflect.TypeOf(tracequery.WindowStats{}):
+		if f.Name == "RunnableCPUContinuity" || f.Name == "IOPressureSummary" {
+			return false
+		}
+	case reflect.TypeOf(tracequery.FrameRootCauseBundle{}):
+		if p.selectedView != "frame_root_cause_bundle" || v.FieldByName("RootCauseRank").IsNil() ||
+			f.Name == "TargetResolution" || f.Name == "RootCauseRank" {
+			return false
+		}
+	case reflect.TypeOf(tracequery.RootCauseRankResult{}):
+		// Keep the engine's item ordering and evidence subtrees intact.
+		// Business family mentions and other side accounts can be large.
+		if f.Name == "Items" || v.FieldByName("Items").Len() == 0 {
+			return false
+		}
+	default:
+		return false
+	}
+	*p.afterView = append(*p.afterView, item)
+	return true
 }
 
 var nonEventDetailPolicy = detailRenderPolicy{skipped: map[reflect.Type]map[string]bool{
