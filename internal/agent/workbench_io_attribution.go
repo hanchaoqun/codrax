@@ -42,12 +42,18 @@ func appendWorkbenchIOAttribution(b *strings.Builder, side *types.WorkbenchFrame
 }
 
 func appendWorkbenchIOComparison(b *strings.Builder, frame *types.WorkbenchFrameResult) {
-	if frame.Comparison != "descriptive" && frame.Comparison != "attribution_allowed" {
+	if frame == nil || !frame.Selection.Target.Verified || frame.Selection.Baseline == nil || !frame.Selection.Baseline.Verified ||
+		frame.Baseline == nil || frame.Baseline.Window == nil || frame.Baseline.Window.Rule == "" ||
+		(frame.Comparison != "descriptive" && frame.Comparison != "attribution_allowed") {
 		return
 	}
 	target := &frame.Target
-	if paired := frame.PairedTarget; paired != nil && paired.Window != nil && paired.Window.Rule == frame.Baseline.Window.Rule {
-		target = paired
+	if frame.PairedTarget != nil {
+		target = frame.PairedTarget
+	}
+	if target.Window == nil || target.Window.Rule != frame.Baseline.Window.Rule ||
+		target.Window.Coverage != "complete" || frame.Baseline.Window.Coverage != "complete" {
+		return
 	}
 	left, right := target.IOIntervalBreakdown(), frame.Baseline.IOIntervalBreakdown()
 	if left == nil || right == nil || left.Coverage != "complete" || right.Coverage != "complete" {

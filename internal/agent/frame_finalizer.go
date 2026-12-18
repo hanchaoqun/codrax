@@ -39,9 +39,9 @@ func workbenchFrameInstructions(frame *types.WorkbenchFrameResult) string {
 			"Start from the supplied difference in named stage wall time and both operands. When the phase bounds are supplied, batch window_stats for those exact phase bounds and physical TIDs only if its CPU/wait decomposition is material and missing. Use both exact callback bounds instead when a comparable substage still has to be identified. Keep repeated queries at the same bounds unless the causal question requires a different interval. Carry the resulting stage CPU and wait operands into the answer. Before another call identify which possible result would change the leading explanation; if none, submit completion now. Do not repeat supplied state totals, limit joins, verified dependencies or query a ranking merely to confirm its order. Anchor any newly opened query to the stated side, window and thread (CPU policy and storage event channels are not PID-filtered). " +
 			"Follow the largest supported same-stage excess: for CPU work identify its named symbol or local supply mechanism; for a material wait follow its wake or completion endpoint. Query another branch only if it can change the explanation or answer an explicit request. Report minor measured costs without a separate ownership investigation unless relevant. A verified endpoint absence in its searched scope closes that question. " +
 			"Finish with emit_investigation_complete once the target cause, comparable phase and specific remaining causal link are accounted for. Follow the completion schema for reason. Put interpretation_role and interpretation_units inside native_fact_handoff. Use published measurement references for known operands, differences and modeled savings; omit copies of those rows from aggregate_facts. Submit newly derived stage comparisons once, with both operands, their common definition and the supporting references. Keep any unresolved causal link with the interpretation it qualifies.\n" +
-			workbenchFrameEvidence(frame)
+			workbenchFrameEvidence(frame, true)
 	}
-	return "\n\n## Frame investigation\n" + workbenchFrameInvestigationPlan(frame) + "\n" + tool.WorkbenchFrameSupplyEvidence(frame) + workbenchFrameEvidence(frame) +
+	return "\n\n## Frame investigation\n" + workbenchFrameInvestigationPlan(frame) + "\n" + tool.WorkbenchFrameSupplyEvidence(frame) + workbenchFrameEvidence(frame, false) +
 		"Investigate the open causes from the plan. Use trace_query with the side's path, explicit bounds in seconds and the physical TID for thread measurements. " +
 		"Batch independent sides or gaps in one turn. Read all relevant sections of a current result before another query. " +
 		"For business work, use each side's supplied function breakdown and measured pair difference. Otherwise window_stats on the frame TID and analysis window can return frame_function_breakdown and business_tree. " +
@@ -57,7 +57,9 @@ func workbenchFrameInstructions(frame *types.WorkbenchFrameResult) string {
 		"Otherwise use reason for the scoped interpretation. Carry unique derived measurements or categorical outcomes in aggregate_facts with matching dimensions and support_refs. For a bounded negative_observation include origin and the actual query scope.\n"
 }
 
-func workbenchFrameEvidence(frame *types.WorkbenchFrameResult) string {
+// The focused pair skips the ordinary investigation plan. Only that lane
+// needs the native interval projection here; never emit the raw roster.
+func workbenchFrameEvidence(frame *types.WorkbenchFrameResult, focusedPair bool) string {
 	var evidence strings.Builder
 	evidence.WriteString("I/O-classified time includes closed Sleep woken by udk-irq-N and D with a linked iowait=1 blocked_reason. Generic scheduler io_wait and cumulative participant work each retain their own definition.\n")
 	for _, entry := range []struct {
@@ -75,10 +77,13 @@ func workbenchFrameEvidence(frame *types.WorkbenchFrameResult) string {
 		if !entry.verified {
 			continue
 		}
+		if focusedPair {
+			appendWorkbenchIOAttribution(&evidence, side)
+		}
 		for _, key := range slices.Sorted(maps.Keys(side.Facts)) {
 			fact := side.Facts[key]
 			if key == types.WorkbenchIOWaitBreakdownFact {
-				continue // Projected from the matched intervals in the investigation plan.
+				continue // Projected here or in the investigation plan.
 			}
 			if key == "codrax_functions" {
 				// Original per-call coordinates stay in the structured receipt. The
@@ -100,6 +105,9 @@ func workbenchFrameEvidence(frame *types.WorkbenchFrameResult) string {
 			}
 			fmt.Fprintf(&evidence, "  %s: %s\n", key, fact)
 		}
+	}
+	if focusedPair {
+		appendWorkbenchIOComparison(&evidence, frame)
 	}
 	if len(frame.Deltas) > 0 {
 		deltas, _ := json.Marshal(frame.Deltas)
