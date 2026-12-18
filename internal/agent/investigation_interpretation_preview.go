@@ -278,11 +278,17 @@ func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeF
 					hasDetails = hasDetails || len(rows[j].RowDetails) > 0
 				}
 				if hasDetails {
-					for _, shareColumns := range []bool{false, true} {
-						if shareColumns {
+					// Only the exact view already published in this request
+					// can supply its own header. Share columns first, then
+					// its display title; never drop a coordinate or row note.
+					for header := 0; header < 3; header++ {
+						if header > 0 {
 							for j := range rows {
 								if context[j].publishedInRequest {
 									rows[j].Columns, rows[j].ColumnsInView = nil, true
+									if header == 2 {
+										rows[j].Label = ""
+									}
 								}
 							}
 						}

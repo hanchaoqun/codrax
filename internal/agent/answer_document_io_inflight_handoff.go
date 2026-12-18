@@ -78,7 +78,7 @@ func renderAnswerDocIOInFlightMeasurementsWithRows(ledger types.ObservationLedge
 	var b strings.Builder
 	b.WriteString("#### IO In-Flight Measurements\n\n")
 	b.WriteString("- Count all issuers per source, layer, endpoint family, device and operation. Of the window starts, only paired_starts_in_window were matched. Intersecting pairs can also start outside. Family counts describe endpoint records, not unique IOs; never allocate exclusions to a row. No interval for ambiguous or unfinished starts. Missing is not zero.\n")
-	b.WriteString("- Use native rows. Sum clipped intervals for area (request·ms); divide by full window for mean depth. Mean above one proves overlap, not one request's duration. busy_ms is their union, not peak duration. Report repeated peak spans as cumulative. Residence can include queueing. " + types.IORequestStateBoundary + " Response impact requires independent dependency evidence. Use business terms.\n")
+	b.WriteString("- Use native rows. Sum clipped intervals for area (request·ms); divide by full window for mean depth. Mean above one proves overlap, not one request's duration. busy_ms is their union, not peak duration. Repeated peak duration is cumulative; never split it equally by assumption. " + types.IORequestStateBoundary + " Response impact requires independent dependency evidence. Use business terms.\n")
 	fmt.Fprintf(&b, "- rendered_source_rows=%d omitted_source_rows=%d; retain each row's separate pairing coverage and display omissions.\n", len(rows), omitted)
 	for _, r := range rows {
 		contextRows.write(&b, r, rm, lang, true)

@@ -372,7 +372,7 @@ func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOIn
 	values := &IOInFlightValues{}
 	durations := IntervalDepthDuration{WindowMs: (window.EndTs - window.StartTs) * 1000}
 	depth := 0
-	lastDepth := -1
+	var runs intervalPeakRuns
 	previous := window.StartTs
 	segments := []IOInFlightSegment{}
 	for _, ts := range times {
@@ -381,17 +381,7 @@ func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOIn
 		}
 		if ts > previous {
 			ms := (ts - previous) * 1000
-			// Count connected spans on the complete sweep, including a
-			// rollup with no timeline retained. A change of requests at
-			// constant depth is not a second span. A new high resets both
-			// the span count and (in add) the cumulative peak time.
-			if depth > durations.PeakDepth {
-				durations.PeakSpans = 1
-			} else if depth == durations.PeakDepth && depth != lastDepth {
-				durations.PeakSpans++
-			}
-			lastDepth = depth
-			durations.add(depth, ms)
+			durations.add(depth, ms, &runs)
 			values.RequestMs += float64(depth) * ms
 			if depth > 0 {
 				values.BusyMs += ms
@@ -410,6 +400,7 @@ func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOIn
 		delete(acc.deltas, ts)
 		previous = ts
 	}
+	runs.publish(&durations, true)
 	values.PeakRequests = durations.PeakDepth
 	values.MeanRequests = values.RequestMs / durations.WindowMs
 	if !ioInFlightFinite(values.RequestMs) || !ioInFlightFinite(values.BusyMs) || !ioInFlightFinite(values.MeanRequests) {

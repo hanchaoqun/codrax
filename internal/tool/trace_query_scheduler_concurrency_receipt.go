@@ -53,7 +53,7 @@ func traceQuerySchedulerConcurrencyReceipt(r types.ObservationRecord, s *tracequ
 	}
 	// Publish the group scalar once. The distribution view retains its own
 	// coverage/quantile notes within the bounded independent-view preview.
-	if peak := traceQueryIntervalDepthDuration(g.DepthDuration); peak != "" {
+	if peak := peakDurationTableNote(g.DepthDuration); peak != "" {
 		summary.Notes = append(summary.Notes, peak)
 	}
 	var members [][]string

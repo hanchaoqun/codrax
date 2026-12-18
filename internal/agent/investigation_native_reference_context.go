@@ -22,7 +22,7 @@ type investigationGroupOwnership struct {
 type investigationNativeReferenceContext struct {
 	RowRoles       []string                          `json:"row_roles,omitempty"`
 	ReferenceIndex *int                              `json:"reference_index,omitempty"`
-	Label          string                            `json:"label"`
+	Label          string                            `json:"label,omitempty"`
 	Columns        []string                          `json:"columns,omitempty"`
 	ColumnsInView  bool                              `json:"columns_in_referenced_view,omitempty"`
 	Grouping       *types.RuntimeMeasurementGrouping `json:"grouping,omitempty"`
