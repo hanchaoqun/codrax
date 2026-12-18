@@ -185,17 +185,25 @@ func (p *answerDocNativePresentationReceipt) completeFor(ctx *types.AgentContext
 	if p == nil || len(p.queries) == 0 {
 		return false
 	}
+	return p.completeQueryFacts(ctx, false)
+}
+
+// An operand has no standalone fact to render. Never allow that exemption
+// to replace an explicit comparison with one side's published inventory.
+func (p *answerDocNativePresentationReceipt) completeQueryFacts(ctx *types.AgentContext, allowAggregate bool) bool {
+	comparing := ctx != nil && ctx.AnalysisIR != nil && ctx.AnalysisIR.RequestModel.RuntimeArtifactScopeProfile != nil &&
+		ctx.AnalysisIR.RequestModel.RuntimeArtifactScopeProfile.Comparison != nil
 	seen := false
 	for _, r := range answerDocObservationLedger(ctx).Records {
 		if r.Origin != types.AnswerEvidenceOriginRuntimeArtifact ||
-			!types.RuntimeObservationProducerIsDeterministicQuery(r.Producer) {
+			!types.RuntimeObservationProducerIsDeterministicQuery(r.Producer) || (!comparing && r.IsTraceComparisonEnvelope()) {
 			continue
 		}
 		key := nativePresentationKey(r)
 		if key == "" {
 			key = p.eventMirrorKey(r)
 		}
-		if key == "" || !p.queries[key] {
+		if key == "" || !p.queries[key] && !(allowAggregate && nativePresentationFamily(r) == "perf_sampling" && p.samplingAggregates[key]) {
 			return false
 		}
 		seen = true

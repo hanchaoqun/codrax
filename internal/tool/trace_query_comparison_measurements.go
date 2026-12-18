@@ -23,7 +23,7 @@ func appendTraceComparisonObservation(rows []types.ObservationRecord, result tra
 		if len(measurements) == 0 {
 			break
 		}
-		const predicate = "trace_comparison_measurements"
+		const predicate = types.TraceComparisonOperandsPredicate
 		return append(rows, types.ObservationRecord{
 			ID: "trace_query:" + scope + "#" + predicate, Origin: types.AnswerEvidenceOriginRuntimeArtifact,
 			Producer: "trace_query", Role: types.AnswerAggregateRoleSupportingCoverage,
