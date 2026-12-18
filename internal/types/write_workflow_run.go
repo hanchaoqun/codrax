@@ -356,11 +356,13 @@ func WriteWorkflowBatchBudget(run WriteWorkflowRun) WriteWorkflowBatchBudgetView
 }
 
 type WriteWorkflowProgress struct {
-	BatchID    string `json:"batch_id,omitempty"`
-	Stage      string `json:"stage,omitempty"`
-	Status     string `json:"status,omitempty"`
-	ReasonCode string `json:"reason_code,omitempty"`
-	Message    string `json:"message,omitempty"`
+	// FollowupBatchID is set only by the scheduler; BatchID is the issuer.
+	FollowupBatchID string `json:"followup_batch_id,omitempty"`
+	BatchID         string `json:"batch_id,omitempty"`
+	Stage           string `json:"stage,omitempty"`
+	Status          string `json:"status,omitempty"`
+	ReasonCode      string `json:"reason_code,omitempty"`
+	Message         string `json:"message,omitempty"`
 	// AdvisoryMessage preserves a model explanation for audit, not default
 	// completion display. It is never a result count or terminal authority.
 	AdvisoryMessage string    `json:"advisory_message,omitempty"`
@@ -773,6 +775,7 @@ func normalizeWriteWorkflowContextPacks(in []WriteContextPack) []WriteContextPac
 func normalizeWriteWorkflowProgress(in []WriteWorkflowProgress) []WriteWorkflowProgress {
 	out := make([]WriteWorkflowProgress, 0, len(in))
 	for _, item := range in {
+		item.FollowupBatchID = trimWriteWorkflowRunText(item.FollowupBatchID)
 		item.BatchID = trimWriteWorkflowRunText(item.BatchID)
 		item.Stage = trimWriteWorkflowRunText(item.Stage)
 		item.Status = trimWriteWorkflowRunText(item.Status)

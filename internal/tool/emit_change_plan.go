@@ -618,8 +618,9 @@ func proofFollowupProbeOnlyPlanSentinel(ctx *types.BusContext, p emitChangePlanP
 	if ctx == nil || ctx.Mutable == nil || !ctx.Mode.IsWrite() || ctx.PipelineStage != types.StagePlan || len(probes) == 0 {
 		return nil
 	}
-	batch, ok := activeProofFollowupWorkflowBatch(ctx.Mutable.WriteWorkflowRun())
-	if !ok {
+	// A restriction on writing is not itself permission to mint a probe.
+	batch := writeflow.CurrentProofPlanningBatch(ctx.Mutable.WriteWorkflowRun(), false)
+	if batch == nil {
 		return nil
 	}
 	request := strings.TrimSpace(p.Request)
@@ -636,15 +637,14 @@ func proofFollowupProbeOnlyPlanSentinel(ctx *types.BusContext, p emitChangePlanP
 	plan := newChangePlanFromChanges(request, summary, nil, p.AcceptanceTests, probes, nil)
 	plan.Status = types.PlanStatusNoChangeRequired
 	plan.TargetPaths = append([]string(nil), batch.ExpectedPaths...)
-	if len(plan.TargetPaths) == 0 {
-		plan.TargetPaths = append([]string(nil), batch.ExploreTargets...)
-	}
 	plan.TargetPaths = dedupTrimEmitChangePlanStrings(plan.TargetPaths)
 	plan.VerificationProbes = normalizeVerificationProbeChangedTargetRefs(plan.VerificationProbes, plan.TargetPaths)
 	types.PreserveProofProbeOnlyPlanIdentity(plan)
 	return plan
 }
 
+// Conservative write protection and recovery guidance only. An old or
+// wrongly addressed progress entry must never unlock edits to a proof batch.
 func activeProofFollowupWorkflowBatch(run *types.WriteWorkflowRun) (writeflow.WriteBatchPlan, bool) {
 	if run == nil {
 		return writeflow.WriteBatchPlan{}, false
@@ -653,22 +653,13 @@ func activeProofFollowupWorkflowBatch(run *types.WriteWorkflowRun) (writeflow.Wr
 	if activeID == "" {
 		return writeflow.WriteBatchPlan{}, false
 	}
-	progressAuthorized := false
-	for _, event := range run.ProgressLedger {
-		if strings.TrimSpace(event.ReasonCode) == "verification_proof_followup_requested" {
-			progressAuthorized = true
-			break
-		}
-	}
-	if !progressAuthorized {
-		return writeflow.WriteBatchPlan{}, false
-	}
 	for _, candidate := range run.Batches {
 		if strings.TrimSpace(candidate.ID) != activeID {
 			continue
 		}
 		purpose := strings.TrimSpace(candidate.Purpose)
-		if purpose != "verification_proof_followup" && purpose != "impact_and_verification_proof_followup" {
+		if (purpose != "verification_proof_followup" && purpose != "impact_and_verification_proof_followup") ||
+			!writeflow.FollowupMetadataProtected(run, candidate) {
 			return writeflow.WriteBatchPlan{}, false
 		}
 		return writeflow.WriteBatchPlan{

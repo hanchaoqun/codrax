@@ -2969,10 +2969,10 @@ func (o *Orchestrator) appendCumulativePatchReviewFollowupIfNeeded(run *types.Wr
 	appendControllerProgress(&candidate, oldBatchID, "cumulative_actual_diff_review_followup_requested",
 		"typed cumulative actual-diff review found uncovered source proof after a non-failed verifier attempt")
 	if proofFollowupPurpose(batch.Purpose) {
-		appendControllerProgress(&candidate, oldBatchID, "verification_proof_followup_requested",
+		appendControllerFollowup(&candidate, oldBatchID, batch.ID, "verification_proof_followup_requested",
 			repairFollowupProgressMessage(batch.Purpose))
 	} else {
-		appendControllerProgress(&candidate, oldBatchID, "impact_obligation_followup_requested",
+		appendControllerFollowup(&candidate, oldBatchID, batch.ID, "impact_obligation_followup_requested",
 			repairFollowupProgressMessage(batch.Purpose))
 	}
 	pack := types.WriteContextPackFromChangePlan(plan).WithScope(batch.ID, "")
@@ -3649,10 +3649,7 @@ func (o *Orchestrator) commandReviewContext(ctx context.Context, run *types.Writ
 	if owner == nil || owner.ID == "" || owner.ID == run.ActiveBatchID {
 		return ctx
 	}
-	for _, event := range run.ProgressLedger {
-		if event.BatchID != owner.ID || event.ReasonCode != "verification_proof_followup_requested" {
-			continue
-		}
+	if sourceID, issued := writeflow.ProofFollowupSource(run, active); issued && sourceID == owner.ID {
 		attempt, ok := selectedWorkflowReportAttempt(run, plan.ID)
 		if !ok || attempt.Kind != "verify" || !reportartifact.IsExactID(attempt.ReportID) {
 			return ctx
@@ -6635,7 +6632,7 @@ func (o *Orchestrator) normalizeControllerTypedStateDecision(decision writeflow.
 		(decision.Action == writeflow.ActionFinish ||
 			decision.Action == writeflow.ActionReplanBatch ||
 			controllerActionInterruptsUnverifiedCompletion(decision.Action)) {
-		appendControllerProgress(run, batchID, "verification_proof_probe_plan_requested",
+		appendControllerFollowup(run, batchID, batch.ID, "verification_proof_probe_plan_requested",
 			"typed cumulative verification left required non-unavailable proof obligations uncovered; routing one bounded exact-path exploration before probe-only planning without authorizing production edits")
 		return writeflow.NormalizeWriteWorkflowDecision(writeflow.WriteWorkflowDecision{
 			Action:     writeflow.ActionExploreCode,
@@ -6734,7 +6731,7 @@ func (o *Orchestrator) normalizeControllerTypedStateDecision(decision writeflow.
 			decision.Action == writeflow.ActionReplanBatch ||
 			controllerActionInterruptsUnverifiedCompletion(decision.Action)) {
 		for _, reasonCode := range repairFollowupRequestedReasonCodes(repairBatch.Purpose) {
-			appendControllerProgress(run, batchID, reasonCode, repairFollowupProgressMessage(repairBatch.Purpose))
+			appendControllerFollowup(run, batchID, repairBatch.ID, reasonCode, repairFollowupProgressMessage(repairBatch.Purpose))
 		}
 		if repairBatch.NeedsCodeExploration {
 			return writeflow.NormalizeWriteWorkflowDecision(writeflow.WriteWorkflowDecision{
@@ -8231,16 +8228,16 @@ type impactRepairQueueItem struct {
 }
 
 func impactRepairFollowupAlreadyRequested(run *types.WriteWorkflowRun, batchID string) bool {
-	if workflowProgressReasonCount(run, "", "impact_obligation_followup_requested") > 0 {
+	if writeflow.ControllerRequestedFollowup(run, "impact_obligation_followup_requested") {
 		return true
 	}
 	// Durable runs created before RC-14 used this narrower reason. Treat it as
 	// the same one-shot repair request so resumed workflows do not recurse.
-	return workflowProgressReasonCount(run, "", "semantic_patch_review_followup_requested") > 0
+	return writeflow.ControllerRequestedFollowup(run, "semantic_patch_review_followup_requested")
 }
 
 func verificationProofFollowupAlreadyRequested(run *types.WriteWorkflowRun) bool {
-	return workflowProgressReasonCount(run, "", "verification_proof_followup_requested") > 0
+	return writeflow.ControllerRequestedFollowup(run, "verification_proof_followup_requested")
 }
 
 func (o *Orchestrator) enrichProofFollowupPlanProbeRefs(batch *writeflow.WriteBatchPlan, plan *types.ChangePlan) bool {
@@ -8316,7 +8313,7 @@ func (o *Orchestrator) refreshAutoApprovalAfterDeterministicPlanMutation(plan *t
 }
 
 func proofFollowupRunAuthorized(run *types.WriteWorkflowRun) bool {
-	return run != nil && workflowProgressReasonCount(run, "", "verification_proof_followup_requested") > 0
+	return writeflow.CurrentProofPlanningBatch(run, false) != nil
 }
 
 func proofFollowupBatchMetadata(run *types.WriteWorkflowRun, batch *writeflow.WriteBatchPlan) (string, []string) {
@@ -9345,7 +9342,7 @@ func verificationProofProbePlanningFollowupDecisionWithCapability(
 	reviewer *Orchestrator,
 ) (*writeflow.WriteBatchPlan, bool) {
 	if run == nil || plan == nil || report == nil ||
-		workflowProgressReasonCount(run, "", "verification_proof_probe_plan_requested") > 0 ||
+		writeflow.ControllerRequestedFollowup(run, "verification_proof_probe_plan_requested") ||
 		!report.Passed || report.NormalizeVerificationStatus() != types.VerificationStatusPassed ||
 		reportHasTypedUnavailableProbeRunnerMissing(report) {
 		return nil, false
@@ -10134,16 +10131,21 @@ func appendWorkflowBatchAttemptWithFailureReason(batch *types.WriteWorkflowBatch
 }
 
 func appendControllerProgress(run *types.WriteWorkflowRun, batchID, reasonCode, message string) {
+	appendControllerFollowup(run, batchID, "", reasonCode, message)
+}
+
+func appendControllerFollowup(run *types.WriteWorkflowRun, batchID, targetID, reasonCode, message string) {
 	if run == nil {
 		return
 	}
 	run.ProgressLedger = append(run.ProgressLedger, types.WriteWorkflowProgress{
-		BatchID:    strings.TrimSpace(batchID),
-		Stage:      string(types.StageWriteController),
-		Status:     "progress",
-		ReasonCode: strings.TrimSpace(reasonCode),
-		Message:    strings.TrimSpace(message),
-		At:         time.Now(),
+		FollowupBatchID: strings.TrimSpace(targetID),
+		BatchID:         strings.TrimSpace(batchID),
+		Stage:           string(types.StageWriteController),
+		Status:          "progress",
+		ReasonCode:      strings.TrimSpace(reasonCode),
+		Message:         strings.TrimSpace(message),
+		At:              time.Now(),
 	})
 }
 

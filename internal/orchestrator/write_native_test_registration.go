@@ -20,6 +20,14 @@ func (o *Orchestrator) nativeTestRegistrationSource(prior *types.ChangePlan) (ty
 	if !activeBatchProofFollowupPurpose(run) || len(ids) != 1 {
 		return types.VerificationDeliverySnapshot{}, nil, nil, fmt.Errorf("read-only registration requires exactly one live applied source")
 	}
+	active := writeflow.CurrentProofPlanningBatch(run, false)
+	owner := workflowReportOwningBatch(run, ids[0])
+	if active == nil || owner == nil || owner.ID == "" || owner.ID == active.ID {
+		return types.VerificationDeliverySnapshot{}, nil, nil, fmt.Errorf("missing source for the current registration follow-up")
+	}
+	if sourceID, issued := writeflow.ProofFollowupSource(run, *active); !issued || sourceID != owner.ID {
+		return types.VerificationDeliverySnapshot{}, nil, nil, fmt.Errorf("registration follow-up does not belong to the applied source")
+	}
 	source := o.loadDurablePlanArtifact(ids[0])
 	if source == nil && prior != nil && prior.ID == ids[0] {
 		source = prior
