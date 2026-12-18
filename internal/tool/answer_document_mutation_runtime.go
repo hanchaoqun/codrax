@@ -4690,13 +4690,12 @@ func runtimeTraceProjectionLeadFrameCausalityUnproven(projection types.TraceCaus
 	// a tool-level fold must not flip the headline while the sidecar keeps
 	// the candidate's own verdict; §40.28 ② 两面同真值).
 	node := runtimeTraceProjRawNode(projection, lead)
-	return tracefinding.SeatFrameCausalityAuthority(authority).NodeQualifier(*node) == types.TraceCausalQualifierFrameUnproven
+	return tracefinding.SeatFrameCausalityAuthority(authority).NodeQualifier(node) == types.TraceCausalQualifierFrameUnproven
 }
 
-// runtimeTraceProjRawNodeEvidenceIDs resolves the compiled projection node
-// behind a tree lead by its EvidenceID and returns that node's evidence set;
-// a lead with no compiled twin (tree-only fold rows) falls back to its own ids.
-func runtimeTraceProjRawNode(projection types.TraceCausalProjection, lead *types.TraceCausalProjectionNode) *types.TraceCausalProjectionNode {
+// runtimeTraceProjRawNode returns the compiled evidence for the first matching
+// lane, or the tree lead itself if it has no compiled twin.
+func runtimeTraceProjRawNode(projection types.TraceCausalProjection, lead *types.TraceCausalProjectionNode) types.TraceCausalProjectionNode {
 	want := strings.TrimSpace(lead.EvidenceID)
 	lanes := [][]types.TraceCausalProjectionNode{
 		projection.PrimaryRootCauses, projection.RankedSeats, projection.OnChainCauses,
@@ -4709,11 +4708,11 @@ func runtimeTraceProjRawNode(projection types.TraceCausalProjection, lead *types
 				if strings.TrimSpace(lane[i].EvidenceID) != want {
 					continue
 				}
-				return &lane[i]
+				return lane[i]
 			}
 		}
 	}
-	return lead
+	return *lead
 }
 
 type runtimeTraceCoverageAuthorityBoundary struct {

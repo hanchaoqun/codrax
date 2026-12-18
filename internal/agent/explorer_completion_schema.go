@@ -10,16 +10,23 @@ import (
 
 const explorerCompletionToolName = "emit_investigation_complete"
 
-// projectExplorerCompletionRelationClaimSchema removes an optional field that
-// has no legal value in the current typed context. It deliberately uses the
-// same observation-ledger authority compiler as emit_investigation_complete;
-// user text, model prose, trace filename heuristics, and loose tool-summary
-// substring matches do not participate.
+// Project optional completion fields from the same typed authorities used by
+// emit_investigation_complete. A frame pair can still need to report a missing
+// side before both measurements exist, including on a repair attempt.
 //
 // The input slice and its RawMessage bytes are never mutated. Malformed or
 // unfamiliar schemas fail open so schema projection cannot strand the agent.
-func projectExplorerCompletionRelationClaimSchema(ctx *types.AgentContext, schemas []llm.ToolSchema) []llm.ToolSchema {
-	if explorerHasCopyableTraceRelationAuthority(ctx) {
+func projectExplorerCompletionOptions(ctx *types.AgentContext, schemas []llm.ToolSchema) []llm.ToolSchema {
+	var omit []string
+	if !explorerHasCopyableTraceRelationAuthority(ctx) {
+		omit = append(omit, "relation_claims")
+	}
+	if ctx != nil && ctx.AnalysisIR != nil {
+		if _, paired := ctx.AnalysisIR.RequestModel.RequestedTraceFramePair(); !paired {
+			omit = append(omit, "missing_frame_measurement_sides")
+		}
+	}
+	if len(omit) == 0 {
 		return schemas
 	}
 	var out []llm.ToolSchema
@@ -27,7 +34,7 @@ func projectExplorerCompletionRelationClaimSchema(ctx *types.AgentContext, schem
 		if strings.TrimSpace(schema.Name) != explorerCompletionToolName {
 			continue
 		}
-		projected, ok := omitJSONSchemaTopLevelProperty(schema.Parameters, "relation_claims")
+		projected, ok := omitJSONSchemaTopLevelProperty(schema.Parameters, omit...)
 		if !ok {
 			continue
 		}
@@ -56,8 +63,8 @@ func explorerHasCopyableTraceRelationAuthority(ctx *types.AgentContext) bool {
 	return len(types.CompileTraceAnswerRelationAuthoritiesFromLedger(ledger)) > 0
 }
 
-func omitJSONSchemaTopLevelProperty(raw json.RawMessage, property string) (json.RawMessage, bool) {
-	if len(raw) == 0 || strings.TrimSpace(property) == "" {
+func omitJSONSchemaTopLevelProperty(raw json.RawMessage, names ...string) (json.RawMessage, bool) {
+	if len(raw) == 0 || len(names) == 0 {
 		return nil, false
 	}
 	var root map[string]json.RawMessage
@@ -68,10 +75,15 @@ func omitJSONSchemaTopLevelProperty(raw json.RawMessage, property string) (json.
 	if err := json.Unmarshal(root["properties"], &properties); err != nil {
 		return nil, false
 	}
-	if _, exists := properties[property]; !exists {
+	before := len(properties)
+	for _, name := range names {
+		if strings.TrimSpace(name) != "" {
+			delete(properties, name)
+		}
+	}
+	if len(properties) == before {
 		return nil, false
 	}
-	delete(properties, property)
 	propertiesJSON, err := json.Marshal(properties)
 	if err != nil {
 		return nil, false

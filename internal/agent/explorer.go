@@ -7575,13 +7575,9 @@ func (e *explorerEvaluator) filterToolSchemasWithTail(ctx *types.AgentContext, s
 	if e == nil || ctx == nil || ctx.Stage != types.StageExplore || len(schemas) == 0 {
 		return schemas
 	}
-	// relation_claims is an optional exact-copy lane, not an invitation to
-	// invent relation metadata. Hide it until the same typed authority compiler
-	// used by the executor can actually produce at least one copyable claim.
-	// This projection changes only the schema shown to the model; the canonical
-	// execution schema remains a strict superset and continues to reject stale
-	// or fabricated authority IDs.
-	schemas = projectExplorerCompletionRelationClaimSchema(ctx, schemas)
+	// Only the model sees this projection; execution still validates against
+	// the full schema and rechecks current relation and frame authority.
+	schemas = projectExplorerCompletionOptions(ctx, schemas)
 	schemas = projectExplorerMeasurementMemberSchema(ctx, schemas)
 	if rm := requestModelFromContext(ctx); rm != nil && rm.NativeFrameSelection != nil && rm.NativeFrameSelection.Workbench != nil && ctx.Mutable != nil {
 		// Present the scopes that actually ran before the model chooses its
