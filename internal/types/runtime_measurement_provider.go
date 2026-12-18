@@ -265,7 +265,7 @@ func qualifyRuntimeMeasurementNativeDisplay(table RuntimeMeasurementTable, sourc
 	start, end, known := TraceObservationContinuousQueryWindow(source)
 	qualified := currentOriginal && known
 	if requested.HasExplicitTimeWindows() {
-		_, exact := requested.MatchExplicitTimeWindow(start, end)
+		_, exact := requested.matchMeasurementWindow(start, end)
 		qualified = qualified && exact
 	}
 	if !qualified {

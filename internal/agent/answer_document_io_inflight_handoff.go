@@ -28,7 +28,7 @@ func answerDocIOInFlightMeasurementRows(ledger types.ObservationLedger, rm *type
 		}
 		scope, qualified := ledger.RuntimeDisplayScope(r, requested)
 		if !qualified || scope.HasExplicitTimeWindows() &&
-			r.SourceRef.QueryWindowKnown && !scope.ContainsExplicitTimeWindow(r.SourceRef.QueryWindowStartTs, r.SourceRef.QueryWindowEndTs) {
+			r.SourceRef.QueryWindowKnown && !scope.ContainsMeasurementWindow(r.SourceRef.QueryWindowStartTs, r.SourceRef.QueryWindowEndTs) {
 			continue
 		}
 		records = append(records, r)

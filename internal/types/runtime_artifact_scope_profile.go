@@ -159,6 +159,35 @@ func (p *RuntimeArtifactScopeProfile) MatchExplicitTimeWindow(start, end float64
 	return match, match >= 0
 }
 
+// matchMeasurementWindow preserves ambiguity between nearby requests, but
+// grants whole-population coverage only for the same numeric endpoints.
+// Even one microsecond can add an arrival to an otherwise identical query.
+func (p *RuntimeArtifactScopeProfile) matchMeasurementWindow(start, end float64) (int, bool) {
+	i, ok := p.MatchExplicitTimeWindow(start, end)
+	if ok {
+		w := p.explicitTimeWindows()[i]
+		if start == *w.TimeStart && end == *w.TimeEnd {
+			return i, true
+		}
+	}
+	return -1, false
+}
+
+// ContainsMeasurementWindow admits a narrower measurement for display, not
+// as an exhaustive result. Unlike causal association this cannot cross a
+// requested boundary or join separate windows.
+func (p *RuntimeArtifactScopeProfile) ContainsMeasurementWindow(start, end float64) bool {
+	if !runtimeArtifactTimeWindowBoundsValid(start, end) {
+		return false
+	}
+	for _, w := range p.explicitTimeWindows() {
+		if start >= *w.TimeStart && end <= *w.TimeEnd {
+			return true
+		}
+	}
+	return false
+}
+
 // ContainsExplicitTimeWindow reports containment by at least one complete
 // member, with the shared principal-window precision. It never spans gaps or
 // unions members and does not choose an owner when containment is ambiguous.

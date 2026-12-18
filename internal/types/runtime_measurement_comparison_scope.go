@@ -37,7 +37,7 @@ func runtimeMeasurementQueryDisplayScopeForSource(input ObservationLedgerInput, 
 	}
 	// Event receipts own individual points and are projected row-by-row from a
 	// wider lookup envelope; other native query windows must be contained.
-	if requested.HasExplicitTimeWindows() && known && !requested.ContainsExplicitTimeWindow(start, end) && r.Predicate != TraceEventSearchInventoryPredicate && !resourcePoints {
+	if requested.HasExplicitTimeWindows() && known && !requested.ContainsMeasurementWindow(start, end) && r.Predicate != TraceEventSearchInventoryPredicate && !resourcePoints {
 		return nil, false
 	}
 	return requested, true

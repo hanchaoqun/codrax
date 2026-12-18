@@ -335,7 +335,7 @@ func buildRuntimeMeasurementPairPublications(input ObservationLedgerInput) []Run
 							continue
 						}
 					}
-					if requested.HasExplicitTimeWindows() && known && !requested.ContainsExplicitTimeWindow(start, end) {
+					if requested.HasExplicitTimeWindows() && known && !requested.ContainsMeasurementWindow(start, end) {
 						side.Status, side.Detail = "outside_requested_window", "实际查询不在已接受的用户窗口中；保留取数状态，不作为该窗口测量。"
 						continue
 					}
