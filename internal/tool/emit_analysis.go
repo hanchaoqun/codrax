@@ -883,7 +883,7 @@ func buildEmitAnalysisSchema() {
 							"properties": map[string]any{
 								"runtime_group_metric": map[string]any{"type": "object", "description": types.RuntimeGroupMetricTeaching, "required": []string{"roster_index", "metric"}, "properties": map[string]any{
 									"roster_index": map[string]any{"type": "integer", "minimum": 1},
-									"metric":       map[string]any{"type": "string", "enum": []string{types.RuntimeIssueCount, types.RuntimeAcceptedPairCount}},
+									"metric":       map[string]any{"type": "string", "enum": types.RuntimeGroupMetricValues()},
 								}},
 								"label":          map[string]any{"type": "string", "description": "User-facing dimension label, preferably copied from the current request, such as `diff 线索`, `当前关键代码`, `作用`, `影响`, `阶段表`, or `sequenceDiagram`."},
 								"runtime_roster": map[string]any{"type": "object", "description": types.RuntimeRosterTeaching, "properties": map[string]any{"level": map[string]any{"type": "string", "enum": []string{"query_groups", "group_members"}}, "population_id": map[string]any{"type": "string"}, "parent_group": map[string]any{"type": "object", "additionalProperties": map[string]string{"type": "string"}}}, "required": []string{"level", "population_id"}},

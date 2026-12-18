@@ -7,10 +7,15 @@ import (
 )
 
 const (
-	RuntimeIssueCount          = "issue_count"
-	RuntimeAcceptedPairCount   = "accepted_pair_count"
-	RuntimeGroupMetricTeaching = "Required count per IO group, one explicit window: {\"roster_index\":1,\"metric\":\"issue_count\"} for starts. Use accepted_pair_count for intersecting complete pairs. Both dimensions need unique positive indices; 1 here is the required member_set with runtime_roster query_groups/io_inflight_groups. Omit for totals, concurrency, completions or unknown scope."
+	RuntimeIssueCount           = "issue_count"
+	RuntimeAcceptedPairCount    = "accepted_pair_count"
+	RuntimePairedStartsInWindow = "paired_starts_in_window"
+	RuntimeGroupMetricTeaching  = "Count per IO group, one explicit window: {\"roster_index\":1,\"metric\":\"" + RuntimeIssueCount + "\"} for all starts inside; " + RuntimePairedStartsInWindow + " for the matched subset; " + RuntimeAcceptedPairCount + " for intersecting pairs including earlier starts. Use distinct positive indices; 1 here is the required member_set with runtime_roster query_groups/io_inflight_groups. Omit for totals, concurrency, completions or unknown scope."
 )
+
+func RuntimeGroupMetricValues() []string {
+	return []string{RuntimeIssueCount, RuntimeAcceptedPairCount, RuntimePairedStartsInWindow}
+}
 
 type RuntimeGroupMetricRequest struct {
 	RosterIndex int    `json:"roster_index"`
@@ -25,7 +30,7 @@ func (m RuntimeGroupMetricRequest) identity() string {
 // another roster that happens to have the same number of rows.
 func (d RequestedAnswerDimension) HasValidGroupMetric(dims []RequestedAnswerDimension) bool {
 	m := d.RuntimeGroupMetric
-	if m == nil || (m.Metric != RuntimeIssueCount && m.Metric != RuntimeAcceptedPairCount) ||
+	if m == nil || !slices.Contains(RuntimeGroupMetricValues(), m.Metric) ||
 		d.Role != RequestedAnswerDimensionCount || !d.Required || d.Index <= 0 || m.RosterIndex <= 0 || d.Index == m.RosterIndex {
 		return false
 	}
@@ -51,9 +56,12 @@ func (d RequestedAnswerDimension) HasValidGroupMetric(dims []RequestedAnswerDime
 
 // The producer owns these zero-based column addresses. The immutable private
 // witness survives the normal clock/source finalizer, never wire replay.
-type groupCountColumns struct{ Issues, Pairs int }
+type groupCountColumns struct {
+	Issues, Pairs int
+	PairedStarts  *int `json:",omitempty"` // absent on older witnesses; zero is a column address
+}
 
-func PublishIOGroupCountColumns(r ObservationRecord, issues, pairs int) ObservationRecord {
+func PublishIOGroupCountColumns(r ObservationRecord, issues, pairs int, pairedStarts ...int) ObservationRecord {
 	if r.Predicate != RuntimeIOInFlightGroupsPredicate || r.Role != AnswerAggregateRoleSupportingCoverage {
 		return r
 	}
@@ -62,7 +70,14 @@ func PublishIOGroupCountColumns(r ObservationRecord, issues, pairs int) Observat
 		issues >= len(p.Tables[0].Columns) || pairs >= len(p.Tables[0].Columns) {
 		return r
 	}
-	data, _ := json.Marshal(groupCountColumns{issues, pairs})
+	columns := groupCountColumns{Issues: issues, Pairs: pairs}
+	if len(pairedStarts) == 1 {
+		col := pairedStarts[0]
+		if col >= 0 && col < len(p.Tables[0].Columns) && col != issues && col != pairs {
+			columns.PairedStarts = &col
+		}
+	}
+	data, _ := json.Marshal(columns)
 	r.runtimeMeasurementFactIdentity = &runtimeMeasurementFactWitness{native: string(data), projection: runtimeRawProjectionDigest(r, p), record: runtimeSamplingDigest(r)}
 	return r
 }
@@ -110,8 +125,15 @@ func (c *RuntimeMeasurementContract) GroupCountColumn(rm *RequestModel, d Reques
 		return 0, false
 	}
 	columns, ok := c.groupColumns[c.answerDisplayIdentities[bound.ObservationID]]
-	if d.RuntimeGroupMetric.Metric == RuntimeIssueCount {
+	switch d.RuntimeGroupMetric.Metric {
+	case RuntimeIssueCount:
 		return columns.Issues, ok
+	case RuntimeAcceptedPairCount:
+		return columns.Pairs, ok
+	case RuntimePairedStartsInWindow:
+		if ok && columns.PairedStarts != nil {
+			return *columns.PairedStarts, true
+		}
 	}
-	return columns.Pairs, ok
+	return 0, false
 }

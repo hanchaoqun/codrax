@@ -20,6 +20,7 @@ func traceQueryIOInFlightGroupRoster(stats *tracequery.IOInFlightStats, ref type
 	}
 	seen := make(map[string]bool, len(groupKeys))
 	rows := make([][]string, 0, len(groupKeys))
+	allMatchedKnown := stats.OmittedGroups == 0
 	for i, group := range stats.Groups {
 		key := groupKeys[i]
 		if group.SourcePath != ref.Path || key == "" || seen[key] {
@@ -28,8 +29,17 @@ func traceQueryIOInFlightGroupRoster(stats *tracequery.IOInFlightStats, ref type
 		seen[key] = true
 		cells := append([]string{group.Layer, group.EndpointFamily, group.Dev, group.Operation}, ioInFlightSummaryCells(group)...)
 		pairedStarts := "unavailable"
-		if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
-			pairedStarts = strconv.Itoa(n)
+		// The intersection is not derivable from either count. Require the
+		// original half-open partition to corroborate each explicit cell.
+		if a, valid := ioInFlightGroupEndpoints(stats, group); valid && group.PairedStartsInWindow != nil {
+			pairedStarts = strconv.Itoa(a.pairedStarts())
+		} else {
+			allMatchedKnown = false
+			// Older publications may display an explicit marginal, but it
+			// cannot earn the new credential or override a conflicting partition.
+			if n, ok := traceQueryIOInFlightPairedStarts(group); ok && group.EndpointWindowCounts == nil {
+				pairedStarts = strconv.Itoa(n)
+			}
 		}
 		rows = append(rows, append(cells, pairedStarts))
 	}
@@ -65,6 +75,9 @@ func traceQueryIOInFlightGroupRoster(stats *tracequery.IOInFlightStats, ref type
 	r.RichNotes = []string{types.TraceNoteKeyRuntimeMeasurement + "=" + string(b)}
 	if stats.Window != nil {
 		r = types.PublishRuntimeMeasurementQueryWindow(r, stats.Window.StartTs, stats.Window.EndTs, false)
+	}
+	if allMatchedKnown {
+		return types.PublishIOGroupCountColumns(r, len(columns)-1, len(columns)-2, len(columns)), true
 	}
 	return types.PublishIOGroupCountColumns(r, len(columns)-1, len(columns)-2), true
 }
