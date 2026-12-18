@@ -32,12 +32,13 @@ type ViewCapability struct {
 }
 
 type MetricCapability struct {
-	ID           string                 `json:"id"`
-	Summary      string                 `json:"summary"`
-	Outputs      []CapabilityOutput     `json:"outputs"`
-	Requirements CapabilityRequirements `json:"requirements"`
-	Limitations  []string               `json:"limitations"`
-	Filter       *CapabilityFilter      `json:"filter,omitempty"`
+	ID            string                 `json:"id"`
+	Summary       string                 `json:"summary"`
+	OutputCarrier string                 `json:"output_carrier,omitempty"`
+	Outputs       []CapabilityOutput     `json:"outputs"`
+	Requirements  CapabilityRequirements `json:"requirements"`
+	Limitations   []string               `json:"limitations"`
+	Filter        *CapabilityFilter      `json:"filter,omitempty"`
 }
 
 type CapabilityFilter struct {
@@ -48,7 +49,8 @@ type CapabilityFilter struct {
 	MaxPredicates int      `json:"max_predicates"`
 }
 
-// Section is a JSON path in Result; Fields are immediate fields on that
+// Section is a JSON path in Result unless the metric names a standalone
+// output carrier. Fields are immediate fields on that
 // object (or its array members). The catalog describes representative numeric
 // rulers, not a replacement schema for every identity/evidence field.
 type CapabilityOutput struct {
@@ -83,7 +85,7 @@ func TraceCapabilities(view string, detail bool) (CapabilityCatalog, error) {
 		Version: 1, StaticOnly: true, Evidence: false, CaptureAvailability: "not_evaluated",
 		QueryTimeUnit: "seconds", QueryTimeAxis: "For Trace views, time_start/time_end and normalized event timestamps use artifact-local trace seconds. Native jank start_ts_ns/end_ts_ns remain nanoseconds on that same axis; conversion is a unit conversion, not a new clock alignment. packet_inventory and packet_flows have no time filters and preserve exact native PCAP epoch seconds in their dedicated results, never Trace-local seconds. packet_dns also accepts no time filters and reports capture intervals in capture_us or capture_ns. Other metric units are declared separately; cross-source alignment requires its own receipt.",
 		MissingDataPolicy: "No measurements are produced by this catalog. Inspect actual query coverage and optional fields; missing, unsupported, canceled or unmeasured is not measured zero. Static support proves neither capture contents nor causality.",
-		DescriptorScope:   "Metric outputs are representative existing Result carriers across views, not a replacement result schema or a promise that every path appears in the selected view. Metric references describe related measurement contracts; components are conditional composition choices. Input-format references describe intake routes, not the event families present in a capture.",
+		DescriptorScope:   "Metric paths start at Result unless output_carrier names a standalone JSON artifact. They are representative, not a replacement result schema or a promise that every path appears in the selected view. Metric references describe related measurement contracts; components are conditional composition choices. Input-format references describe intake routes, not the event families present in a capture.",
 	}
 	views := capabilityViewDescriptors()
 	for i := range views {

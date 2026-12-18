@@ -1404,14 +1404,7 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 	// carrier, which silently disables every downstream typed coverage lane.
 	// This is a single structured-field presence check; it never scans the
 	// request, model prose, thinking, or answer for completeness keywords.
-	var missingDecisions []string
-	if p.CompletenessObligation == nil {
-		missingDecisions = append(missingDecisions, "completeness_obligation")
-	}
-	if p.RuntimeQuestionProfile == nil && emitAnalysisHasRuntimeArtifactCarrier(ctx) {
-		missingDecisions = append(missingDecisions, "runtime_question_profile")
-	}
-	if len(missingDecisions) != 0 {
+	if missingDecisions := missingEmitAnalysisRequiredDecisions(&p, emitAnalysisHasRuntimeArtifactCarrier(ctx)); len(missingDecisions) != 0 {
 		var details []string
 		for _, field := range missingDecisions {
 			switch field {
@@ -2041,8 +2034,11 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 			runtimeProfileErrors = append(runtimeProfileErrors, questionConsistencyErr)
 		}
 		summary := "emit_analysis rejected: runtime profile validation failed: " + strings.Join(runtimeProfileErrors, "; ")
-		if len(runtimeProfileErrors) > 1 && frameRepair == nil {
-			summary += "\nRepair every independently listed error in the same COMPLETE model-owned object. Each canonical field target applies only to its own diagnostic; it does not exempt other listed errors. Preserve unrelated model-owned decisions and required dimensions."
+		if len(runtimeProfileErrors) > 1 {
+			summary += "\nRepair every independently listed error together. Each canonical field target applies only to its own diagnostic. Preserve unrelated model-owned decisions and required dimensions."
+			if frameRepair != nil {
+				summary += " For a local repair, return only complete changed fields; the host merges them with saved decisions before validating the complete object."
+			}
 		}
 		return types.ToolResult{
 			ToolName: t.Name(),
@@ -2759,6 +2755,19 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 
 const EmitAnalysisMissingDecisions = "emit_analysis_missing_decisions"
 const EmitAnalysisFrameDecisions = "emit_analysis_frame_decisions"
+
+// Inspect only presence of the required decisions, never their values or
+// request prose. Publish every missing address in one repair.
+func missingEmitAnalysisRequiredDecisions(p *emitAnalysisParams, hasRuntimeArtifact bool) []string {
+	var missing []string
+	if p.CompletenessObligation == nil {
+		missing = append(missing, "completeness_obligation")
+	}
+	if hasRuntimeArtifact && p.RuntimeQuestionProfile == nil {
+		missing = append(missing, "runtime_question_profile")
+	}
+	return missing
+}
 
 // diagramParticipantNormalizationConflictReceipt explains the otherwise
 // surprising shape where the model submitted participant rows but exact

@@ -46,6 +46,20 @@ func answerDocumentPublishableSchemas(t *testing.T) map[string][]json.RawMessage
 	t.Helper()
 	rootCause := &types.AgentContext{Mutable: &types.MutableState{}}
 	rootCause.Mutable.SetTraceFindingContract(testSelectableTraceRootCauseContract())
+	frame := &types.AgentContext{Mutable: types.NewMutableState("frame")}
+	frame.Mutable.SetRequestModel(types.RequestModel{RuntimeQuestionProfile: &types.RuntimeQuestionProfile{
+		Scope: types.RuntimeQuestionScopeCausalDiagnosis, FrameCausalityRequested: true,
+	}})
+	frame.Mutable.SetTraceFindingContract(testSelectableTraceRootCauseContract())
+	work := &types.AgentContext{Mutable: types.NewMutableState("work"), AnalysisIR: &types.AnalysisIR{},
+		FinalizerPromptView: &types.AnswerSemanticView{
+			Family: types.QFRootCauseTrace,
+			RuntimeWorkRelationContract: &types.RuntimeWorkRelationContract{Rows: []types.RuntimeWorkRelationRow{{
+				ObservationID:      "trace_query:test#trace_semantic_span:1",
+				AllowedConclusions: []types.RuntimeWorkRelationConclusion{types.RuntimeWorkRelationConclusionRelationUnproven},
+			}}},
+		},
+	}
 	full := &EmitAnswerDocument{}
 	patch := &EmitAnswerDocumentPatch{}
 	return map[string][]json.RawMessage{
@@ -54,10 +68,14 @@ func answerDocumentPublishableSchemas(t *testing.T) map[string][]json.RawMessage
 			// trace root-cause selector: published only when the frozen typed
 			// contract exposes selectable on-chain candidates.
 			full.ParametersFor(rootCause),
+			full.ParametersFor(frame),
+			full.ParametersFor(work),
 		},
 		patch.Name(): {
 			patch.Parameters(),
 			patch.ParametersFor(rootCause),
+			patch.ParametersFor(frame),
+			patch.ParametersFor(work),
 		},
 	}
 }

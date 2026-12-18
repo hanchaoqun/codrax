@@ -88,16 +88,23 @@ func BuildAnswerDocumentParametersFor(view *types.AnswerSemanticView, runtimeRow
 		projectSourceInventoryPrincipalTableItems(blockItems, view)
 	}
 	projectRequiredBlockArrayCardinality(blocksField, view)
-	if view.RuntimeWorkRelationContract.Active() {
+	// A binding is a choice among this dispatch's rows, never a free-form
+	// canonical input. Keep the first answer and the block schema in sync.
+	if choices := runtimeWorkRelationSchemaChoices(view.RuntimeWorkRelationContract, true); len(choices) != 0 {
 		required, _ := root["required"].([]any)
 		root["required"] = append(required, "runtime_work_binding")
-		binding, _ := properties["runtime_work_binding"].(map[string]any)
-		choices := runtimeWorkRelationSchemaChoices(view.RuntimeWorkRelationContract, true)
-		if binding != nil && len(choices) > 0 {
-			binding["oneOf"] = choices
+		properties["runtime_work_binding"] = map[string]any{
+			"type":        "object",
+			"description": "First select the visible answer block and one exact observation_id/conclusion pair offered by blocks[].runtime_work_relation. Select all three fields yourself; the system binds that choice and supplies its block ownership metadata.",
+			"properties": map[string]any{
+				"block_id":       map[string]any{"type": "string"},
+				"observation_id": map[string]any{"type": "string"},
+				"conclusion":     map[string]any{"type": "string"},
+			},
+			"required":             []string{"block_id", "observation_id", "conclusion"},
+			"additionalProperties": false,
+			"oneOf":                choices,
 		}
-	} else {
-		delete(properties, "runtime_work_binding")
 	}
 
 	// Document-level conditional fields.
@@ -116,12 +123,7 @@ func BuildAnswerDocumentParametersFor(view *types.AnswerSemanticView, runtimeRow
 }
 
 func projectRuntimeWorkRelationField(blockProps map[string]any, view *types.AnswerSemanticView) {
-	contract := view.RuntimeWorkRelationContract
-	if contract == nil || !contract.Active() {
-		delete(blockProps, "runtime_work_relation")
-		return
-	}
-	choices := runtimeWorkRelationSchemaChoices(contract, false)
+	choices := runtimeWorkRelationSchemaChoices(view.RuntimeWorkRelationContract, false)
 	if len(choices) == 0 {
 		delete(blockProps, "runtime_work_relation")
 		return
@@ -133,6 +135,9 @@ func projectRuntimeWorkRelationField(blockProps map[string]any, view *types.Answ
 }
 
 func runtimeWorkRelationSchemaChoices(contract *types.RuntimeWorkRelationContract, withBlockID bool) []any {
+	if !contract.Active() {
+		return nil
+	}
 	choices := make([]any, 0, len(contract.Rows))
 	for _, row := range contract.Rows {
 		for _, conclusion := range row.AllowedConclusions {

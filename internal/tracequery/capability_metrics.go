@@ -3,7 +3,7 @@ package tracequery
 import "strings"
 
 // Published measurement families, not a promise that every input carries them.
-// Paths refer to the existing Result wire shape and are checked against it.
+// Paths are checked against the corresponding serialized output type.
 func capabilityMetricDescriptors() []MetricCapability {
 	o := func(section, fields, unit, caliber string) CapabilityOutput {
 		return CapabilityOutput{section, strings.Fields(fields), unit, caliber}
@@ -304,6 +304,17 @@ func capabilityMetricDescriptors() []MetricCapability {
 		m("vsync_inventory", "Generator event/wakeup census and source-supplied pacing period.", []CapabilityOutput{
 			o("events", "ts", "seconds", "generator occurrence timestamps; census retains its own scope"),
 		}, r("", [][]string{{"trace_mark"}, {"sched_wakeup"}}, "sched_switch", "A recognized generator identity; any authoritative period must be supplied by its own supported payload."), "Event count is not frame count, FPS or dropped frames. Native jank start_ts_ns/end_ts_ns use the same trace axis after ns-to-seconds conversion, not an automatic clock-domain shift."),
+		{
+			ID: ViewFrameCatalog, OutputCarrier: "frame-catalog.json",
+			Summary: "Numbered Android doFrame callbacks with closed same-emitter marker pairs.",
+			Outputs: []CapabilityOutput{
+				o("frames", "start_ns end_ns", "ns", "actual callback boundaries on the source clock, not CPU time; a matching end may follow the selection window"),
+				o("frames", "start_line end_line", "line", "physical begin and end in this capture"),
+				o("frames", "id vsync tid", "identity", "source-local row ID, vsync number and emitter TID; vsync can repeat"),
+			},
+			Requirements: r("trace_mark", nil, "", "One physical trace. Select frame starts by inclusive line bounds when supplied, otherwise by [start,end) seconds. Use a physical TID or emitter name."),
+			Limitations:  []string{"Unclosed callbacks have no selectable interval. A callback alone proves neither a missed deadline nor cross-capture identity."},
+		},
 		m("frame_spans", "Frame-like complete span candidates.", []CapabilityOutput{
 			o("span_windows", "duration_ms", "ms", "complete frame-like span duration"),
 		}, r("", [][]string{{"trace_mark"}, {"trace_async_interval"}}, "frame_map frame_callstack frame_gpu", "Complete native span and qualified thread/process ownership; official frame metadata needs its own identity match."), "A name match does not supply refresh rate, deadline, dropped-frame verdict or complete display pipeline coverage."),

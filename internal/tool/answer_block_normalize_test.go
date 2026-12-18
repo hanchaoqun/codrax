@@ -1019,6 +1019,17 @@ func TestNormalizeEmitAnswerBlock_AllFieldsPropagate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("measurement normalize failed: %v", err)
 	}
+	comparison := &types.AnswerRuntimeComparisonReceipt{
+		Baseline: &types.RuntimeComparisonOperand{MeasurementID: "base"},
+		Current:  &types.RuntimeComparisonOperand{StartID: "begin", EndID: "end"},
+		Bound:    &types.TraceComparisonFact{ID: "prior-run"},
+	}
+	comparisonGot, err := NormalizeEmitAnswerBlock(emitAnswerBlockV2{
+		ID: "comparison", Kind: string(types.BlockSection), Text: "difference", RuntimeComparison: comparison,
+	}, "blocks[5]")
+	if err != nil {
+		t.Fatalf("comparison normalize failed: %v", err)
+	}
 	checks := map[string]func() bool{
 		"ID":          func() bool { return got.ID != "" },
 		"Kind":        func() bool { return got.Kind != "" },
@@ -1061,6 +1072,12 @@ func TestNormalizeEmitAnswerBlock_AllFieldsPropagate(t *testing.T) {
 		"RuntimeMeasurement": func() bool {
 			return measurementGot.RuntimeMeasurement != nil && measurementGot.RuntimeMeasurement.ObservationID == "observed" &&
 				measurementGot.RuntimeMeasurement.View == types.RuntimeMeasurementSummary && measurementGot.RuntimeMeasurement.BoundTable == nil
+		},
+		"RuntimeComparison": func() bool {
+			c := comparisonGot.RuntimeComparison
+			return c != nil && c != comparison && c.Bound == nil && comparison.Bound != nil &&
+				c.Baseline != comparison.Baseline && reflect.DeepEqual(c.Baseline, comparison.Baseline) &&
+				c.Current != comparison.Current && reflect.DeepEqual(c.Current, comparison.Current)
 		},
 		"RequestedDimensionIndices": func() bool { return reflect.DeepEqual(measurementGot.RequestedDimensionIndices, []int{1, 2}) },
 		"ConceptualTerminalResolution": func() bool {

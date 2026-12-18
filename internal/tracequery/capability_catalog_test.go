@@ -22,10 +22,19 @@ func TestTraceCapabilityCatalogEngineAndWireParity(t *testing.T) {
 		if len(m.Outputs) == 0 || len(m.Requirements.Conditions) == 0 || len(m.Limitations) == 0 {
 			t.Errorf("incomplete metric %+v", m)
 		}
+		wire := reflect.TypeOf(Result{})
+		if m.ID == ViewFrameCatalog {
+			if m.OutputCarrier != "frame-catalog.json" {
+				t.Fatalf("frame catalog must name its standalone artifact: %+v", m)
+			}
+			wire = reflect.TypeOf(FrameCatalog{})
+		} else if m.OutputCarrier != "" {
+			t.Fatalf("unregistered output carrier for %s: %s", m.ID, m.OutputCarrier)
+		}
 		for _, output := range m.Outputs {
 			for _, field := range output.Fields {
-				if _, ok := capabilityJSONPath(reflect.TypeOf(Result{}), strings.Split(output.Section+"."+field, ".")); !ok {
-					t.Errorf("metric %s refers to nonexistent Result wire field %s.%s", m.ID, output.Section, field)
+				if _, ok := capabilityJSONPath(wire, strings.Split(output.Section+"."+field, ".")); !ok {
+					t.Errorf("metric %s refers to nonexistent %s wire field %s.%s", m.ID, wire.Name(), output.Section, field)
 				}
 			}
 			if output.Unit == "" || output.Caliber == "" {
@@ -116,5 +125,21 @@ func TestTraceCapabilityCatalogIsolationAndCompositeDetail(t *testing.T) {
 	}
 	if second.QueryTimeUnit != "seconds" || !strings.Contains(second.QueryTimeAxis, "nanoseconds on that same axis") {
 		t.Fatal("query time and native payload units conflated")
+	}
+}
+
+func TestTraceCapabilityCatalogStreamingFrameCoordinates(t *testing.T) {
+	catalog, err := TraceCapabilities(ViewFrameCatalog, true)
+	if err != nil || len(catalog.Views) != 1 || len(catalog.Metrics) != 1 || catalog.Metrics[0].ID != ViewFrameCatalog {
+		t.Fatalf("missing standalone frame contract: %v %+v", err, catalog)
+	}
+	m := catalog.Metrics[0]
+	if len(m.Outputs) != 3 || m.Outputs[0].Unit != "ns" || m.Outputs[0].Section != "frames" ||
+		!reflect.DeepEqual(m.Outputs[0].Fields, []string{"start_ns", "end_ns"}) ||
+		!strings.Contains(m.Outputs[0].Caliber, "not CPU time") {
+		t.Fatalf("unexpected callback coordinates: %+v", m)
+	}
+	if err := ValidateViewExecution(ViewFrameCatalog, ExecutionEntryIndexedRun); err == nil {
+		t.Fatal("a standalone streaming catalog acquired indexed execution")
 	}
 }

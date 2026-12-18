@@ -246,6 +246,18 @@ func (b *bodySink) emit(s string) {
 // renderStepBody renders one successful step outcome into its body lines.
 func renderStepBody(step *Step, outcome stepOutcome) stepBody {
 	sink := &bodySink{cap: step.EffectiveMaxLines()}
+	if catalog := outcome.frames; catalog != nil {
+		// One row per closed pair; unclosed markers never acquire endpoints.
+		// Count before applying the display budget, including a metadata-only cut.
+		shown := min(len(catalog.Frames), max(0, sink.cap-1))
+		sink.emit(fmt.Sprintf("frame_catalog scanned_lines=%d closed_frames=%d unclosed_frames=%d shown=%d omitted=%d",
+			catalog.ScannedLines, len(catalog.Frames), catalog.Unclosed, shown, len(catalog.Frames)-shown))
+		for _, frame := range catalog.Frames[:shown] {
+			sink.emit(fmt.Sprintf("frame=%s vsync=%d tid=%d thread=%q start_ns=%d end_ns=%d lines=%d-%d",
+				frame.ID, frame.Vsync, frame.TID, clampToken(frame.Thread), frame.StartNS, frame.EndNS, frame.StartLine, frame.EndLine))
+		}
+		return stepBody{lines: sink.lines, total: 1 + len(catalog.Frames)}
+	}
 	if outcome.census != nil {
 		renderFormatCensus(outcome.census, sink.emit)
 		return stepBody{lines: sink.lines, total: sink.total}
