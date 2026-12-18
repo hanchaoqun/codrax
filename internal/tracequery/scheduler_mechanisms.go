@@ -25,7 +25,9 @@ func (a *schedulerMechanismAmount) add(start, end float64, first, last int, fact
 }
 
 func measureSchedulerMechanisms(idx *Index, q Query, target ThreadRef, cache *chainQueryCache, inspectIRQ, inspectPlacement bool) []RootCauseRankItem {
-	if q.TargetScope == TargetScopeProcess || len(idx.TraceArtifacts) != 1 || idx.RelationScoped {
+	// A rank can be rebuilt from the published chain and stats alone. Only
+	// the optional scheduler measurements require a physical event index.
+	if idx == nil || target.PID <= 0 || q.TargetScope == TargetScopeProcess || len(idx.TraceArtifacts) != 1 || idx.RelationScoped {
 		return nil
 	}
 	timeline := cache.timeline(q, target)
@@ -120,8 +122,10 @@ func measureSchedulerMechanisms(idx *Index, q Query, target ThreadRef, cache *ch
 			}
 		}
 	}
-	// Other CPUs are part of the occupancy witness as well as the target's CPU.
-	if topology.usable() && inspectPlacement && schedulerStateIntegrityFailureForQuery(idx, q, 0) == nil {
+	// A frequency co-movement estimate supports the existing supply model,
+	// not an independent assertion that a faster CPU was available. Placement
+	// requires a declared or independently keyed topology as well as occupancy.
+	if inspectPlacement && schedulerPlacementTopologyKnown(topology) && schedulerStateIntegrityFailureForQuery(idx, q, 0) == nil {
 		measureCapacityPlacements(idx, q, target, running, topology, record)
 	}
 	var items []RootCauseRankItem
@@ -157,6 +161,11 @@ func measureSchedulerMechanisms(idx *Index, q Query, target ThreadRef, cache *ch
 		items = append(items, item)
 	}
 	return items
+}
+
+func schedulerPlacementTopologyKnown(topology coreCapabilityMap) bool {
+	return topology.usable() && (topology.domains.source == ClusterFreqSourceExplicit ||
+		topology.topologySource == CoreCapabilityTopologyKeyedRail || topology.source == CoreCapabilitySourceEvidence)
 }
 
 func measureCapacityPlacements(idx *Index, q Query, target ThreadRef, running map[int][]Interval, topology coreCapabilityMap, record func(string, float64, float64, int, int, float64)) {

@@ -32,7 +32,7 @@ func measureDependencyMechanisms(idx *Index, q Query, chain ChainResult, stats W
 	}
 	target := chain.Target
 	closed := completePhysicalThreadMarkers(idx, target.PID, stats.traceSpanFullInventory, nil)
-	var queue, fence, gc []TraceSpanSummary
+	var queue, fence []TraceSpanSummary
 	rsObserved := false
 	for _, marker := range closed {
 		name := publicHiTraceMarkerName(marker)
@@ -43,9 +43,6 @@ func measureDependencyMechanisms(idx *Index, q Query, chain ChainResult, stats W
 			fence = append(fence, marker)
 		}
 		rsObserved = rsObserved || strings.HasPrefix(marker.Name, "H:RSMainThread::")
-		if isMeasuredGCCollection(marker) {
-			gc = append(gc, marker)
-		}
 	}
 
 	minimum := max(1, (jointTimeNS(q.TimeEnd)-jointTimeNS(q.TimeStart)+19)/20)
@@ -75,11 +72,6 @@ func measureDependencyMechanisms(idx *Index, q Query, chain ChainResult, stats W
 					item.Summary += fmt.Sprintf(" Observed %d matching same-queue release/wakeup link(s); those endpoints do not prove queue exhaustion or GPU delay.", len(linked.Links))
 				}
 			}
-			result = append(result, item)
-		}
-	}
-	if len(gc) > 0 {
-		if item, ok := measureMarkerRunning(q, target, gc, markerChildIntervals(closed, gc), cache, types.TraceGCExecution, ""); ok {
 			result = append(result, item)
 		}
 	}
@@ -180,28 +172,4 @@ func measureGCDependencyWork(idx *Index, q Query, chain ChainResult, targetMarke
 		result = append(result, item)
 	}
 	return result
-}
-
-func gcCollectionMarkers(closed []TraceSpanSummary) []TraceSpanSummary {
-	var markers []TraceSpanSummary
-	for _, marker := range closed {
-		if isMeasuredGCCollection(marker) {
-			markers = append(markers, marker)
-		}
-	}
-	return markers
-}
-
-func withoutGCCollectionSpans(stats WindowStats, measured []TraceSpanSummary) WindowStats {
-	if len(measured) == 0 {
-		return stats
-	}
-	members := make(map[semanticSpanMemberIdentity]bool, len(measured))
-	for _, marker := range measured {
-		members[semanticSpanMemberIdentityOf(marker)] = true
-	}
-	remove := func(marker TraceSpanSummary) bool { return members[semanticSpanMemberIdentityOf(marker)] }
-	stats.TraceSpans = slices.DeleteFunc(slices.Clone(stats.TraceSpans), remove)
-	stats.traceSpanFullInventory = slices.DeleteFunc(slices.Clone(stats.traceSpanFullInventory), remove)
-	return stats
 }

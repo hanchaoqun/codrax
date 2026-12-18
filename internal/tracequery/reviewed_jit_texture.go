@@ -11,9 +11,9 @@ import (
 var hwuiBitmapTransfer = regexp.MustCompile("^CPU -> gralloc transfer \\([0-9]+x[0-9]+\\)$")
 
 type reviewedExecutionGroups struct {
-	jit, nativeUpload, frameUpload []TraceSpanSummary
-	children                       map[int][]foldInterval
-	members                        map[semanticSpanMemberIdentity]bool
+	jit, nativeUpload, frameUpload, gc []TraceSpanSummary
+	children                           map[int][]foldInterval
+	members                            []TraceSpanSummary
 }
 
 func artJITExecution(name string) bool {
@@ -35,6 +35,8 @@ func reviewedExecutionMarkers(closed []TraceSpanSummary) reviewedExecutionGroups
 	for _, marker := range closed {
 		name := publicHiTraceMarkerName(marker)
 		switch {
+		case isMeasuredGCCollection(marker):
+			groups.gc = append(groups.gc, marker)
 		case artJITExecution(name), name == "JIT::Compiler frontend", name == "JIT::Compiler backend":
 			groups.jit = append(groups.jit, marker)
 		case hwuiBitmapTransfer.MatchString(name):
@@ -56,47 +58,101 @@ func reviewedExecutionMarkers(closed []TraceSpanSummary) reviewedExecutionGroups
 		selected = append(selected, marker)
 	}
 	if len(selected) > 0 {
-		groups.members = make(map[semanticSpanMemberIdentity]bool, len(selected))
-		for _, marker := range selected {
-			groups.members[semanticSpanMemberIdentityOf(marker)] = true
+		if len(groups.gc) > 0 {
+			if owned := platformOperationMembers(closed, groups.gc); len(owned) > 0 {
+				retained := func(s TraceSpanSummary) bool { return owned[s.StartLine] }
+				groups.gc = slices.DeleteFunc(groups.gc, retained)
+				selected = slices.DeleteFunc(selected, retained)
+			}
 		}
+		groups.members = selected
 		groups.children = markerChildIntervals(closed, selected)
 	}
 	return groups
 }
 
+// A classified operation owns the time of its own phases. Its elapsed
+// account (including any proven wait share) and its CPU intersection already
+// exist in the semantic fold and target partition. A different operation
+// directly inside it requires the exclusive producer instead. Standalone
+// phases and collector cycles have no such elapsed account.
+func platformOperationMembers(closed, measured []TraceSpanSummary) map[int]bool {
+	owners := make(map[int]platformSpanMembership)
+	for _, marker := range measured {
+		if entry := semanticPlatformMembership(marker.Name); entry.role == vocabOp &&
+			entry.family == marker.SemanticClass && !semanticSpanRecordsWait(marker.Name) {
+			owners[marker.StartLine] = entry
+		}
+	}
+	if len(owners) == 0 {
+		return nil
+	}
+	walkMarkerChildren(closed, func(parent, child TraceSpanSummary) {
+		owner, tracked := owners[parent.StartLine]
+		if !tracked {
+			return
+		}
+		entry := semanticPlatformMembership(child.Name)
+		if entry.role != vocabPhase || entry.platform != owner.platform || entry.family != owner.family {
+			delete(owners, parent.StartLine)
+		}
+	})
+	owned := make(map[int]bool)
+	end := 0
+	for _, marker := range closed { // walkMarkerChildren ordered the physical source lines.
+		if _, ok := owners[marker.StartLine]; ok {
+			end = max(end, marker.EndLine)
+		}
+		if marker.EndLine <= end && isMeasuredGCCollection(marker) {
+			owned[marker.StartLine] = true
+		}
+	}
+	return owned
+}
+
 // The scoped exact producer owns these rows. Leave the original span
 // inventory available for context and for existing off-thread analysis.
-func (g reviewedExecutionGroups) withoutLegacySpans(stats WindowStats) WindowStats {
-	if len(g.members) == 0 {
+func withoutExecutionSpans(stats WindowStats, claimed []TraceSpanSummary) WindowStats {
+	if len(claimed) == 0 {
 		return stats
 	}
-	remove := func(span TraceSpanSummary) bool { return g.members[semanticSpanMemberIdentityOf(span)] }
+	members := make(map[semanticSpanMemberIdentity]bool, len(claimed))
+	for _, marker := range claimed {
+		members[semanticSpanMemberIdentityOf(marker)] = true
+	}
+	remove := func(span TraceSpanSummary) bool { return members[semanticSpanMemberIdentityOf(span)] }
 	stats.TraceSpans = slices.DeleteFunc(slices.Clone(stats.TraceSpans), remove)
 	stats.traceSpanFullInventory = slices.DeleteFunc(slices.Clone(stats.traceSpanFullInventory), remove)
 	return stats
 }
 
-func measureReviewedExecution(q Query, target ThreadRef, g reviewedExecutionGroups, cache *chainQueryCache) []RootCauseRankItem {
-	var items []RootCauseRankItem
-	if item, ok := measureMarkerRunning(q, target, g.jit, g.children, cache, types.TraceMeasuredJITCompile, ""); ok {
-		items = append(items, item)
+func measureReviewedExecution(q Query, target ThreadRef, g reviewedExecutionGroups, cache *chainQueryCache) (items []RootCauseRankItem, claimed []TraceSpanSummary) {
+	measure := func(markers []TraceSpanSummary, token string, minimumNS int64) (RootCauseRankItem, []TraceSpanSummary) {
+		if len(markers) == 0 {
+			return RootCauseRankItem{}, nil
+		}
+		return measureMarkerStateEvidence(q, target, map[ThreadState][]TraceSpanSummary{StateRunning: markers}, g.children, cache, token, "", minimumNS)
 	}
-	native, nativeOK := measureMarkerStateWithMinimum(q, target, g.nativeUpload, g.children, cache,
-		types.TraceMeasuredTextureUpload, "", StateRunning, 1_000_000)
-	frame, frameOK := measureMarkerRunning(q, target, g.frameUpload, g.children, cache, types.TraceMeasuredTextureUpload, "")
+	add := func(item RootCauseRankItem, members []TraceSpanSummary) {
+		if len(members) > 0 {
+			items = append(items, item)
+			claimed = append(claimed, members...)
+		}
+	}
+	minimum := markerStateMinimumNS(q)
+	add(measure(g.jit, types.TraceMeasuredJITCompile, minimum))
+	add(measure(g.gc, types.TraceGCExecution, minimum))
+	native, nativeMembers := measure(g.nativeUpload, types.TraceMeasuredTextureUpload, 1_000_000)
+	frame, frameMembers := measure(g.frameUpload, types.TraceMeasuredTextureUpload, minimum)
 	switch {
-	case nativeOK && frameOK:
+	case len(nativeMembers) > 0 && len(frameMembers) > 0:
 		// Each route passed its own threshold. Publish the combined per-call
 		// exclusive Running once, so overlapping upload witnesses never add twice.
-		combined := append(slices.Clone(g.nativeUpload), g.frameUpload...)
-		item, _ := measureMarkerStateWithMinimum(q, target, combined, g.children, cache,
-			types.TraceMeasuredTextureUpload, "", StateRunning, 1_000_000)
-		items = append(items, item)
-	case nativeOK:
-		items = append(items, native)
-	case frameOK:
-		items = append(items, frame)
+		add(measure(append(nativeMembers, frameMembers...), types.TraceMeasuredTextureUpload, 1_000_000))
+	case len(nativeMembers) > 0:
+		add(native, nativeMembers)
+	default:
+		add(frame, frameMembers)
 	}
-	return items
+	return items, claimed
 }

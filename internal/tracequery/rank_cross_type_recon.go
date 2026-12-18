@@ -185,6 +185,10 @@ var crossTypeRankSeatReconOrder = []string{
 // while retaining every absorbed observation on the dedicated lossless
 // carrier. Reset-first recomputation makes the pass idempotent.
 func reconcileExactCrossTypeRankSeats(rank *RootCauseRankResult) {
+	reconcileExactCrossTypeRankSeatsWithChain(rank, nil, nil)
+}
+
+func reconcileExactCrossTypeRankSeatsWithChain(rank *RootCauseRankResult, chain *ChainResult, spans []TraceSpanSummary) {
 	if rank == nil {
 		return
 	}
@@ -267,6 +271,7 @@ func reconcileExactCrossTypeRankSeats(rank *RootCauseRankResult) {
 	reconcileRSPAMultiPartitionPeriodicAccounts(pool, absorbed)
 	reconcileInversionAccountsRepresentedOnChain(pool, absorbed)
 	reconcileSubsetDetails(pool, absorbed)
+	reconcileRecordedWaitMeasurements(pool, chain, spans, absorbed)
 	// HMC377 round 13 (R-377-13 ⑤): the direct owner of every absorbed row,
 	// kept before transitive resolution — a claimless detail whose active
 	// row the publication gate withdraws follows it.

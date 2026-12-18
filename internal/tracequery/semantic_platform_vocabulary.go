@@ -392,6 +392,22 @@ func semanticSpanMintedByPlatformVocabulary(name string) bool {
 	return ok && owner == traceSpanSemanticOwnerPlatformVocabulary && !traceSpanOperatorPatternClassifies(name)
 }
 
+// Only operation/phase identity is relevant to the ownership of nested
+// measurements. A phase can be known without minting its own work class.
+// Do not export the row's stance: built-in compound forms can override it.
+type platformSpanMembership struct {
+	platform, family string
+	role             semanticVocabRole
+}
+
+func semanticPlatformMembership(name string) platformSpanMembership {
+	entry, found := semanticPlatformVocabularyLookup(name)
+	if !found || (entry.Role != vocabOp && entry.Role != vocabPhase) {
+		return platformSpanMembership{}
+	}
+	return platformSpanMembership{entry.Platform, entry.Family, entry.Role}
+}
+
 // traceSpanSemanticStance is the one decision of what a classified marker says
 // about the thread that records it: the thread performs the work, or it is
 // parked until work on another thread ends. It reads the classifier's own

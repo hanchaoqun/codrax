@@ -102,6 +102,20 @@ func markerChildIntervals(markers, selected []TraceSpanSummary) map[int][]foldIn
 	for _, marker := range selected {
 		parents[marker.StartLine] = nil
 	}
+	walkMarkerChildren(markers, func(parent, child TraceSpanSummary) {
+		if children, tracked := parents[parent.StartLine]; tracked {
+			parents[parent.StartLine] = append(children, foldInterval{start: child.StartTs, end: child.EndTs})
+		}
+	})
+	for line, intervals := range parents {
+		parents[line], _ = foldIntervalUnionWithDisjoint(intervals)
+	}
+	return parents
+}
+
+// Both the CPU partition and the operation owner use the direct child of a
+// paired synchronous marker. A grandchild is not a second deduction.
+func walkMarkerChildren(markers []TraceSpanSummary, visit func(parent, child TraceSpanSummary)) {
 	sort.Slice(markers, func(i, j int) bool { return markers[i].StartLine < markers[j].StartLine })
 	var stack []TraceSpanSummary
 	for _, marker := range markers {
@@ -109,15 +123,8 @@ func markerChildIntervals(markers, selected []TraceSpanSummary) map[int][]foldIn
 			stack = stack[:len(stack)-1]
 		}
 		if len(stack) > 0 {
-			line := stack[len(stack)-1].StartLine
-			if children, tracked := parents[line]; tracked {
-				parents[line] = append(children, foldInterval{start: marker.StartTs, end: marker.EndTs})
-			}
+			visit(stack[len(stack)-1], marker)
 		}
 		stack = append(stack, marker)
 	}
-	for line, intervals := range parents {
-		parents[line], _ = foldIntervalUnionWithDisjoint(intervals)
-	}
-	return parents
 }
