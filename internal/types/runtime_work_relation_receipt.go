@@ -66,6 +66,7 @@ func (c RuntimeWorkRelationConclusion) IsValid() bool {
 // never inferred from the work name or model-authored prose.
 type RuntimeWorkRelationRow struct {
 	ObservationID      string
+	ArtifactLabel      string
 	WorkLabel          string
 	Subject            string
 	MeasuredDurationMS float64
@@ -197,6 +198,7 @@ func buildRuntimeWorkRelationContractFromProjection(input ObservationLedgerInput
 				continue
 			}
 			row.FrameCausalityApplicable = frameQuestion
+			row.ArtifactLabel = projection.ArtifactLabel
 			seen[id] = true
 			rows = append(rows, row)
 		}
@@ -211,6 +213,15 @@ func buildRuntimeWorkRelationContractFromProjection(input ObservationLedgerInput
 			continue
 		}
 		row.FrameCausalityApplicable = frameQuestion
+		_, label, path := traceCausalProjectionArtifactIdentity(record)
+		// Preserve disambiguated labels for captures with equal basenames.
+		for _, projection := range set.Projections {
+			if path != "" && path == projection.ArtifactPath && projection.ArtifactLabel != "" {
+				label = projection.ArtifactLabel
+				break
+			}
+		}
+		row.ArtifactLabel = label
 		seen[row.ObservationID] = true
 		rows = append(rows, row)
 	}
