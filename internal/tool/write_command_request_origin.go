@@ -100,7 +100,7 @@ const writeConstraintCommandLiteral = "command_request_literal"
 
 // One wire shape for the schema and the repair path. It is a sibling
 // constraint, not a property of a command or its report channel.
-const writeCommandOriginTeaching = `Optional in top-level constraints[], never command_invocations[]: {"kind":"` + writeConstraintCommandLiteral + `","target":"out","note":"whole command verbatim from request"}. Cite one channel ID (including report_as); only a single cd DIR && command span cites cwd. ` +
+const writeCommandOriginTeaching = `Optional in top-level constraints[], never command_invocations[]: {"kind":"` + writeConstraintCommandLiteral + `","target":"<actual channel ID>","note":"<whole command verbatim from request>"}. Copy one actual channel ID (including report_as); only a single cd DIR && command span cites cwd. ` +
 	"If argv/cwd is unclear, omit the invocation; use constraints[] kind=" + types.WriteConstraintUnresolvedCommand + ", target=unbound explicit stdout/command_result contract ID, note=unique verbatim current-request excerpt."
 
 func commandFragmentBounds(raw, fragment string) (left, right string, unique bool) {
@@ -283,7 +283,8 @@ func bindUnresolvedCommandRequests(raw string, constraints []types.WriteConstrai
 	return pending, nil
 }
 
-// Only called after typed argv and channel binding. Keep the same literal
+// Only called after typed argv/cwd validation, including on a channel
+// collision. A mention cannot attest the channel. Keep the same literal
 // boundary and unresolved-quote budget as a normal declaration. No cwd,
 // channel, expected output or identifiers survive a failed proposal.
 func unboundCommandMentions(raw string, specs []writeRequestedInvocation, constraints []types.WriteConstraint) []string {

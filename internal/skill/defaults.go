@@ -1411,8 +1411,8 @@ Do NOT emit any other tool call. Do NOT write prose.`,
 			// the grounding gate's retry hint splices the SAME
 			// constant, so the initial prompt can never teach a
 			// drifted approximation of the gate's predicate.
-			"When the request or light repo inspection gives concrete observable behavior, also emit behavior_contracts[] with stable ids. Use kind/operator fields for facts like exception type, output path, repository file layout, stdout, status code, command result, or invariant. When the evidence gives both a failing surface and a grounded working or contrasting reference surface, attach that reference as comparator on the expected contract; emit the pre-fix failure separately with polarity=observed when useful. " +
-				GateTeachingWriteExactContractGrounding.Text +
+			GateTeachingWriteExactContractGrounding.Text +
+				" Use behavior_contracts[] with stable IDs for ordinary behavior (e.g. a direct function call, exception, output path or invariant) and requested comparisons, not report-only channels. A caller check is not another process. When the evidence gives both a failing surface and a grounded working or contrasting reference surface, attach that reference as comparator on the expected contract; emit the pre-fix failure separately with polarity=observed when useful." +
 				" Do not hide exact expected values inside satisfies text. Leave invented examples for the planner to investigate. " +
 				types.WriteBehaviorContractKindWitnessTeaching() + " " + types.WriteBehaviorSourceOutlineTeaching,
 			"BEHAVIOR-DOMAIN INVENTORY — when light inspection exposes an existing guard/comparison/status/selector/lifecycle boundary relevant to the change, emit separate grounded behavior contracts for the observable partitions that must survive; current tests are examples, not proof that an untested partition is irrelevant. Use the source/test/request evidence you actually saw and do not invent expected values. Typical language-neutral partitions are negative/zero/positive statuses, false/true, null/non-null, empty/non-empty, sentinel/ordinary values, enum variants, and pre/post lifecycle states. This is structured planning context, not permission for this classification stage or the system to choose the patch.",
@@ -1444,6 +1444,7 @@ Optional fields:
 - scope_anchors[]      — repo-relative paths the change centres on
 - constraints[]        — { kind, target?, note? }; an explicitly protected existing regression test/input/fixture uses kind=preserve_regression_test and one exact repo-relative baseline-file target, with details in note; an explicit existing-test execution requirement uses kind=run_existing_test and its exact file target; follow the distinct read and proof guidance above
 - expected_outcomes[]  — one short signal per independent explicit success or non-regression dimension; usually 2-8, without dropping extra explicit dimensions
+- command_invocations[] — one object per separately requested command: { argv: string[], working_dir, stdout_contract_ref?, exit_code_contract_ref? }; include at least one requested channel
 - behavior_contracts[] — optional typed observables { id, kind, subject?, operator, expected, transition?: { steps: [{ phase: setup|action|observation|postcondition, operation?, expected?, evidence_ref? }] }, placement?, comparator?, evidence_ref?, required? }
 - phase_proposal       — when the change splits into ordered stages
 - applicable_pitfalls[] — known-pitfall IDs that clearly apply (when a pitfall list was provided in the prompt)
