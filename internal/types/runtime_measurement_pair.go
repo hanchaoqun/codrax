@@ -318,7 +318,7 @@ func buildRuntimeMeasurementPairPublications(input ObservationLedgerInput) []Run
 					if material := result.RuntimeMeasurementPair.material[sideIndex]; material != nil {
 						original = runtimeMeasurementBoundOriginalSource(input, material, material.SourcePath())
 					} else {
-						original = result.RuntimeMeasurementPair.replay[sideIndex].source.path
+						original = runtimeMeasurementNativeOriginal(input, result.RuntimeMeasurementPair.replay[sideIndex].source)
 					}
 					var requested *RuntimeArtifactScopeProfile
 					if input.RequestModel != nil {
