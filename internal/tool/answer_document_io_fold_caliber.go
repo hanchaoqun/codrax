@@ -1,7 +1,6 @@
 package tool
 
 import (
-	"fmt"
 	"math"
 	"strings"
 
@@ -77,7 +76,7 @@ func runtimeTraceProjIOFoldScopeText(peer runtimeTraceProjIOFoldPeer, zh bool) s
 		if !types.TraceCausalProjectionWindowPresent(start, end) || math.IsInf(start, 0) || math.IsInf(end, 0) || math.IsNaN(start) || math.IsNaN(end) {
 			return label + unpublished
 		}
-		return fmt.Sprintf("%s %.6f–%.6fs", label, start, end)
+		return label + " " + types.FormatTraceTimeRange(start, end, "–") + "s"
 	}
 	return "(" + rangeText(locator, peer.StartTs, peer.EndTs) + "; " + rangeText(query, peer.QueryWindowStartTs, peer.QueryWindowEndTs) + ")"
 }

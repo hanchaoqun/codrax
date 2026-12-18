@@ -8926,7 +8926,7 @@ func traceQueryWindowValue(start, end float64) string {
 	if start <= 0 && end <= 0 {
 		return ""
 	}
-	return fmt.Sprintf("%.6f..%.6f", start, end)
+	return types.FormatTraceTimeRange(start, end, "..")
 }
 
 // traceQuerySelectedWindowNoteValue renders the typed selected-window basis

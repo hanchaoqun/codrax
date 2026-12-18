@@ -28,11 +28,12 @@ func runtimeTraceQueryScopePreface(text string, scope types.TraceQueryWindowScop
 
 func runtimeTraceQueryScopeTitleSuffix(scope types.TraceQueryWindowScope, zh bool) string {
 	if scope.RequestedWindowCount > 1 {
+		window := types.FormatTraceTimeRange(scope.QueryWindowStartTs, scope.QueryWindowEndTs, "–")
 		if scope.Role == types.TraceQueryWindowScopeRequestedPrincipal && scope.RequestedWindowOrdinal > 0 {
 			if zh {
-				return fmt.Sprintf("（第 %d/%d 个时间窗 %.6f–%.6f 秒）", scope.RequestedWindowOrdinal, scope.RequestedWindowCount, scope.QueryWindowStartTs, scope.QueryWindowEndTs)
+				return fmt.Sprintf("（第 %d/%d 个时间窗 %s 秒）", scope.RequestedWindowOrdinal, scope.RequestedWindowCount, window)
 			}
-			return fmt.Sprintf(" (Window %d/%d %.6f–%.6f seconds)", scope.RequestedWindowOrdinal, scope.RequestedWindowCount, scope.QueryWindowStartTs, scope.QueryWindowEndTs)
+			return fmt.Sprintf(" (Window %d/%d %s seconds)", scope.RequestedWindowOrdinal, scope.RequestedWindowCount, window)
 		}
 		if scope.Role == types.TraceQueryWindowScopeUnknownQueryWindow {
 			if zh {
@@ -41,9 +42,9 @@ func runtimeTraceQueryScopeTitleSuffix(scope types.TraceQueryWindowScope, zh boo
 			return " (Query window unknown)"
 		}
 		if zh {
-			return fmt.Sprintf("（补充查询 %.6f–%.6f 秒）", scope.QueryWindowStartTs, scope.QueryWindowEndTs)
+			return "（补充查询 " + window + " 秒）"
 		}
-		return fmt.Sprintf(" (Supplementary query %.6f–%.6f seconds)", scope.QueryWindowStartTs, scope.QueryWindowEndTs)
+		return " (Supplementary query " + window + " seconds)"
 	}
 	if !scope.IsSupportingExploration() {
 		return ""

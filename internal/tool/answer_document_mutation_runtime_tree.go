@@ -19941,10 +19941,15 @@ func runtimeTraceProjContextQueryWindowBaseMS(row runtimeTraceProjTreeRow) (floa
 
 func runtimeTraceProjContextQueryWindowRulerText(row runtimeTraceProjTreeRow, zh bool) string {
 	if _, ok := runtimeTraceProjContextQueryWindowBaseMS(row); ok {
-		if zh {
-			return fmt.Sprintf("本行满格/占比基于查询窗 %.6f~%.6fs", row.Node.QueryWindowStartTs, row.Node.QueryWindowEndTs)
+		sep := "~"
+		if len(row.IOFoldPeers) != 0 {
+			sep = "–" // same notation as the other windows in this group
 		}
-		return fmt.Sprintf("row bar/share base: query window %.6f~%.6fs", row.Node.QueryWindowStartTs, row.Node.QueryWindowEndTs)
+		window := types.FormatTraceTimeRange(row.Node.QueryWindowStartTs, row.Node.QueryWindowEndTs, sep)
+		if zh {
+			return "本行满格/占比基于查询窗 " + window + "s"
+		}
+		return "row bar/share base: query window " + window + "s"
 	}
 	if zh {
 		return "本行不显示时长条/占比:无单一已知查询窗投影口径"
