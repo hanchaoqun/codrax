@@ -190,7 +190,9 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 		acc := &ioInFlightGroupAccumulator{group: IOInFlightGroup{
 			SourcePath: key.source, Layer: key.layer, EndpointFamily: key.family, Dev: key.dev, Operation: key.operation,
 		}, deltas: map[float64]int{}}
-		if out.Window != nil && queryBoundedTimeStart(q) && queryBoundedTimeEnd(q) {
+		// This is the resolved measurement window, not permission to start
+		// a projection. A backfilled zero is a real endpoint here.
+		if out.Window != nil {
 			acc.group.EndpointWindowCounts = &IOInFlightEndpointWindowCounts{}
 		}
 		groups[key] = acc

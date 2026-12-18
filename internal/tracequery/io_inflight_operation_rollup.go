@@ -7,7 +7,7 @@ import "sort"
 // wall-clock intervals. Merge integer endpoint deltas and sweep once; summing
 // group peaks or non-empty durations would double-count concurrent intervals.
 func buildIOInFlightOperationRollups(q Query, groups map[ioInFlightGroupKey]*ioInFlightGroupAccumulator, out *IOInFlightStats) bool {
-	if out.Window == nil || !queryBoundedTimeStart(q) || !queryBoundedTimeEnd(q) {
+	if out.Window == nil {
 		return true
 	}
 	domains := map[ioInFlightGroupKey][]*ioInFlightGroupAccumulator{}
