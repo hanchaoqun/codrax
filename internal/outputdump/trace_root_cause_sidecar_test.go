@@ -105,6 +105,7 @@ func TestRootCauseAssessmentStates(t *testing.T) {
 		{RootCauseReasonContractNotActive, nil, "not_evaluated"},
 		{RootCauseReasonNoSelectableCandidates, nil, "insufficient_evidence"},
 		{RootCauseReasonValidSelectionUnavailable, nil, "candidates_unselected"},
+		{RootCauseReasonSelectionFollowUpNotSent, nil, "candidates_unselected"},
 		{"", &types.TraceRootCauseReportV2{}, "candidates_unselected"},
 		{"", &types.TraceRootCauseReportV2{RootCauses: []*types.TraceRootCauseItemV2{{}}}, "candidates_selected"},
 	} {
