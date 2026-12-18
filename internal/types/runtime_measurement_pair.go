@@ -84,6 +84,15 @@ func (input ObservationLedgerInput) WithFrameProjectionEvidence() ObservationLed
 			continue
 		}
 		matches := func(result ToolResult) bool {
+			// A second projection may recognize its own display copy. Check
+			// the same producer and full seal again, without ever publishing
+			// this local copy or removing the filter from the ledger.
+			if result.frameWindowStatsOnly {
+				if result.TraceQueryWindowReplay.currentRows != child.TraceQueryWindowReplay.currentRows {
+					return false
+				}
+				result.frameWindowStatsOnly = false
+			}
 			// A wake chain or blocking query can also carry a complete
 			// target-state partition, but lacks the window's work inventory.
 			var query struct {
