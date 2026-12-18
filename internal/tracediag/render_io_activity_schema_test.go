@@ -15,6 +15,7 @@ func nonEventSchemaBeforeIOActivity(t *testing.T, typ reflect.Type, schema strin
 	if typ != reflect.TypeOf(tracequery.WindowStats{}) {
 		return schema
 	}
+	schema = schemaBeforeWorkbenchFrames(t, typ, schema)
 	const added = "IOActivity|*tracequery.IOActivityStats|io_activity,omitempty"
 	var prior []string
 	count := 0
