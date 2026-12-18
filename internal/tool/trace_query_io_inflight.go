@@ -20,9 +20,9 @@ func traceQueryIOInFlightGroup(group tracequery.IOInFlightGroup) string {
 		sanitizeForBanner(group.Dev), sanitizeForBanner(group.Operation))
 }
 
-func traceQueryIOInFlightSummary(group tracequery.IOInFlightGroup) string {
+func traceQueryIOInFlightSummary(stats *tracequery.IOInFlightStats, group tracequery.IOInFlightGroup) string {
 	counts := fmt.Sprintf("完整配对请求=%d 范围内发起=%d", group.AcceptedPairCount, group.IssueCount)
-	if matched, ok := traceQueryIOInFlightPairedStarts(group); ok {
+	if matched, ok := traceQueryIOInFlightPairedStarts(stats, group); ok {
 		counts = fmt.Sprintf("范围内发起=%d，其中获配=%d；相交完整配对请求=%d", group.IssueCount, matched, group.AcceptedPairCount)
 	}
 	if v := group.Values; v != nil {
@@ -32,11 +32,19 @@ func traceQueryIOInFlightSummary(group tracequery.IOInFlightGroup) string {
 	return fmt.Sprintf("IO在途未测量 / unavailable (%s); %s; 非完成次数/覆盖率；not measured zero or causal proof", group.ValuesUnavailableReason, counts)
 }
 
-// Keep source counts and their measured intersection distinct on both
-// handoffs; a capped member preview is never used to derive this number.
-func traceQueryIOInFlightPairedStarts(g tracequery.IOInFlightGroup) (int, bool) {
-	if n := g.PairedStartsInWindow; n != nil && *n >= 0 && *n <= g.AcceptedPairCount && *n <= g.IssueCount {
-		return *n, true
+// All displays use the same explicit marginal. An older group without a
+// partition may describe it, but a present partition must corroborate it.
+// Neither retained witnesses nor count equality establish an intersection.
+func traceQueryIOInFlightPairedStarts(stats *tracequery.IOInFlightStats, g tracequery.IOInFlightGroup) (int, bool) {
+	if !ioInFlightHasEndpointWindow(stats) || g.PairedStartsInWindow == nil {
+		return 0, false
+	}
+	if g.EndpointWindowCounts != nil {
+		a, ok := ioInFlightGroupEndpoints(stats, g)
+		return a.pairedStarts(), ok
+	}
+	if n := *g.PairedStartsInWindow; n >= 0 && n <= g.AcceptedPairCount && n <= g.IssueCount {
+		return n, true
 	}
 	return 0, false
 }
@@ -57,7 +65,7 @@ func traceQueryDisplaySeconds(value float64) string {
 
 func traceQueryIOInFlightBasis(stats *tracequery.IOInFlightStats) string {
 	window := "unknown"
-	if w := stats.Window; w != nil {
+	if w := stats.Window; ioInFlightHasEndpointWindow(stats) {
 		window = traceQueryDisplaySeconds(w.StartTs) + ".." + traceQueryDisplaySeconds(w.EndTs) + " seconds"
 	}
 	lines := ""
@@ -67,7 +75,10 @@ func traceQueryIOInFlightBasis(stats *tracequery.IOInFlightStats) string {
 	return "selected_window=" + window + lines + "; accepted_complete_pairs; no causal proof"
 }
 
-func traceQueryIOInFlightCoverageSummary(c tracequery.IOInFlightPairingCoverage) string {
+func traceQueryIOInFlightCoverageSummary(stats *tracequery.IOInFlightStats, c tracequery.IOInFlightPairingCoverage) string {
+	if !ioInFlightHasEndpointWindow(stats) {
+		c.WindowStarts = nil
+	}
 	// The reviewer sees a bounded prefix. Keep the cohort definition intact
 	// and retain the same diagnostic keys on every observation surface.
 	return fmt.Sprintf("%s %s: %spairs=%d unpaired_start=%d ambiguous_cohorts=%d pairing_suppressed=%d unpaired_done=%d rejected=%d unresolved=%d; capture unknown",
@@ -103,13 +114,13 @@ func traceQueryIOInFlightNotes(stats *tracequery.IOInFlightStats, group traceque
 	// Put the independent full measure beside the count margins, not after it.
 	scope := ioResidenceNote(group.FullResidenceMs, group.AcceptedPairCount) +
 		"values_unavailable=" + group.ValuesUnavailableReason + "; 在途按窗裁剪；行优先无时间分母；未完成不补窗尾；跨层不可加；非设备忙闲/排队或目标等待"
+	if n, ok := traceQueryIOInFlightPairedStarts(stats, group); ok {
+		basis += fmt.Sprintf("; paired_starts_in_window=%d", n)
+	}
 	if a, ok := ioInFlightGroupEndpoints(stats, group); ok {
-		basis += fmt.Sprintf("; paired_starts_in_window=%d", a.pairedStarts())
 		// This existing same-group note has room in the compact review.
 		// Appending to the window/starts basis would truncate the count.
 		scope = fmt.Sprintf("paired_completions_in_window=%d; paired_both_in_window=%d; ", a.pairedCompletions(), a.BothInside) + scope
-	} else if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
-		basis += fmt.Sprintf("; paired_starts_in_window=%d", n)
 	}
 	notes := traceQueryTypedKVNotes([][2]string{
 		{types.TraceNoteKeyIOInFlightGroup, traceQueryIOInFlightGroup(group)},
@@ -123,7 +134,7 @@ func traceQueryIOInFlightNotes(stats *tracequery.IOInFlightStats, group traceque
 }
 
 func traceQueryIOInFlightWindowNotes(stats *tracequery.IOInFlightStats) []string {
-	if stats.Window == nil {
+	if !ioInFlightHasEndpointWindow(stats) {
 		return nil
 	}
 	// The existing finalizer scope projector consumes this precise producer
@@ -140,16 +151,18 @@ func writeTraceIOInFlight(b *strings.Builder, stats *tracequery.IOInFlightStats)
 	b.WriteString("  - busy_ms = interval union, request_ms = sum over paired requests. Keep operation groups separate from their subtotal. " + types.IORequestStateBoundary + "\n")
 	for _, c := range stats.Coverage {
 		fmt.Fprintf(b, "  - pairing coverage: %s; topology_complete=%t; reasons=%s\n",
-			traceQueryIOInFlightCoverageSummary(c), c.TopologyComplete, sanitizeForBanner(strings.Join(c.Reasons, ",")))
+			traceQueryIOInFlightCoverageSummary(stats, c), c.TopologyComplete, sanitizeForBanner(strings.Join(c.Reasons, ",")))
 	}
-	for _, rollup := range stats.OperationRollups {
-		if summary := ioInFlightRollupSummary(rollup); summary != "" {
-			fmt.Fprintf(b, "  - source=%s — %s\n", sanitizeForBanner(rollup.SourcePath), summary)
+	if ioInFlightHasEndpointWindow(stats) {
+		for _, rollup := range stats.OperationRollups {
+			if summary := ioInFlightRollupSummary(rollup); summary != "" {
+				fmt.Fprintf(b, "  - source=%s — %s\n", sanitizeForBanner(rollup.SourcePath), summary)
+			}
 		}
 	}
 	for _, group := range stats.Groups {
 		fmt.Fprintf(b, "  - %s source=%s — %s; omitted_segments=%d\n",
-			traceQueryIOInFlightGroup(group), sanitizeForBanner(group.SourcePath), traceQueryIOInFlightSummary(group), group.OmittedSegments)
+			traceQueryIOInFlightGroup(group), sanitizeForBanner(group.SourcePath), traceQueryIOInFlightSummary(stats, group), group.OmittedSegments)
 		if note := ioInFlightEndpointNote(stats, group); note != "" {
 			fmt.Fprintf(b, "    - %s\n", note)
 		}
@@ -186,13 +199,13 @@ func traceQueryTypedIOInFlightObservations(stats *tracequery.IOInFlightStats, re
 			ProvenanceLane: types.ObservationProvenanceArtifactSpan, SourceRef: groupRef,
 			ClaimKey: "io_inflight:" + hex.EncodeToString(digest[:]), Subject: group.Layer,
 			Predicate: "io_inflight", Object: group.EndpointFamily, Value: value, Unit: "requests",
-			Summary: appendTraceQueryIntervalDepthDuration(traceQueryIOInFlightSummary(group), group.DepthDuration), RichNotes: traceQueryIOInFlightNotes(stats, group),
+			Summary: appendTraceQueryIntervalDepthDuration(traceQueryIOInFlightSummary(stats, group), group.DepthDuration), RichNotes: traceQueryIOInFlightNotes(stats, group),
 			ObservedAt: at, Confidence: .72,
 		})
 		if note := traceQueryIOInFlightReceipt(out[len(out)-1], stats, group); note != "" {
 			groupKeys = append(groupKeys, out[len(out)-1].ClaimKey)
 			out[len(out)-1].RichNotes = append(out[len(out)-1].RichNotes, note)
-			if stats.Window != nil {
+			if ioInFlightHasEndpointWindow(stats) {
 				out[len(out)-1] = types.PublishRuntimeMeasurementQueryWindow(out[len(out)-1], stats.Window.StartTs, stats.Window.EndTs, false)
 			}
 		}
@@ -208,7 +221,7 @@ func traceQueryTypedIOInFlightObservations(stats *tracequery.IOInFlightStats, re
 			ProvenanceLane: types.ObservationProvenanceArtifactSpan, SourceRef: ref,
 			ClaimKey: "io_inflight_coverage:" + c.Family, Subject: c.Family,
 			Predicate: "io_inflight_coverage", Value: c.Status, Unit: "status",
-			Summary: traceQueryIOInFlightCoverageSummary(c),
+			Summary: traceQueryIOInFlightCoverageSummary(stats, c),
 			RichNotes: append(traceQueryTypedKVNotes([][2]string{
 				{types.TraceNoteKeyIOInFlightBasis, traceQueryIOInFlightBasis(stats)},
 				{types.TraceNoteKeyIOInFlightCoverage, fmt.Sprintf("topology_complete=%t; groups=%d omitted_groups=%d; capture completeness unknown", c.TopologyComplete, stats.GroupCount, stats.OmittedGroups)},

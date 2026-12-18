@@ -40,7 +40,7 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	f := func(v float64) string { return strconv.FormatFloat(v, 'g', 12, 64) }
 	label := fmt.Sprintf("IO requests — %s / %s / %s / %s", group.Layer, group.EndpointFamily, group.Dev, group.Operation)
 	window := "Continuous time window unavailable (not a measured zero)"
-	if stats.Window != nil {
+	if ioInFlightHasEndpointWindow(stats) {
 		window = fmt.Sprintf("Window [%s, %s) seconds", traceQueryDisplaySeconds(stats.Window.StartTs), traceQueryDisplaySeconds(stats.Window.EndTs))
 	}
 	notes := []string{window, "Source: " + group.SourcePath,
@@ -61,7 +61,7 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	if note := ioResidenceNote(group.FullResidenceMs, group.AcceptedPairCount); note != "" {
 		summary.Notes = append(summary.Notes, note)
 	}
-	if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
+	if n, ok := traceQueryIOInFlightPairedStarts(stats, group); ok {
 		summary.Notes = append(summary.Notes, fmt.Sprintf("Started inside the window AND accepted as complete pairs: %d (intersection of Accepted complete pairs and Starts inside query, not a count of completions inside the window).", n))
 	}
 	// The accepted-pair partition can be known even without an occupancy
@@ -79,7 +79,7 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 		summary.Notes = append(summary.Notes, peak+ioAreaNote(group.Values, group.DepthDuration))
 	}
 	if group.Values == nil {
-		if stats.Window == nil {
+		if !ioInFlightHasEndpointWindow(stats) {
 			summary.Notes = append(summary.Notes, "No continuous time denominator is established; concurrency and time measures are unavailable.")
 		} else {
 			summary.Notes = append(summary.Notes, "The time window is known, but no usable complete-pair measurements were established for this group; unavailable is not measured zero.")
