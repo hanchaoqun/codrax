@@ -65,12 +65,55 @@ func traceQueryNativeTimelineRecord(predicate, subject string, table types.Runti
 		Value: strconv.Itoa(len(table.Rows)), Unit: "intervals", Summary: table.Label,
 		ObservedAt: at, Confidence: 1}
 	table.ObservationID = r.ID
+	witness := traceQueryNativeIndexWitnessNote(result)
+	if timeline := result.NativeTargetTimeline(); predicate == TraceThreadTimelinePredicate && timeline != nil {
+		witness += traceQueryRepeatedStateNote(timeline.Intervals)
+	}
 	table.Notes = append([]string{"来源：" + ref.Path,
-		fmt.Sprintf("所选窗口 [%s, %s) 秒；各行保留原生查询的区间和数值，不跨来源相加。%s", traceQueryDisplaySeconds(r.Span.StartTs), traceQueryDisplaySeconds(r.Span.EndTs), traceQueryNativeIndexWitnessNote(result))}, table.Notes...)
+		fmt.Sprintf("所选窗口 [%s, %s) 秒；各行保留原生查询的区间和数值，不跨来源相加。%s", traceQueryDisplaySeconds(r.Span.StartTs), traceQueryDisplaySeconds(r.Span.EndTs), witness)}, table.Notes...)
 	publication := types.RuntimeMeasurementPublication{Version: 1, ObservationID: r.ID, Source: ref, Tables: []types.RuntimeMeasurementTable{table}}
 	data, _ := json.Marshal(publication) // all numeric inputs were validated before formatting
 	r.RichNotes = []string{types.TraceNoteKeyRuntimeMeasurement + "=" + string(data)}
 	return types.PublishRuntimeMeasurementQueryWindow(r, ref.QueryWindowStartTs, ref.QueryWindowEndTs, false)
+}
+
+// Even a one-row preview retains the scope note. Use the already validated
+// thread partition, not its event envelope or the unclipped actual endpoints.
+// Count positive rows only. Show a state's ranges together or none of them.
+func traceQueryRepeatedStateNote(intervals []tracequery.Interval) string {
+	const maxPerState = 6
+	counts := make(map[tracequery.ThreadState]int)
+	ranges := make(map[tracequery.ThreadState][]string)
+	for _, iv := range intervals {
+		if iv.EndTs <= iv.StartTs || iv.DurationMs <= 0 {
+			continue
+		}
+		counts[iv.State]++
+		if counts[iv.State] <= maxPerState {
+			ranges[iv.State] = append(ranges[iv.State], "["+types.FormatTraceTimeRange(iv.StartTs, iv.EndTs, ",")+")")
+		}
+	}
+	remaining := 320 // bytes across all endpoint lists, independent of timeline length
+	var parts []string
+	for _, state := range tracequery.ThreadStateUniverse() {
+		count := counts[state]
+		if count < 2 {
+			continue
+		}
+		label, _ := traceQueryNativeTimelineState(state)
+		part := fmt.Sprintf("%s%d段", label, count)
+		if spans := strings.Join(ranges[state], "、"); count <= maxPerState && len(spans) <= remaining {
+			part += "：" + spans
+			remaining -= len(spans)
+		} else {
+			part += "（此处省略端点）"
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " 本表窗内多段状态（仅计正时长行，单位秒，不跨间隔合并）：" + strings.Join(parts, "；") + "。"
 }
 
 // The parser's declared index bounds are configuration, not proof that parsing
