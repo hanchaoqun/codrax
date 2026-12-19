@@ -253,8 +253,14 @@ func buildRuntimeWorkRelationContractFromProjection(input ObservationLedgerInput
 	if scope != nil && (scope.HasExplicitTimeWindows() || scope.Comparison != nil) {
 		var byID map[string]*RuntimeArtifactScopeProfile
 		if scope.Comparison != nil {
-			byID = make(map[string]*RuntimeArtifactScopeProfile)
+			byID = make(map[string]*RuntimeArtifactScopeProfile, len(rows))
+			for _, row := range rows {
+				byID[row.ObservationID] = nil
+			}
 			for _, record := range ledger.Records {
+				if _, offered := byID[record.ID]; !offered {
+					continue
+				}
 				if local, ok := ledger.RuntimeDisplayScope(record, scope); ok {
 					byID[record.ID] = local
 				}
