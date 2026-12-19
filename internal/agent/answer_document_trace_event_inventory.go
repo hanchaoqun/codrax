@@ -316,7 +316,12 @@ func traceEventInventoryHasResourceMarkers(records []types.ObservationRecord) bo
 			if row.Semantics != nil {
 				action := traceEventSemanticKnownText(row.Semantics, "marker.action")
 				name := traceEventSemanticKnownText(row.Semantics, "marker.name")
-				if action == "I" && strings.HasPrefix(name, "NativeHook:") || action == "C" && (name == "HeapSize" || name == "MmapSize") {
+				// The parsed operation can survive the marker.name byte limit
+				// when the full serialized metadata does not.
+				if action == "I" && (traceEventSemanticKnownText(row.Semantics, "resource.operation") != "" || strings.HasPrefix(name, "NativeHook:")) {
+					return true
+				}
+				if action == "C" && (name == "HeapSize" || name == "MmapSize") {
 					return true
 				}
 				continue
