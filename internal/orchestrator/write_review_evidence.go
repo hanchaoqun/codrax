@@ -227,14 +227,39 @@ func reviewSeats(plan *types.ChangePlan, items []impactRepairQueueItem) []impact
 	for _, c := range contracts {
 		command[c.ID] = c.CommandObservation != nil
 	}
-	scope := planSourceRepairPaths(plan, limit)
+	paths := planSourceRepairPaths(plan, limit+1)
+	scope := paths[:min(limit, len(paths))]
+	// Only a matching primary obligation can share its seat with the
+	// method diagnostic. Never infer equal scope from truncated paths.
+	// Keep this budget rule out of reviewBehaviorRef: an observed command
+	// or probe cannot discharge a missing native assertion.
+	primary := make(map[string]bool)
+	exactScope := func(item impactRepairQueueItem) bool {
+		return len(paths) > 0 && len(paths) <= limit && item.Source == "verification_proof_ledger" &&
+			item.CoverageStatus == impactCoverageUnverified && !command[item.ContractRef] &&
+			len(item.Paths) == len(scope) && reviewContractScope(item, scope)
+	}
+	for _, item := range items {
+		if item.Code == "behavior_contract_observation_missing" && item.EvidenceRef == "change_plan_behavior_contract" && exactScope(item) {
+			primary[item.ContractRef] = true
+		}
+	}
+	method := func(item impactRepairQueueItem) bool {
+		return primary[item.ContractRef] && item.Code == types.VerificationProjectTestAssertionNotObservedReasonCode &&
+			item.EvidenceRef == "project_test_observation:project_test_contract_refs" && exactScope(item)
+	}
 	seats := make([]impactRepairQueueItem, 0, len(items))
 	index := make(map[string]int)
 	for _, item := range items {
 		ref := reviewBehaviorRef(item, scope)
+		isMethod := method(item)
+		if isMethod {
+			ref = item.ContractRef
+		}
 		if _, ok := required[ref]; ok {
 			if i, found := index[ref]; found {
-				if item.Source == "verification_proof_ledger" && item.EvidenceRef == "change_plan_behavior_contract" {
+				isContract := item.Source == "verification_proof_ledger" && item.EvidenceRef == "change_plan_behavior_contract"
+				if (isMethod || isContract) && !method(seats[i]) {
 					item.Priority = seats[i].Priority
 					seats[i] = item
 				}
