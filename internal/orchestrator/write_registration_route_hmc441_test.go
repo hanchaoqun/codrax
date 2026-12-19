@@ -30,6 +30,11 @@ func issuedRegistrationRoute441(t *testing.T, scenario string) controllerRegistr
 		code = "from value import increment\nassert callable(increment)"
 	}
 	p.VerificationProbes = []types.VerificationProbe{{ID: "caller", Language: "python", Code: code, ContractRefs: []string{"caller"}, ChangedSymbolRefs: []string{"path:value.py"}}}
+	if scenario == "unbound" {
+		// Execution of the same path cannot assign an unrelated requirement
+		// to this probe or the existing test declaration.
+		p.VerificationProbes[0].ContractRefs = nil
+	}
 	f.ir.Request.BehaviorContracts = p.BehaviorContracts
 	mu := ctx.Mutable
 	mu.SetWriteAnalysisIR(f.ir)
@@ -92,7 +97,7 @@ func registrationRoute441(t *testing.T, scenario string) controllerRegistrationF
 }
 
 func TestHMC441RegistrationRoutes(t *testing.T) {
-	for _, scenario := range []string{"assertions", "missing-owner", "stale"} {
+	for _, scenario := range []string{"assertions", "missing-owner", "stale", "unbound"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := registrationRoute441(t, scenario)
 			ctx := f.o.busCtx

@@ -33,7 +33,7 @@ func (m *MutableState) RestrictToNativeAssertionRepair(id string, plan *ChangePl
 		plan.ID != g.Delivery.SourcePlanID || report.PlanID != plan.ID {
 		return
 	}
-	debt := nativeAssertionDebt(g.Contracts, BuildVerificationProofLedger(plan, report, nil))
+	debt := nativeAssertionDebt(g.Contracts, BuildVerificationProofLedger(plan, report, nil), ChangePlanVerificationProbes(plan)...)
 	if len(debt) == 0 {
 		return
 	}
@@ -68,7 +68,7 @@ func (m *MutableState) RestrictToNativeAssertionRepair(id string, plan *ChangePl
 	}
 }
 
-func nativeAssertionDebt(contracts []WriteBehaviorContract, ledger VerificationProofLedger) map[string]bool {
+func nativeAssertionDebt(contracts []WriteBehaviorContract, ledger VerificationProofLedger, executed ...VerificationProbe) map[string]bool {
 	if ledger.State != VerificationProofLedgerLowConfidence || ledger.Cumulative ||
 		len(ledger.Obligations) >= verificationProofLedgerMaxItems || len(ledger.Capabilities) >= verificationProofLedgerMaxItems {
 		return nil
@@ -85,6 +85,10 @@ func nativeAssertionDebt(contracts []WriteBehaviorContract, ledger VerificationP
 		}
 	}
 	refs := map[string]bool{}
+	// An executed path says nothing about a different required result.
+	// Each outstanding ref needs its own known assertion-only reason,
+	// independent of the order of aggregate and detailed ledger rows.
+	pending := map[string]bool{}
 	for _, x := range ledger.Obligations {
 		switch x.Status {
 		case VerificationProofLedgerItemCovered, VerificationProofLedgerItemAdvisory:
@@ -96,9 +100,20 @@ func nativeAssertionDebt(contracts []WriteBehaviorContract, ledger VerificationP
 		if _, ok := required[x.ContractRef]; !ok || x.Kind != "behavior_contract" {
 			return nil
 		}
+		pending[x.ContractRef] = true
 		if x.Source == "project_test_observation" && x.Category == "project_test_contract_refs" &&
 			x.ReasonCode == VerificationProjectTestAssertionNotObservedReasonCode {
 			refs[x.ContractRef] = true
+		}
+	}
+	// Reviews can collapse probe details into an aggregate missing row.
+	// Use only exact declarations on the controller-verified executions.
+	// Repetition cannot prove an assertion or authorize a new declaration.
+	for ref := range pending {
+		if !refs[ref] && !slices.ContainsFunc(executed, func(p VerificationProbe) bool {
+			return VerificationProbeUsesExecutionOnlyWitness(p.Language) && slices.Contains(p.ContractRefs, ref)
+		}) {
+			return nil
 		}
 	}
 	return refs
