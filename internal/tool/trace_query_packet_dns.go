@@ -2,7 +2,6 @@ package tool
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/pcapinput"
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -11,10 +10,7 @@ import (
 // Exact capture ticks, including zero and timestamps beyond float64 integer
 // precision. Fractional digits follow the source precision, not a rounded RTT.
 func packetDNSMillis(ticks uint64, unit string) string {
-	if unit == "capture_ns" {
-		return fmt.Sprintf("%d.%06d", ticks/1000000, ticks%1000000)
-	}
-	return fmt.Sprintf("%d.%03d", ticks/1000, ticks%1000)
+	return packetElapsedMillis(ticks, unit == "capture_ns")
 }
 
 func packetDNSPublication(r types.ObservationRecord, p pcapinput.DNSResult) types.RuntimeMeasurementPublication {
@@ -42,24 +38,4 @@ func packetDNSPublication(r types.ObservationRecord, p pcapinput.DNSResult) type
 		members.Rows = append(members.Rows, []string{"有效配对", fmt.Sprint(q.RequestRecord), fmt.Sprint(q.ResponseRecord), packetDNSMillis(q.Elapsed, p.Unit)})
 	}
 	return types.RuntimeMeasurementPublication{Version: 1, ObservationID: r.ID, Source: r.SourceRef, Tables: []types.RuntimeMeasurementTable{summary, distribution, members}}
-}
-
-func writeDNSPreview(text *strings.Builder, p types.RuntimeMeasurementPublication) {
-	fmt.Fprintf(text, "PCAP packet_dns: complete; observation_id=%s. Reuse these native views and zero-based row indices; packet numbers are not row indices.\n", p.ObservationID)
-	seen := make(map[string]bool)
-	for _, t := range p.Tables {
-		if len(t.Rows) == 0 {
-			continue
-		}
-		for _, note := range t.Notes {
-			if !seen[note] {
-				fmt.Fprintln(text, note)
-				seen[note] = true
-			}
-		}
-		fmt.Fprintf(text, "%s %s: %s\n", t.View, t.Label, strings.Join(t.Columns, " | "))
-		for j, row := range t.Rows {
-			fmt.Fprintf(text, "[%d] %s\n", j, strings.Join(row, " | "))
-		}
-	}
 }

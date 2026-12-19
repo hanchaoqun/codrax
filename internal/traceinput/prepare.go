@@ -465,9 +465,14 @@ func packetPreparationPreview(source string, sourceBytes int64, h pcapinput.Head
 		"Inventory: complete record counts with bounded record preview; endpoint groups: TCP/UDP directional frame counts/bytes, not sessions.\n",
 		"DNS timing: use view=packet_dns on the same source for UDP/53 pairs, percentiles and requests with no observed reply.\n",
 		"For one IP, set packet_target_ip on packet_flows. Either endpoint matches; no full-traffic fallback on zero.\n",
-		"Queries validate packet records; malformed tails remain partial. Preview limits do not bound the scanned population.\n",
-		"No scheduler time, line or thread filters apply. Captured/original frame bytes are separate quantities, not payload or bandwidth.\n",
 	}
+	if h.LinkType == pcapinput.LinkTypeLinuxSLL2 {
+		optional = append(optional, "TCP handshake: view="+tracequery.ViewPacketTCPHandshakes+" checks SYN, SYN-ACK and final ACK across the capture. No target filter.\n")
+	}
+	optional = append(optional,
+		"Malformed tails: inventory/flows may be partial; DNS and handshake pairs require a complete scan. Preview limits do not bound the scanned population.\n",
+		"No scheduler time, line or thread filters apply. Captured/original frame bytes are separate quantities, not payload or bandwidth.\n",
+	)
 	return preparationPreviewWithTeaching(required, optional, limit)
 }
 

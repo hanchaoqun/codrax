@@ -584,7 +584,7 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 		return t.packetQuery(ctx, p, path, packetTarget)
 	}
 	if traceQuerySourceIsPCAP(path) {
-		return traceQueryPacketSelectionRepair("This source is a packet capture. Retry with view=packet_dns for DNS pairs and timing, view=packet_inventory for packet records or view=packet_flows for bidirectional endpoint groups (optional packet_target_ip). Use source/path and optional limit; scheduler Trace views and coordinates do not apply."), nil
+		return traceQueryPacketSelectionRepair("This source is a packet capture. Retry with view=packet_dns for DNS pairs and timing, view=packet_tcp_handshakes for observed TCP three-way handshakes on Linux SLL2, view=packet_inventory for packet records or view=packet_flows for bidirectional endpoint groups (optional packet_target_ip). Use source/path and optional limit; scheduler Trace views and coordinates do not apply."), nil
 	}
 	if err := tracequery.ValidateTraceInputPath(runCtx, path); err != nil {
 		// Preserve the established cancellation contract: a warm canceled call

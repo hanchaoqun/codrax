@@ -31,6 +31,8 @@ func nativePacketStatus(res *tracequery.Result) (string, bool) {
 		return res.PacketFlows.Status, true
 	case res.View == tracequery.ViewPacketDNS && res.PacketDNS != nil:
 		return res.PacketDNS.Status, true
+	case res.View == tracequery.ViewPacketTCPHandshakes && res.PacketTCPHandshakes != nil:
+		return res.PacketTCPHandshakes.Status, true
 	}
 	return "", false
 }
@@ -118,9 +120,12 @@ func runPacketScript(ctx context.Context, opts Options, w io.Writer, script *Scr
 	rw.line(fmt.Sprintf("script=%s version=%d steps=%d execution=streaming_packet", filepath.Base(opts.ScriptPath), script.Version, len(script.Steps)))
 	explanation := "说明: 原件只读;时间为 PCAP 原生 epoch 秒,不对齐 Trace 时钟;帧长不是应用载荷。全部记录聚合与最多 64 个可见记录/流分开;max_lines 仅限制展示。"
 	for _, step := range script.Steps {
+		if step.View == tracequery.ViewPacketTCPHandshakes {
+			explanation = "说明: 原件只读;PCAP 记录时间为 epoch 秒，不对齐 Trace。TCP 三包时差看 time_unit，DNS 时差看 unit；均是采集点观测，不是应用响应。只计完整匹配的握手，未见不代表失败。帧长不是应用载荷。全量统计与每类最多 64 个预览分开;max_lines 仅限制展示。"
+			break
+		}
 		if step.View == tracequery.ViewPacketDNS {
 			explanation = "说明: 原件只读;PCAP 记录时间为 epoch 秒，DNS 配对时差按 unit 的微秒或纳秒，不对齐 Trace 时钟。帧长不是应用载荷。全量统计与每类最多 64 个预览分开;max_lines 仅限制展示。"
-			break
 		}
 	}
 	rw.line(explanation)

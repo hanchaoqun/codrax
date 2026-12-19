@@ -18,6 +18,7 @@ const packetDNSSchemaAddition = "PacketDNS|*pcapinput.DNSResult|packet_dns,omite
 // checks its original types, order, tags and digest.
 func resultSchemaBeforePacketDNS(t *testing.T, schema string) string {
 	t.Helper()
+	schema = resultSchemaBeforeTCPHandshakes(t, schema)
 	schema = schemaBeforeWorkbenchFrames(t, reflect.TypeOf(tracequery.Result{}), schema)
 	previous, ok := strings.CutPrefix(schema, packetDNSSchemaAddition+";")
 	if !ok || strings.Contains(previous, packetDNSSchemaAddition) {

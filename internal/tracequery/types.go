@@ -1277,6 +1277,7 @@ type Result struct {
 	// by it.
 	IntegrityCaveatForms []types.TraceIntegrityCaveatForm `json:"-"`
 
+	PacketTCPHandshakes    *pcapinput.TCPHandshakesResult   `json:"packet_tcp_handshakes,omitempty"`
 	PacketDNS              *pcapinput.DNSResult             `json:"packet_dns,omitempty"`
 	PacketFlows            *tracewire.PacketFlowsResult     `json:"packet_flows,omitempty"`
 	PacketInventory        *tracewire.PacketInventoryResult `json:"packet_inventory,omitempty"`

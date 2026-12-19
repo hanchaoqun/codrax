@@ -19,6 +19,7 @@ const (
 	runtimeMeasurementReferenceDNS
 	runtimeMeasurementReferenceInventory
 	runtimeMeasurementReferenceFlows
+	runtimeMeasurementReferenceTCPHandshakes
 )
 
 func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementReferenceUse {
@@ -39,6 +40,8 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 		return runtimeMeasurementReferenceFlows
 	case "packet_dns_observation":
 		return runtimeMeasurementReferenceDNS
+	case "packet_tcp_handshakes_observation":
+		return runtimeMeasurementReferenceTCPHandshakes
 	default:
 		return runtimeMeasurementReferenceUnspecified
 	}
@@ -68,6 +71,13 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 		}
 	case runtimeMeasurementReferenceDNS:
 		return "Percentiles use all uniquely timed pairs, not the preview. No observed reply does not prove timeout or loss. Capture intervals are not server, app or thread time.", true
+	case runtimeMeasurementReferenceTCPHandshakes:
+		switch view {
+		case RuntimeMeasurementSummary:
+			return "Whole-capture count of eligible SYN → SYN-ACK → ACK triples, not all connections or failed attempts. Cite member rows for intervals.", true
+		case RuntimeMeasurementMembers:
+			return "Preview in SYN packet order. Only SYN → third ACK spans all three packets. Capture intervals do not prove server, application, or thread delay.", true
+		}
 	case runtimeMeasurementReferenceSchedulerPopulation:
 		return "Closed system-wide intervals; runnable is not running. Zero contribution is not absence. Peak or busy time does not prove sustained saturation or a thread cause.", false
 	case runtimeMeasurementReferenceThreadStates:

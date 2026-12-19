@@ -7,7 +7,7 @@ import (
 
 func packetSummaryPredicate(predicate string) bool {
 	switch predicate {
-	case "packet_inventory_observation", "packet_flows_observation", "packet_dns_observation":
+	case "packet_inventory_observation", "packet_flows_observation", "packet_dns_observation", "packet_tcp_handshakes_observation":
 		return true
 	}
 	return false

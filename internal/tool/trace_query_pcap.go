@@ -20,7 +20,7 @@ import (
 )
 
 func traceQueryPacketInventorySchema(schema string) string {
-	teaching, _ := json.Marshal(strings.Join([]string{tracequery.PacketDNSTeaching, tracequery.PacketInventoryTeaching, tracequery.PacketFlowsTeaching}, " "))
+	teaching, _ := json.Marshal(strings.Join([]string{tracequery.PacketDNSTeaching, tracequery.PacketTCPHandshakesTeaching, tracequery.PacketInventoryTeaching, tracequery.PacketFlowsTeaching}, " "))
 	return strings.Replace(schema, "The deterministic trace view to compute.", "The deterministic trace view to compute. "+string(teaching[1:len(teaching)-1]), 1)
 }
 
@@ -115,6 +115,9 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 	case tracequery.ViewPacketDNS:
 		filename, prefix, suffix = "packet-dns.json", "pcap-dns", "dns"
 		subject, description = "DNS request/reply timing", "Unique DNS pairs on the capture clock, full-population percentiles and bounded previews. No application timing or causal inference."
+	case tracequery.ViewPacketTCPHandshakes:
+		filename, prefix, suffix = "packet-tcp-handshakes.json", "pcap-tcp-handshakes", "tcp-handshakes"
+		subject, description = "TCP three-way handshakes", "Complete observed SYN, SYN-ACK and ACK triples. Both legs and total elapsed at the capture point; not application timing."
 	default:
 		return traceQueryPacketSelectionRepair("No native publication for this packet view."), nil
 	}
@@ -166,7 +169,10 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 		fmt.Fprintf(&text, "Full native payload: %s. Reuse packet_flows_observation %s selectors from this query; no copied rows are needed.\n", payloadRef, strings.Join(views, "/"))
 	case tracequery.ViewPacketDNS:
 		publication = packetDNSPublication(r, *query.Payload.PacketDNS)
-		writeDNSPreview(&text, publication)
+		writePacketMeasurementPreview(&text, view, publication)
+	case tracequery.ViewPacketTCPHandshakes:
+		publication = packetTCPHandshakesPublication(r, *query.Payload.PacketTCPHandshakes)
+		writePacketMeasurementPreview(&text, view, publication)
 	}
 	preview, rawRef := StoreBlob(ctx, t.Name(), text.String())
 	if rawRef == "" {
@@ -190,6 +196,36 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 	// native result can also witness exact summary display equivalence.
 	sealed = types.PublishRuntimePacketSummaryIdentity(sealed, query.SourceVersionToken(), payload)
 	return types.ToolResult{ToolName: t.Name(), Success: true, Summary: preview, RawRef: rawRef, Timestamp: now, Observations: []types.ObservationRecord{sealed}, TraceQuerySourceRead: types.TraceQueryPhysicalSourceReadCandidate(path)}, nil
+}
+
+// The tool preview and answer table share exactly the same row indices,
+// values, units and scope notes. Physical packet numbers are one-based.
+func writePacketMeasurementPreview(text *strings.Builder, view string, p types.RuntimeMeasurementPublication) {
+	fmt.Fprintf(text, "PCAP %s: complete; observation_id=%s. Reuse these native views and zero-based row indices; packet numbers are not row indices.\n", view, p.ObservationID)
+	seen := make(map[string]bool)
+	for _, t := range p.Tables {
+		if len(t.Rows) == 0 {
+			continue
+		}
+		for _, note := range t.Notes {
+			if !seen[note] {
+				fmt.Fprintln(text, note)
+				seen[note] = true
+			}
+		}
+		fmt.Fprintf(text, "%s %s: %s\n", t.View, t.Label, strings.Join(t.Columns, " | "))
+		for j, row := range t.Rows {
+			fmt.Fprintf(text, "[%d] %s\n", j, strings.Join(row, " | "))
+		}
+	}
+}
+
+// Convert capture ticks without rounding or a float64 precision loss.
+func packetElapsedMillis(ticks uint64, nanos bool) string {
+	if nanos {
+		return fmt.Sprintf("%d.%06d", ticks/1000000, ticks%1000000)
+	}
+	return fmt.Sprintf("%d.%03d", ticks/1000, ticks%1000)
 }
 
 func packetTimestamp(t *pcapinput.Timestamp) string {

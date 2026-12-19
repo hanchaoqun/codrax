@@ -15,6 +15,13 @@ func capabilityMetricDescriptors() []MetricCapability {
 		return MetricCapability{ID: id, Summary: summary, Outputs: outputs, Requirements: requirements, Limitations: []string{limit}}
 	}
 	metrics := []MetricCapability{
+		m(ViewPacketTCPHandshakes, "Observed TCP three-way handshake intervals and complete triple count.", []CapabilityOutput{
+			o(ViewPacketTCPHandshakes, "packet_count triple_count shown_triples omitted_triples", "count", "all capture records vs accepted triples before preview; shown and omitted partition the triples"),
+			o(ViewPacketTCPHandshakes, "source_bytes", "bytes", "original capture file size, not the sum of TCP data lengths"),
+			o(ViewPacketTCPHandshakes, "source_sha256 ordered_triplets_sha256", "identity", "original capture and complete ordered triple roster before preview"),
+			o(ViewPacketTCPHandshakes+".members", "syn_record syn_ack_record third_ack_record", "record number", "one-based physical record numbers ordered by opening SYN"),
+			o(ViewPacketTCPHandshakes+".members", "syn_to_syn_ack syn_ack_to_third_ack syn_to_third_ack", "microseconds or nanoseconds", "two consecutive intervals and their total at one capture point; see packet_tcp_handshakes.time_unit"),
+		}, r("", nil, "", "Complete classic Linux SLL2 PCAP scan with explicit nonzero interfaces. Single initial SYN and consecutive matching packets within each TCP flow; no ambiguous tuple reuse."), PacketTCPHandshakesTeaching),
 		m(ViewPacketDNS, "Observed UDP DNS request/reply timing and coverage.", []CapabilityOutput{
 			o("packet_dns", "capture_records request_records response_records unique_pairs unanswered_request_count orphan_responses", "count", "all capture records vs eligible endpoints; one pair accounts for one request and one response"),
 			o("packet_dns", "ambiguous_requests ambiguous_responses invalid_time_pairs unsupported_dns_records", "count", "ambiguous endpoints, clock-reversed pairs and recognized but unsupported records have no measured interval"),
