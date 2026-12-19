@@ -208,7 +208,7 @@ func ioInFlightRollupSummary(g tracequery.IOInFlightOperationRollup) string {
 		return ""
 	}
 	v := ioInFlightValueCells(g.Values)
-	return fmt.Sprintf("%s（%d 种操作）：", ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, "合并"), g.OperationCount) +
+	return fmt.Sprintf("%s（仅该设备、该端点类型的 %d 种操作小计）：", ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, "合并"), g.OperationCount) +
 		ioSweepNote(g.Values, g.DepthDuration, true) +
 		fmt.Sprintf("峰值 %s 请求，平均 %s 请求。", v[0], v[1]) + a.balanceNote() +
 		fmt.Sprintf("窗内发起 %d，其中获配 %d；相交配对 %d，配对中窗内完成 %d。", g.IssueCount, a.pairedStarts(), g.AcceptedPairCount, a.pairedCompletions()) +

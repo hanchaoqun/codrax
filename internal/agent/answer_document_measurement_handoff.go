@@ -155,42 +155,40 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 			}
 		}
 	}
-	if ctx.Mutable != nil && ctx.AnalysisIR != nil && types.RuntimeMeasurementMemberSetDomain(&ctx.AnalysisIR.RequestModel, types.BuildRuntimeSourceAnswerAuthoritySnapshotForAgentContext(ctx, types.ObservationLedger{})) {
-		if selected, ok := types.RuntimeMeasurementMemberSetSelections(ctx.Mutable.InvestigationMeasurementMemberSets(), view.RuntimeMeasurementContract, &ctx.AnalysisIR.RequestModel); ok {
-			// §391 B1: each selection is echoed as the selector the request
-			// offers for its typed table identity; witnesses of one identity
-			// list one selector.
-			listed := map[string]bool{}
-			for _, receipt := range selected {
-				if offered, bound := view.RuntimeMeasurementContract.OfferedReceipt(receipt); bound {
-					receipt = offered
-				}
-				key := receipt.ObservationID + "\x00" + string(receipt.View)
-				if listed[key] {
-					continue
-				}
-				listed[key] = true
-				candidate := types.AnswerBlock{Kind: types.BlockTable, RuntimeMeasurement: &receipt, RequestedDimensionIndices: view.RuntimeMeasurementContract.NativeDisplayDimensionsForSelector(receipt.ObservationID, receipt.View)}
-				_, valid := types.BoundNativeDisplayDimensions(candidate, view.RuntimeMeasurementContract)
-				if grouped && receipt.BoundTable.Grouping != nil {
-					k := investigationOfferedView{receipt.ObservationID, receipt.View}
-					if groupRoles[k] == "inspection" {
-						groupRoles[k] = "roster+inspection"
-					} else {
-						groupRoles[k] = "roster"
-					}
-					rosterOrder = append(rosterOrder, k)
-					groupReuse[k] = `; reuse with facet_ids:["member_set"] if it answers that dimension`
-					if valid {
-						groupReuse[k] = "; reuse with requested_dimension_indices for answered dimensions"
-					}
-					continue
-				}
-				if valid {
-					fmt.Fprintf(&b, "- Selected during investigation for a requested member set: observation_id=%q view=%q. Reuse with requested_dimension_indices for the dimensions it actually answers; do not retype its members.\n", receipt.ObservationID, receipt.View)
+	if selected := investigationRosterSelections(ctx, view); len(selected) != 0 {
+		// §391 B1: each selection is echoed as the selector the request
+		// offers for its typed table identity; witnesses of one identity
+		// list one selector.
+		listed := map[string]bool{}
+		for _, receipt := range selected {
+			if offered, bound := view.RuntimeMeasurementContract.OfferedReceipt(receipt); bound {
+				receipt = offered
+			}
+			key := receipt.ObservationID + "\x00" + string(receipt.View)
+			if listed[key] {
+				continue
+			}
+			listed[key] = true
+			candidate := types.AnswerBlock{Kind: types.BlockTable, RuntimeMeasurement: &receipt, RequestedDimensionIndices: view.RuntimeMeasurementContract.NativeDisplayDimensionsForSelector(receipt.ObservationID, receipt.View)}
+			_, valid := types.BoundNativeDisplayDimensions(candidate, view.RuntimeMeasurementContract)
+			if grouped && receipt.BoundTable.Grouping != nil {
+				k := investigationOfferedView{receipt.ObservationID, receipt.View}
+				if groupRoles[k] == "inspection" {
+					groupRoles[k] = "roster+inspection"
 				} else {
-					fmt.Fprintf(&b, "- Selected during investigation for a requested member set: observation_id=%q view=%q. Reuse this table with facet_ids:[\"member_set\"] if it still answers that dimension; do not retype its members.\n", receipt.ObservationID, receipt.View)
+					groupRoles[k] = "roster"
 				}
+				rosterOrder = append(rosterOrder, k)
+				groupReuse[k] = `; reuse with facet_ids:["member_set"] if it answers that dimension`
+				if valid {
+					groupReuse[k] = "; reuse with requested_dimension_indices for answered dimensions"
+				}
+				continue
+			}
+			if valid {
+				fmt.Fprintf(&b, "- Selected during investigation for a requested member set: observation_id=%q view=%q. Reuse with requested_dimension_indices for the dimensions it actually answers; do not retype its members.\n", receipt.ObservationID, receipt.View)
+			} else {
+				fmt.Fprintf(&b, "- Selected during investigation for a requested member set: observation_id=%q view=%q. Reuse this table with facet_ids:[\"member_set\"] if it still answers that dimension; do not retype its members.\n", receipt.ObservationID, receipt.View)
 			}
 		}
 	}

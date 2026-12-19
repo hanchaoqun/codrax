@@ -43,7 +43,7 @@ func traceQueryIOInFlightGroupRoster(stats *tracequery.IOInFlightStats, ref type
 		Origin: types.AnswerEvidenceOriginRuntimeArtifact, Producer: "trace_query", Role: types.AnswerAggregateRoleSupportingCoverage,
 		GroundingPolicy: types.ClaimGroundingHard, ProvenanceLane: types.ObservationProvenanceArtifactSpan,
 		SourceRef: ref, Subject: "IO request groups", Unit: "groups", Value: strconv.Itoa(stats.GroupCount),
-		Summary:    fmt.Sprintf("IO 请求分组：共 %d 组，展示 %d 组（未展示 %d 组）。", stats.GroupCount, len(rows), stats.OmittedGroups) + ioCoverageWitness(stats, ref.Path),
+		Summary:    fmt.Sprintf("IO 请求分组：共 %d 组，查询保留 %d 组（省略 %d 组）。", stats.GroupCount, len(rows), stats.OmittedGroups) + ioCoverageWitness(stats, ref.Path),
 		ObservedAt: at, Confidence: 1,
 	}
 	columns := append([]string{"Layer", "Endpoint family", "Device", "Operation"}, ioInFlightSummaryColumns()...)

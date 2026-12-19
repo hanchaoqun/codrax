@@ -1,6 +1,29 @@
 package agent
 
-import "github.com/hanchaoqun/codrax/internal/types"
+import (
+	"slices"
+
+	"github.com/hanchaoqun/codrax/internal/types"
+)
+
+// Investigation intent stores only selectors. Rebind the whole selection
+// (including independent rosters) before either listing it or using it for
+// layout. Neither the offered population nor a past selection is sufficient.
+func investigationRosterSelections(ctx *types.AgentContext, view *types.AnswerSemanticView) []types.AnswerRuntimeMeasurementReceipt {
+	if ctx == nil || ctx.Mutable == nil || ctx.AnalysisIR == nil || view == nil {
+		return nil
+	}
+	requested := ctx.Mutable.InvestigationMeasurementMemberSets()
+	rm := &ctx.AnalysisIR.RequestModel
+	if len(requested) == 0 || !types.RuntimeMeasurementMemberSetDomain(rm, types.BuildRuntimeSourceAnswerAuthoritySnapshotForAgentContext(ctx, types.ObservationLedger{})) {
+		return nil
+	}
+	selected, ok := types.RuntimeMeasurementMemberSetSelections(requested, view.RuntimeMeasurementContract, rm)
+	if !ok {
+		return nil
+	}
+	return selected
+}
 
 // A group key is a tuple, not a list of independently reportable populations.
 // Use the offered producer rows for layout only. A label/axis cannot select
@@ -15,6 +38,7 @@ func groupedAnswerLayout(ctx *types.AgentContext, view *types.AnswerSemanticView
 		return ""
 	}
 	var key, measure bool
+	var untyped []int
 	for _, d := range rm.RequestedAnswerDimensions.Dimensions {
 		if !d.Required {
 			continue
@@ -23,22 +47,45 @@ func groupedAnswerLayout(ctx *types.AgentContext, view *types.AnswerSemanticView
 		case types.RequestedAnswerDimensionComparisonAxis:
 			key = true
 		case types.RequestedAnswerDimensionMemberSet:
-			key = key || (d.RuntimeRoster != nil && d.RuntimeRoster.Level == "query_groups")
+			if d.RuntimeRoster == nil {
+				untyped = append(untyped, d.Index)
+			} else if d.RuntimeRoster.Level == "query_groups" {
+				key = true
+			}
 		case types.RequestedAnswerDimensionObservedValue, types.RequestedAnswerDimensionCount:
 			measure = true
 		}
 	}
-	if !key || !measure {
+	if !measure {
 		return ""
 	}
-	for _, t := range view.RuntimeMeasurementContract.Offer() {
-		if !t.SupportsGroupedLayout(rm) {
-			continue
+	if !key && len(untyped) > 0 {
+		// Without an explicit group axis, use only the table chosen by
+		// investigation and authorized for this exact display dimension.
+		for _, r := range investigationRosterSelections(ctx, view) {
+			if !r.BoundTable.SupportsGroupedLayout(rm) {
+				continue
+			}
+			for _, index := range view.RuntimeMeasurementContract.NativeDisplayDimensionsForSelector(r.ObservationID, r.View) {
+				if slices.Contains(untyped, index) {
+					return jointTableTeaching(zh)
+				}
+			}
 		}
-		if zh {
-			return "同一来源、同一窗口内，若原生分组能回答问题，用同一张分组表（kind=table，runtime_measurement）一次展示分组键和各项量值，勿按各轴拆成多节复抄。同一行的列不可互换；解释只补差异、依据和局限，保留完整组名。仅凭一行的空档不能推断其他组或全局；相同字段不能证明同一对象。图、清单、解释等独立要求仍分别作答。\n"
+	}
+	if key {
+		for _, t := range view.RuntimeMeasurementContract.Offer() {
+			if t.SupportsGroupedLayout(rm) {
+				return jointTableTeaching(zh)
+			}
 		}
-		return "For a matching source and window, use one grouped table (kind=table, runtime_measurement) for the joint key and measured columns. Do not repeat the rows in sections per axis or swap columns. Explain differences, evidence and limits with the full group key. A gap in one row says nothing about other groups or the whole. Shared fields do not establish identity. Preserve independent requests for diagrams, lists and explanations.\n"
 	}
 	return ""
+}
+
+func jointTableTeaching(zh bool) string {
+	if zh {
+		return "同一来源、同一窗口内，用同一张分组表（kind=table，runtime_measurement）一次展示联合分组键和对应量值，不按各轴拆节复抄。摘要只写有范围的简短结论，不重列数值。逐组解释只补差异、依据和局限，保留完整组名；一行的空档或小计不代表全局，字段相同不能判断是否为同一对象。图、清单等独立要求仍分别作答。\n"
+	}
+	return "For one source and window, use one grouped table (kind=table, runtime_measurement) for joint keys and values. Do not repeat rows per axis. Keep the summary brief and scoped, without relisting numbers. Explain differences, evidence and limits by full group key. A local gap or subtotal is not global; shared fields prove neither identity nor independence. Preserve separate requests for diagrams and lists.\n"
 }
