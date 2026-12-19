@@ -37,7 +37,7 @@ func groupedAnswerLayout(ctx *types.AgentContext, view *types.AnswerSemanticView
 	if !types.RuntimeNativeFactDisplayDomain(rm) || !rm.RequestedAnswerDimensions.Active() {
 		return ""
 	}
-	var key, measure bool
+	var key, roster, measure bool
 	var untyped []int
 	for _, d := range rm.RequestedAnswerDimensions.Dimensions {
 		if !d.Required {
@@ -47,6 +47,7 @@ func groupedAnswerLayout(ctx *types.AgentContext, view *types.AnswerSemanticView
 		case types.RequestedAnswerDimensionComparisonAxis:
 			key = true
 		case types.RequestedAnswerDimensionMemberSet:
+			roster = true
 			if d.RuntimeRoster == nil {
 				untyped = append(untyped, d.Index)
 			} else if d.RuntimeRoster.Level == "query_groups" {
@@ -58,6 +59,15 @@ func groupedAnswerLayout(ctx *types.AgentContext, view *types.AnswerSemanticView
 	}
 	if !measure {
 		return ""
+	}
+	// A per-member table can ask for measurements and limits without
+	// naming the grouping key as a separate dimension. In that case only
+	// a single current, selected group roster can identify the layout.
+	if !key && !roster && rm.Predicates.HasPerMemberTable {
+		selected := investigationRosterSelections(ctx, view)
+		if len(selected) == 1 && selected[0].BoundTable.SupportsGroupedLayout(rm) {
+			return jointTableTeaching(zh)
+		}
 	}
 	if !key && len(untyped) > 0 {
 		// Both lanes record explicit table choices. An inspection can

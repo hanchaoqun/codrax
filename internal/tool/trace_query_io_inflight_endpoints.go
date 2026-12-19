@@ -143,7 +143,7 @@ func ioResidenceNote(r *tracequery.IOInFlightResidenceRange, count int) string {
 	return ""
 }
 
-const ioEndpointTimeBoundary = "窗内深度段只用裁后端点；同刻统计只看正时长配对的窗内真实发起和完成，同刻不证先后。"
+const ioEndpointTimeBoundary = "窗内深度段只用裁后端点。两端均在窗外时，跨全窗计满，仅触边计零。正时长配对按窗内实际发起与完成判同刻，同刻不证先后。"
 
 const ioDepthBoundary = ioEndpointTimeBoundary + "完整驻留未裁窗。面积逐笔累计，并集只计一次。零贡献仅指本组没有已配对请求在途。未证明 RQ 与 BIO 逐笔对应或彼此独立，不能断言同一物理 IO，不跨层合计。峰值不代表设备排队深度；不能据此判断设备排队与否、忙闲或线程等待。"
 
