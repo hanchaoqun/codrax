@@ -18,6 +18,7 @@ func hmc348ExpectedProducerContracts() map[string]runtimeMeasurementProducerCont
 		"packet_dns_observation":                {views: runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementDistributionView, kind: runtimeMeasurementProducerRaw},
 		"packet_tcp_handshakes_observation":     {views: runtimeMeasurementSummaryView | runtimeMeasurementMembersView, kind: runtimeMeasurementProducerRaw},
 		"packet_tcp_overlaps_observation":       {views: runtimeMeasurementSummaryView | runtimeMeasurementMembersView, kind: runtimeMeasurementProducerRaw},
+		"packet_tcp_first_byte_observation":     {views: runtimeMeasurementSummaryView | runtimeMeasurementMembersView, kind: runtimeMeasurementProducerRaw},
 		TraceBusinessSpanPredicate:              {views: runtimeMeasurementSummaryView, kind: runtimeMeasurementProducerInterval, window: runtimeMeasurementProducerWindowVariable},
 		"trace_span_members_observation":        {views: runtimeMeasurementMembersView, kind: runtimeMeasurementProducerInterval, window: runtimeMeasurementProducerWindowVariable},
 		"io_inflight":                           {views: runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementTimelineView, kind: runtimeMeasurementProducerInterval, window: runtimeMeasurementProducerWindowVariable},

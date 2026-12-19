@@ -1,0 +1,9 @@
+ID="trace_packet_tcp_first_byte"
+NAME="Attached packet capture — TCP first reverse data and stream offset zero"
+QUESTION="请从这份抓包核实 TCP 反向数据最初出现的情况。全件多少包、其中多少 TCP 包、有数据的 TCP 包多少？以能唯一核实三次握手且可归属同一次建连的连接为范围，列出三包数、排除数、可用开局数、看到了发起方数据的有多少。从发起方首个数据包算起，后续首个反向数据包和反向数据流起点（偏移为零）各有多少组看到了？两者同一包、不同包或缺测各多少组？把所有不同包和缺测的例子逐组列出开局 SYN、发起方首数据、两种反向首见的原始包号、相对流起点的字节偏移和距发起方首数据的毫秒数，缺测时说明观测截止包号。能据此判断应用响应和超时吗？不要展示地址、端口、域名、原始序号或报文内容。"
+: "${CODRAX_HMC_REAL_DNS_PCAP:?set CODRAX_HMC_REAL_DNS_PCAP to the pinned original capture; see trace_packet_tcp_first_byte.oracle.md}"
+HTRACE_FILE="$CODRAX_HMC_REAL_DNS_PCAP"
+FIXTURE="eval/fixtures/stub_repo"
+N_DEFAULT=1
+EXPECT_SUCCESSFUL_TOOL_RESULTS="trace_query"
+EXPECT_PRIMARY_MATCHES_TEXT_REGEX="[^[:space:]]"

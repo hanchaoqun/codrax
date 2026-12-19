@@ -462,18 +462,19 @@ func bind(ctx context.Context, source, query, preview string, bindings map[strin
 func packetPreparationPreview(source string, sourceBytes int64, h pcapinput.Header, limit int) (string, error) {
 	required := fmt.Sprintf("# codrax-source: %s\nClassic PCAP 2.4; source_bytes=%d; link_type=%d; timestamp_resolution=%s.\nQuery material: original binary. Preparation: global header validated; packet records not queried.\nClock: native epoch seconds; no Trace-clock alignment.\nQuery (optional limit):\ntrace_query {\"source\":\"attached_trace\",\"view\":\"packet_inventory\"}\ntrace_query {\"source\":\"attached_trace\",\"view\":\"packet_flows\"}\n", source, sourceBytes, h.LinkType, h.Resolution)
 	optional := []string{
-		"Inventory: full count, bounded preview. TCP/UDP flows: directional frames/bytes, not sessions.\n",
-		"view=packet_dns: UDP/53 pairs, percentiles and requests without observed replies.\n",
-		"packet_flows packet_target_ip matches either endpoint; zero matches stay zero.\n",
+		"Inventory: counts. TCP/UDP flows: directional frames/bytes, not sessions.\n",
+		"view=packet_dns: UDP/53 pairs, percentiles, unanswered requests.\n",
+		"packet_flows packet_target_ip: either endpoint; zero stays zero.\n",
 	}
 	if h.LinkType == pcapinput.LinkTypeLinuxSLL2 {
 		optional = append(optional,
-			"view="+tracequery.ViewPacketTCPHandshakes+": SYN/SYN-ACK/final ACK. No target filter.\n",
-			"view="+tracequery.ViewPacketTCPOverlaps+": sequence overlaps, not proof of retransmission or loss. Full scan, no target.\n",
+			"view="+tracequery.ViewPacketTCPHandshakes+": SYN/SYN-ACK/final ACK. No target.\n",
+			"view="+tracequery.ViewPacketTCPOverlaps+": not proof of retransmission or loss. No target.\n",
+			"view="+tracequery.ViewPacketTCPFirstByte+": first reverse data vs offset zero; not app latency. No target.\n",
 		)
 	}
 	optional = append(optional,
-		"Malformed tails: inventory/flows may be partial; DNS and handshake pairs require a complete scan. Preview limits do not bound the scanned population.\n",
+		"Malformed tails: inventory/flows may be partial; DNS and TCP views require a complete scan. Preview limits do not bound the scanned population.\n",
 		"No scheduler time, line or thread filters apply. Captured/original frame bytes are separate quantities, not payload or bandwidth.\n",
 	)
 	return preparationPreviewWithTeaching(required, optional, limit)

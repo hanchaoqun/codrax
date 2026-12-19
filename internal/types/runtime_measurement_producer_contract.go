@@ -58,6 +58,7 @@ var runtimeMeasurementProducerContracts = [...]runtimeMeasurementProducerContrac
 	{"packet_dns_observation", runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementDistributionView, runtimeMeasurementProducerRaw, runtimeMeasurementProducerWindowUnspecified},
 	{"packet_tcp_handshakes_observation", runtimeMeasurementSummaryView | runtimeMeasurementMembersView, runtimeMeasurementProducerRaw, runtimeMeasurementProducerWindowUnspecified},
 	{"packet_tcp_overlaps_observation", runtimeMeasurementSummaryView | runtimeMeasurementMembersView, runtimeMeasurementProducerRaw, runtimeMeasurementProducerWindowUnspecified},
+	{"packet_tcp_first_byte_observation", runtimeMeasurementSummaryView | runtimeMeasurementMembersView, runtimeMeasurementProducerRaw, runtimeMeasurementProducerWindowUnspecified},
 	{TraceBusinessSpanPredicate, runtimeMeasurementSummaryView, runtimeMeasurementProducerInterval, runtimeMeasurementProducerWindowVariable},
 	{"trace_span_members_observation", runtimeMeasurementMembersView, runtimeMeasurementProducerInterval, runtimeMeasurementProducerWindowVariable},
 	{"io_inflight", runtimeMeasurementSummaryView | runtimeMeasurementMembersView | runtimeMeasurementTimelineView, runtimeMeasurementProducerInterval, runtimeMeasurementProducerWindowVariable},

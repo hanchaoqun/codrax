@@ -13,6 +13,18 @@ import (
 var packetDNSExactDetailTypes = packetDetails(reflect.TypeOf(tracequery.Result{}.PacketDNS).Elem(), "Members", "Percentiles")
 var packetTCPExactDetailTypes = packetDetails(reflect.TypeOf(tracequery.Result{}.PacketTCPHandshakes).Elem(), "Members")
 var packetOverlapsExactDetailTypes = packetDetails(reflect.TypeOf(tracequery.Result{}.PacketTCPOverlaps).Elem(), "Members")
+var packetFirstByteExactDetailTypes = func() map[reflect.Type]bool {
+	root := reflect.TypeOf(tracequery.Result{}.PacketTCPFirstByte).Elem()
+	admitted := packetDetails(root, "Members")
+	// All four optional points share the same reviewed DTO. Preserve a
+	// present zero interval without admitting arbitrary nested structs.
+	if rows, ok := root.FieldByName("Members"); ok && rows.Type.Kind() == reflect.Slice {
+		if point, ok := rows.Type.Elem().FieldByName("FirstReverse"); ok && point.Type.Kind() == reflect.Pointer {
+			admitted[point.Type.Elem()] = true
+		}
+	}
+	return admitted
+}()
 
 func packetDetails(root reflect.Type, collections ...string) map[reflect.Type]bool {
 	admitted := map[reflect.Type]bool{root: true}
@@ -91,6 +103,8 @@ func renderPacketStepBody(step *Step, res *tracequery.Result) stepBody {
 		root = reflect.ValueOf(res.PacketTCPHandshakes).Elem()
 	case tracequery.ViewPacketTCPOverlaps:
 		root = reflect.ValueOf(res.PacketTCPOverlaps).Elem()
+	case tracequery.ViewPacketTCPFirstByte:
+		root = reflect.ValueOf(res.PacketTCPFirstByte).Elem()
 	}
 	a.nativeStatus = formatScalar(root.FieldByName("Status"))
 	if failure := root.FieldByName("Failure"); failure.IsValid() && !failure.IsNil() {

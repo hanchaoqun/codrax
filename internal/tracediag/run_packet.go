@@ -35,6 +35,8 @@ func nativePacketStatus(res *tracequery.Result) (string, bool) {
 		return res.PacketTCPHandshakes.Status, true
 	case res.View == tracequery.ViewPacketTCPOverlaps && res.PacketTCPOverlaps != nil:
 		return res.PacketTCPOverlaps.Status, true
+	case res.View == tracequery.ViewPacketTCPFirstByte && res.PacketTCPFirstByte != nil:
+		return res.PacketTCPFirstByte.Status, true
 	}
 	return "", false
 }
@@ -133,6 +135,12 @@ func runPacketScript(ctx context.Context, opts Options, w io.Writer, script *Scr
 	for _, step := range script.Steps {
 		if step.View == tracequery.ViewPacketTCPOverlaps {
 			explanation += " TCP 序列重叠不证明重传或丢包，也可能是重复采集。有 candidate_syn_record 的重叠包才是重传候选；elapsed 按 time_unit 计，从最低重复位置首次出现起算。"
+			break
+		}
+	}
+	for _, step := range script.Steps {
+		if step.View == tracequery.ViewPacketTCPFirstByte {
+			explanation += " TCP 按采集顺序区分发起方首数据后的首个反向数据与反向偏移零；后者可能更早。仅锚点后有 from_initiator，按 time_unit 计；同刻为零，未见不等于零。不是应用响应时间。"
 			break
 		}
 	}

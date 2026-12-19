@@ -17,6 +17,7 @@ import (
 // checks on the entire predecessor schema.
 func resultSchemaBeforeTCPOverlaps(t *testing.T, schema string) string {
 	t.Helper()
+	schema = resultSchemaBeforeTCPFirstByte(t, schema)
 	const field = "PacketTCPOverlaps|*pcapinput.TCPOverlapsResult|packet_tcp_overlaps,omitempty"
 	rest, ok := strings.CutPrefix(schema, field+";")
 	if !ok || !strings.HasPrefix(rest, tcpHandshakesField420+";") || strings.Contains(rest, "PacketTCPOverlaps|") {
