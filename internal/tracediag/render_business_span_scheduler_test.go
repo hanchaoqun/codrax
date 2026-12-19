@@ -23,9 +23,15 @@ func TestBusinessSpanSchedulerDetailFieldDisposition(t *testing.T) {
 		"DStateMs|float64|d_state_ms", "IOWaitMs|float64|io_wait_ms", "SleepIOWaitMs|float64|sleep_io_wait_ms",
 		"AccountedMs|float64|accounted_ms", "HeadState|*tracequery.TimelineHeadState|head_state,omitempty",
 		"IntegrityFailure|string|integrity_failure,omitempty", "Caveats|[]string|caveats,omitempty",
+		// Live preview only. Never recurse into the sample as a second
+		// measurement, or expose its private owner stamp in raw detail.
+		"segments|*tracequery.spanSchedulerSegments|",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("marker-local fields need explicit scalar/coordinate/quality disposition: %q", got)
+	}
+	if sample, ok := typ.FieldByName("segments"); !ok || sample.IsExported() {
+		t.Fatal("scheduler cuts must remain private to the bound preview")
 	}
 	owner := reflect.TypeOf(tracequery.TraceSpanSummary{})
 	f, ok := owner.FieldByName("SchedulerStates")
