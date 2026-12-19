@@ -143,13 +143,17 @@ type writeCommandCitation struct {
 }
 
 type writeCommandCitations struct {
-	byInvocation [][]writeCommandCitation
-	orphaned     []int
+	byInvocation  [][]writeCommandCitation
+	orphaned      []int
+	hasUnresolved bool
 }
 
 func indexWriteCommandCitations(specs []writeRequestedInvocation, wire []emitWriteAnalysisConstraint) writeCommandCitations {
 	out := writeCommandCitations{byInvocation: make([][]writeCommandCitation, len(specs))}
 	for i, hint := range wire {
+		if strings.TrimSpace(hint.Kind) == types.WriteConstraintUnresolvedCommand {
+			out.hasUnresolved = true
+		}
 		if strings.TrimSpace(hint.Kind) != writeConstraintCommandLiteral {
 			continue
 		}
@@ -286,9 +290,48 @@ func bindWriteCommandOrigins(raw string, existingTests int, specs []writeRequest
 	if len(problems) == 0 {
 		return nil
 	}
+	scope := "Fix only flagged entries."
+	// Pending command links bind after this check. Do not mislabel their
+	// output contracts as ordinary independent assertions.
+	if !citations.hasUnresolved {
+		if review := writeCommandOutputReview(contracts); review != "" {
+			scope = "Fix the flagged origins. " + review
+		}
+	}
 	repair.Code = "write_command_origin_required"
-	repair.Hint = strings.Join(problems, "; ") + ". Fix only flagged entries. Keep run_existing_test, caller behavior and other commands with their channel links. Drop invented processes, their citations and runner-only contracts together. " + writeCommandOriginTeaching
+	repair.Hint = strings.Join(problems, "; ") + ". " + scope + " Keep run_existing_test, caller behavior and other commands with their channel links. Drop invented processes, their citations and runner-only contracts together. " + writeCommandOriginTeaching
 	return &repair
+}
+
+// A report and an ordinary stdout comparison can both be required. Offer
+// navigation only on an existing rejection, never a new failing field or a
+// transfer of proof. Generated report rows are bound and have no wire index.
+func writeCommandOutputReview(contracts []types.WriteBehaviorContract) string {
+	var rows []string
+	hasReport := false
+	for i, c := range contracts {
+		if c.Comparator != nil || c.Placement != nil || c.Transition != nil ||
+			c.Polarity != "" && c.Polarity != types.WriteBehaviorPolarityExpected {
+			continue
+		}
+		if o := c.CommandObservation; o != nil {
+			if o.LiteralSupport != "" && o.Channel == types.WriteCommandStdout && c.Operator == types.WriteBehaviorOpSatisfies && c.Expected == "" {
+				hasReport = true
+			}
+			continue
+		}
+		if c.Kind != types.WriteBehaviorStdout || len(rows) >= 3 {
+			continue
+		}
+		switch c.Operator {
+		case types.WriteBehaviorOpEquals, types.WriteBehaviorOpContains, types.WriteBehaviorOpNotContains:
+			rows = append(rows, fmt.Sprintf("behavior_contracts[%d]", i))
+		}
+	}
+	if !hasReport || len(rows) == 0 {
+		return ""
+	}
+	return "Optional stdout review (not errors): " + strings.Join(rows, ", ") + " need separate proof. Keep independent output checks. If only reporting the same channel, keep just its report; for a requested comparison link its string ID instead, preserving operator and literal bytes."
 }
 
 func bindUnresolvedCommandRequests(raw string, constraints []types.WriteConstraint, contracts []types.WriteBehaviorContract) (pending bool, err error) {

@@ -2,7 +2,7 @@ package types
 
 // WriteCommandReportTeaching is shared by the declaration schema and the
 // initial/retry grounding guidance. Reporting a value is not predicting it.
-const WriteCommandReportTeaching = `Report actual results directly inside command_invocations, e.g. "stdout_contract_ref":{"report_as":"out"},"exit_code_contract_ref":{"report_as":"status"}. Use a fresh ID per requested channel; do NOT repeat these in behavior_contracts. The system creates required=true, polarity=expected, operator=satisfies, expected="" for each report. Do not predict stdout or assume a successful exit. For a requested comparison instead, reference its explicit contract by string ID; use equals for exact comparison and preserve stdout whitespace including any final newline. ` +
+const WriteCommandReportTeaching = `Report actual results in command_invocations: "stdout_contract_ref":{"report_as":"out"},"exit_code_contract_ref":{"report_as":"status"}. Use a fresh ID per requested channel. Never repeat a report in behavior_contracts, even under another ID. Each report creates required=true, polarity=expected, operator=satisfies, expected="". Do not predict stdout or assume a successful exit. For requested comparisons, link the explicit contract by string ID instead; use equals for exact comparison and preserve stdout whitespace including any final newline. ` +
 	`Do not turn imports, calls or prints inside argv alone into extra behavior_contracts. Keep a separately requested direct function call and its assertions as behavior, not another process, even if the call also appears in argv.`
 
 // WriteAnalysisJSONShapeFirstTeaching is the single compact carrier rule used
