@@ -474,10 +474,10 @@ func renderTraceFinalReaderDecisionCards(request *types.AnswerRequestIdentity, s
 			}
 			if zh {
 				fmt.Fprintf(&b, "- 所选分析窗口：%.6f–%.6f 秒（%.3f 毫秒）。\n", projection.WindowStartTs, projection.WindowEndTs, projection.WindowDurationMS())
-				b.WriteString("  - 窗口边界：只有上述起止时刻内的状态和事件能支持本窗口结论。窗口结束后的切入运行属于另一区间；不能据此声称线程已在本窗口内醒后立即运行，也不能把本窗口内未测得的醒后调度延迟写成零。\n")
+				b.WriteString("  - 仅据窗内状态和事件。仅凭查询窗不能界定业务或帧，分别看同次配对打点、帧证据。窗口结束后的切入运行属于另一区间，不证明窗内醒后立即运行，不能把本窗口内未测得的醒后调度延迟写成零。\n")
 			} else {
 				fmt.Fprintf(&b, "- Selected analysis window: %.6f–%.6f seconds (%.3f ms).\n", projection.WindowStartTs, projection.WindowEndTs, projection.WindowDurationMS())
-				b.WriteString("  - Window boundary: only states and events inside those endpoints support this window's conclusion. A switch-in after the window belongs to another interval; it cannot establish that the thread ran immediately after wakeup inside this window or that an unmeasured post-wakeup scheduling delay was zero.\n")
+				b.WriteString("  - Base window claims on in-window states and events. Query bounds alone establish neither operation nor frame boundaries: use paired markers for that instance or frame evidence. A switch-in after the window proves neither immediate dispatch within it nor zero delay when wakeup latency is unmeasured.\n")
 			}
 		}
 		if authority, ok := traceFinalReaderTargetAuthority(projection, authorities); ok {
