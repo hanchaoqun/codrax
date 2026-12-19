@@ -43,7 +43,7 @@ func traceQueryIOInFlightGroupRoster(stats *tracequery.IOInFlightStats, ref type
 		Origin: types.AnswerEvidenceOriginRuntimeArtifact, Producer: "trace_query", Role: types.AnswerAggregateRoleSupportingCoverage,
 		GroundingPolicy: types.ClaimGroundingHard, ProvenanceLane: types.ObservationProvenanceArtifactSpan,
 		SourceRef: ref, Subject: "IO request groups", Unit: "groups", Value: strconv.Itoa(stats.GroupCount),
-		Summary:    fmt.Sprintf("IO 请求分组：共 %d 组，展示 %d 组（未展示 %d 组）。", stats.GroupCount, len(rows), stats.OmittedGroups),
+		Summary:    fmt.Sprintf("IO 请求分组：共 %d 组，展示 %d 组（未展示 %d 组）。", stats.GroupCount, len(rows), stats.OmittedGroups) + ioCoverageWitness(stats, ref.Path),
 		ObservedAt: at, Confidence: 1,
 	}
 	columns := append([]string{"Layer", "Endpoint family", "Device", "Operation"}, ioInFlightSummaryColumns()...)
@@ -51,7 +51,7 @@ func traceQueryIOInFlightGroupRoster(stats *tracequery.IOInFlightStats, ref type
 		Columns: append(columns, "Starts inside query with complete pairs"), Rows: rows,
 		MemberSet: &types.RuntimeMeasurementMemberSet{PopulationID: predicate, RowIDs: groupKeys, TotalRows: stats.GroupCount, Complete: stats.OmittedGroups == 0},
 		Notes: []string{r.Summary, "Source: " + ref.Path,
-			"All issuing threads. Concurrency, interval union and area use accepted complete pairs; starts inside the query can also include ambiguous or unpaired requests. RQ and BIO can describe the same request: no cross-layer total. " + types.IORequestStateBoundary + ioDepthBoundary + ioInFlightCoverageNote(stats, stats.Groups...)},
+			"All issuing threads. Concurrency, interval union and area use accepted complete pairs; starts inside the query can also include ambiguous or unpaired requests. " + types.IORequestStateBoundary + ioDepthBoundary + ioInFlightCoverageNote(stats, stats.Groups...)},
 	}
 	table.Grouping = ioInFlightGrouping(len(rows), 3, false)
 	table.AppendRowDetails("", ioInFlightRowMeasures(stats, false))

@@ -113,7 +113,29 @@ func ioResidenceNote(r *tracequery.IOInFlightResidenceRange, count int) string {
 	return fmt.Sprintf("完整驻留 %.12g–%.12g ms（未裁窗）；", r.Min, r.Max)
 }
 
-const ioDepthBoundary = "面积逐笔累计，并集只计一次。零贡献是本组没有已配对请求在途的时间。峰值不代表设备排队深度；不能据此判断设备排队与否、忙闲或线程等待。"
+const ioDepthBoundary = "面积逐笔累计，并集只计一次。零贡献仅指本组没有已配对请求在途。未证明 RQ 与 BIO 逐笔对应或彼此独立，不跨层合计。峰值不代表设备排队深度；不能据此判断设备排队与否、忙闲或线程等待。"
+
+// One full detail sweep is sufficient to disprove a common gap. Never
+// reconstruct a union from per-row totals, rounded cells or peak spans.
+// Both native views preserve these leading row positions.
+func ioCoverageWitness(s *tracequery.IOInFlightStats, path string) string {
+	if path == "" || !ioInFlightHasEndpointWindow(s) {
+		return ""
+	}
+	for i, g := range s.Groups {
+		d, v := g.DepthDuration, g.Values
+		if g.SourcePath != path || g.AcceptedPairCount <= 0 || d == nil || v == nil ||
+			d.WindowMs != (s.Window.EndTs-s.Window.StartTs)*1000 || math.IsInf(d.WindowMs, 0) ||
+			d.ZeroContributionMs != 0 || d.PeakDepth <= 0 || d.PeakDepth != v.PeakRequests ||
+			!(v.BusyMs > 0) || math.IsInf(v.BusyMs, 0) {
+			continue
+		}
+		if _, ok := ioInFlightGroupEndpoints(s, g); ok {
+			return fmt.Sprintf("第 %d 行 %s 的配对在途区间覆盖全窗，其他组的空档不是全局空档。", i+1, ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, g.Operation))
+		}
+	}
+	return ""
+}
 
 // Explain the measured ratio, not a synthetic request or a device state.
 // Use the sweep's own denominator, even if the table shows only one group.
@@ -253,7 +275,7 @@ func ioInFlightEndpointDistribution(r types.ObservationRecord, stats *tracequery
 	// limited model previews, just as for the original distribution.
 	t.AppendRowDetails(fmt.Sprintf("完整配对后再限展示：单项操作共 %d 组，省略 %d 组；合并行省略 %d 组。合并行从该域的完整时间轴得出，不能再与明细相加。", stats.GroupCount, stats.OmittedGroups, stats.OmittedOperationRollups), ioInFlightRowMeasures(stats, true))
 	t.Notes = append(t.Notes,
-		"窗内发起事件还可能未配对；配对内完成数不是所有完成事件数。"+ioDepthBoundary+
+		ioCoverageWitness(stats, r.SourceRef.Path)+"窗内发起事件还可能未配对；配对内完成数不是所有完成事件数。"+ioDepthBoundary+
 			strings.Join(ioInFlightCoverageNotes(stats, stats.Groups, stats.OperationRollups), ""))
 	return t, len(t.Rows) != 0
 }

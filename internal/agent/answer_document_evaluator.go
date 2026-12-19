@@ -8876,9 +8876,13 @@ func renderAnswerDocRequestedAnswerDimensions(ctx *types.AgentContext) string {
 		b.WriteString("## 用户要求的答案维度\n\n")
 		b.WriteString("- 当前问题显式要求最终答案保留下面这些可见维度。请把它们自然地呈现为小标题、表格列、列表标签或紧凑段落标签。\n")
 		b.WriteString("- " + requestedAnswerDimensionDisplayInstruction(true))
-		b.WriteString("- 如果答案按多个主体逐项展开（例如逐提交、逐日志事件、逐 trace span、逐组件、逐文件），每个主体下面都应尽量显式保留这些维度标签；某一维没有证据时，在该主体下说明边界，不要补编。\n")
-		b.WriteString("- 这些维度是展示契约，不是新的证据来源；不要为没有证据支撑的维度编造内容，证据不足时在边界说明中说清楚。\n")
-		b.WriteString("- 每个维度都是独立的可见输出面；即使共用证据，图也不能吞掉用户另行要求的清单、表格或解释。按内部排序安排这些输出面；如果图在清单之前，先给图，再在图后给清单。\n")
+		if layout := groupedAnswerLayout(ctx, view, true); layout != "" {
+			b.WriteString("- " + layout)
+		} else {
+			b.WriteString("- 如果答案按多个主体逐项展开（例如逐提交、逐日志事件、逐 trace span、逐组件、逐文件），每个主体下面都应尽量显式保留这些维度标签；某一维没有证据时，在该主体下说明边界，不要补编。\n")
+			b.WriteString("- 这些维度是展示契约，不是新的证据来源；不要为没有证据支撑的维度编造内容，证据不足时在边界说明中说清楚。\n")
+			b.WriteString("- 每个维度都是独立的可见输出面；即使共用证据，图也不能吞掉用户另行要求的清单、表格或解释。按内部排序安排这些输出面；如果图在清单之前，先给图，再在图后给清单。\n")
+		}
 		if callChainMemberRoster {
 			b.WriteString("- 本轮的成员清单与调用链端点边是两个独立的 typed 责任。普通关键函数/成员清单块只设置 `facet_ids:[\"member_set\"]`，不要同时设置 `principal_path_edge`、directed `claim_uses` 或 `edge_anchors`；精确端点边另用独立块承载。只有清单的每一行本身就是一条精确端点边时才能合并。请在第一稿就分块，不要等校验修补。\n")
 		}
@@ -8887,9 +8891,13 @@ func renderAnswerDocRequestedAnswerDimensions(ctx *types.AgentContext) string {
 		b.WriteString("## User-Requested Answer Dimensions\n\n")
 		b.WriteString("- The current request explicitly asks the final answer to preserve the visible dimensions below. Render them naturally as headings, table columns, list labels, or compact paragraph labels.\n")
 		b.WriteString("- " + requestedAnswerDimensionDisplayInstruction(false))
-		b.WriteString("- When the answer is organized by multiple subjects (for example per commit, log event, trace span, component, or file), preserve these dimension labels under each subject where possible; if a dimension lacks evidence, state that boundary under that subject instead of inventing content.\n")
-		b.WriteString("- These dimensions are presentation guidance, not new evidence origins. Do not invent unsupported content; disclose missing evidence in a boundary note or caveat.\n")
-		b.WriteString("- Every dimension is an independent visible output surface. Even when surfaces share evidence, a diagram must not absorb a separately requested list, table, or explanation. Follow the internal order for these output surfaces; when the diagram precedes a roster, render the roster after the diagram.\n")
+		if layout := groupedAnswerLayout(ctx, view, false); layout != "" {
+			b.WriteString("- " + layout)
+		} else {
+			b.WriteString("- When the answer is organized by multiple subjects (for example per commit, log event, trace span, component, or file), preserve these dimension labels under each subject where possible; if a dimension lacks evidence, state that boundary under that subject instead of inventing content.\n")
+			b.WriteString("- These dimensions are presentation guidance, not new evidence origins. Do not invent unsupported content; disclose missing evidence in a boundary note or caveat.\n")
+			b.WriteString("- Every dimension is an independent visible output surface. Even when surfaces share evidence, a diagram must not absorb a separately requested list, table, or explanation. Follow the internal order for these output surfaces; when the diagram precedes a roster, render the roster after the diagram.\n")
+		}
 		if callChainMemberRoster {
 			b.WriteString("- The requested member roster and the call-chain endpoint edges are two independent typed responsibilities. An ordinary key-function/member roster block uses only `facet_ids:[\"member_set\"]`; do not also attach `principal_path_edge`, directed `claim_uses`, or `edge_anchors`. Put the exact endpoint edges in a separate block. Merge them only when every roster row is itself one exact endpoint edge. Separate these blocks in the first draft instead of relying on repair.\n")
 		}
@@ -18034,7 +18042,11 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 	var b strings.Builder
 	if zh {
 		b.WriteString("结构化覆盖检查尚未确认以下用户要求已获独立承载；这不等于正文确实缺失。")
-		b.WriteString("先核对现有内容：如果已经回答，只补相应归属或绑定，并保留原有正文；确实缺少内容时，再按维度序号补充最小独立输出面。图不能替代另行要求的清单、表格或解释。")
+		if layout := groupedAnswerLayout(ctx, types.BuildAnswerSemanticViewForAgentContext(ctx), true); layout != "" {
+			b.WriteString(layout)
+		} else {
+			b.WriteString("先核对现有内容：如果已经回答，只补相应归属或绑定，并保留原有正文；确实缺少内容时，再按维度序号补充最小独立输出面。图不能替代另行要求的清单、表格或解释。")
+		}
 		b.WriteString("优先使用 `emit_answer_document_patch` 对现有答案作局部修补；如果 patch 工具不可用，再重新调用 `emit_answer_document`。\n\n")
 		b.WriteString(requestedAnswerDimensionDisplayInstruction(true))
 		if memberSetMetadataRepair {
@@ -18081,7 +18093,11 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 		return b.String()
 	}
 	b.WriteString("Structured coverage has not confirmed an independent carrier for the following user requests; this does not prove that visible content is missing. ")
-	b.WriteString("Check the existing content first: if it already answers the request, repair only its ownership or binding and preserve the prose. If content is actually absent, add the minimum independent surface in dimension order; a diagram does not replace a separately requested roster, table, or explanation. ")
+	if layout := groupedAnswerLayout(ctx, types.BuildAnswerSemanticViewForAgentContext(ctx), false); layout != "" {
+		b.WriteString(layout)
+	} else {
+		b.WriteString("Check the existing content first: if it already answers the request, repair only its ownership or binding and preserve the prose. If content is actually absent, add the minimum independent surface in dimension order; a diagram does not replace a separately requested roster, table, or explanation. ")
+	}
 	b.WriteString("Prefer `emit_answer_document_patch` for a local repair of the existing answer; if the patch tool is unavailable, call `emit_answer_document` again.\n\n")
 	b.WriteString(requestedAnswerDimensionDisplayInstruction(false))
 	if memberSetMetadataRepair {
