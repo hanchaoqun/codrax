@@ -114,13 +114,13 @@ func completionNativeFactHandoffSelection(ctx *types.BusContext, p *completionNa
 		}
 		if len(h.RuntimeMeasurements) == 0 {
 			current := nativeFactHandoffChoices(view.RuntimeMeasurementContract)
-			h.RuntimeMeasurements = current[:min(16, len(current))]
+			h.RuntimeMeasurements = current[:min(types.MaxInvestigationNativeMeasurements, len(current))]
 		}
 	}
 	fromRows := compact && h.RuntimeMeasurements == nil
 	if p.MeasurementRefs != nil || fromRows {
 		const field = "native_fact_handoff.measurement_refs"
-		if p.RuntimeMeasurements != nil || (p.MeasurementRefs != nil && len(p.MeasurementRefs) == 0) || len(p.MeasurementRefs) > 16 {
+		if p.RuntimeMeasurements != nil || (p.MeasurementRefs != nil && len(p.MeasurementRefs) == 0) || len(p.MeasurementRefs) > types.MaxInvestigationNativeMeasurements {
 			return fail(nativeFactHandoffViolation{field, "select_1_to_16_refs_without_runtime_measurements"})
 		}
 		byRef := make(map[string]types.AnswerRuntimeMeasurementReceipt)
@@ -166,6 +166,7 @@ func completionNativeFactHandoffSelection(ctx *types.BusContext, p *completionNa
 			required: required, compact: compact, choices: nativeFactHandoffChoices(view.RuntimeMeasurementContract),
 			violations: []nativeFactHandoffViolation{{"native_fact_handoff.interpretation_units.native_refs", "not_current_selected_native_row_address"}},
 			rows:       rows, rowUnits: h.InterpretationUnits,
+			reviewPositions: nativeMeasurementReviewPositions(p, rows),
 		}
 	}
 	displayCount := len(h.AnswerDisplay)
@@ -280,7 +281,7 @@ func nativeFactHandoffSelectionViolations(h *types.InvestigationNativeFactHandof
 	if len(h.RuntimeMeasurements) == 0 {
 		return []nativeFactHandoffViolation{{field, "empty_selection"}}
 	}
-	if len(h.RuntimeMeasurements) > 16 {
+	if len(h.RuntimeMeasurements) > types.MaxInvestigationNativeMeasurements {
 		return []nativeFactHandoffViolation{{field, "selection_limit_16"}}
 	}
 	var issues []nativeFactHandoffViolation

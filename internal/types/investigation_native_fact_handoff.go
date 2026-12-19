@@ -2,6 +2,10 @@ package types
 
 import "strings"
 
+// MaxInvestigationNativeMeasurements counts selected observation/view pairs,
+// not interpretation units or rows within a particular table.
+const MaxInvestigationNativeMeasurements = 16
+
 // Narrative roles control copying only. They do not validate the text, bind a
 // source, prove a relation or restore an accepted completion after JSON reload.
 type InvestigationInterpretationRole string
@@ -127,7 +131,7 @@ func cloneInvestigationNativeFactCompletion(a *investigationNativeFactCompletion
 }
 
 func BindInvestigationNativeFactHandoff(h *InvestigationNativeFactHandoff, c *RuntimeMeasurementContract) ([]AnswerRuntimeMeasurementReceipt, bool) {
-	if h == nil || len(h.RuntimeMeasurements) == 0 || len(h.RuntimeMeasurements) > 16 {
+	if h == nil || len(h.RuntimeMeasurements) == 0 || len(h.RuntimeMeasurements) > MaxInvestigationNativeMeasurements {
 		return nil, false
 	}
 	seen := map[string]bool{}
