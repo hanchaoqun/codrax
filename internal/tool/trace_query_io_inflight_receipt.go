@@ -45,7 +45,7 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	}
 	notes := []string{window, "Source: " + group.SourcePath,
 		"All issuing threads. Request residence is not thread waiting or response delay. Independent dependency evidence is required for causal attribution.",
-		"Request layers may describe the same IO operation: do not add them. Capture completeness is unknown.",
+		"Cross-layer IO identity is unproven: do not add layers. Capture completeness is unknown.",
 		fmt.Sprintf("Query groups: %d; groups not displayed: %d. Query target PID (%d) does not filter this all-thread account.", stats.GroupCount, stats.OmittedGroups, stats.QueryPID)}
 	if stats.LineStart > 0 || stats.LineEnd > 0 {
 		notes = append(notes, fmt.Sprintf("Query line range: %d–%d; line selection takes precedence over time parameters.", stats.LineStart, stats.LineEnd))
@@ -73,7 +73,7 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 		}
 	}
 	if note := ioInFlightEndpointNote(stats, group); note != "" {
-		summary.Notes = append(summary.Notes, note)
+		summary.Notes = append(summary.Notes, note+ioEndpointTimeBoundary)
 	}
 	if peak := peakDurationTableNote(group.DepthDuration); peak != "" {
 		summary.Notes = append(summary.Notes, peak+ioAreaNote(group.Values, group.DepthDuration))
@@ -127,7 +127,7 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	members := table(types.RuntimeMeasurementMembers,
 		memberColumns, memberRows,
 		fmt.Sprintf("Accepted complete pairs: %d = displayed witnesses %d + display-limit omissions %d + unavailable endpoint witnesses %d. Concurrency and residence statistics use all accepted pairs, not just these rows; these members do not enumerate the separate issue-event count.", group.AcceptedPairCount, len(group.Members), group.OmittedMembers, group.MemberWitnessUnavailableCount),
-		"Actual endpoints are not clipped; only in-window residence is clipped. A completing thread is not automatically the thread that woke the issuer.")
+		"For in-window depth use only the clipped intersection, never the unclipped actual endpoints. A completing thread is not automatically the thread that woke the issuer.")
 	members.MemberSet = &types.RuntimeMeasurementMemberSet{PopulationID: "accepted_io_pairs", RowIDs: memberIDs, TotalRows: group.AcceptedPairCount,
 		ParentGroup: map[string]string{"layer": group.Layer, "endpoint_family": group.EndpointFamily, "device": group.Dev, "operation": group.Operation},
 		Complete:    stats.OmittedGroups == 0 && group.OmittedMembers == 0 && group.MemberWitnessUnavailableCount == 0}

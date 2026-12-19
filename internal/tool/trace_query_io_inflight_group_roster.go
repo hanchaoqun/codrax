@@ -59,7 +59,7 @@ func traceQueryIOInFlightGroupRoster(stats *tracequery.IOInFlightStats, ref type
 	if events, ok := ioInFlightEndpointDistribution(r, stats); ok {
 		tables = append(tables, events)
 		for _, rollup := range stats.OperationRollups {
-			r.Summary += " " + ioInFlightRollupSummary(rollup)
+			r.Summary += " " + ioInFlightRollupSummary(stats, rollup)
 		}
 	}
 	b, err := json.Marshal(types.RuntimeMeasurementPublication{Version: 1, ObservationID: r.ID, Source: ref, Tables: tables})
