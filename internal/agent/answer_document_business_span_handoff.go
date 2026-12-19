@@ -14,11 +14,14 @@ import (
 // generic priority budget. Merely observing a named B/E interval neither
 // selects a root cause nor proves that its entire duration was CPU work.
 func renderAnswerDocBusinessSpanFacts(ctx *types.AgentContext, ledger types.ObservationLedger) string {
+	if ctx == nil {
+		return ""
+	}
 	var requestModel *types.RequestModel
-	if ctx != nil && ctx.AnalysisIR != nil {
+	if ctx.AnalysisIR != nil {
 		requestModel = &ctx.AnalysisIR.RequestModel
 	}
-	facts := types.TraceBusinessSpanFacts(ledger, requestModel)
+	facts, measurements := types.TraceBusinessSpanDisplayFacts(ledger, requestModel, ctx.Mutable)
 	if len(facts) == 0 {
 		return ""
 	}
@@ -57,7 +60,9 @@ func renderAnswerDocBusinessSpanFacts(ctx *types.AgentContext, ledger types.Obse
 		if ref.QueryScopeID != "" || record.SourceRef.QueryScopeID == "" {
 			fmt.Fprintf(&b, "; query_scope=%q", ref.QueryScopeID)
 		}
-		fmt.Fprintf(&b, "; support=%q\n", strings.Join(identity.CaptureSpans(record.SupportRefs), "; "))
+		fmt.Fprintf(&b, "; support=%q", strings.Join(identity.CaptureSpans(record.SupportRefs), "; "))
+		b.WriteString(answerDocBusinessSpanMeasurement(measurements[record.ID], identity, zh))
+		b.WriteByte('\n')
 	}
 	if len(facts) > types.TraceBusinessSpanFactLimit {
 		if zh {
