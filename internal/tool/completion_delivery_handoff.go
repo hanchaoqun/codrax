@@ -175,6 +175,9 @@ func (e managedDeliveryNativeHandoffError) hint() string {
 		rows, _ := json.Marshal(e.rows)
 		b.WriteString("Native row repairs (zero-based interpretation_units / native_refs / row_indices positions): ")
 		b.Write(rows)
+		if slices.ContainsFunc(e.rows.Entries, func(i types.InvestigationNativeRowIssue) bool { return i.MaxIndices > 0 }) {
+			b.WriteString(". Use 1..max_indices rows per reference, not the table length. Cite only relevant operands; split independent findings, never truncate a claim's support")
+		}
 		if len(e.reviewPositions) != 0 {
 			positions, _ := json.Marshal(e.reviewPositions)
 			b.WriteString(". Selection full: review runtime_measurements positions ")

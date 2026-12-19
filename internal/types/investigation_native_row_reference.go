@@ -30,7 +30,12 @@ func (r InvestigationNativeRowReference) valid() bool {
 // Collect before applying the disclosure budget. Positions identify entries
 // of the submitted array, not replacements. A nil count is shape-only.
 func (r InvestigationNativeRowReference) rowIssues(base InvestigationNativeRowIssue) []InvestigationNativeRowIssue {
-	if strings.TrimSpace(r.ObservationID) == "" || !r.View.IsValid() || len(r.RowIndices) == 0 || len(r.RowIndices) > MaxInvestigationNativeRowIndices {
+	n := len(r.RowIndices)
+	invalidCount := n == 0 || n > MaxInvestigationNativeRowIndices
+	if invalidCount {
+		base.SubmittedCount, base.MaxIndices = &n, MaxInvestigationNativeRowIndices
+	}
+	if strings.TrimSpace(r.ObservationID) == "" || !r.View.IsValid() || invalidCount {
 		base.Code = "invalid_ref_shape"
 		return []InvestigationNativeRowIssue{base}
 	}
@@ -64,12 +69,14 @@ type InvestigationNativeRowRepairs struct {
 }
 
 type InvestigationNativeRowIssue struct {
-	UnitIndex   int                    `json:"unit_index"`
-	RefIndex    int                    `json:"ref_index"`
-	View        RuntimeMeasurementView `json:"view,omitempty"`
-	Code        string                 `json:"code"`
-	RowCount    *int                   `json:"row_count,omitempty"`
-	RowPosition *int                   `json:"row_position,omitempty"`
+	UnitIndex      int                    `json:"unit_index"`
+	RefIndex       int                    `json:"ref_index"`
+	View           RuntimeMeasurementView `json:"view,omitempty"`
+	Code           string                 `json:"code"`
+	RowCount       *int                   `json:"row_count,omitempty"`
+	RowPosition    *int                   `json:"row_position,omitempty"`
+	SubmittedCount *int                   `json:"submitted_count,omitempty"`
+	MaxIndices     int                    `json:"max_indices,omitempty"`
 }
 
 func (r *InvestigationNativeRowRepairs) add(issue InvestigationNativeRowIssue) {
