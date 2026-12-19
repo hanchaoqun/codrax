@@ -19,6 +19,11 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+// A complete file scan bounds the population, not the two later projections.
+// Keep this before member rows: even a fully retained query may clip in chat.
+const packetRetentionScope = "完整扫描按本视图条件统计。工具预览和答文可能只列出部分查询保留明细；视图未返回不代表原始抓包缺失。"
+const packetTimingScope = "抓包点的时间差不能归因于链路、中间设备、客户端或服务端，也不代表应用耗时或线程等待。"
+
 func traceQueryPacketInventorySchema(schema string) string {
 	teaching, _ := json.Marshal(strings.Join([]string{tracequery.PacketDNSTeaching, tracequery.PacketTCPHandshakesTeaching, tracequery.PacketInventoryTeaching, tracequery.PacketFlowsTeaching}, " "))
 	return strings.Replace(schema, "The deterministic trace view to compute.", "The deterministic trace view to compute. "+string(teaching[1:len(teaching)-1]), 1)
@@ -140,6 +145,7 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 		}
 		minTime, maxTime := packetTimestamp(result.MinTimestamp), packetTimestamp(result.MaxTimestamp)
 		fmt.Fprintf(&text, "summary[0] PCAP packet inventory: source=%s; status=complete; records=%d; members=%d; omitted=%d. Epoch seconds min=%s max=%s (%s precision); captured frame bytes=%d; original frame bytes=%d; truncated records=%d. These lengths are not transport payload or physical bandwidth. No scheduler clock alignment, PID or thread identity.\n", path, result.PacketCount, len(result.Members), result.OmittedPackets, minTime, maxTime, result.Header.Resolution, result.CapturedBytes, result.OriginalBytes, result.TruncatedPackets)
+		fmt.Fprintln(&text, packetRetentionScope)
 		publication = packetInventoryPublication(r, result, &text)
 		for i, row := range result.Members {
 			fmt.Fprintf(&text, "members[%d] Record %d @ byte %d: epoch=%s; captured/original=%d/%d bytes; protocol=%s; %s:%s -> %s:%s; direction=%s; decode=%s; decoder_prefix_limited=%t; capture_truncated=%t.\n", i, row.Ordinal, row.FileOffset, row.Timestamp.Decimal, row.CapturedBytes, row.OriginalBytes, row.Protocol, packetString(row.SourceAddress), packetPort(row.SourcePort), packetString(row.DestinationAddress), packetPort(row.DestinationPort), row.Direction, row.DecodeStatus, row.DecoderPrefixLimited, row.Truncated)
@@ -157,7 +163,8 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 			}
 			return types.ToolResult{ToolName: t.Name(), Summary: text.String() + fmt.Sprintf("Packet endpoint query partial: %s; in-scope records=%d, tracked groups=%d, group budget exceeded=%t. Neither a complete census nor global Top N is published. Partial original facts: %s", reason, result.PacketCount, result.TrackedFlowCount, result.GroupBudgetExceeded, payloadRef), RawRef: payloadRef, Timestamp: time.Now()}, nil
 		}
-		fmt.Fprintf(&text, "summary[0] PCAP endpoint groups: source=%s; status=complete; records=%d; grouped records=%d; ungrouped records=%d; endpoint groups=%d; displayed groups=%d; omitted groups=%d; captured/original frame bytes=%d/%d. Ordering is captured frame bytes descending. Epoch observation bounds=%s..%s (%s precision). Groups are not sessions, connections or requests; frame lengths are not payload.\n", path, result.PacketCount, result.GroupedPackets, result.UngroupedPackets, *result.FlowCount, len(result.Members), result.OmittedTrackedFlows, result.CapturedBytes, result.OriginalBytes, packetTimestamp(result.MinTimestamp), packetTimestamp(result.MaxTimestamp), result.Header.Resolution)
+		fmt.Fprintf(&text, "summary[0] PCAP endpoint groups: source=%s; status=complete; records=%d; grouped records=%d; ungrouped records=%d; endpoint groups=%d; query-retained groups=%d; query-omitted groups=%d; captured/original frame bytes=%d/%d. Ordering is captured frame bytes descending. Epoch observation bounds=%s..%s (%s precision). Groups are not sessions, connections or requests; frame lengths are not payload.\n", path, result.PacketCount, result.GroupedPackets, result.UngroupedPackets, *result.FlowCount, len(result.Members), result.OmittedTrackedFlows, result.CapturedBytes, result.OriginalBytes, packetTimestamp(result.MinTimestamp), packetTimestamp(result.MaxTimestamp), result.Header.Resolution)
+		fmt.Fprintln(&text, packetRetentionScope)
 		for _, flow := range result.Members {
 			fmt.Fprintf(&text, "%s %s A=%s B=%s: records=%d captured/original=%d/%d bytes; A-to-B=%d B-to-A=%d same-endpoint=%d.\n", flow.Protocol, packetFlowDomain(flow), packetFlowEndpoint(flow.EndpointA), packetFlowEndpoint(flow.EndpointB), flow.Stats.Packets, flow.Stats.CapturedBytes, flow.Stats.OriginalBytes, flow.AToB.Packets, flow.BToA.Packets, flow.SameEndpoint.Packets)
 		}
@@ -254,15 +261,15 @@ func packetUint32(p *uint32) string {
 }
 
 func packetInventoryPublication(r types.ObservationRecord, p tracewire.PacketInventoryResult, preview io.Writer) types.RuntimeMeasurementPublication {
-	notes := []string{"来源：" + p.SourcePath, fmt.Sprintf("完整文件扫描得到%d条包记录；明细预览%d条，省略%d条。完整记录扫描不证明抓包未丢包或业务网络活动完整。", p.PacketCount, len(p.Members), p.OmittedPackets), "时间为PCAP原生epoch秒，精度=" + p.Header.Resolution + "；不映射到Trace调度时间窗。时间范围是记录观察范围，不是用户查询窗或响应耗时。", "captured为记录中保留的帧字节，original为记录报告的原始帧字节；不相加，不等于传输层payload、应用字节、硬件带宽或线程等待。", "协议按已观察头字段解码；未知/截断保留，分片不猜端口；方向仅Linux cooked记录类型证明，Ethernet方向未知。每条ordinal/byte_offset独立，重复字节不去重。接口索引不是进程或线程身份。"}
-	notes = append(notes, fmt.Sprintf("每条记录最多解码前%d字节；解码前缀受限与原始抓包截断分别记录，不把未读取的payload解释为零或完整协议内容。", pcapinput.PacketPrefixBytes))
+	notes := []string{"来源：" + p.SourcePath, fmt.Sprintf("完整文件扫描得到%d条包记录；查询保留明细%d条，省略%d条。完整记录扫描不证明抓包未丢包或业务网络活动完整。", p.PacketCount, len(p.Members), p.OmittedPackets), "时间为PCAP原生epoch秒，精度=" + p.Header.Resolution + "；不映射到Trace调度时间窗。时间范围是记录观察范围，不是用户查询窗或响应耗时。", "captured为记录中保留的帧字节，original为记录报告的原始帧字节；不相加，不等于传输层payload、应用字节、硬件带宽或线程等待。", "协议按已观察头字段解码；未知/截断保留，分片不猜端口；方向仅Linux cooked记录类型证明，Ethernet方向未知。每条ordinal/byte_offset独立，重复字节不去重。接口索引不是进程或线程身份。"}
+	notes = append(notes, packetRetentionScope, fmt.Sprintf("每条记录最多解码前%d字节；解码前缀受限与原始抓包截断分别记录，不把未读取的payload解释为零或完整协议内容。", pcapinput.PacketPrefixBytes))
 	table := func(view types.RuntimeMeasurementView, label string, columns []string) types.RuntimeMeasurementTable {
 		return types.RuntimeMeasurementTable{ObservationID: r.ID, View: view, Label: label, Columns: columns, Notes: append([]string(nil), notes...)}
 	}
 	summary := table(types.RuntimeMeasurementSummary, "抓包完整记录清单", []string{"包记录数", "文件字节数", "captured帧字节", "original帧字节", "截断包数", "最早epoch秒", "最晚epoch秒", "首条epoch秒", "末条epoch秒", "倒序记录数", "链路类型", "原始链路字段", "snaplen字节", "字节序"})
 	summary.DefaultPresentation = true
 	summary.Rows = [][]string{{fmt.Sprint(p.PacketCount), fmt.Sprint(p.SourceBytes), fmt.Sprint(p.CapturedBytes), fmt.Sprint(p.OriginalBytes), fmt.Sprint(p.TruncatedPackets), packetTimestamp(p.MinTimestamp), packetTimestamp(p.MaxTimestamp), packetTimestamp(p.FirstTimestamp), packetTimestamp(p.LastTimestamp), fmt.Sprint(p.OutOfOrderPackets), fmt.Sprint(p.Header.LinkType), fmt.Sprintf("0x%08x", p.Header.LinkTypeWord), fmt.Sprint(p.Header.Snaplen), p.Header.ByteOrder}}
-	members := table(types.RuntimeMeasurementMembers, "抓包记录预览（非完整成员全集）", []string{"序号", "文件字节偏移", "epoch秒", "captured帧字节", "original帧字节", "是否截断", "协议", "源地址", "源端口", "目的地址", "目的端口", "记录方向", "接口索引", "cooked包类型", "解码状态", "是否分片", "解码前缀受限"})
+	members := table(types.RuntimeMeasurementMembers, "抓包记录明细（查询保留）", []string{"序号", "文件字节偏移", "epoch秒", "captured帧字节", "original帧字节", "是否截断", "协议", "源地址", "源端口", "目的地址", "目的端口", "记录方向", "接口索引", "cooked包类型", "解码状态", "是否分片", "解码前缀受限"})
 	for _, row := range p.Members {
 		members.Rows = append(members.Rows, []string{fmt.Sprint(row.Ordinal), fmt.Sprint(row.FileOffset), row.Timestamp.Decimal, fmt.Sprint(row.CapturedBytes), fmt.Sprint(row.OriginalBytes), fmt.Sprint(row.Truncated), row.Protocol, packetString(row.SourceAddress), packetPort(row.SourcePort), packetString(row.DestinationAddress), packetPort(row.DestinationPort), row.Direction, packetUint32(row.InterfaceIndex), packetPort(row.PacketType), row.DecodeStatus, fmt.Sprint(row.Fragmented), fmt.Sprint(row.DecoderPrefixLimited)})
 	}

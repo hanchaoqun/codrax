@@ -16,7 +16,7 @@ func capabilityMetricDescriptors() []MetricCapability {
 	}
 	metrics := []MetricCapability{
 		m(ViewPacketTCPHandshakes, "Observed TCP three-way handshake intervals and complete triple count.", []CapabilityOutput{
-			o(ViewPacketTCPHandshakes, "packet_count triple_count shown_triples omitted_triples", "count", "all capture records vs accepted triples before preview; shown and omitted partition the triples"),
+			o(ViewPacketTCPHandshakes, "packet_count triple_count shown_triples omitted_triples", "count", "all capture records vs accepted triples; shown_triples counts query-retained triples, not rows displayed in an answer; retained plus omitted equals triple_count"),
 			o(ViewPacketTCPHandshakes, "source_bytes", "bytes", "original capture file size, not the sum of TCP data lengths"),
 			o(ViewPacketTCPHandshakes, "source_sha256 ordered_triplets_sha256", "identity", "original capture and complete ordered triple roster before preview"),
 			o(ViewPacketTCPHandshakes+".members", "syn_record syn_ack_record third_ack_record", "record number", "one-based physical record numbers ordered by opening SYN"),

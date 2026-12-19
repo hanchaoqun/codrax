@@ -50,33 +50,35 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 // The producer owns both the interpretation limit and the row-address
 // requirement. A single observation can expose different counting units.
 func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (limit string, citeRows bool) {
+	const packetScope = " Query retention is not answer coverage. Unreported data may exist in the capture."
+	const packetTiming = " Capture gaps cannot locate delay on a link, intermediary, client, server, app or thread."
 	switch u {
 	case runtimeMeasurementReferenceInventory:
 		switch view {
 		case RuntimeMeasurementSummary:
-			return "Whole capture totals only. Cite distribution rows for category counts, not this total or the preview.", true
+			return "Whole capture totals only. Cite distribution rows for category counts, not this total or the preview." + packetScope, true
 		case RuntimeMeasurementDistribution:
-			return "Each dimension partitions the whole capture. Sum within one dimension only; never add protocol, decode and direction totals together.", true
+			return "Each dimension partitions the whole capture. Sum within one dimension only; never add protocol, decode and direction totals together." + packetScope, true
 		case RuntimeMeasurementMembers:
-			return "Record preview only. Absence here does not establish absence from the capture.", true
+			return "Retained records only." + packetScope, true
 		}
 	case runtimeMeasurementReferenceFlows:
 		switch view {
 		case RuntimeMeasurementSummary:
-			return "For a target, matched + nonmatching + unresolved = scanned. Grouped + ungrouped = in-scope records. Empty scope has zero frame byte sums but no times. Groups are not sessions.", true
+			return "For a target, matched + nonmatching + unresolved = scanned. Grouped + ungrouped = in-scope records. Empty scope has zero frame byte sums but no times. Groups are not sessions." + packetScope, true
 		case RuntimeMeasurementMembers:
-			return "Directions belong to one displayed endpoint group, not distinct connections. A/B do not establish client/server roles.", true
+			return "Directions belong to one retained endpoint group, not distinct connections. A/B do not establish client/server roles." + packetScope, true
 		case RuntimeMeasurementDistribution:
-			return "Reasons partition ungrouped in-scope records, not address misses or omitted groups.", true
+			return "Reasons partition ungrouped in-scope records, not address misses or omitted groups." + packetScope, true
 		}
 	case runtimeMeasurementReferenceDNS:
-		return "Percentiles use all uniquely timed pairs, not the preview. No observed reply does not prove timeout or loss. Capture intervals are not server, app or thread time.", true
+		return "Percentiles use all uniquely timed pairs, not the preview. No observed reply does not prove timeout or loss." + packetTiming + packetScope, true
 	case runtimeMeasurementReferenceTCPHandshakes:
 		switch view {
 		case RuntimeMeasurementSummary:
-			return "Whole-capture count of eligible SYN → SYN-ACK → ACK triples, not all connections or failed attempts. Cite member rows for intervals.", true
+			return "Whole-capture count of eligible SYN → SYN-ACK → ACK triples, not all connections or failed attempts. No unmatched-flow census. Cite member rows for intervals." + packetTiming + packetScope, true
 		case RuntimeMeasurementMembers:
-			return "Preview in SYN packet order. Only SYN → third ACK spans all three packets. Capture intervals do not prove server, application, or thread delay.", true
+			return "Retained in SYN packet order. Only SYN → third ACK spans all three packets." + packetTiming + packetScope, true
 		}
 	case runtimeMeasurementReferenceSchedulerPopulation:
 		return "Closed system-wide intervals; runnable is not running. Zero contribution is not absence. Peak or busy time does not prove sustained saturation or a thread cause.", false

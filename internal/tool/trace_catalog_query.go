@@ -34,12 +34,16 @@ func traceCatalogQueryPlan(p traceQueryParams, raw json.RawMessage, artifactID s
 	delete(args, "path")
 	args["view"] = tracequery.CanonicalViewName(p.View)
 	object := tracecatalog.Object{Kind: "capture", ID: "all"}
-	if ip, invalid := traceQueryPacketTarget(p); invalid != nil {
+	ip, invalid := traceQueryPacketTarget(p)
+	if invalid != nil {
 		return tracecatalog.Plan{}, fmt.Errorf("%s", invalid.Summary)
-	} else if ip != nil {
-		if invalid := traceQueryPacketInventoryInput(raw, p); invalid != nil {
-			return tracecatalog.Plan{}, fmt.Errorf("%s", invalid.Summary)
-		}
+	}
+	// Discovery and resume must reject unsupported selectors even when the
+	// plan covers all addresses. Check the original keys, including zeros.
+	if invalid := traceQueryPacketInventoryInput(raw, p); invalid != nil {
+		return tracecatalog.Plan{}, fmt.Errorf("%s", invalid.Summary)
+	}
+	if ip != nil {
 		object = tracecatalog.Object{Kind: "packet_target_ip", ID: ip.String()}
 		args["packet_target_ip"] = ip.String()
 	}
