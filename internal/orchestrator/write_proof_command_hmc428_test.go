@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hanchaoqun/codrax/internal/agent"
@@ -28,11 +29,15 @@ func TestHMC428ProbeOnlyCommand(t *testing.T) {
 		{"path", []string{"path:value.py"}},
 		{"graph", []string{"path:value.py"}},
 		{"symbol", []string{"path:value.py", "increment"}},
+		{"stdout", []string{"path:value.py", "increment"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newControllerRegistrationFixtureForDelivery(t, "slice-1")
 			o, p := f.o, f.source
 			ctx := o.busCtx
+			if tc.name == "stdout" {
+				ctx.Language = "en"
+			}
 			ctx.WorktreePath = ctx.RepoRoot
 			mu := ctx.Mutable
 			counter := filepath.Join(t.TempDir(), "calls")
@@ -118,9 +123,14 @@ func TestHMC428ProbeOnlyCommand(t *testing.T) {
 				*steps++
 				switch stage {
 				case types.StagePlan:
+					probe := types.VerificationProbe{ID: "increment-proof", Language: "python", Code: "from value import increment\nassert increment(4) == 5\n", ChangedSymbolRefs: tc.refs, ContractRefs: []string{"increment-result"}}
+					if tc.name == "stdout" {
+						probe.Code = "from value import increment\nresult = increment(4)\nassert result == 5\nprint(result)"
+						probe.ExpectedStdout = []string{"5"}
+					}
 					res := controllerRegistrationTool(t, ctx, (&tool.EmitChangePlan{}).Execute, map[string]any{
 						"summary": "Execute the changed function and assert its result", "changes": []any{},
-						"verification_probes": []types.VerificationProbe{{ID: "increment-proof", Language: "python", Code: "from value import increment\nassert increment(4) == 5\n", ChangedSymbolRefs: tc.refs, ContractRefs: []string{"increment-result"}}},
+						"verification_probes": []types.VerificationProbe{probe},
 					})
 					out := &agent.StageOutput{ToolResults: []types.ToolResult{res}}
 					return out, planPostHook(o, out)
@@ -199,6 +209,13 @@ func TestHMC428ProbeOnlyCommand(t *testing.T) {
 			}
 			if tc.name == "symbol" {
 				checkProbeReplays428(t, o, run, plan, terminal, p.ID)
+			}
+			if tc.name == "stdout" {
+				result := mu.Result()
+				if strings.Count(result, `stdout="5\n"`) != 1 || strings.Count(result, `stdout="8\n"`) != 1 ||
+					!strings.Contains(result, "exit_code=0") || !strings.Contains(result, "not a return-value assertion") {
+					t.Fatalf("independent and probe output not separately reported: %s", result)
+				}
 			}
 		})
 	}

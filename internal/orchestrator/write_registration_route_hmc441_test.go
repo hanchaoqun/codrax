@@ -30,6 +30,10 @@ func issuedRegistrationRoute441(t *testing.T, scenario string) controllerRegistr
 		code = "from value import increment\nassert callable(increment)"
 	}
 	p.VerificationProbes = []types.VerificationProbe{{ID: "caller", Language: "python", Code: code, ContractRefs: []string{"caller"}, ChangedSymbolRefs: []string{"path:value.py"}}}
+	if scenario == "display" {
+		p.VerificationProbes[0].Code = "from value import increment\nresult = increment(-5)\nassert result == -4\nprint(result)"
+		p.VerificationProbes[0].ExpectedStdout = []string{"-4"}
+	}
 	if scenario == "unbound" {
 		// Execution of the same path cannot assign an unrelated requirement
 		// to this probe or the existing test declaration.

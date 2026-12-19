@@ -975,7 +975,8 @@ func runPythonVerificationProbe(ctx *types.BusContext, probe types.VerificationP
 	}
 	supRes := SupervisedRun(execCtx, cmd, caps)
 	duration := time.Since(start)
-	output := stdout.String()
+	actualStdout := stdout.String()
+	output := actualStdout
 	if stderr.Len() > 0 {
 		if output != "" {
 			output += "\n"
@@ -1059,7 +1060,7 @@ func runPythonVerificationProbe(ctx *types.BusContext, probe types.VerificationP
 	var missingExpected []string
 	if passed && len(probe.ExpectedStdout) > 0 {
 		for _, fragment := range probe.ExpectedStdout {
-			if !strings.Contains(stdout.String(), fragment) {
+			if !strings.Contains(actualStdout, fragment) {
 				missingExpected = append(missingExpected, fragment)
 			}
 		}
@@ -1097,6 +1098,10 @@ func runPythonVerificationProbe(ctx *types.BusContext, probe types.VerificationP
 		id, rel, outcome, exitCode, duration)
 	commandText := "python -c <verification_probe:" + id + ">"
 	executionReceipt := verificationProbeExecutionReceipt(ctx, probe, cmd, timeout, start, supRes.Err, verificationProbeInvocationRoles{})
+	if source == "pre_suite_verification_probe" && executionReceipt != nil && passed && exitCode == 0 && outcome == types.ExecutedCommandOutcomeExecuted {
+		// Bind the isolated process stream before sealing the target observation.
+		executionReceipt.DisplayStdout = types.ProbeDisplayStdout(probe, actualStdout)
+	}
 	targetObservation.finish(executionReceipt)
 	return verificationProbeRunResult{
 		Report: &types.ChangeReport{

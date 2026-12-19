@@ -11159,6 +11159,9 @@ func (o *Orchestrator) publishWriteWorkflowCompletionResult(run types.WriteWorkf
 		if observed := types.RenderIndependentCommandResult(o.busCtx.Mutable.ChangePlan(), o.busCtx.Mutable.ChangeReport(), isLangZh(o.busCtx.Language)); observed != "" {
 			result = strings.TrimRight(result, "\n") + "\n\n" + observed
 		}
+		if output := o.terminalProbeOutput(&run, isLangZh(o.busCtx.Language)); output != "" {
+			result = strings.TrimRight(result, "\n") + "\n\n" + output
+		}
 		result = strings.TrimRight(result, "\n") + terminal
 	}
 	o.setWriteWorkflowCompletionResult(run, result)
