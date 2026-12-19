@@ -2864,12 +2864,6 @@ func traceQueryNarrowingSuggestions(q tracequery.Query, reasonCode string) []typ
 
 const tTraceQueryName = "trace_query"
 
-func traceQueryHeavyViewGuardRefinement(ctx *types.BusContext, p traceQueryParams, sourceLabel, path string) *types.ToolRefinementHint {
-	next := p
-	traceQueryApplyEventSearchFallback(&next, true)
-	return traceQueryParamsRefinement(ctx, "trace_query_heavy_view_requires_scope", next, sourceLabel, path, true, []string{"pattern"})
-}
-
 // traceQueryApplyEventSearchFallback rewrites next to the C3 event_search
 // escape-hatch call shape. View name, discovery event types, and the default
 // limit are all sourced from the tracequery capacity table's shared tokens
@@ -3504,14 +3498,17 @@ func (t *TraceQuery) maybeLargeTraceHeavyViewGuard(ctx *types.BusContext, p trac
 		traceQueryHasBoundedTraceScope(p) || traceQueryHasPatternOrSpanScope(p) {
 		return types.ToolResult{}, false
 	}
-	summary := traceQueryHeavyViewGuardSummary(path, sourceLabel, p, info.Size())
+	// Render the example and the retry hint from the same resolved call.
+	next := p
+	traceQueryApplyEventSearchFallback(&next, true)
+	summary := traceQueryHeavyViewGuardSummary(path, sourceLabel, p, next, info.Size())
 	preview, rawRef := StoreBlob(ctx, t.Name(), summary)
 	return types.ToolResult{
 		ToolName:   t.Name(),
 		Success:    true,
 		Summary:    preview,
 		RawRef:     rawRef,
-		Refinement: traceQueryHeavyViewGuardRefinement(ctx, p, sourceLabel, path),
+		Refinement: traceQueryParamsRefinement(ctx, "trace_query_heavy_view_requires_scope", next, sourceLabel, path, true, []string{"pattern"}),
 		Timestamp:  time.Now(),
 	}, true
 }
@@ -3599,7 +3596,7 @@ func traceQueryFullArtifactScopeCoverageObservation(
 	}, true
 }
 
-func traceQueryHeavyViewGuardSummary(path, sourceLabel string, p traceQueryParams, size int64) string {
+func traceQueryHeavyViewGuardSummary(path, sourceLabel string, p, next traceQueryParams, size int64) string {
 	view := firstNonEmptyTraceString(p.View, "window_stats")
 	var b strings.Builder
 	fmt.Fprintf(&b, "[trace_query params: view=%s source=%s path=%s origin=runtime_artifact artifact_id=%s artifact_kind=trace mode=large_trace_heavy_view_guard thread=%s pid=%s pattern=%s span_name=%s platform=%s trace_flavor=%s]\n",
@@ -3617,7 +3614,8 @@ func traceQueryHeavyViewGuardSummary(path, sourceLabel string, p traceQueryParam
 	b.WriteString("# Trace Query: large trace guard\n\n")
 	fmt.Fprintf(&b, "source=%s size_bytes=%d requested_view=%s\n", sanitizeForBanner(path), size, sanitizeForBanner(view))
 	b.WriteString("guard=heavy trace view was not expanded without a bounded time/line/span/pattern scope. A thread or pid alone can still require scanning millions of scheduler events.\n")
-	fmt.Fprintf(&b, "next_call_hint=first narrow the trace with trace_query(view=\"event_search\", pattern=\"<frame id / jank id / exact timestamp / span label>\", event_types=[\"trace_mark\"], limit=40), or trace_query(view=\"span_window\", span_name=\"<span label>\"), then rerun this same view with time_start/time_end or line_start/line_end. For jank/stall analysis, use frame/span-derived windows or roughly %.0f-%.0fms coverage windows before trying sub-%.0fms micro-probes.\n",
+	fmt.Fprintf(&b, "next_call_hint=first narrow the trace with trace_query(view=%q, pattern=\"<frame id / jank id / exact timestamp / span label>\", event_types=%q, limit=%d), or trace_query(view=\"span_window\", span_name=\"<span label>\"), then rerun this same view with time_start/time_end or line_start/line_end. For jank/stall analysis, use frame/span-derived windows or roughly %.0f-%.0fms coverage windows before trying sub-%.0fms micro-probes.\n",
+		next.View, next.EventTypes, next.Limit.Int(),
 		traceQueryPreferredCoverageWindowMinSeconds*1000,
 		traceQueryPreferredCoverageWindowMaxSeconds*1000,
 		traceQueryMicroWindowProbeSeconds*1000)
