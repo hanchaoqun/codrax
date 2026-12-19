@@ -57,7 +57,7 @@ func (t RuntimeMeasurementTable) GroupInterpretationTeaching() string {
 // In-scope exclusions are a margin of the group's starts. Pairing
 // diagnostics belong to the entire family, not an extra group operand.
 // A union measures coverage; only individual intervals identify requests.
-const IOGroupInterpretationTeaching = "IO: excluded starts include in-scope unpaired or ambiguity-suppressed starts; no bias direction or lower bound follows. Never add or allocate family counts. peak = maximum simultaneous count (no denominator); mean = cumulative request time / window duration. Full union may join successive requests. Use published subtotal, if any. RQ and BIO link or independence unknown. Even at low depth: " + IORequestStateBoundary
+const IOGroupInterpretationTeaching = "IO: excluded starts include in-scope unpaired or ambiguity-suppressed starts; no bias direction or lower bound follows. Never add or allocate family counts. depth = simultaneous requests, not union time; peak = max depth; mean = request area / window duration. Full union may join successive requests. Use published subtotal, if any. RQ and BIO link or independence unknown. Even at low depth: " + IORequestStateBoundary
 
 func (g *RuntimeMeasurementGrouping) clone() *RuntimeMeasurementGrouping {
 	if g == nil {
