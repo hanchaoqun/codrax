@@ -22,6 +22,16 @@ func capabilityMetricDescriptors() []MetricCapability {
 			o(ViewPacketTCPHandshakes+".members", "syn_record syn_ack_record third_ack_record", "record number", "one-based physical record numbers ordered by opening SYN"),
 			o(ViewPacketTCPHandshakes+".members", "syn_to_syn_ack syn_ack_to_third_ack syn_to_third_ack", "microseconds or nanoseconds", "two consecutive intervals and their total at one capture point; see packet_tcp_handshakes.time_unit"),
 		}, r("", nil, "", "Complete classic Linux SLL2 PCAP scan with explicit nonzero interfaces. Single initial SYN and consecutive matching packets within each TCP flow; no ambiguous tuple reuse."), PacketTCPHandshakesTeaching),
+		m(ViewPacketTCPOverlaps, "TCP data sequence-space overlap and candidate counts.", []CapabilityOutput{
+			o(ViewPacketTCPOverlaps, "packet_count tcp_packets data_packets overlap_packets retransmission_candidate_packets", "packets", "nested capture populations, not additive; candidate status requires a unique opening"),
+			o(ViewPacketTCPOverlaps, "shown_overlaps omitted_overlaps", "packets", "query-retained and omitted overlap packets partition overlap_packets before answer display"),
+			o(ViewPacketTCPOverlaps, "data_bytes repeated_sequence_bytes candidate_repeated_sequence_bytes", "bytes", "payload and repeated sequence positions counted per packet against the prior union; candidate bytes are a subset of repeated bytes"),
+			o(ViewPacketTCPOverlaps, "source_bytes", "bytes", "original capture file size"),
+			o(ViewPacketTCPOverlaps, "source_sha256 ordered_overlaps_sha256", "identity", "original capture and ordered overlap roster before preview"),
+			o(ViewPacketTCPOverlaps+".members", "record prior_record candidate_syn_record", "record number", "one-based physical records ordered by current record; optional opening SYN only for candidates"),
+			o(ViewPacketTCPOverlaps+".members", "payload_bytes repeated_sequence_bytes", "bytes", "current payload and positions repeated against all earlier data in the same direction and connection scope"),
+			o(ViewPacketTCPOverlaps+".members", "elapsed", "microseconds or nanoseconds", "capture interval since the first owner of the lowest repeated position; see packet_tcp_overlaps.time_unit"),
+		}, r("", nil, "", "Complete classic Linux SLL2 PCAP scan with explicit nonzero interfaces and unambiguous sequence ranges."), PacketTCPOverlapsTeaching),
 		m(ViewPacketDNS, "Observed UDP DNS request/reply timing and coverage.", []CapabilityOutput{
 			o("packet_dns", "capture_records request_records response_records unique_pairs unanswered_request_count orphan_responses", "count", "all capture records vs eligible endpoints; one pair accounts for one request and one response"),
 			o("packet_dns", "ambiguous_requests ambiguous_responses invalid_time_pairs unsupported_dns_records", "count", "ambiguous endpoints, clock-reversed pairs and recognized but unsupported records have no measured interval"),

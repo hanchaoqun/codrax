@@ -462,12 +462,15 @@ func bind(ctx context.Context, source, query, preview string, bindings map[strin
 func packetPreparationPreview(source string, sourceBytes int64, h pcapinput.Header, limit int) (string, error) {
 	required := fmt.Sprintf("# codrax-source: %s\nClassic PCAP 2.4; source_bytes=%d; link_type=%d; timestamp_resolution=%s.\nQuery material: original binary. Preparation: global header validated; packet records not queried.\nClock: native epoch seconds; no Trace-clock alignment.\nQuery (optional limit):\ntrace_query {\"source\":\"attached_trace\",\"view\":\"packet_inventory\"}\ntrace_query {\"source\":\"attached_trace\",\"view\":\"packet_flows\"}\n", source, sourceBytes, h.LinkType, h.Resolution)
 	optional := []string{
-		"Inventory: complete record counts with bounded record preview; endpoint groups: TCP/UDP directional frame counts/bytes, not sessions.\n",
-		"DNS timing: use view=packet_dns on the same source for UDP/53 pairs, percentiles and requests with no observed reply.\n",
-		"For one IP, set packet_target_ip on packet_flows. Either endpoint matches; no full-traffic fallback on zero.\n",
+		"Inventory: full count, bounded preview. TCP/UDP flows: directional frames/bytes, not sessions.\n",
+		"view=packet_dns: UDP/53 pairs, percentiles and requests without observed replies.\n",
+		"packet_flows packet_target_ip matches either endpoint; zero matches stay zero.\n",
 	}
 	if h.LinkType == pcapinput.LinkTypeLinuxSLL2 {
-		optional = append(optional, "TCP handshake: view="+tracequery.ViewPacketTCPHandshakes+" checks SYN, SYN-ACK and final ACK across the capture. No target filter.\n")
+		optional = append(optional,
+			"view="+tracequery.ViewPacketTCPHandshakes+": SYN/SYN-ACK/final ACK. No target filter.\n",
+			"view="+tracequery.ViewPacketTCPOverlaps+": sequence overlaps, not proof of retransmission or loss. Full scan, no target.\n",
+		)
 	}
 	optional = append(optional,
 		"Malformed tails: inventory/flows may be partial; DNS and handshake pairs require a complete scan. Preview limits do not bound the scanned population.\n",

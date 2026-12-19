@@ -20,6 +20,7 @@ const (
 	runtimeMeasurementReferenceInventory
 	runtimeMeasurementReferenceFlows
 	runtimeMeasurementReferenceTCPHandshakes
+	runtimeMeasurementReferenceTCPOverlaps
 )
 
 func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementReferenceUse {
@@ -42,6 +43,8 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 		return runtimeMeasurementReferenceDNS
 	case "packet_tcp_handshakes_observation":
 		return runtimeMeasurementReferenceTCPHandshakes
+	case "packet_tcp_overlaps_observation":
+		return runtimeMeasurementReferenceTCPOverlaps
 	default:
 		return runtimeMeasurementReferenceUnspecified
 	}
@@ -79,6 +82,14 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 			return "Whole-capture count of eligible SYN → SYN-ACK → ACK triples, not all connections or failed attempts. No unmatched-flow census. Cite member rows for intervals." + packetTiming + packetScope, true
 		case RuntimeMeasurementMembers:
 			return "Retained in SYN packet order. Only SYN → third ACK spans all three packets." + packetTiming + packetScope, true
+		}
+	case runtimeMeasurementReferenceTCPOverlaps:
+		const boundary = " Sequence overlap does not prove equal content, retransmission or loss."
+		switch view {
+		case RuntimeMeasurementSummary:
+			return "Candidates are a subset of overlapping packets. Keep packet and byte counts separate; cite members for examples." + boundary + packetScope, true
+		case RuntimeMeasurementMembers:
+			return "Only rows with a SYN witness are candidates. Prior packet and elapsed time refer to the lowest repeated position, not the entire payload." + boundary + packetTiming + packetScope, true
 		}
 	case runtimeMeasurementReferenceSchedulerPopulation:
 		return "Closed system-wide intervals; runnable is not running. Zero contribution is not absence. Peak or busy time does not prove sustained saturation or a thread cause.", false

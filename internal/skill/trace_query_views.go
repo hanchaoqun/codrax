@@ -49,6 +49,7 @@ var orderedViewTeachings = func() []TraceQueryViewTeaching {
 		{View: tracequery.ViewPacketFlows, Params: "`source`/`path`, optional `packet_target_ip` and preview `limit`", When: tracequery.PacketFlowsTeaching},
 		{View: tracequery.ViewPacketInventory, Params: "`source`/`path` and optional `limit`; no Trace time, line or thread filters", When: tracequery.PacketInventoryTeaching},
 		{View: tracequery.ViewPacketTCPHandshakes, Params: "`source`/`path` and optional preview `limit`; no target or Trace filters", When: tracequery.PacketTCPHandshakesTeaching},
+		{View: tracequery.ViewPacketTCPOverlaps, Params: "`source`/`path` and optional preview `limit`; no target or Trace filters", When: tracequery.PacketTCPOverlapsTeaching},
 		{View: "perf_sampling_tree", Params: "`time_start`/`time_end`, optional `pid`/`thread`; `sampling_depth`/`sampling_root`/`limit` control display only", When: tracequery.PerfSamplingTreeTeaching},
 		{View: tracequery.ViewMeasurements, Params: "`time_start`/`time_end`, optional `line_start`/`line_end` and `limit`; no owner selector", When: tracequery.MeasurementsTeaching},
 		{View: tracequery.ViewTransactionHandoffs, Params: "`time_start`/`time_end` and optional `pid`/`thread`/`target_scope`", When: tracequery.TransactionHandoffsTeaching},

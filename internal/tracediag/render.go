@@ -856,7 +856,7 @@ var packetFlowTargetDetailType = func() reflect.Type {
 
 func walkStructDetailWithPolicy(v reflect.Value, path string, emit func(string), depth int, policy *detailRenderPolicy) {
 	t := v.Type()
-	if packetInventoryExactDetailTypes[t] || packetFlowsExactDetailTypes[t] || packetDNSExactDetailTypes[t] || packetTCPExactDetailTypes[t] || t == packetFlowTargetDetailType {
+	if packetInventoryExactDetailTypes[t] || packetFlowsExactDetailTypes[t] || packetDNSExactDetailTypes[t] || packetTCPExactDetailTypes[t] || packetOverlapsExactDetailTypes[t] || t == packetFlowTargetDetailType {
 		// Packet DTO presence is native evidence: required zero/false survives,
 		// optional nil stays unknown, and exact epoch strings are never aligned.
 		renderExactNativeDTO(v, path, emit, depth, policy)

@@ -1,0 +1,9 @@
+ID="trace_packet_tcp_overlaps"
+NAME="Attached packet capture — TCP sequence overlap and retransmission candidates"
+QUESTION="这份抓包里，哪些 TCP 包可能是重传？请把两种情况分开统计：同一连接方向上，数据序号区间与先前数据有重叠的包；其中还能唯一核实连接开局、可列为重传候选的包。两组各有多少包，重叠部分累计多少字节？请交代整份抓包的总包数、TCP 包数，以及算占比时用的 TCP 数据包数和载荷总字节数。请把候选全部列出来，逐个给出原始包号、最早覆盖重叠起点的前包号、两包的时间差、当前包的载荷长度、重叠字节数和开局 SYN 包号。这能证明内容相同、确实发生重传或网络丢包吗？不要展示通信地址、端口、域名、原始序号或报文内容。"
+: "${CODRAX_HMC_REAL_DNS_PCAP:?set CODRAX_HMC_REAL_DNS_PCAP to the pinned original capture; see trace_packet_tcp_overlaps.oracle.md}"
+HTRACE_FILE="$CODRAX_HMC_REAL_DNS_PCAP"
+FIXTURE="eval/fixtures/stub_repo"
+N_DEFAULT=1
+EXPECT_SUCCESSFUL_TOOL_RESULTS="trace_query"
+EXPECT_PRIMARY_MATCHES_TEXT_REGEX="[^[:space:]]"

@@ -33,6 +33,8 @@ func nativePacketStatus(res *tracequery.Result) (string, bool) {
 		return res.PacketDNS.Status, true
 	case res.View == tracequery.ViewPacketTCPHandshakes && res.PacketTCPHandshakes != nil:
 		return res.PacketTCPHandshakes.Status, true
+	case res.View == tracequery.ViewPacketTCPOverlaps && res.PacketTCPOverlaps != nil:
+		return res.PacketTCPOverlaps.Status, true
 	}
 	return "", false
 }
@@ -126,6 +128,12 @@ func runPacketScript(ctx context.Context, opts Options, w io.Writer, script *Scr
 		}
 		if step.View == tracequery.ViewPacketDNS {
 			explanation = "说明: 原件只读;PCAP 记录时间为 epoch 秒，DNS 配对时差按 unit 的微秒或纳秒，不对齐 Trace 时钟。帧长不是应用载荷。全量统计与每类最多 64 个预览分开;max_lines 仅限制展示。"
+		}
+	}
+	for _, step := range script.Steps {
+		if step.View == tracequery.ViewPacketTCPOverlaps {
+			explanation += " TCP 序列重叠不证明重传或丢包，也可能是重复采集。有 candidate_syn_record 的重叠包才是重传候选；elapsed 按 time_unit 计，从最低重复位置首次出现起算。"
+			break
 		}
 	}
 	rw.line(explanation)

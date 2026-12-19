@@ -22,6 +22,7 @@ const tcpHandshakesField420 = "PacketTCPHandshakes|*pcapinput.TCPHandshakesResul
 // for every predecessor's own field-order and schema checks.
 func resultSchemaBeforeTCPHandshakes(t *testing.T, schema string) string {
 	t.Helper()
+	schema = resultSchemaBeforeTCPOverlaps(t, schema)
 	rest, found := strings.CutPrefix(schema, tcpHandshakesField420+";")
 	if !found || !strings.HasPrefix(rest, packetDNSSchemaAddition+";") || strings.Contains(rest, "PacketTCPHandshakes|") {
 		t.Fatal("expected exactly one optional TCP handshakes field before packet DNS")

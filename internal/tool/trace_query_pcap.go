@@ -25,7 +25,7 @@ const packetRetentionScope = "完整扫描按本视图条件统计。工具预�
 const packetTimingScope = "抓包点的时间差不能归因于链路、中间设备、客户端或服务端，也不代表应用耗时或线程等待。"
 
 func traceQueryPacketInventorySchema(schema string) string {
-	teaching, _ := json.Marshal(strings.Join([]string{tracequery.PacketDNSTeaching, tracequery.PacketTCPHandshakesTeaching, tracequery.PacketInventoryTeaching, tracequery.PacketFlowsTeaching}, " "))
+	teaching, _ := json.Marshal(strings.Join([]string{tracequery.PacketDNSTeaching, tracequery.PacketTCPHandshakesTeaching, tracequery.PacketTCPOverlapsTeaching, tracequery.PacketInventoryTeaching, tracequery.PacketFlowsTeaching}, " "))
 	return strings.Replace(schema, "The deterministic trace view to compute.", "The deterministic trace view to compute. "+string(teaching[1:len(teaching)-1]), 1)
 }
 
@@ -123,6 +123,9 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 	case tracequery.ViewPacketTCPHandshakes:
 		filename, prefix, suffix = "packet-tcp-handshakes.json", "pcap-tcp-handshakes", "tcp-handshakes"
 		subject, description = "TCP three-way handshakes", "Complete observed SYN, SYN-ACK and ACK triples. Both legs and total elapsed at the capture point; not application timing."
+	case tracequery.ViewPacketTCPOverlaps:
+		filename, prefix, suffix = "packet-tcp-overlaps.json", "pcap-tcp-overlaps", "tcp-overlaps"
+		subject, description = "TCP data sequence overlaps", "Observed repeats of data positions; only a verified unique opening admits a retransmission candidate, not proof of retransmission or loss."
 	default:
 		return traceQueryPacketSelectionRepair("No native publication for this packet view."), nil
 	}
@@ -180,6 +183,13 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 	case tracequery.ViewPacketTCPHandshakes:
 		publication = packetTCPHandshakesPublication(r, *query.Payload.PacketTCPHandshakes)
 		writePacketMeasurementPreview(&text, view, publication)
+	case tracequery.ViewPacketTCPOverlaps:
+		tcp := query.Payload.PacketTCPOverlaps
+		publication = packetTCPOverlapsPublication(r, *tcp)
+		writePacketMeasurementPreview(&text, view, publication)
+		if tcp.Omitted > 0 && tcp.Shown < pcapinput.MaxLimit {
+			fmt.Fprintf(&text, "To inspect more overlaps use the same source and view with limit=%d. Never infer identities from omitted rows.\n", pcapinput.MaxLimit)
+		}
 	}
 	preview, rawRef := StoreBlob(ctx, t.Name(), text.String())
 	if rawRef == "" {

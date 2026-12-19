@@ -12,6 +12,7 @@ import (
 // identity embedded in the query receipt is not a DTO field.
 var packetDNSExactDetailTypes = packetDetails(reflect.TypeOf(tracequery.Result{}.PacketDNS).Elem(), "Members", "Percentiles")
 var packetTCPExactDetailTypes = packetDetails(reflect.TypeOf(tracequery.Result{}.PacketTCPHandshakes).Elem(), "Members")
+var packetOverlapsExactDetailTypes = packetDetails(reflect.TypeOf(tracequery.Result{}.PacketTCPOverlaps).Elem(), "Members")
 
 func packetDetails(root reflect.Type, collections ...string) map[reflect.Type]bool {
 	admitted := map[reflect.Type]bool{root: true}
@@ -88,6 +89,8 @@ func renderPacketStepBody(step *Step, res *tracequery.Result) stepBody {
 		a.dns = true
 	case tracequery.ViewPacketTCPHandshakes:
 		root = reflect.ValueOf(res.PacketTCPHandshakes).Elem()
+	case tracequery.ViewPacketTCPOverlaps:
+		root = reflect.ValueOf(res.PacketTCPOverlaps).Elem()
 	}
 	a.nativeStatus = formatScalar(root.FieldByName("Status"))
 	if failure := root.FieldByName("Failure"); failure.IsValid() && !failure.IsNil() {
