@@ -128,8 +128,24 @@ func projectRuntimeWorkRelationField(blockProps map[string]any, view *types.Answ
 		delete(blockProps, "runtime_work_relation")
 		return
 	}
+	// Describe each supplementary population once outside oneOf so the
+	// frame compactor can still group identical verdict shapes losslessly.
+	ids := map[string][]string{}
+	var windows []string
+	for _, row := range view.RuntimeWorkRelationContract.Rows {
+		if window := row.SupplementaryQuery(); window != "" {
+			if ids[window] == nil {
+				windows = append(windows, window)
+			}
+			ids[window] = append(ids[window], row.ObservationID)
+		}
+	}
+	var scope strings.Builder
+	for _, w := range windows {
+		fmt.Fprintf(&scope, " Use only for supplementary query %s s, not requested-window totals: %s.", w, strings.Join(ids[w], ", "))
+	}
 	blockProps["runtime_work_relation"] = map[string]any{
-		"description": "Select exactly one typed runtime-work row and its evidence-bounded conclusion. The renderer uses that row's own measure: a group's window amount does not belong to its longest named member. It never chooses the row or conclusion or scans block text. Do not repeat machine conclusion tokens in visible text; the renderer localizes them.",
+		"description": "Select exactly one typed runtime-work row and its evidence-bounded conclusion. The renderer uses that row's own measure: a group's window amount does not belong to its longest named member. It never chooses the row or conclusion or scans block text. Do not repeat machine conclusion tokens in visible text; the renderer localizes them." + scope.String(),
 		"oneOf":       choices,
 	}
 }

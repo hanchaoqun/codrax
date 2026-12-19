@@ -118,7 +118,11 @@ func (p *finalizerRuntimeReceiptPatch) project(ctx *types.AgentContext, original
 			if len(captures) > 1 && row.ArtifactLabel != "" {
 				subject = fmt.Sprintf("%q %s", row.ArtifactLabel, subject)
 			}
-			notes = append(notes, fmt.Sprintf("%s: %s %s %.3fms; %s; %s; %s", id, subject, row.WorkLabel, row.MeasuredDurationMS, conclusion, row.Credential, row.Boundary))
+			scope := ""
+			if query := row.SupplementaryQuery(); query != "" {
+				scope = " (supplementary query " + query + " s, not the requested total)"
+			}
+			notes = append(notes, fmt.Sprintf("%s: %s %s %.3fms%s; %s; %s; %s", id, subject, row.WorkLabel, row.MeasuredDurationMS, scope, conclusion, row.Credential, row.Boundary))
 		}
 	}
 	if len(ids) == 0 {

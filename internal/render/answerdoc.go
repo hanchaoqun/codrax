@@ -567,6 +567,13 @@ func renderV2RuntimeWorkRelationReceipt(b *strings.Builder, blk types.AnswerBloc
 		return
 	}
 	row := receipt.BoundRow
+	if row.SupplementaryQuery() != "" {
+		if lang == answerDocLangZH {
+			b.WriteString("以下为补充查询，不计作指定范围的统计。")
+		} else {
+			b.WriteString("The following supplementary query does not measure the requested window. ")
+		}
+	}
 	if measurement, ordinary := row.BusinessSpanMeasurement(); ordinary {
 		if lang == answerDocLangZH {
 			fmt.Fprintf(b, "**运行时工作关系判断**：`%s`（线程 `%s`）查询窗内实测 %.3fms，区间 %.6f–%.6f 秒（查询窗 %.6f–%.6f 秒）", row.WorkLabel, row.Subject, row.MeasuredDurationMS, measurement.StartTs, measurement.EndTs, measurement.QueryStartTs, measurement.QueryEndTs)
