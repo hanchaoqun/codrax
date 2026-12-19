@@ -5857,8 +5857,8 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 			// finalizer's precise authority.  A single request's issue→complete
 			// interval is elapsed wall clock even though it is not target blocking;
 			// only the cross-request request·ms sum below is non-wall-clock.
-			fmt.Fprintf(&b, "- io_latency family=%s dev=%s op=%s sector=%d len=%d request_residence=%.3fms request_clock_scope=single_request_elapsed_wall_clock_not_target_blocking wait_caliber=%s issue=%s complete=%s%s%s source=%s lines=%d-%d\n",
-				sanitizeForBanner(io.EndpointFamily), io.Dev, io.Op, io.Sector, io.Len, io.DurationMs, sanitizeForBanner(firstNonEmpty(io.WaitCaliber, tracequery.BlockIOWaitCaliberIssueToComplete)), traceThreadLabel(io.IssueThread), traceThreadLabel(io.CompleteThread), traceQueryIORequestTimeDetail(io.IssueTs, io.CompleteTs), wake, traceQuerySourceBasename(io.SourcePath), io.IssueLine, io.CompleteLine)
+			fmt.Fprintf(&b, "- io_latency family=%s dev=%s op=%s %s request_residence=%.3fms request_clock_scope=single_request_elapsed_wall_clock_not_target_blocking wait_caliber=%s issue=%s complete=%s%s%s source=%s lines=%d-%d\n",
+				sanitizeForBanner(io.EndpointFamily), io.Dev, io.Op, io.SectorRangeDisplay(), io.DurationMs, sanitizeForBanner(firstNonEmpty(io.WaitCaliber, tracequery.BlockIOWaitCaliberIssueToComplete)), traceThreadLabel(io.IssueThread), traceThreadLabel(io.CompleteThread), traceQueryIORequestTimeDetail(io.IssueTs, io.CompleteTs), wake, traceQuerySourceBasename(io.SourcePath), io.IssueLine, io.CompleteLine)
 		}
 		if result.WindowStats.IOLatencyOverflowCount > 0 {
 			fmt.Fprintf(&b, "- io_latency_overflow pairs=%d request_ms_sum=%.3frequest·ms (non-wall-clock; requests may overlap; beyond the display cap; target/chain ranking and blocking recover strict completion-to-issuer wake requests from the full census; generic evidence and other requests remain bounded context)\n",
@@ -14418,8 +14418,8 @@ func traceQueryTypedIOLatencyObservations(stats tracequery.WindowStats, ref type
 		if stats.IOLatencyOverflowCount > 0 {
 			notes = append(notes, [2]string{types.TraceNoteKeyCapacityTruncated, "true"})
 		}
-		summary := fmt.Sprintf("block IO %s %s %s sector=%d len=%d request_residence(%s)=%.3fms; issue=%s; complete=%s",
-			io.EndpointFamily, io.Dev, io.Op, io.Sector, io.Len, caliber, io.DurationMs,
+		summary := fmt.Sprintf("block IO %s %s %s %s request_residence(%s)=%.3fms; issue=%s; complete=%s",
+			io.EndpointFamily, io.Dev, io.Op, io.SectorRangeDisplay(), caliber, io.DurationMs,
 			issuer, traceThreadLabel(io.CompleteThread))
 		if io.CompletionWokeIssuer && io.IssuerBlockedMs > 0 && io.WakeupTs >= io.IssuerBlockedStartTs {
 			notes = append(notes,

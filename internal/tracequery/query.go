@@ -16904,11 +16904,11 @@ func buildRootCauseRankFromWithCache(idx *Index, q Query, chain ChainResult, sta
 		// The request belongs to the issuing business thread.  An IRQ completer
 		// being present elsewhere on the chain never makes this request causal.
 		residenceCaliber := ioLatencyRequestResidenceCaliber(io)
-		summary := fmt.Sprintf("block IO %s %s %s sector=%d len=%d request_residence(%s) projected %.3fms inside the selected window (physical %.3fms)", io.EndpointFamily, io.Dev, io.Op, io.Sector, io.Len, residenceCaliber, projectedMs, io.DurationMs)
+		summary := fmt.Sprintf("block IO %s %s %s %s request_residence(%s) projected %.3fms inside the selected window (physical %.3fms)", io.EndpointFamily, io.Dev, io.Op, io.SectorRangeDisplay(), residenceCaliber, projectedMs, io.DurationMs)
 		lineStart, lineEnd := io.IssueLine, io.CompleteLine
 		if onChain {
 			lineStart, lineEnd = io.IssuerBlockedLine, io.WakeupLine
-			summary = fmt.Sprintf("block IO %s %s %s sector=%d len=%d response_blocked(%s, completion_closed) projected %.3fms inside the selected window (physical %.3fms); request_residence=%.3fms is mechanism evidence and is not additive", io.EndpointFamily, io.Dev, io.Op, io.Sector, io.Len, io.IssuerBlockedState, projectedMs, blockedMs, io.DurationMs)
+			summary = fmt.Sprintf("block IO %s %s %s %s response_blocked(%s, completion_closed) projected %.3fms inside the selected window (physical %.3fms); request_residence=%.3fms is mechanism evidence and is not additive", io.EndpointFamily, io.Dev, io.Op, io.SectorRangeDisplay(), io.IssuerBlockedState, projectedMs, blockedMs, io.DurationMs)
 		}
 		item := rootCauseItem("io_latency", io.IssueThread, backgroundImpactMs(q, projectedMs, hasCausalChain, onChain), 0.86, lineStart, lineEnd, "window_stats", summary)
 		// RSPA M-IO (§29.61.10c): the per-IO credential comes from the native
@@ -24406,7 +24406,7 @@ func buildCriticalBlockingCallsFromStats(idx *Index, q Query, stats WindowStats,
 			ResourceCompletionClosure: io.CompletionWokeIssuer && io.CausalWaitCaliber == BlockIOCausalWaitCaliberCompletionClosedIssuerBlocked,
 			IOValueCaliber:            valueCaliber,
 			IORequestEndpoints:        io.RequestEndpoints(),
-			Summary:                   fmt.Sprintf("block IO %s %s %s sector=%d len=%d request_residence(%s)=%.3fms%s", io.EndpointFamily, io.Dev, io.Op, io.Sector, io.Len, ioLatencyRequestResidenceCaliber(io), io.DurationMs, wakeDetail),
+			Summary:                   fmt.Sprintf("block IO %s %s %s %s request_residence(%s)=%.3fms%s", io.EndpointFamily, io.Dev, io.Op, io.SectorRangeDisplay(), ioLatencyRequestResidenceCaliber(io), io.DurationMs, wakeDetail),
 		})
 	}
 	if q.PID > 0 || q.Thread != "" || q.ThreadInput != "" {
@@ -28291,7 +28291,7 @@ func evidenceFromStats(stats WindowStats) []EvidenceFact {
 			Subject:    threadLabel(io.IssueThread),
 			Predicate:  "io_latency",
 			Object:     threadLabel(io.CompleteThread),
-			Summary:    fmt.Sprintf("block IO %s %s %s sector=%d len=%d request residence (%s) %.3f ms%s", io.EndpointFamily, io.Dev, io.Op, io.Sector, io.Len, ioLatencyRequestResidenceCaliber(io), io.DurationMs, wakeDetail),
+			Summary:    fmt.Sprintf("block IO %s %s %s %s request residence (%s) %.3f ms%s", io.EndpointFamily, io.Dev, io.Op, io.SectorRangeDisplay(), ioLatencyRequestResidenceCaliber(io), io.DurationMs, wakeDetail),
 			LineStart:  io.IssueLine,
 			LineEnd:    io.CompleteLine,
 			StartTs:    io.IssueTs,
