@@ -110,7 +110,9 @@ func (c *schedulerConcurrencyCollector) group(source, state string) *schedulerCo
 // untouched; this additional face requires a real next switch, including one
 // outside the query window. A synthetic window boundary is never an endpoint.
 func (c *schedulerConcurrencyCollector) running(ev Event) {
-	if c == nil || ev.NextPID <= 0 || schedNextIsIdle(ev) {
+	// This population counts scheduled positive TIDs, including an actual
+	// idle injector. CPU supply separately classifies the lane as idle.
+	if c == nil || ev.NextPID <= 0 {
 		return
 	}
 	end, line := ev.Ts, 0
