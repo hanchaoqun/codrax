@@ -36,14 +36,25 @@ func packetTCPThroughputPublication(r types.ObservationRecord, p pcapinput.TCPTh
 		}
 		return strconv.FormatFloat(*v, 'f', -1, 64)
 	}
-	for _, w := range p.Members {
+	var subtotals []string
+	for i, w := range p.Members {
 		appendRate := func(label string, d pcapinput.TCPDataRate) {
 			members.Rows = append(members.Rows, []string{ms(w.StartOffset), ms(w.ObservedDuration), label, fmt.Sprint(d.DataPackets), fmt.Sprint(d.DataBytes), fmt.Sprint(d.RepeatedBytes), fmt.Sprint(d.DistinctBytes), rate(d.PayloadKbps), rate(d.DistinctKbps)})
 		}
 		appendRate("发起方", w.Initiator)
 		appendRate("对端", w.Peer)
 		appendRate("未定", w.Unattributed)
+		total := w.Total(p.TimeUnit)
+		share := "—"
+		if total.DistinctBytes > 0 {
+			known := w.Initiator.DistinctBytes + w.Peer.DistinctBytes
+			share = fmt.Sprintf("%d/%d（%.3f%%）", known, total.DistinctBytes, 100*float64(known)/float64(total.DistinctBytes))
+		}
+		subtotals = append(subtotals, fmt.Sprintf("起点 %s ms，行 %d–%d 三组合计：%d 包，负载 %d B（%s kbit/s），重复 %d B，首见 %d B（%s kbit/s）；发起方与对端合计首见占比 %s。",
+			ms(w.StartOffset), i*3, i*3+2, total.DataPackets, total.DataBytes, rate(total.PayloadKbps), total.RepeatedBytes, total.DistinctBytes, rate(total.DistinctKbps), share))
 	}
 	out.Tables = append(out.Tables, members)
+	// A subtotal is not a fourth contribution or another selectable table.
+	addPacketGroupNotes(out, 1, 3, subtotals)
 	return out
 }

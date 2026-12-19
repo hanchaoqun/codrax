@@ -23,6 +23,7 @@ import (
 // Keep this before member rows: even a fully retained query may clip in chat.
 const packetRetentionScope = "完整扫描按本视图条件统计。工具预览和答文可能只列出部分查询保留明细；视图未返回不代表原始抓包缺失。"
 const packetTimingScope = "抓包点的时间差不能归因于链路、中间设备、客户端或服务端，也不代表应用耗时或线程等待。"
+const packetPublicationLimit = 64 << 10
 
 func traceQueryPacketInventorySchema(schema string) string {
 	teaching, _ := json.Marshal(strings.Join([]string{tracequery.PacketDNSTeaching, tracequery.PacketTCPHandshakesTeaching, tracequery.PacketTCPOverlapsTeaching, tracequery.PacketTCPFirstByteTeaching, tracequery.PacketTCPThroughputTeaching, tracequery.PacketInventoryTeaching, tracequery.PacketFlowsTeaching}, " "))
@@ -210,7 +211,7 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 	r.SourceRef.RawRef = rawRef
 	publication.Source = r.SourceRef
 	data, err := json.Marshal(publication)
-	if err != nil || len(data) > 64<<10 {
+	if err != nil || len(data) > packetPublicationLimit {
 		return types.ToolResult{ToolName: t.Name(), Summary: "Packet publication exceeds the bounded native receipt; no truncated publication was accepted", RawRef: payloadRef, Timestamp: now}, nil
 	}
 	r.RichNotes = []string{types.TraceNoteKeyRuntimeMeasurement + "=" + string(data)}
@@ -236,8 +237,13 @@ func writePacketMeasurementPreview(text *strings.Builder, view string, p types.R
 		if len(t.Rows) == 0 {
 			continue
 		}
+		annotations := t.RowAnnotations()
+		rowNotes := make(map[string]bool)
+		for _, note := range annotations {
+			rowNotes[note] = true
+		}
 		for _, note := range t.Notes {
-			if !seen[note] {
+			if !seen[note] && !rowNotes[note] {
 				fmt.Fprintln(text, note)
 				seen[note] = true
 			}
@@ -245,6 +251,9 @@ func writePacketMeasurementPreview(text *strings.Builder, view string, p types.R
 		fmt.Fprintf(text, "%s %s: %s\n", t.View, t.Label, strings.Join(t.Columns, " | "))
 		for j, row := range t.Rows {
 			fmt.Fprintf(text, "[%d] %s\n", j, strings.Join(row, " | "))
+			if len(annotations) > 0 && (j+1 == len(annotations) || annotations[j] != annotations[j+1]) {
+				fmt.Fprintln(text, annotations[j])
+			}
 		}
 	}
 }
@@ -308,5 +317,37 @@ func packetInventoryPublication(r types.ObservationRecord, p tracewire.PacketInv
 		}
 	}
 	distribution.Notes = append(distribution.Notes, "协议、解码状态、记录方向各自分完全部记录；同一维度各项可相加，不同维度的计数不能相加。协议分布不是连接数或并发深度。")
-	return types.RuntimeMeasurementPublication{Version: 1, ObservationID: r.ID, Source: r.SourceRef, Tables: []types.RuntimeMeasurementTable{summary, members, distribution}}
+	out := types.RuntimeMeasurementPublication{Version: 1, ObservationID: r.ID, Source: r.SourceRef, Tables: []types.RuntimeMeasurementTable{summary, members, distribution}}
+	if p.Status == "complete" && p.TruncatedPackets <= p.PacketCount {
+		split := fmt.Sprintf("全件记录：采集截断 %d 条，未截断 %d 条。采集截断指 captured 小于 original，与解码前缀受限、查询省略无关。", p.TruncatedPackets, p.PacketCount-p.TruncatedPackets)
+		if addPacketGroupNotes(out, 0, 1, []string{split}) {
+			fmt.Fprintln(preview, split)
+		}
+	}
+	return out
+}
+
+// Bind one keyed note per complete group of consecutive producer rows.
+// Reserve the longer payload path for the pending preview ref. Optional
+// annotations must never displace original rows or weaken the final bound.
+func addPacketGroupNotes(p types.RuntimeMeasurementPublication, index, groupSize int, notes []string) bool {
+	t := &p.Tables[index]
+	if groupSize < 1 || len(notes) == 0 || len(notes)*groupSize != len(t.Rows) || len(t.RowNoteIndices) != 0 {
+		return false
+	}
+	plain := *t
+	t.AppendRowNotes(notes)
+	slots := t.RowNoteIndices
+	t.RowNoteIndices = make([]int, 0, len(t.Rows))
+	for _, slot := range slots {
+		for range groupSize {
+			t.RowNoteIndices = append(t.RowNoteIndices, slot)
+		}
+	}
+	p.Source.RawRef = p.Source.PayloadRef
+	if b, err := json.Marshal(p); err != nil || len(b) > packetPublicationLimit {
+		*t = plain
+		return false
+	}
+	return true
 }
