@@ -68,7 +68,16 @@ func renderV2RuntimeMeasurementData(b *strings.Builder, block types.AnswerBlock,
 		}
 	}
 	b.WriteByte('\n')
-	for _, note := range table.Notes {
+	notes := table.Notes
+	if placement.detailNotes != nil {
+		notes = placement.detailNotes
+		if lang == answerDocLangZH {
+			b.WriteString("各组的逐行说明见上表对应行。\n\n")
+		} else {
+			b.WriteString("See the corresponding rows of the preceding table for each group's details.\n\n")
+		}
+	}
+	for _, note := range notes {
 		b.WriteString(measurementPlainText(note))
 		b.WriteString("\n\n")
 	}

@@ -206,8 +206,7 @@ func ioGroupAddress(layer, family, device, operation string) string {
 
 // Native notes use one-based display positions like the endpoint margins.
 // Include only rows in this view: a rollup has no position on the roster.
-func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups bool) []string {
-	var rows []string
+func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups bool) (rows []string, sharedBytes []int) {
 	add := func(i int, address string, r *tracequery.IOInFlightResidenceRange, count int, account ioInFlightEndpointAccount, ok bool, values *tracequery.IOInFlightValues, depth *tracequery.IntervalDepthDuration, points *tracequery.IOInFlightSimultaneousEndpoints) {
 		note := ioSweepNote(values, depth, includeRollups && i >= len(stats.Groups))
 		// Share the unclipped-residence definition once across the table.
@@ -216,12 +215,15 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 		}
 		if ok {
 			note += account.simultaneousNote(stats, points) + account.balanceNote()
-			if !includeRollups { // distribution rows already contain all four cells
+		}
+		if note != "" || !includeRollups && ok {
+			note = fmt.Sprintf("%d.%s:%s", i+1, address, note)
+		}
+		if !includeRollups {
+			sharedBytes = append(sharedBytes, len(note))
+			if ok { // distribution rows already contain all four cells
 				note += account.partitionNote()
 			}
-		}
-		if note != "" {
-			note = fmt.Sprintf("%d.%s:%s", i+1, address, note)
 		}
 		rows = append(rows, note)
 	}
@@ -235,7 +237,7 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 			add(len(stats.Groups)+i, ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, "合并"), g.FullResidenceMs, g.AcceptedPairCount, a, ok && ioInFlightHasEndpointWindow(stats), g.Values, g.DepthDuration, g.SimultaneousEndpoints)
 		}
 	}
-	return rows
+	return rows, sharedBytes
 }
 
 func ioInFlightRollupSummary(stats *tracequery.IOInFlightStats, g tracequery.IOInFlightOperationRollup) string {
@@ -309,7 +311,8 @@ func ioInFlightEndpointDistribution(r types.ObservationRecord, stats *tracequery
 	t.AppendRowNotes(rowNotes)
 	// Preserve the source/window prefix and the boundary-note suffix in
 	// limited model previews, just as for the original distribution.
-	t.AppendRowDetails(fmt.Sprintf("完整配对后再限展示：单项操作共 %d 组，省略 %d 组；合并行省略 %d 组。合并行从该域的完整时间轴得出，不能再与明细相加。", stats.GroupCount, stats.OmittedGroups, stats.OmittedOperationRollups), ioInFlightRowMeasures(stats, true))
+	details, _ := ioInFlightRowMeasures(stats, true)
+	t.AppendRowDetails(fmt.Sprintf("完整配对后再限展示：单项操作共 %d 组，省略 %d 组；合并行省略 %d 组。合并行从该域的完整时间轴得出，不能再与明细相加。", stats.GroupCount, stats.OmittedGroups, stats.OmittedOperationRollups), details)
 	t.Notes = append(t.Notes,
 		ioCoverageWitness(stats, r.SourceRef.Path)+"窗内发起事件还可能未配对；配对内完成数不是所有完成事件数。"+ioDepthBoundary+
 			strings.Join(ioInFlightCoverageNotes(stats, stats.Groups, stats.OperationRollups), ""))

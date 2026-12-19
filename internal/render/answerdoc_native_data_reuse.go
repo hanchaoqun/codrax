@@ -7,8 +7,9 @@ import (
 )
 
 type nativeMeasurementDataPlacement struct {
-	number    int
-	reference bool
+	number      int
+	reference   bool
+	detailNotes []string
 }
 
 // Plan whole displayed bodies, not textual matches. Only an authenticated
@@ -22,6 +23,18 @@ func answerDocumentNativeDataReuse(doc *types.AnswerDocumentV2) map[int]nativeMe
 	for index, block := range doc.Blocks {
 		if block.Kind != types.BlockTable || block.RuntimeMeasurement == nil || !block.RuntimeMeasurement.IsBound() || block.RuntimeMeasurement.EventSelection != nil {
 			continue
+		}
+		// Only adjacent model-owned tables are guaranteed to appear
+		// together on the primary surface. Never depend on a supplement.
+		if index > 0 && !doc.HideFrameIntakeReview && block.SystemGeneratedKind == types.AnswerSystemGeneratedBlockUnknown &&
+			block.RuntimeMeasurement.View == types.RuntimeMeasurementDistribution {
+			prev := doc.Blocks[index-1]
+			if prev.Kind == types.BlockTable && prev.RuntimeComparison == nil && prev.SystemGeneratedKind == types.AnswerSystemGeneratedBlockUnknown &&
+				prev.RuntimeMeasurement.IsBound() && prev.RuntimeMeasurement.EventSelection == nil {
+				if notes, ok := block.RuntimeMeasurement.BoundTable.DistributionNotesAfter(*prev.RuntimeMeasurement.BoundTable); ok {
+					out[index] = nativeMeasurementDataPlacement{detailNotes: notes}
+				}
+			}
 		}
 		key := block.RuntimeMeasurement.BoundTable.NativeDisplayDataKey()
 		if key == "" {
@@ -39,6 +52,8 @@ func answerDocumentNativeDataReuse(doc *types.AnswerDocumentV2) map[int]nativeMe
 		indices = append(indices, index)
 	}
 	sort.Ints(indices)
+	// Whole-body references take precedence: always leave the full notes
+	// on a numbered table, even if it could share individual details.
 	for i, index := range indices {
 		out[index] = nativeMeasurementDataPlacement{number: i + 1}
 		for _, duplicate := range groups[index] {

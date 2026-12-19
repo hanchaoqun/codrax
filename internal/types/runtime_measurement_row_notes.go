@@ -29,7 +29,7 @@ func (t *RuntimeMeasurementTable) AppendRowDetails(prefix string, rows []string)
 func (t RuntimeMeasurementTable) validRowDetails() bool {
 	offsets := t.RowDetailOffsets
 	if len(offsets) == 0 {
-		return t.RowDetailKey == ""
+		return t.RowDetailKey == "" && len(t.SharedRowDetailBytes) == 0
 	}
 	if len(offsets) != len(t.Rows)+1 || len(t.RowDetailKey) != sha256.Size*2 {
 		return false
@@ -42,17 +42,32 @@ func (t RuntimeMeasurementTable) validRowDetails() bool {
 			return false
 		}
 	}
+	if len(t.SharedRowDetailBytes) != 0 {
+		if len(t.SharedRowDetailBytes) != len(t.Rows) {
+			return false
+		}
+		for i, size := range t.SharedRowDetailBytes {
+			if size < 0 || size > offsets[i+1]-offsets[i] {
+				return false
+			}
+		}
+	}
 	return true
 }
 
 // A removed, shortened or changed optional note supplies no coordinates.
 // Do not search its text for labels or reconstruct it from another view.
 func (t RuntimeMeasurementTable) RowDetails() []string {
+	rows, _ := t.rowDetailSlot()
+	return rows
+}
+
+func (t RuntimeMeasurementTable) rowDetailSlot() ([]string, int) {
 	offsets := t.RowDetailOffsets
 	if len(offsets) == 0 || !t.validRowDetails() {
-		return nil
+		return nil, -1
 	}
-	for _, note := range t.Notes {
+	for index, note := range t.Notes {
 		if len(note) != offsets[len(offsets)-1] || runtimeSamplingDigest(note) != t.RowDetailKey {
 			continue
 		}
@@ -60,12 +75,12 @@ func (t RuntimeMeasurementTable) RowDetails() []string {
 		for i := range out {
 			out[i] = note[offsets[i]:offsets[i+1]]
 			if !utf8.ValidString(out[i]) {
-				return nil
+				return nil, -1
 			}
 		}
-		return out
+		return out, index
 	}
-	return nil
+	return nil, -1
 }
 
 // AppendRowNotes binds a producer's row annotations before any optional
