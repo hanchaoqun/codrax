@@ -248,7 +248,11 @@ func runPlanVerificationProbes(ctx *types.BusContext, source string) (*verificat
 	for _, probe := range probes {
 		res, mismatch := verificationProbeLanguageTargetMismatchResult(ctx, plan, probe, source)
 		if !mismatch {
-			res = runSingleVerificationProbe(ctx, probe, source)
+			var reviewed bool
+			res, reviewed = reviewedProbeExecution(ctx, plan, probe, source)
+			if !reviewed {
+				res = runSingleVerificationProbe(ctx, probe, source)
+			}
 		}
 		retainVerificationProbeExecutionOutput(ctx, plan.ID, probe, &res)
 		observations = types.MergeVerificationProbeExecutionObservations(observations, res.ExecutionObservations)

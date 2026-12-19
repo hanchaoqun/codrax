@@ -139,6 +139,8 @@ type Orchestrator struct {
 	// for the lifetime of a single Run().
 	mode                types.PipelineMode
 	nextReviewedCommand *tool.ReviewedCommand
+	// Write controller only: at most the immediately preceding verification.
+	probeReviewSource *tool.ProbeReviewSource
 
 	// evalDisableGitHistory is a benchmark-only fairness guard wired by
 	// cmd/root.go from --eval-disable-git-history. Default false keeps

@@ -67,6 +67,8 @@ func (o *Orchestrator) runWriteControllerWorkflow(stepsUsed *int) error {
 	// Run-scoped receipt. A resumed run will recapture it from the restored
 	// applied plan immediately before its next replan dispatch.
 	o.busCtx.Mutable.ResetReplanCurrentWorktreeReceipt()
+	o.probeReviewSource = nil
+	defer func() { o.probeReviewSource = nil }()
 	run, err := o.loadOrSeedWriteWorkflowRun()
 	if err != nil {
 		// WFID-1 identity gate fail-closed verdict: surface the guidance
@@ -3637,12 +3639,20 @@ func (o *Orchestrator) runControllerApplyPlanTransition(run *types.WriteWorkflow
 	return writeControllerApplyTransitionApplied, nil
 }
 
-// Only an explicitly requested verification-only review may refer to the
-// source batch's signed command. Never install its verdict or test results.
-func (o *Orchestrator) commandReviewContext(ctx context.Context, run *types.WriteWorkflowRun, plan *types.ChangePlan) context.Context {
+// Only a controller-issued verification-only review may refer to the
+// source batch's execution receipts. Never install its verdict or suite.
+func (o *Orchestrator) verificationReviewContext(ctx context.Context, run *types.WriteWorkflowRun, plan *types.ChangePlan, previous *tool.ProbeReviewSource) context.Context {
 	active, ok := activeWorkflowBatch(run)
-	if plan == nil || plan.PatchEffect == nil || !ok || run.RunID == "" || active.PlanID != "" ||
-		active.ExecutionMode != types.WriteWorkflowBatchExecutionVerifyOnly || !activeBatchProofFollowupPurpose(run) {
+	if plan == nil || plan.PatchEffect == nil || !ok || run.RunID == "" {
+		return ctx
+	}
+	if active.ExecutionMode != types.WriteWorkflowBatchExecutionVerifyOnly {
+		if active.PlanID == plan.ID && len(plan.VerificationProbes) > 0 {
+			ctx, o.probeReviewSource = tool.WithProbeReviewSource(ctx)
+		}
+		return ctx
+	}
+	if active.PlanID != "" || !activeBatchProofFollowupPurpose(run) {
 		return ctx
 	}
 	owner := workflowReportOwningBatch(run, plan.ID)
@@ -3655,6 +3665,14 @@ func (o *Orchestrator) commandReviewContext(ctx context.Context, run *types.Writ
 			return ctx
 		}
 		source, _ := o.loadWorkflowAttemptReport(attempt)
+		if previous != nil && attempt.Status == "passed" {
+			// Verify the source owner's latest attempt, not an older ref
+			// selected by a stale review, without changing the active batch.
+			applied := o.reviewBatchSourceOwner(run, *owner, plan, source, "passed")
+			if sameReviewDeclarations(applied, plan) {
+				ctx = previous.Review(ctx, run.RunID, owner.ID, attempt.ReportID, source)
+			}
+		}
 		return types.WithIndependentExecutionReview(ctx, plan, source)
 	}
 	return ctx
@@ -3664,6 +3682,8 @@ func (o *Orchestrator) runControllerVerifyBatch(stepsUsed *int) error {
 	if o == nil || o.busCtx == nil || o.busCtx.Mutable == nil {
 		return fmt.Errorf("write controller verify batch missing context")
 	}
+	prior := o.probeReviewSource
+	o.probeReviewSource = nil
 	if err := o.authorizeNativeTestRegistrationVerification(o.busCtx.Mutable.ChangePlan()); err != nil {
 		return err
 	}
@@ -3676,8 +3696,11 @@ func (o *Orchestrator) runControllerVerifyBatch(stepsUsed *int) error {
 	}
 	previous := o.busCtx.Ctx
 	defer func() { o.busCtx.Ctx = previous }()
-	o.busCtx.Ctx = o.commandReviewContext(o.busCtx.Context(), o.busCtx.Mutable.WriteWorkflowRun(), o.busCtx.Mutable.ChangePlan())
+	o.busCtx.Ctx = o.verificationReviewContext(o.busCtx.Context(), o.busCtx.Mutable.WriteWorkflowRun(), o.busCtx.Mutable.ChangePlan(), prior)
 	_, err := o.runControllerWriteStage(types.StageVerify, stepsUsed)
+	if err != nil {
+		o.probeReviewSource = nil
+	}
 	return err
 }
 

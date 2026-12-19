@@ -524,6 +524,14 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 			report.FailureSummaryBlobRef = StoreBlobArtifact(ctx.WorkDir, t.Name(), "run-tests-failure-output.txt", runTestsCombinedOutput(combinedOutputs))
 		}
 		installRunTestsReport(ctx, report, dryRunProbe)
+		if !dryRunProbe && report != nil {
+			recordProbeReviewSource(ctx, report)
+			for _, cmd := range report.ExecutedCommands {
+				if note := reviewedProbeSummary(cmd); note != "" {
+					base += "\n" + note
+				}
+			}
+		}
 		if plan := ctx.Mutable.ChangePlan(); plan != nil {
 			if cmdResult := types.RenderIndependentCommandResult(plan, report, false); cmdResult != "" {
 				base += "\n\n" + cmdResult

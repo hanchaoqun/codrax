@@ -14,13 +14,20 @@ import (
 // The original verification passed; a later verify-only attempt can have a
 // passing report but be unverified because assertion evidence is incomplete.
 func (o *Orchestrator) reviewSourceOwner(run *types.WriteWorkflowRun, source *types.ChangePlan, report *types.ChangeReport, status string) *types.ChangePlan {
+	active, ok := activeWorkflowBatch(run)
+	if !ok {
+		return nil
+	}
+	return o.reviewBatchSourceOwner(run, active, source, report, status)
+}
+
+func (o *Orchestrator) reviewBatchSourceOwner(run *types.WriteWorkflowRun, batch types.WriteWorkflowBatch, source *types.ChangePlan, report *types.ChangeReport, status string) *types.ChangePlan {
 	if source == nil || report == nil || source.ID != report.PlanID ||
 		!report.Passed || types.BehaviorContractVerificationStateConflict(source, report) {
 		return nil
 	}
 	// A valid seal alone does not identify the active attempt after a retry.
-	active, ok := activeWorkflowBatch(run)
-	if !ok || !o.selectedReviewReport(active, source.ID, status, report) {
+	if !o.selectedReviewReport(batch, source.ID, status, report) {
 		return nil
 	}
 	d, ok := types.ResolveVerificationDelivery(source)
