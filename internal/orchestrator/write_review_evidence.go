@@ -20,21 +20,7 @@ func (o *Orchestrator) reviewSourceOwner(run *types.WriteWorkflowRun, source *ty
 	}
 	// A valid seal alone does not identify the active attempt after a retry.
 	active, ok := activeWorkflowBatch(run)
-	if !ok || !isExactReportRef(active.VerifyRef) {
-		return nil
-	}
-	var attempt types.WriteWorkflowAttempt
-	for i := len(active.Attempts) - 1; i >= 0; i-- {
-		if active.Attempts[i].Kind == "verify" {
-			attempt = active.Attempts[i]
-			break
-		}
-	}
-	if attempt.PlanID != source.ID || attempt.ReportID != active.VerifyRef || attempt.Status != status {
-		return nil
-	}
-	receipt, _ := o.loadWorkflowAttemptReceipt(attempt)
-	if !reportartifact.ReceiptMatchesReport(receipt, report) {
+	if !ok || !o.selectedReviewReport(active, source.ID, status, report) {
 		return nil
 	}
 	d, ok := types.ResolveVerificationDelivery(source)
@@ -51,6 +37,24 @@ func (o *Orchestrator) reviewSourceOwner(run *types.WriteWorkflowRun, source *ty
 		return nil
 	}
 	return applied
+}
+
+func (o *Orchestrator) selectedReviewReport(batch types.WriteWorkflowBatch, planID, status string, report *types.ChangeReport) bool {
+	if !isExactReportRef(batch.VerifyRef) {
+		return false
+	}
+	for i := len(batch.Attempts) - 1; i >= 0; i-- {
+		attempt := batch.Attempts[i]
+		if attempt.Kind != "verify" {
+			continue
+		}
+		if attempt.PlanID != planID || attempt.ReportID != batch.VerifyRef || attempt.Status != status {
+			return false
+		}
+		receipt, _ := o.loadWorkflowAttemptReceipt(attempt)
+		return reportartifact.ReceiptMatchesReport(receipt, report)
+	}
+	return false
 }
 
 // Empty optional lists disappear on persistence, including expected_stdout

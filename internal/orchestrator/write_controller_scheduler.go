@@ -5231,6 +5231,7 @@ func (o *Orchestrator) writeFinalReportProofArtifacts(run *types.WriteWorkflowRu
 			add(planID, attempt)
 		}
 	}
+	o.projectProbeSymbolExecution(run, primaryPlan, primaryReport, out)
 	return out
 }
 

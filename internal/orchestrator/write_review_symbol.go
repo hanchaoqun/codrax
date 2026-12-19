@@ -314,6 +314,10 @@ func reviewSourceEntry(owner *types.ChangePlan, path string) (repomap.FileEntry,
 }
 
 func reviewExecutedTarget(owner *types.ChangePlan, report *types.ChangeReport, ref, path, probeID, hash string) *types.VerificationProbeTargetExecutionTarget {
+	delivery, ok := types.ResolveVerificationDelivery(owner)
+	if !ok || delivery.AppliedCommitSHA == "" {
+		return nil
+	}
 	var probe types.VerificationProbe
 	for _, p := range owner.VerificationProbes {
 		for _, declared := range p.ChangedSymbolRefs {
@@ -349,7 +353,7 @@ func reviewExecutedTarget(owner *types.ChangePlan, report *types.ChangeReport, r
 			continue
 		}
 		r := cmd.ProbeExecution.TargetExecution
-		if r == nil || r.ProbeID != probe.ID || r.SourceCommitSHA != owner.AppliedCommitSHA {
+		if r == nil || r.ProbeID != probe.ID || r.SourceCommitSHA != delivery.AppliedCommitSHA {
 			continue
 		}
 		for i, target := range r.Targets {

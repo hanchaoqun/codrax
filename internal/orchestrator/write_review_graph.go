@@ -34,23 +34,26 @@ func executedGraphRequests(plan, owner *types.ChangePlan, report *types.ChangeRe
 		if !slices.Contains(rows, row) || !reviewGraphCovered(f, impact, ledger) {
 			continue
 		}
-		file, seen := files[f.Path]
-		if !seen {
-			if entry, ok := reviewSourceEntry(owner, f.Path); ok {
-				if parsed := repomap.ParseFiles([]repomap.FileEntry{entry}, owner.WorktreePath); len(parsed) == 1 {
-					file = parsed[0]
-				}
-			}
-			files[f.Path] = file
-			if file != nil && file.ParseTier <= 1 && file.Hash != "" && file.RelPath == f.Path {
-				targets[f.Path] = reviewExecutedTarget(owner, report, ref, f.Path, "", file.Hash)
-			}
+		if _, seen := files[f.Path]; !seen {
+			files[f.Path], targets[f.Path] = reviewExecutionFile(owner, report, f.Path)
 		}
-		if target := targets[f.Path]; target != nil && exactReviewFunctionRan(f, file, target) {
+		if target := targets[f.Path]; target != nil && exactReviewFunctionRan(f, files[f.Path], target) {
 			done[row] = true
 		}
 	}
 	return done
+}
+
+func reviewExecutionFile(owner *types.ChangePlan, report *types.ChangeReport, path string) (*repomap.FileInfo, *types.VerificationProbeTargetExecutionTarget) {
+	entry, ok := reviewSourceEntry(owner, path)
+	if !ok {
+		return nil, nil
+	}
+	parsed := repomap.ParseFiles([]repomap.FileEntry{entry}, owner.WorktreePath)
+	if len(parsed) != 1 || parsed[0] == nil || parsed[0].RelPath != path || parsed[0].Hash == "" || parsed[0].ParseTier > 1 {
+		return nil, nil
+	}
+	return parsed[0], reviewExecutedTarget(owner, report, "path:"+path, path, "", parsed[0].Hash)
 }
 
 func reviewGraphCovered(f types.PatchReviewFinding, impact *types.ImpactAnalysisResult, ledger types.VerificationProofLedger) bool {
@@ -84,6 +87,10 @@ func reviewGraphCovered(f types.PatchReviewFinding, impact *types.ImpactAnalysis
 }
 
 func exactReviewFunctionRan(f types.PatchReviewFinding, file *repomap.FileInfo, target *types.VerificationProbeTargetExecutionTarget) bool {
+	return executedReviewFunction(f, file, target) != nil
+}
+
+func executedReviewFunction(f types.PatchReviewFinding, file *repomap.FileInfo, target *types.VerificationProbeTargetExecutionTarget) *repomap.Symbol {
 	var match *repomap.Symbol
 	for i := range file.Symbols {
 		sym := &file.Symbols[i]
@@ -91,19 +98,19 @@ func exactReviewFunctionRan(f types.PatchReviewFinding, file *repomap.FileInfo, 
 			continue
 		}
 		if match != nil || sym.File != f.Path || (sym.Kind != "function" && sym.Kind != "method") {
-			return false
+			return nil
 		}
 		match = sym
 	}
 	if match == nil || f.EvidenceRef != fmt.Sprintf("%s:%d", f.Path, match.Line) {
-		return false
+		return nil
 	}
 	var fn *types.VerificationProbeTargetExecutionOwner
 	for i := range target.Owners {
 		o := &target.Owners[i]
 		if o.FirstLine == match.Line && o.LastLine == match.EndLine {
 			if fn != nil || (o.Kind != "function" && o.Kind != "async_function") {
-				return false
+				return nil
 			}
 			fn = o
 		}
@@ -111,9 +118,9 @@ func exactReviewFunctionRan(f types.PatchReviewFinding, file *repomap.FileInfo, 
 	if fn != nil {
 		for _, line := range fn.ExecutedLines {
 			if slices.Contains(fn.ChangedLines, line) {
-				return true
+				return match
 			}
 		}
 	}
-	return false
+	return nil
 }
