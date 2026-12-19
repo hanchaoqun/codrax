@@ -25,7 +25,7 @@ const packetRetentionScope = "完整扫描按本视图条件统计。工具预�
 const packetTimingScope = "抓包点的时间差不能归因于链路、中间设备、客户端或服务端，也不代表应用耗时或线程等待。"
 
 func traceQueryPacketInventorySchema(schema string) string {
-	teaching, _ := json.Marshal(strings.Join([]string{tracequery.PacketDNSTeaching, tracequery.PacketTCPHandshakesTeaching, tracequery.PacketTCPOverlapsTeaching, tracequery.PacketTCPFirstByteTeaching, tracequery.PacketInventoryTeaching, tracequery.PacketFlowsTeaching}, " "))
+	teaching, _ := json.Marshal(strings.Join([]string{tracequery.PacketDNSTeaching, tracequery.PacketTCPHandshakesTeaching, tracequery.PacketTCPOverlapsTeaching, tracequery.PacketTCPFirstByteTeaching, tracequery.PacketTCPThroughputTeaching, tracequery.PacketInventoryTeaching, tracequery.PacketFlowsTeaching}, " "))
 	return strings.Replace(schema, "The deterministic trace view to compute.", "The deterministic trace view to compute. "+string(teaching[1:len(teaching)-1]), 1)
 }
 
@@ -123,6 +123,9 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 	case tracequery.ViewPacketTCPHandshakes:
 		filename, prefix, suffix = "packet-tcp-handshakes.json", "pcap-tcp-handshakes", "tcp-handshakes"
 		subject, description = "TCP three-way handshakes", "Complete observed SYN, SYN-ACK and ACK triples. Both legs and total elapsed at the capture point; not application timing."
+	case tracequery.ViewPacketTCPThroughput:
+		filename, prefix, suffix = "packet-tcp-throughput.json", "pcap-tcp-throughput", "tcp-throughput"
+		subject, description = "TCP payload rates per capture window", "Observed payload and distinct sequence positions in three disjoint groups per window. Not delivery, application throughput or link capacity."
 	case tracequery.ViewPacketTCPFirstByte:
 		filename, prefix, suffix = "packet-tcp-first-byte.json", "pcap-tcp-first-byte", "tcp-first-byte"
 		subject, description = "TCP first data in each direction", "First initiator data to first reverse data and to reverse stream offset zero per eligible opening. Capture order, not application response time."
@@ -188,6 +191,9 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 		writePacketMeasurementPreview(&text, view, publication)
 	case tracequery.ViewPacketTCPFirstByte:
 		publication = packetTCPFirstBytePublication(r, *query.Payload.PacketTCPFirstByte)
+		writePacketMeasurementPreview(&text, view, publication)
+	case tracequery.ViewPacketTCPThroughput:
+		publication = packetTCPThroughputPublication(r, *query.Payload.PacketTCPThroughput)
 		writePacketMeasurementPreview(&text, view, publication)
 	case tracequery.ViewPacketTCPOverlaps:
 		tcp := query.Payload.PacketTCPOverlaps

@@ -462,15 +462,16 @@ func bind(ctx context.Context, source, query, preview string, bindings map[strin
 func packetPreparationPreview(source string, sourceBytes int64, h pcapinput.Header, limit int) (string, error) {
 	required := fmt.Sprintf("# codrax-source: %s\nClassic PCAP 2.4; source_bytes=%d; link_type=%d; timestamp_resolution=%s.\nQuery material: original binary. Preparation: global header validated; packet records not queried.\nClock: native epoch seconds; no Trace-clock alignment.\nQuery (optional limit):\ntrace_query {\"source\":\"attached_trace\",\"view\":\"packet_inventory\"}\ntrace_query {\"source\":\"attached_trace\",\"view\":\"packet_flows\"}\n", source, sourceBytes, h.LinkType, h.Resolution)
 	optional := []string{
-		"Inventory: counts. TCP/UDP flows: directional frames/bytes, not sessions.\n",
-		"view=packet_dns: UDP/53 pairs, percentiles, unanswered requests.\n",
-		"packet_flows packet_target_ip: either endpoint; zero stays zero.\n",
+		"Flows: TCP/UDP frames, not sessions.\n",
+		"view=packet_dns: UDP/53 pairs and timing.\n",
+		"packet_target_ip only for packet_flows; either endpoint.\n",
 	}
 	if h.LinkType == pcapinput.LinkTypeLinuxSLL2 {
 		optional = append(optional,
-			"view="+tracequery.ViewPacketTCPHandshakes+": SYN/SYN-ACK/final ACK. No target.\n",
-			"view="+tracequery.ViewPacketTCPOverlaps+": not proof of retransmission or loss. No target.\n",
-			"view="+tracequery.ViewPacketTCPFirstByte+": first reverse data vs offset zero; not app latency. No target.\n",
+			"view="+tracequery.ViewPacketTCPHandshakes+": SYN/SYN-ACK/final ACK.\n",
+			"view="+tracequery.ViewPacketTCPOverlaps+": overlap, not proven loss.\n",
+			"view="+tracequery.ViewPacketTCPFirstByte+": first data vs stream start.\n",
+			"view="+tracequery.ViewPacketTCPThroughput+": TCP rates by direction, 5 s.\n",
 		)
 	}
 	optional = append(optional,

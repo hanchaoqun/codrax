@@ -13,6 +13,11 @@ import (
 func renderIOInFlightDetail(value any, path string, emit func(string)) {
 	seconds := func(value float64) string { return strconv.FormatFloat(value, 'f', -1, 64) }
 	switch item := value.(type) {
+	case tracequery.IOInFlightSimultaneousEndpoints:
+		emit(fmt.Sprintf("- %s: count=%d", path, item.Count))
+		if first := item.First; first != nil {
+			emit(fmt.Sprintf("- %s.first: ts=%s issues=%d completions=%d", path, seconds(first.Ts), first.Issues, first.Completions))
+		}
 	case tracequery.IOInFlightResidenceRange:
 		emit(fmt.Sprintf("- %s: min=%s max=%s", path, formatFloatToken(item.Min), formatFloatToken(item.Max)))
 	case tracequery.IOInFlightValues:

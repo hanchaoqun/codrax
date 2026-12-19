@@ -18,7 +18,7 @@ func TestHMC436PacketFirstBytePreview(t *testing.T) {
 			t.Fatal(err)
 		}
 		preview := m.Preview()
-		for _, name := range []string{"packet_tcp_first_byte", "packet_tcp_overlaps", "packet_tcp_handshakes"} {
+		for _, name := range []string{"packet_tcp_throughput", "packet_tcp_first_byte", "packet_tcp_overlaps", "packet_tcp_handshakes"} {
 			if strings.Contains(preview, "view="+name) != (link == pcapinput.LinkTypeLinuxSLL2) {
 				t.Errorf("incorrect navigation for %s: %s", name, preview)
 			}

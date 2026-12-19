@@ -25,8 +25,8 @@ func packetTCPFirstBytePublication(r types.ObservationRecord, p pcapinput.TCPFir
 	}
 	members := types.RuntimeMeasurementTable{
 		ObservationID: r.ID, View: types.RuntimeMeasurementMembers, Label: "逐次建连的首个数据包与反向流起点",
-		Columns: []string{"SYN 包号", "SYN-ACK 包号", "第三包 ACK 包号", "关闭包号", "发起首包", "发起前反向首包", "发起后反向首包", "首见间隔 ms", "反向流起点包", "起点间隔 ms"},
-		Notes:   append(notes, "按 SYN 包号排序，包号从 1 开始。数据包栏为包号（本方向字节偏移），间隔从发起首数据包算起。— 表示未见或无可算间隔，0 是实测零。时间相同以包号区分。"),
+		Columns: []string{"SYN 包号", "SYN-ACK 包号", "第三包 ACK 包号", "关闭包号", "发起首包（偏移 B）", "发起前反向首包（偏移 B）", "发起后反向首包（偏移 B）", "首见间隔 ms", "反向流起点包（偏移 B）", "起点间隔 ms"},
+		Notes:   append(notes, "按 SYN 包号排序，包号从 1 开始。括号内是数据在本方向流内的起始位置，不是包长，间隔从发起首数据包算起。— 表示未见或无可算间隔，0 是实测零。时间相同以包号区分。"),
 	}
 	for _, m := range p.Members {
 		closeAt := "—"

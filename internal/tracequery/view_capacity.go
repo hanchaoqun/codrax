@@ -211,6 +211,7 @@ var viewCapacityTable = map[string]ViewCapacity{
 	ViewPacketTCPHandshakes: {View: ViewPacketTCPHandshakes, Execution: ExecutionStreamingPacket, DefaultLimit: 32, MaxLimit: 64, Dimension: CompactionDimensionEvents},
 	ViewPacketTCPOverlaps:   {View: ViewPacketTCPOverlaps, Execution: ExecutionStreamingPacket, DefaultLimit: 32, MaxLimit: 64, Dimension: CompactionDimensionEvents},
 	ViewPacketTCPFirstByte:  {View: ViewPacketTCPFirstByte, Execution: ExecutionStreamingPacket, DefaultLimit: 32, MaxLimit: 64, Dimension: CompactionDimensionEvents},
+	ViewPacketTCPThroughput: {View: ViewPacketTCPThroughput, Execution: ExecutionStreamingPacket, DefaultLimit: 32, MaxLimit: 64, Dimension: CompactionDimensionEvents},
 	ViewPacketDNS:           {View: ViewPacketDNS, Execution: ExecutionStreamingPacket, DefaultLimit: 32, MaxLimit: 64, Dimension: CompactionDimensionEvents},
 	ViewPacketFlows:         {View: ViewPacketFlows, Execution: ExecutionStreamingPacket, DefaultLimit: 32, MaxLimit: 64, Dimension: CompactionDimensionEvents},
 	ViewPacketInventory:     {View: ViewPacketInventory, Execution: ExecutionStreamingPacket, DefaultLimit: 32, MaxLimit: 64, Dimension: CompactionDimensionEvents},

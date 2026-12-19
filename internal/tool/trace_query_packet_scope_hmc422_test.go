@@ -19,6 +19,7 @@ func TestHMC422PacketCatalogScope(t *testing.T) {
 		{"packet_tcp_handshakes", `"pid":7`},
 		{"packet_tcp_overlaps", `"line_start":1`},
 		{"packet_tcp_first_byte", `"packet_target_ip":"192.0.2.1"`},
+		{"packet_tcp_throughput", `"packet_target_ip":"192.0.2.1"`},
 	} {
 		t.Run(tc.view, func(t *testing.T) {
 			bus, _ := catalogPublicFixture(t)

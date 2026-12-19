@@ -41,6 +41,11 @@ func renderExactNativeDTO(v reflect.Value, path string, emit func(string), depth
 			continue
 		}
 		if value.Kind() == reflect.Pointer {
+			if value.IsNil() && packetThroughputExactDetailTypes[t] && value.Type().Elem().Kind() == reflect.Float64 {
+				// A duration-less bucket has two explicit JSON null rates.
+				tokens = append(tokens, jsonTagName(field)+"=null")
+				continue
+			}
 			if value.IsNil() || !isScalarKind(value.Type().Elem().Kind()) {
 				continue
 			}

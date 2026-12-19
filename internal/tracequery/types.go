@@ -1277,6 +1277,7 @@ type Result struct {
 	// by it.
 	IntegrityCaveatForms []types.TraceIntegrityCaveatForm `json:"-"`
 
+	PacketTCPThroughput    *pcapinput.TCPThroughputResult   `json:"packet_tcp_throughput,omitempty"`
 	PacketTCPFirstByte     *pcapinput.TCPFirstByteResult    `json:"packet_tcp_first_byte,omitempty"`
 	PacketTCPOverlaps      *pcapinput.TCPOverlapsResult     `json:"packet_tcp_overlaps,omitempty"`
 	PacketTCPHandshakes    *pcapinput.TCPHandshakesResult   `json:"packet_tcp_handshakes,omitempty"`

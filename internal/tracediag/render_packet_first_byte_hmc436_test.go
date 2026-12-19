@@ -16,6 +16,7 @@ import (
 // Remove exactly the reviewed prefix before running the unchanged HMC432
 // checks on the entire predecessor schema.
 func resultSchemaBeforeTCPFirstByte(t *testing.T, schema string) string {
+	schema = resultSchemaBeforeTCPThroughput(t, schema)
 	t.Helper()
 	const field = "PacketTCPFirstByte|*pcapinput.TCPFirstByteResult|packet_tcp_first_byte,omitempty"
 	rest, ok := strings.CutPrefix(schema, field+";")

@@ -22,6 +22,7 @@ const (
 	runtimeMeasurementReferenceTCPHandshakes
 	runtimeMeasurementReferenceTCPOverlaps
 	runtimeMeasurementReferenceTCPFirstByte
+	runtimeMeasurementReferenceTCPThroughput
 )
 
 func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementReferenceUse {
@@ -46,6 +47,8 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 		return runtimeMeasurementReferenceTCPHandshakes
 	case "packet_tcp_overlaps_observation":
 		return runtimeMeasurementReferenceTCPOverlaps
+	case "packet_tcp_throughput_observation":
+		return runtimeMeasurementReferenceTCPThroughput
 	case "packet_tcp_first_byte_observation":
 		return runtimeMeasurementReferenceTCPFirstByte
 	default:
@@ -86,13 +89,21 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 		case RuntimeMeasurementMembers:
 			return "Retained in SYN packet order. Only SYN → third ACK spans all three packets." + packetTiming + packetScope, true
 		}
+	case runtimeMeasurementReferenceTCPThroughput:
+		const scope = " First-observed sequence positions are not delivered bytes. Neither link capacity nor application throughput is measured."
+		switch view {
+		case RuntimeMeasurementSummary:
+			return "Full capture counts, not rates. Cite member rows for rates." + scope + packetScope, true
+		case RuntimeMeasurementMembers:
+			return "Three disjoint contributions per window. Use actual observed duration; missing rates are not zero." + scope + packetScope, true
+		}
 	case runtimeMeasurementReferenceTCPFirstByte:
 		const limit = " First reverse data after initiator data can differ from stream offset zero, even at equal times. No application response or timeout proof."
 		switch view {
 		case RuntimeMeasurementSummary:
 			return "Full eligible openings, not the preview. Count only anchored reverse points; cite members for exceptions." + limit + packetTiming + packetScope, true
 		case RuntimeMeasurementMembers:
-			return "Compare packet numbers in each opening. A peer point before initiator data has no elapsed time; missing is not zero." + limit + packetTiming + packetScope, true
+			return "Parenthesized byte offsets are positions, not lengths. A peer point before initiator data has no elapsed time; missing is not zero." + limit + packetTiming + packetScope, true
 		}
 	case runtimeMeasurementReferenceTCPOverlaps:
 		const boundary = " Sequence overlap does not prove equal content, retransmission or loss."

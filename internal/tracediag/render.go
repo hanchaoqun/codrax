@@ -856,7 +856,7 @@ var packetFlowTargetDetailType = func() reflect.Type {
 
 func walkStructDetailWithPolicy(v reflect.Value, path string, emit func(string), depth int, policy *detailRenderPolicy) {
 	t := v.Type()
-	if packetInventoryExactDetailTypes[t] || packetFlowsExactDetailTypes[t] || packetDNSExactDetailTypes[t] || packetTCPExactDetailTypes[t] || packetOverlapsExactDetailTypes[t] || packetFirstByteExactDetailTypes[t] || t == packetFlowTargetDetailType {
+	if packetInventoryExactDetailTypes[t] || packetFlowsExactDetailTypes[t] || packetDNSExactDetailTypes[t] || packetTCPExactDetailTypes[t] || packetOverlapsExactDetailTypes[t] || packetFirstByteExactDetailTypes[t] || packetThroughputExactDetailTypes[t] || t == packetFlowTargetDetailType {
 		// Packet DTO presence is native evidence: required zero/false survives,
 		// optional nil stays unknown, and exact epoch strings are never aligned.
 		renderExactNativeDTO(v, path, emit, depth, policy)
@@ -877,7 +877,7 @@ func walkStructDetailWithPolicy(v reflect.Value, path string, emit func(string),
 		reflect.TypeOf(tracequery.IOActivitySizeBucket{}), reflect.TypeOf(tracequery.IOActivityRates{}), reflect.TypeOf(tracequery.IOActivityReadWriteRatio{}), reflect.TypeOf(tracequery.IOActivityBucket{}):
 		renderIOActivityDetail(v, path, emit, depth, policy)
 		return
-	case reflect.TypeOf(tracequery.IOInFlightValues{}), reflect.TypeOf(tracequery.IOInFlightSegment{}), reflect.TypeOf(tracequery.IOInFlightWindow{}), reflect.TypeOf(tracequery.IOInFlightResidenceRange{}):
+	case reflect.TypeOf(tracequery.IOInFlightValues{}), reflect.TypeOf(tracequery.IOInFlightSegment{}), reflect.TypeOf(tracequery.IOInFlightWindow{}), reflect.TypeOf(tracequery.IOInFlightResidenceRange{}), reflect.TypeOf(tracequery.IOInFlightSimultaneousEndpoints{}):
 		renderIOInFlightDetail(v.Interface(), path, emit)
 		return
 	case reflect.TypeOf(tracequery.SchedulerConcurrencyValues{}), reflect.TypeOf(tracequery.SchedulerConcurrencySegment{}), reflect.TypeOf(tracequery.SchedulerConcurrencyWindow{}):
