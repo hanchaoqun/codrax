@@ -462,7 +462,7 @@ func bind(ctx context.Context, source, query, preview string, bindings map[strin
 func packetPreparationPreview(source string, sourceBytes int64, h pcapinput.Header, limit int) (string, error) {
 	required := fmt.Sprintf("# codrax-source: %s\nClassic PCAP 2.4; source_bytes=%d; link_type=%d; timestamp_resolution=%s.\nQuery material: original binary. Preparation: global header validated; packet records not queried.\nClock: native epoch seconds; no Trace-clock alignment.\nQuery (optional limit):\ntrace_query {\"source\":\"attached_trace\",\"view\":\"packet_inventory\"}\ntrace_query {\"source\":\"attached_trace\",\"view\":\"packet_flows\"}\n", source, sourceBytes, h.LinkType, h.Resolution)
 	optional := []string{
-		"Flows: TCP/UDP frames, not sessions.\n",
+		"Inventory: counts. TCP/UDP flows are not sessions.\n",
 		"view=packet_dns: UDP/53 pairs and timing.\n",
 		"packet_target_ip only for packet_flows; either endpoint.\n",
 	}
