@@ -63,7 +63,7 @@ func traceQueryBusinessSpanObservationRows(stats tracequery.WindowStats, ref typ
 				{types.TraceNoteKeySelectedWindow, traceQuerySelectedWindowNoteValue(stats.Window)},
 				{types.TraceNoteKeyActualImpactMS, traceQueryObservationMSValue(span.ActualDurationMs)},
 				{types.TraceNoteKeyActualWindow, traceQueryWindowValue(span.ActualStartTs, span.ActualEndTs)},
-				{types.TraceNoteKeyBusinessSpanSchedulerStates, traceQueryBusinessSpanSchedulerNote(span)},
+				{types.TraceNoteKeyBusinessSpanSchedulerStates, traceQueryBusinessSpanSchedulerNote(span, ref)},
 			}),
 			SupportRefs: traceQueryObservationSupportRefs(ref, span.StartLine, span.EndLine),
 			ObservedAt:  at,
@@ -73,9 +73,14 @@ func traceQueryBusinessSpanObservationRows(stats tracequery.WindowStats, ref typ
 	return out
 }
 
-func traceQueryBusinessSpanSchedulerNote(span tracequery.TraceSpanSummary) string {
+func traceQueryBusinessSpanSchedulerNote(span tracequery.TraceSpanSummary, source ...types.ObservationSourceRef) string {
 	if span.Kind != "sync" || !span.SchedulerStates.MatchesOwner(span.SourcePath, span.Thread, span.StartTs, span.EndTs) {
 		return ""
+	}
+	if len(source) == 1 {
+		if note := traceBusinessSpanSegmentNote(span, source[0], span.SchedulerSegments()); note != "" {
+			return note
+		}
 	}
 	data, err := json.Marshal(span.SchedulerStates)
 	if err != nil {
@@ -103,8 +108,17 @@ func traceQueryBusinessSpanSchedulerSummary(span tracequery.TraceSpanSummary) st
 	if states.Coverage == "partial" {
 		coverage = "partial coverage; unobserved or unclassified time is not zero"
 	}
-	return prefix + fmt.Sprintf(" running=%.3fms runnable=%.3fms sleep=%.3fms d_state=%.3fms scheduler_marked_io_wait=%.3fms accounted=%.3fms (%s); sleep_iowait=%.3fms is included in sleep, not an addend; marker-local states, not wider-query totals; states do not prove a wait mechanism",
+	legacy := fmt.Sprintf(" running=%.3fms runnable=%.3fms sleep=%.3fms d_state=%.3fms scheduler_marked_io_wait=%.3fms accounted=%.3fms (%s); sleep_iowait=%.3fms is included in sleep, not an addend; marker-local states, not wider-query totals; states do not prove a wait mechanism",
 		states.RunningMs, states.RunnableMs, states.SleepMs, states.DStateMs, states.IOWaitMs, states.AccountedMs, coverage, states.SleepIOWaitMs)
+	buckets := "D/marked_io=0ms"
+	if states.DStateMs != 0 || states.IOWaitMs != 0 || states.SleepIOWaitMs != 0 {
+		buckets = fmt.Sprintf("D_unmarked=%.3fms marked_D_IO=%.3fms sleep_incl_marked_IO=%.3fms", states.DStateMs, states.IOWaitMs, states.SleepIOWaitMs)
+	}
+	compact := fmt.Sprintf(" running=%.3fms runnable=%.3fms sleep=%.3fms %s accounted=%.3fms (%s); marker-local states, not wider-query totals; states do not prove a wait mechanism; clips(s):", states.RunningMs, states.RunnableMs, states.SleepMs, buckets, states.AccountedMs, strings.Replace(coverage, " coverage", "", 1))
+	if cuts := formatBusinessSpanSegments(states, span.SchedulerSegments(), len(legacy)-len(compact)); cuts != "" {
+		return prefix + compact + cuts
+	}
+	return prefix + legacy
 }
 
 func writeTraceBusinessSpanSchedulerPreview(b *strings.Builder, spans []tracequery.TraceSpanSummary, payloadRef string) {

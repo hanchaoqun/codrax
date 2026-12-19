@@ -79,10 +79,43 @@ func answerDocBusinessSpanSchedulerMeaning(record types.ObservationRecord, zh bo
 		return ""
 	}
 	var states tracequery.TraceSpanSchedulerStates
-	if err := json.Unmarshal([]byte(traceQueryObservationSupplementNoteValue(record, types.TraceNoteKeyBusinessSpanSchedulerStates)), &states); err != nil ||
+	raw := traceQueryObservationSupplementNoteValue(record, types.TraceNoteKeyBusinessSpanSchedulerStates)
+	if err := json.Unmarshal([]byte(raw), &states); err != nil ||
 		!states.Matches(record.SourceRef.Path, record.Subject, record.Span.StartTs, record.Span.EndTs) {
 		return ""
 	}
+	legacy := answerDocBusinessSpanSchedulerTotals(states, zh)
+	// Only elide the verbose zero-overlay explanation, never a nonzero
+	// measurement. Optional cuts must fit the original per-row byte budget.
+	if states.Coverage == "unavailable" {
+		return legacy
+	}
+	hasWaitBuckets := states.DStateMs != 0 || states.IOWaitMs != 0 || states.SleepIOWaitMs != 0
+	coverage := "complete coverage"
+	if states.Coverage == "partial" {
+		coverage = "partial coverage; unknown time is not zero"
+	}
+	compact := fmt.Sprintf("; marker-local scheduler states: running %.3f ms, runnable %.3f ms, sleep %.3f ms; D and marked IO zero; accounted %.3f ms (%s; states do not prove a wait mechanism and must not be replaced by wider-query totals); clips(s):", states.RunningMs, states.RunnableMs, states.SleepMs, states.AccountedMs, coverage)
+	if hasWaitBuckets {
+		compact = fmt.Sprintf("; marker-local states (ms): run %.3f, ready %.3f, sleep %.3f, %s %.3f, marked D IO %.3f; accounted %.3f (%s; scheduler-marked IO within sleep %.3f ms is an included overlay, not an addend; no wait mechanism proven; no wider-query substitution); clips(s):", states.RunningMs, states.RunnableMs, states.SleepMs, tool.TraceStateNonIODStateWord(false), states.DStateMs, states.IOWaitMs, states.AccountedMs, coverage, states.SleepIOWaitMs)
+	}
+	if zh {
+		coverage = "覆盖完整"
+		if states.Coverage == "partial" {
+			coverage = "仅部分覆盖，未观测或未分类的时间不能按零处理"
+		}
+		compact = fmt.Sprintf("；本业务区间的线程状态：运行 %.3f 毫秒、等待调度 %.3f 毫秒、睡眠 %.3f 毫秒；D 和调度标记 IO 均为零；已计量 %.3f 毫秒（%s；不证明等待原因，不能替代为更宽查询窗的总量）；窗内裁段(秒)：", states.RunningMs, states.RunnableMs, states.SleepMs, states.AccountedMs, coverage)
+		if hasWaitBuckets {
+			compact = fmt.Sprintf("；本业务区间的线程状态(毫秒)：运行 %.3f、等待调度 %.3f、睡眠 %.3f、%s %.3f、D 标记 IO %.3f；已计量 %.3f（%s；睡眠中调度标记 IO 等待 %.3f 毫秒为包含项，不另加；不证等待原因，勿代入宽窗总量）；窗内裁段(秒)：", states.RunningMs, states.RunnableMs, states.SleepMs, tool.TraceStateNonIODStateWord(true), states.DStateMs, states.IOWaitMs, states.AccountedMs, coverage, states.SleepIOWaitMs)
+		}
+	}
+	if cuts := tool.TraceBusinessSpanSegmentPreview(record, &states, raw, len(legacy)-len(compact)); cuts != "" {
+		return compact + cuts
+	}
+	return legacy
+}
+
+func answerDocBusinessSpanSchedulerTotals(states tracequery.TraceSpanSchedulerStates, zh bool) string {
 	if states.Coverage == "unavailable" {
 		if zh {
 			return "；本业务区间的线程状态未能计量，不能按零处理，也不能借用更宽查询窗的状态总量"

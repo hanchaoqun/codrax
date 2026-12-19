@@ -28,6 +28,8 @@ type TraceSpanSchedulerStates struct {
 	HeadState         *TimelineHeadState                     `json:"head_state,omitempty"`
 	IntegrityFailure  string                                 `json:"integrity_failure,omitempty"`
 	Caveats           []string                               `json:"caveats,omitempty"`
+	// Only for live business display. Not a new native payload or measurement.
+	segments *spanSchedulerSegments
 }
 
 // Matches is a display-integrity check on a typed carrier, never a causal gate.
@@ -127,6 +129,7 @@ func stampTraceSpanSchedulerStates(idx *Index, q Query, spans []TraceSpanSummary
 		}
 		if !q.runCancel.fired() && measured.Matches(span.SourcePath, threadLabel(span.Thread), span.StartTs, span.EndTs) {
 			span.SchedulerStates = measured
+			measured.segments = sampleSpanSchedulerSegments(local, *span, tl)
 		}
 	}
 }
