@@ -93,10 +93,19 @@ func (m *MutableState) NativeTestRegistrationAuthorization() *NativeTestRegistra
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	g := m.nativeTestRegistrationAuthorization
-	if g == nil || g.contextDigest != m.nativeRegistrationContextDigestLocked() {
+	if g == nil || g.ID == "" || g.contextDigest != m.nativeRegistrationContextDigestLocked() {
 		return nil
 	}
 	return cloneNativeRegistrationAuthorization(g)
+}
+
+// Sibling tools run until the end of a response, even after a successful
+// registration. A spent grant can still deny probes, never authorize an emit.
+func (m *MutableState) NativeAssertionRepairOnly() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	g := m.nativeTestRegistrationAuthorization
+	return g.AssertionRepairOnly() && g.contextDigest == m.nativeRegistrationContextDigestLocked()
 }
 
 func (m *MutableState) RevokeNativeTestRegistrationAuthorization() {
@@ -172,6 +181,13 @@ func (m *MutableState) InstallNativeTestRegistration(plan *ChangePlan, authoriza
 	m.changePlan = plan
 	m.partialChangePlan = nil
 	m.nativeTestRegistrationAuthorization = nil
+	if current.AssertionRepairOnly() {
+		// Consume the token and all selectors. Keep only the scoped restriction
+		// until the controller revokes it at the dispatch boundary.
+		m.nativeTestRegistrationAuthorization = &NativeTestRegistrationAuthorization{
+			contextDigest: current.contextDigest, assertionRepairs: current.assertionRepairs,
+		}
+	}
 	return nil
 }
 

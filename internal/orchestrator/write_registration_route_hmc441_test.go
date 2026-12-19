@@ -11,7 +11,7 @@ import (
 
 // A real source verification and review have both exercised the owner. A
 // misdeclared native method and an unrelated caller assertion remain open.
-func registrationRoute441(t *testing.T, scenario string) controllerRegistrationFixture {
+func issuedRegistrationRoute441(t *testing.T, scenario string) controllerRegistrationFixture {
 	t.Helper()
 	f := newControllerRegistrationFixtureForDelivery(t, "slice-1")
 	o, p := f.o, f.source
@@ -74,7 +74,15 @@ func registrationRoute441(t *testing.T, scenario string) controllerRegistrationF
 		next.Batches[1].VerifyRef = next.Batches[0].VerifyRef
 	}
 	mu.SetWriteWorkflowRun(&next)
-	o.prepareNativeTestRegistration(p)
+	return f
+}
+
+func registrationRoute441(t *testing.T, scenario string) controllerRegistrationFixture {
+	t.Helper()
+	f := issuedRegistrationRoute441(t, scenario)
+	o := f.o
+	ctx, mu := o.busCtx, o.busCtx.Mutable
+	o.prepareNativeTestRegistration(f.source)
 	if mu.NativeTestRegistrationAuthorization() == nil || len(mu.NativeTestRegistrationIdentityChoices(ctx.RepoRoot)) != 1 {
 		t.Fatal("missing native registration capability")
 	}

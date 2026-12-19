@@ -95,21 +95,49 @@ func (o *Orchestrator) prepareNativeTestRegistration(prior *types.ChangePlan) {
 		return
 	}
 	report := mu.ChangeReport()
-	if report == nil || report.PlanID != delivery.SourcePlanID {
+	retry := prior == nil && report == nil
+	if retry {
+		prior, report = o.pendingRegistrationReview(delivery.SourcePlanID)
+	}
+	restrict := o.reviewExecutedAllTargets(prior, report, targets, retry)
+	if report == nil || report.PlanID != delivery.SourcePlanID || retry && !restrict {
 		report = o.loadWriteFinalReportChangeReport(delivery.SourcePlanID)
 	}
 	if grant := mu.NativeTestRegistrationAuthorization(); grant != nil {
 		mu.InstallNativeTestRegistrationIdentity(grant.ID, report)
-		if o.reviewExecutedAllTargets(prior, report, targets) {
+		if restrict {
 			mu.RestrictToNativeAssertionRepair(grant.ID, prior, report)
 		}
 	}
 }
 
+// An empty planning round clears both inputs. Reopen only the selected
+// verify-only predecessor of the still-unplanned batch, not the source's
+// earlier passing report. The ordinary execution checks still apply.
+func (o *Orchestrator) pendingRegistrationReview(sourceID string) (*types.ChangePlan, *types.ChangeReport) {
+	mu := o.busCtx.Mutable
+	run := mu.WriteWorkflowRun()
+	active := writeflow.PendingControllerProofPlanBatch(run)
+	if active == nil || len(active.DependsOn) != 1 || activeBatchHasVerifyFailureHandoff(mu, active.ID) ||
+		writeWorkflowActiveBatchHasFailedVerify(run) {
+		return nil, nil
+	}
+	review := activeWorkflowBatchForUpdate(run, active.DependsOn[0])
+	if review == nil || len(review.Attempts) == 0 {
+		return nil, nil
+	}
+	attempt := review.Attempts[len(review.Attempts)-1]
+	if attempt.Kind != "verify" || attempt.PlanID != sourceID || !isExactReportRef(attempt.ReportID) || attempt.ReportID != review.VerifyRef {
+		return nil, nil
+	}
+	report, _ := o.loadWorkflowAttemptReport(attempt)
+	return o.loadDurablePlanArtifact(sourceID), report
+}
+
 // Only narrow the second, explicitly issued hop after a completed review.
 // A missing report, a stale reference or a real execution gap keeps the
 // normal probe and registration choices. The review is not a new verdict.
-func (o *Orchestrator) reviewExecutedAllTargets(plan *types.ChangePlan, report *types.ChangeReport, targets []string) bool {
+func (o *Orchestrator) reviewExecutedAllTargets(plan *types.ChangePlan, report *types.ChangeReport, targets []string, retry bool) bool {
 	run := o.busCtx.Mutable.WriteWorkflowRun()
 	active := writeflow.CurrentProofPlanningBatch(run, false)
 	if active == nil || len(active.DependsOn) != 1 || plan == nil || plan.PatchEffect == nil ||
@@ -123,7 +151,11 @@ func (o *Orchestrator) reviewExecutedAllTargets(plan *types.ChangePlan, report *
 		len(review.Attempts) == 0 || review.Attempts[len(review.Attempts)-1].ReasonCode != "verification_proof_incomplete" {
 		return false
 	}
-	owner := o.reviewBatchSourceOwner(run, *review, plan, report, "unverified")
+	matches := tool.CurrentVerificationDeliveryMatches
+	if retry {
+		matches = tool.PendingRegistrationDeliveryMatches
+	}
+	owner := o.reviewBatchSourceOwnerWithDelivery(run, *review, plan, report, "unverified", matches)
 	if !sameReviewDeclarations(owner, plan) || owner.ID != plan.ID {
 		return false
 	}

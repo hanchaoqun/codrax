@@ -22,6 +22,10 @@ func (o *Orchestrator) reviewSourceOwner(run *types.WriteWorkflowRun, source *ty
 }
 
 func (o *Orchestrator) reviewBatchSourceOwner(run *types.WriteWorkflowRun, batch types.WriteWorkflowBatch, source *types.ChangePlan, report *types.ChangeReport, status string) *types.ChangePlan {
+	return o.reviewBatchSourceOwnerWithDelivery(run, batch, source, report, status, tool.CurrentVerificationDeliveryMatches)
+}
+
+func (o *Orchestrator) reviewBatchSourceOwnerWithDelivery(run *types.WriteWorkflowRun, batch types.WriteWorkflowBatch, source *types.ChangePlan, report *types.ChangeReport, status string, matches func(*types.BusContext, string, types.VerificationDeliverySnapshot) bool) *types.ChangePlan {
 	if source == nil || report == nil || source.ID != report.PlanID ||
 		!report.Passed || types.BehaviorContractVerificationStateConflict(source, report) {
 		return nil
@@ -40,7 +44,7 @@ func (o *Orchestrator) reviewBatchSourceOwner(run *types.WriteWorkflowRun, batch
 	applied := o.loadDurablePlanArtifact(d.SourcePlanID)
 	durable, ok := verificationSourcePlanDelivery(applied)
 	if !ok || !verificationDeliveriesEqual(d, durable) || verificationPhysicalRoot(applied.WorktreePath) != root ||
-		!tool.CurrentVerificationDeliveryMatches(o.busCtx, source.ID, d) {
+		!matches(o.busCtx, source.ID, d) {
 		return nil
 	}
 	return applied

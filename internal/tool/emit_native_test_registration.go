@@ -14,7 +14,30 @@ import (
 
 func nativeAssertionRepairOnly(ctx *types.BusContext) bool {
 	return ctx != nil && ctx.Mutable != nil && ctx.Mode.IsWrite() && ctx.PipelineStage == types.StagePlan &&
-		ctx.Mutable.NativeTestRegistrationAuthorization().AssertionRepairOnly()
+		ctx.Mutable.NativeAssertionRepairOnly()
+}
+
+// A fresh planning grant is the only live delivery binding after an empty
+// round. Checking it can restrict planning, never authorize verification.
+func PendingRegistrationDeliveryMatches(ctx *types.BusContext, planID string, delivery types.VerificationDeliverySnapshot) bool {
+	if ctx == nil || ctx.Mutable == nil || !delivery.Valid() || delivery.SourcePlanID != planID {
+		return false
+	}
+	g := ctx.Mutable.NativeTestRegistrationAuthorization()
+	if g == nil || ctx.Mutable.ChangePlan() != nil || g.Delivery.SourcePlanID != planID ||
+		verificationProbeExecutionDigest(g.Delivery) != verificationProbeExecutionDigest(delivery) {
+		return false
+	}
+	root, err := filepath.EvalSymlinks(ctx.RepoRoot)
+	if err != nil {
+		return false
+	}
+	if root, err = filepath.Abs(root); err != nil || root != g.RepositoryRoot {
+		return false
+	}
+	_, err = verificationDeliveryPhysicalCommit(ctx, root, delivery, true)
+	current := ctx.Mutable.NativeTestRegistrationAuthorization()
+	return err == nil && current != nil && current.ID == g.ID && ctx.Mutable.ChangePlan() == nil
 }
 
 func rejectAssertionRepairProbe(name string) types.ToolResult {
