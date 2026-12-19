@@ -1,8 +1,10 @@
 package skill
 
 import (
-	"github.com/hanchaoqun/codrax/internal/tracequery"
+	"slices"
 	"strings"
+
+	"github.com/hanchaoqun/codrax/internal/tracequery"
 )
 
 // Occupancy is a different ruler from full request latency or issue counts.
@@ -32,7 +34,17 @@ type TraceQueryViewTeaching struct {
 // TraceQueryViewTeachings returns the full view table in tool-schema enum
 // order. Every view the tool accepts has exactly one row here.
 func TraceQueryViewTeachings() []TraceQueryViewTeaching {
-	return []TraceQueryViewTeaching{
+	return slices.Clone(orderedViewTeachings)
+}
+
+// The schema owns presentation order. Keep all authored rows (including
+// duplicates or unknowns) visible to the one-to-one contract tests.
+var orderedViewTeachings = func() []TraceQueryViewTeaching {
+	order := make(map[string]int)
+	for i, name := range tracequery.CapabilityViewNames() {
+		order[name] = i + 1
+	}
+	rows := []TraceQueryViewTeaching{
 		{View: tracequery.ViewPacketDNS, When: tracequery.PacketDNSTeaching},
 		{View: tracequery.ViewPacketFlows, Params: "`source`/`path`, optional `packet_target_ip` and preview `limit`", When: tracequery.PacketFlowsTeaching},
 		{View: tracequery.ViewPacketInventory, Params: "`source`/`path` and optional `limit`; no Trace time, line or thread filters", When: tracequery.PacketInventoryTeaching},
@@ -142,7 +154,11 @@ func TraceQueryViewTeachings() []TraceQueryViewTeaching {
 			When: "one fixed line-backed bundle (wakeup chain, window stats, IPC graph, scheduler latency, blocking calls) over an already-selected window — unlike `recipe`, the included views do not adapt",
 		},
 	}
-}
+	slices.SortStableFunc(rows, func(a, b TraceQueryViewTeaching) int {
+		return order[a.View] - order[b.View]
+	})
+	return rows
+}()
 
 // RenderTraceQueryViewMatrix renders the full table as a single prose run
 // ("`view=\"x\"` for ..., ..., and `view=\"z\"` for ...") suitable for
