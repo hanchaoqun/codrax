@@ -14,6 +14,16 @@ type plannerProofPresentation struct {
 	grant *types.NativeTestRegistrationAuthorization
 }
 
+// A closed read budget does not change the proof routes. Recheck the
+// dispatch on each turn: the grant may have been revoked since the prompt.
+func plannerRegistrationAvailable(ctx *types.AgentContext) bool {
+	if ctx == nil || ctx.Mutable == nil {
+		return false
+	}
+	proof := currentPlannerProofPresentation(ctx, ctx.Mutable.WriteWorkflowRun())
+	return proof != nil && proof.grant != nil
+}
+
 func plannerNativeRegistrationFor(ctx *types.AgentContext, run *types.WriteWorkflowRun) *types.NativeTestRegistrationAuthorization {
 	if ctx == nil || ctx.Mutable == nil || run == nil || ctx.RepoRoot == "" {
 		return nil

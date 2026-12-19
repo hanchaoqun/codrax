@@ -1396,7 +1396,7 @@ func (e *plannerEvaluator) FilterToolSchemas(ctx *types.AgentContext, schemas []
 	allowed := plannerHandoffSynthesisMaterializationToolNames()
 	if e.proofFollowupMaterializationOnly {
 		allowed = plannerProofFollowupMaterializationToolNames()
-		if ctx != nil && ctx.Mutable != nil && plannerNativeRegistrationFor(ctx, ctx.Mutable.WriteWorkflowRun()) != nil {
+		if plannerRegistrationAvailable(ctx) {
 			allowed[emitPlanSkeletonToolName] = true
 		}
 		if e.proofFollowupReadAllowed() {
@@ -2049,7 +2049,7 @@ func (e *plannerEvaluator) ObserveToolResults(_ *types.AgentContext, obs LoopObs
 // convergence. The signal reads only typed tool names, current tool-surface
 // availability, and ToolRepair.Code values. It does not inspect request text,
 // model rationale, or natural-language summaries.
-func (e *plannerEvaluator) Observe(_ *types.AgentContext, obs LoopObservation) LoopSignal {
+func (e *plannerEvaluator) Observe(ctx *types.AgentContext, obs LoopObservation) LoopSignal {
 	if obs.Phase != PhaseMidLoop || e == nil {
 		return LoopSignal{}
 	}
@@ -2083,7 +2083,13 @@ func (e *plannerEvaluator) Observe(_ *types.AgentContext, obs LoopObservation) L
 	}
 	hint := "The planning read/repair budget for this batch is exhausted. Do not call repository-reading tools in this planning round. Use the typed handoff, prior tool results, and any validator rejection already visible to emit a bounded ChangePlan now via `emit_change_plan`, or use `emit_plan_skeleton` followed by `emit_plan_change` for a large plan. `run_tests` is available only as `dry_run=true` with a `verification_probe` object; `suite` remains a test selector and must not contain `python -c` or runner flags."
 	if e.proofFollowupMaterializationOnly {
-		hint = "The bounded current-file read allowance for this proof-follow-up dispatch is exhausted. Use the current worktree bytes, returned paths, and typed proof criteria already in context. No typed code-failure handoff authorizes source repair: do not call repository-reading tools or edit files in this planning round. Emit a proof plan now with `changes: []` and at least one `verification_probes[]` entry bound to the typed proof criteria; `run_tests` is available only as `dry_run=true` with a `verification_probe` object."
+		hint = "The bounded current-file read allowance for this proof-follow-up dispatch is exhausted. Do not read or edit files. Keep `changes: []`. "
+		if plannerRegistrationAvailable(ctx) {
+			hint += "For a directly checked contract, register `project_test_observations[]` only from an entire current test file already received. For target execution use a separate `verification_probes[]` plan; do not combine these routes. Neither replaces an independent command receipt. "
+		} else {
+			hint += "Bind at least one `verification_probes[]` entry to the typed proof criteria using current evidence. "
+		}
+		hint += "`run_tests` is available only as `dry_run=true` with a `verification_probe` object."
 	} else if e.verifyFailureRepairActive {
 		hint = "The typed verify-failure repair read/search budget for this batch is exhausted. Do not call repository-reading tools in this planning round. Use the verify-failure handoff, failure observations, prior tool results, and current visible bytes to emit the smallest replacement ChangePlan that addresses the failed build/test signal, or emit a no-change/probe plan only when the typed evidence proves source repair is unnecessary. `run_tests` is available only as `dry_run=true` with a `verification_probe` object; ordinary command execution remains unavailable in planning."
 	}
