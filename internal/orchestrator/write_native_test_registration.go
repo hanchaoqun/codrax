@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"reflect"
+	"slices"
 
 	"github.com/hanchaoqun/codrax/internal/tool"
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -98,7 +100,68 @@ func (o *Orchestrator) prepareNativeTestRegistration(prior *types.ChangePlan) {
 	}
 	if grant := mu.NativeTestRegistrationAuthorization(); grant != nil {
 		mu.InstallNativeTestRegistrationIdentity(grant.ID, report)
+		if o.reviewExecutedAllTargets(prior, report, targets) {
+			mu.RestrictToNativeAssertionRepair(grant.ID, prior, report)
+		}
 	}
+}
+
+// Only narrow the second, explicitly issued hop after a completed review.
+// A missing report, a stale reference or a real execution gap keeps the
+// normal probe and registration choices. The review is not a new verdict.
+func (o *Orchestrator) reviewExecutedAllTargets(plan *types.ChangePlan, report *types.ChangeReport, targets []string) bool {
+	run := o.busCtx.Mutable.WriteWorkflowRun()
+	active := writeflow.CurrentProofPlanningBatch(run, false)
+	if active == nil || len(active.DependsOn) != 1 || plan == nil || plan.PatchEffect == nil ||
+		report == nil || len(targets) == 0 || len(plan.VerificationProbes) == 0 ||
+		!slices.Equal(targets, active.ExpectedPaths) || !slices.Equal(targets, planSourceRepairPaths(plan, 0)) {
+		return false
+	}
+	review := activeWorkflowBatchForUpdate(run, active.DependsOn[0])
+	if review == nil || review.PlanID != "" || review.ExecutionMode != types.WriteWorkflowBatchExecutionVerifyOnly ||
+		review.Status != types.WriteWorkflowBatchComplete || !slices.Equal(review.ExpectedPaths, targets) ||
+		len(review.Attempts) == 0 || review.Attempts[len(review.Attempts)-1].ReasonCode != "verification_proof_incomplete" {
+		return false
+	}
+	owner := o.reviewBatchSourceOwner(run, *review, plan, report, "unverified")
+	if !sameReviewDeclarations(owner, plan) || owner.ID != plan.ID {
+		return false
+	}
+	// A reviewed row alone is not an original execution. Rejoin it to
+	// the exact selected source attempt before restricting a later dispatch.
+	batch := workflowReportOwningBatch(run, owner.ID)
+	attempt, ok := selectedWorkflowReportAttempt(run, owner.ID)
+	if !ok || batch == nil || !isExactReportRef(attempt.ReportID) {
+		return false
+	}
+	original, _ := o.loadWorkflowAttemptReport(attempt)
+	if original == nil || !original.Passed || !o.selectedReviewReport(*batch, owner.ID, "passed", original) {
+		return false
+	}
+	for _, probe := range types.ChangePlanVerificationProbes(plan) {
+		if !types.VerificationProbeUsesExecutionOnlyWitness(probe.Language) || probe.ExpectsBaselineFailure ||
+			len(types.ResolveVerificationProbeTargetExecution(plan, probe, report).Paths) == 0 ||
+			len(types.ResolveVerificationProbeTargetExecution(owner, probe, original).Paths) == 0 {
+			return false
+		}
+		for _, cmd := range report.ExecutedCommands {
+			e := cmd.ProbeExecution
+			if e == nil || e.TargetExecution == nil || e.TargetExecution.ProbeID != probe.ID {
+				continue
+			}
+			if cmd.ReviewedProbeReportID != attempt.ReportID || !slices.ContainsFunc(original.ExecutedCommands, func(c types.ExecutedCommand) bool {
+				return c.ReviewedProbeReportID == "" && reflect.DeepEqual(c.ProbeExecution, e)
+			}) {
+				return false
+			}
+		}
+	}
+	for _, path := range targets {
+		if reviewExecutedTarget(owner, report, "path:"+path, path, "", "") == nil {
+			return false
+		}
+	}
+	return true
 }
 
 func (o *Orchestrator) authorizeNativeTestRegistrationVerification(plan *types.ChangePlan) error {

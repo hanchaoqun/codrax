@@ -288,6 +288,9 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 	if ctx == nil || ctx.Mutable == nil {
 		return errResult(t.Name(), "run_tests requires a writable run context (the orchestrator did not provide one)"), nil
 	}
+	if nativeAssertionRepairOnly(ctx) {
+		return rejectAssertionRepairProbe(t.Name()), nil
+	}
 	ctx = nativeRegistrationPhysicalExecutionContext(ctx)
 
 	var p runTestsParams

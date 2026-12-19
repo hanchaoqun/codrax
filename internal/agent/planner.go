@@ -876,10 +876,14 @@ func (e *plannerEvaluator) buildProofFollowupMaterializationSection(ctx *types.A
 	var b strings.Builder
 	b.WriteString("## Verification proof materialization\n\n")
 	b.WriteString("Typed workflow state marks this active batch as a verification proof follow-up over an already-applied worktree, with no typed code-failure handoff currently authorizing repair. Keep `changes: []`. Do not create or edit production, test, fixture, documentation, or other auxiliary files to manufacture proof; any file repair requires a separate impact batch or a same-batch typed verification-failure handoff.\n")
-	if proof.grant != nil {
+	if proof.grant.AssertionRepairOnly() {
+		fmt.Fprintf(&b, "Changed targets already executed. Only existing-test registration is available. Read the entire current unittest file and receive it in a model turn. Emit project_test_observations using test_path and an offered assertion_ref or exact assertion_suite/assertion_id. Review all pending contract_refs for their original files: %s. Bind only directly tested inputs and results. No probes or dry runs. Verification runs the tests again; unsupported assertions stay unverified.\n", strings.Join(proof.grant.AssertionRepairRefs(), ", "))
+	} else if proof.grant != nil {
 		b.WriteString("This dispatch permits read-only existing-test registration: first read each entire existing Python unittest file and receive its contents in a model turn. For fresh_verification_evidence_required, prefer registration when a method directly checks the contract: emit `project_test_observations[]` with test_path, existing contract_refs, and an offered assertion_ref or the exact assertion_suite/assertion_id pair. It is not a test pass: verification must execute these exact tests again. No additional metadata fields are needed. Registration and probes are separate; do not combine these two plan shapes. Do not change contracts. Registration does not replace verification_probe_required. Only a matching independent receipt, not a test or probe, can establish independent_command_receipt_required.\n")
 	}
-	b.WriteString("A separate `verification_probes[]` plan can execute changed code and bind target-execution criteria. For behavior proof, the selected runtime must emit a compatible assertion witness. Python plain probes are execution-only: if no applicable native assertion or other authorized assertion witness is available, retain any execution evidence and leave behavior unverified.\n")
+	if !proof.grant.AssertionRepairOnly() {
+		b.WriteString("A separate `verification_probes[]` plan can execute changed code and bind target-execution criteria. For behavior proof, the selected runtime must emit a compatible assertion witness. Python plain probes are execution-only: if no applicable native assertion or other authorized assertion witness is available, retain any execution evidence and leave behavior unverified.\n")
+	}
 	fmt.Fprintf(&b, "Before forming the verification plan, use bounded `read_file` calls if needed to inspect the current worktree's changed code, relevant tests, and necessary project metadata. Use the current repository root and returned source paths; do not assume prior plan summaries contain current bytes. This dispatch allows up to %d successful reads or %d failed reads; the next turn closes reads when either count is reached, including all calls already admitted in the same tool batch. Rejected plan submissions do not refresh this allowance. Repository search and source writes remain unavailable in this proof-only lane.\n", plannerHandoffSynthesisBaseReadBudget, plannerReadFailureBudget)
 	if len(batch.ExpectedPaths) > 0 {
 		fmt.Fprintf(&b, "- expected_paths: %s\n", strings.Join(batch.ExpectedPaths, ", "))
@@ -1398,6 +1402,9 @@ func (e *plannerEvaluator) FilterToolSchemas(ctx *types.AgentContext, schemas []
 		allowed = plannerProofFollowupMaterializationToolNames()
 		if plannerRegistrationAvailable(ctx) {
 			allowed[emitPlanSkeletonToolName] = true
+			if ctx.Mutable.NativeTestRegistrationAuthorization().AssertionRepairOnly() {
+				delete(allowed, "run_tests")
+			}
 		}
 		if e.proofFollowupReadAllowed() {
 			allowed["read_file"] = true
@@ -2084,12 +2091,17 @@ func (e *plannerEvaluator) Observe(ctx *types.AgentContext, obs LoopObservation)
 	hint := "The planning read/repair budget for this batch is exhausted. Do not call repository-reading tools in this planning round. Use the typed handoff, prior tool results, and any validator rejection already visible to emit a bounded ChangePlan now via `emit_change_plan`, or use `emit_plan_skeleton` followed by `emit_plan_change` for a large plan. `run_tests` is available only as `dry_run=true` with a `verification_probe` object; `suite` remains a test selector and must not contain `python -c` or runner flags."
 	if e.proofFollowupMaterializationOnly {
 		hint = "The bounded current-file read allowance for this proof-follow-up dispatch is exhausted. Do not read or edit files. Keep `changes: []`. "
-		if plannerRegistrationAvailable(ctx) {
-			hint += "For a directly checked contract, register `project_test_observations[]` only from an entire current test file already received. For target execution use a separate `verification_probes[]` plan; do not combine these routes. Neither replaces an independent command receipt. "
+		registration := plannerRegistrationAvailable(ctx)
+		if registration && ctx.Mutable.NativeTestRegistrationAuthorization().AssertionRepairOnly() {
+			hint += "Register only directly checked project_test_observations from an entire current test file already received. No probes or dry runs. Leave unsupported assertions unverified."
 		} else {
-			hint += "Bind at least one `verification_probes[]` entry to the typed proof criteria using current evidence. "
+			if registration {
+				hint += "For a directly checked contract, register `project_test_observations[]` only from an entire current test file already received. For target execution use a separate `verification_probes[]` plan; do not combine these routes. Neither replaces an independent command receipt. "
+			} else {
+				hint += "Bind at least one `verification_probes[]` entry to the typed proof criteria using current evidence. "
+			}
+			hint += "`run_tests` is available only as `dry_run=true` with a `verification_probe` object."
 		}
-		hint += "`run_tests` is available only as `dry_run=true` with a `verification_probe` object."
 	} else if e.verifyFailureRepairActive {
 		hint = "The typed verify-failure repair read/search budget for this batch is exhausted. Do not call repository-reading tools in this planning round. Use the verify-failure handoff, failure observations, prior tool results, and current visible bytes to emit the smallest replacement ChangePlan that addresses the failed build/test signal, or emit a no-change/probe plan only when the typed evidence proves source repair is unnecessary. `run_tests` is available only as `dry_run=true` with a `verification_probe` object; ordinary command execution remains unavailable in planning."
 	}

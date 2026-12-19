@@ -18,6 +18,7 @@ type NativeTestRegistrationAuthorization struct {
 	contextDigest                      string
 	identitySnapshot                   string                     // bounded historical display only; never serialized
 	identityChoices                    []NativeTestIdentityChoice // dispatch-local selectors, not evidence
+	assertionRepairs                   []nativeAssertionRepair    // nonempty only on a proven assertion-only retry
 }
 
 type nativeTestRegistrationExecution struct{ digest, root, contextDigest string }
@@ -32,6 +33,7 @@ func cloneNativeRegistrationAuthorization(in *NativeTestRegistrationAuthorizatio
 	_ = json.Unmarshal(body, &out.Contracts)
 	out.TargetPaths = append([]string(nil), in.TargetPaths...)
 	out.identityChoices = append([]NativeTestIdentityChoice(nil), in.identityChoices...)
+	out.assertionRepairs = append([]nativeAssertionRepair(nil), in.assertionRepairs...)
 	return &out
 }
 
@@ -115,6 +117,15 @@ func (m *MutableState) InstallNativeTestRegistration(plan *ChangePlan, authoriza
 		len(plan.SupersededBehaviorContracts) != 0 || len(plan.SupersededBehaviorContractIDs) != 0 ||
 		nativeRegistrationHash(plan.BehaviorContracts) != nativeRegistrationHash(g.Contracts) {
 		return fmt.Errorf("registration may only bind existing tests to the unchanged active contracts")
+	}
+	if g.AssertionRepairOnly() {
+		for _, row := range plan.ProjectTestObservations {
+			for _, ref := range row.ContractRefs {
+				if !g.allowsAssertionRepair(row.TestPath, ref) {
+					return fmt.Errorf("this registration can repair only pending declarations for the same test file")
+				}
+			}
+		}
 	}
 	// Read checks acquire their own lock; the generation is checked again in
 	// the publication critical section so a reset cannot lend an old read.

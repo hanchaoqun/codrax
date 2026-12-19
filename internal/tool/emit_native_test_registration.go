@@ -12,6 +12,17 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+func nativeAssertionRepairOnly(ctx *types.BusContext) bool {
+	return ctx != nil && ctx.Mutable != nil && ctx.Mode.IsWrite() && ctx.PipelineStage == types.StagePlan &&
+		ctx.Mutable.NativeTestRegistrationAuthorization().AssertionRepairOnly()
+}
+
+func rejectAssertionRepairProbe(name string) types.ToolResult {
+	const detail = "Changed targets already executed. A Python probe cannot repair the outstanding native assertions. Read the entire current test file and register only directly checked project_test_observations with changes: []; leave unsupported assertions unverified."
+	return rejectPlanToolResult(name, name+" rejected: "+detail,
+		planRepairPackFromReason(name, "native_assertion_repair_only", detail, []string{"$.project_test_observations"}, nil))
+}
+
 // Both structured exits use one atomic publication path. This is a new
 // controller-authorized, read-only registration, not a relaxed source plan or
 // a probe-only sentinel. Nothing below edits source, tests or old reports.
