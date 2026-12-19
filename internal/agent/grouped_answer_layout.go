@@ -60,13 +60,16 @@ func groupedAnswerLayout(ctx *types.AgentContext, view *types.AnswerSemanticView
 		return ""
 	}
 	if !key && len(untyped) > 0 {
-		// Without an explicit group axis, use only the table chosen by
-		// investigation and authorized for this exact display dimension.
-		for _, r := range investigationRosterSelections(ctx, view) {
+		// Both lanes record explicit table choices. An inspection can
+		// suggest layout, not discharge an investigation roster. Keep the
+		// bindings independent and never combine their evidence receipts.
+		c := view.RuntimeMeasurementContract
+		inspected, _ := types.BindInvestigationNativeFactHandoff(ctx.Mutable.AcceptedInvestigationNativeFactHandoff(), c)
+		for _, r := range append(investigationRosterSelections(ctx, view), inspected...) {
 			if !r.BoundTable.SupportsGroupedLayout(rm) {
 				continue
 			}
-			for _, index := range view.RuntimeMeasurementContract.NativeDisplayDimensionsForSelector(r.ObservationID, r.View) {
+			for _, index := range c.NativeDisplayDimensionsForSelector(r.ObservationID, r.View) {
 				if slices.Contains(untyped, index) {
 					return jointTableTeaching(zh)
 				}

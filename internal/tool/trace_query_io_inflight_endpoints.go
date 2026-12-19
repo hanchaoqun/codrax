@@ -110,7 +110,7 @@ func ioResidenceNote(r *tracequery.IOInFlightResidenceRange, count int) string {
 	if r == nil || count <= 0 || !(0 <= r.Min && r.Min <= r.Max) || math.IsInf(r.Max, 0) {
 		return ""
 	}
-	return fmt.Sprintf("完整驻留 %.12g–%.12g ms（未裁窗）；", r.Min, r.Max)
+	return fmt.Sprintf("完整驻留 %.12g–%.12g ms（未裁窗，发起到完成；跨窗时不同于窗内贡献）；", r.Min, r.Max)
 }
 
 const ioDepthBoundary = "面积逐笔累计，并集只计一次。零贡献仅指本组没有已配对请求在途。未证明 RQ 与 BIO 逐笔对应或彼此独立，不跨层合计。峰值不代表设备排队深度；不能据此判断设备排队与否、忙闲或线程等待。"
