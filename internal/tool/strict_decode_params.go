@@ -69,7 +69,7 @@ func appendStrictDecodeUnknownFieldCensus(res *types.ToolResult, retErr *error, 
 		return
 	}
 	entries := strictDecodeUnknownLocations(normalized, dst)
-	if len(placement) == 1 && len(hints) == 0 && placement[0].teach(res, retErr, normalized, entries) {
+	if len(placement) == 1 && strictDecodeHintFor(hints, field, normalized) == nil && placement[0].teach(res, retErr, normalized, entries) {
 		return
 	}
 	census := strictDecodeCensusMessages(entries)

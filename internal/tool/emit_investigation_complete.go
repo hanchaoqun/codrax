@@ -155,7 +155,7 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 			"result_kind": {
 				"type": "string",
 				"enum": ["resolved", "absence", "unresolved"],
-				"description": "Structured terminal disposition for this investigation. Use 'resolved' when the evidence supports an honest positive/citable answer. Optional details can remain unproven and should retain their caveats. Use 'absence' only for a supported zero / no-such-target / nothing-found answer with absence_justification. Use 'unresolved' only when the single-frame dominant-sleep completion check identifies a missing wait/completion link after focused follow-up; name that gap in reason."
+				"description": "Top-level terminal disposition, alongside confidence. Use 'resolved' when the evidence supports an honest positive/citable answer. Optional details can remain unproven and should retain their caveats. Use 'absence' only for a supported zero / no-such-target / nothing-found answer with absence_justification. Use 'unresolved' only when the single-frame dominant-sleep completion check identifies a missing wait/completion link after focused follow-up; name that gap in reason."
 			},
 			"absence_justification": {
 				"type": "string",
@@ -2123,7 +2123,10 @@ func decodeEmitInvestigationCompleteParamsStrict(ctx *types.BusContext, name str
 	// Resolve the current offer lazily, only on a misplaced key. An omitted
 	// handoff or display selector cannot be taught from the static schema.
 	available := sync.OnceValue(func() bool { return len(NativeFactHandoffChoices(ctx)) > 0 })
-	placement := strictDecodePlacement{schema: schema, offered: func(container, key string) bool {
+	placement := strictDecodePlacement{schema: schema, submitted: params, offered: func(container, key string) bool {
+		if container == "" {
+			return key != "repair_patch" && (key != "native_fact_handoff" || available())
+		}
 		return container == "native_fact_handoff" && available() &&
 			(key != "answer_display" || len(NativeFactAnswerDisplayChoices(ctx)) > 0)
 	}}

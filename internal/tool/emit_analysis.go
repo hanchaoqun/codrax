@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1321,6 +1322,7 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 		}, nil
 	}
 
+	submitted := params
 	params = applyStructuredPayloadCompatWithLegacyStringFieldRepair(t.Name(), params, t.Parameters(),
 		"answer_subject",
 		"predicates",
@@ -1381,7 +1383,11 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 		compatWarnings = append(compatWarnings, warnings...)
 	}
 	var p emitAnalysisParams
-	if _, decodeFailure, err := decodeStrictNormalizedToolParams(t.Name(), params, &p, emitAnalysisMisplacedHints); err != nil {
+	bound := sync.OnceValue(func() []string { return FrameAnalysisBoundFields(ctx) })
+	placement := strictDecodePlacement{schema: t.Parameters(), submitted: submitted, offered: func(container, key string) bool {
+		return container == "" && !slices.Contains(bound(), key)
+	}}
+	if _, decodeFailure, err := decodeStrictNormalizedToolParams(t.Name(), params, &p, emitAnalysisMisplacedHints, placement); err != nil {
 		return *decodeFailure, err
 	}
 	var presenceObject map[string]json.RawMessage
@@ -5444,7 +5450,7 @@ func parseRuntimeTargetProfile(raw string, runtimeRequestDeclared bool, p *emitR
 			return nil, "runtime_target_profile named_target requires source_quote copied verbatim from the current request", nil
 		}
 		if len(targets) == 0 {
-			return nil, "runtime_target_profile named_target requires at least one structurally valid runtime_targets entry; emit the named process/thread instead of omitting it", nil
+			return nil, "runtime_target_profile named_target requires at least one structurally valid runtime_targets entry; emit the named process/thread in the top-level $.runtime_targets array alongside $.runtime_target_profile", nil
 		}
 		for i, target := range targets {
 			if strings.TrimSpace(target.Source) != "user_explicit" {

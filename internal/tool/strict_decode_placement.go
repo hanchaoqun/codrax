@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -12,7 +13,10 @@ import (
 // schema locates fields; neither a partial error roster nor a same-name leaf
 // in the bounded handoff descriptor is sufficient to establish uniqueness.
 type strictDecodePlacement struct {
-	schema  json.RawMessage
+	schema json.RawMessage
+	// Before compatibility normalization, which may fold repeated keys.
+	submitted json.RawMessage
+	// Empty container denotes a root field.
 	offered func(container, key string) bool
 }
 
@@ -31,7 +35,9 @@ func (p strictDecodePlacement) teach(res *types.ToolResult, retErr *error, raw j
 		i := strings.LastIndexByte(path, '.')
 		parent, key := path[:i], path[i+1:]
 		_, seen := owners[key]
-		if seen || strings.Count(parent, ".") != 1 || strings.Contains(parent, "[") {
+		if !seen && parent == "$" {
+			owners[key] = "$"
+		} else if seen || strings.Count(parent, ".") != 1 || strings.Contains(parent, "[") {
 			owners[key] = "" // multiple owners, a deeper key, or an array item
 		} else {
 			owners[key] = strings.TrimPrefix(parent, "$.")
@@ -42,6 +48,11 @@ func (p strictDecodePlacement) teach(res *types.ToolResult, retErr *error, raw j
 	var other []strictDecodeUnknown
 	// Unlike map decoding, this retains repeated keys and competing values.
 	properties, valid := traceRootCauseRawProperties(raw)
+	var original []traceRootCauseRawProperty
+	normalized := p.submitted != nil && !bytes.Equal(p.submitted, raw)
+	if normalized {
+		original, _ = traceRootCauseRawProperties(p.submitted)
+	}
 	for _, entry := range entries {
 		if len(paths) < strictDecodeRosterCap {
 			path := entry.path
@@ -50,9 +61,22 @@ func (p strictDecodePlacement) teach(res *types.ToolResult, retErr *error, raw j
 			}
 			paths = append(paths, path)
 		}
+		// Only a direct object child with a unique root owner qualifies.
+		// In particular, do not flatten array members or patch pointers.
+		if container, leaf, ok := strings.Cut(entry.path, "."); ok && !entry.topLevel &&
+			owners[leaf] == "$" && fields["$."+container] && p.offered("", leaf) && p.offered("", container) {
+			source, target := "$."+entry.path, "$."+leaf
+			if !valid || !strictDecodeSoleNestedSource(properties, container, leaf) ||
+				(normalized && !strictDecodeSoleNestedSource(original, container, leaf)) {
+				conflicts = append(conflicts, source+" conflicts with "+target)
+			} else {
+				moves = append(moves, source+" -> "+target)
+			}
+			continue
+		}
 		key := entry.path
 		parent := owners[key]
-		if !entry.topLevel || parent == "" || !p.offered(parent, key) {
+		if !entry.topLevel || parent == "" || parent == "$" || !p.offered(parent, key) {
 			other = append(other, entry)
 			continue
 		}
@@ -86,6 +110,33 @@ func (p strictDecodePlacement) teach(res *types.ToolResult, retErr *error, raw j
 		*retErr = fmt.Errorf("%w; %s", *retErr, res.Repair.Hint)
 	}
 	return true
+}
+
+// There must be one exact source and no root value, even null. Two
+// different objects carrying the same leaf are not a choice we can make.
+func strictDecodeSoleNestedSource(root []traceRootCauseRawProperty, parent, key string) bool {
+	var seenParent, seenSource bool
+	for _, field := range root {
+		if strings.EqualFold(field.key, key) {
+			return false
+		}
+		if strings.EqualFold(field.key, parent) {
+			if seenParent || field.key != parent {
+				return false
+			}
+			seenParent = true
+		}
+		children, _ := traceRootCauseRawProperties(field.value)
+		for _, child := range children {
+			if strings.EqualFold(child.key, key) {
+				if seenSource || field.key != parent || child.key != key {
+					return false
+				}
+				seenSource = true
+			}
+		}
+	}
+	return seenSource
 }
 
 // encoding/json accepts case-folded names too. A null, a wrong-shaped
