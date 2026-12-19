@@ -249,10 +249,12 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 	measurementNotes := runtimeMeasurementNoteNavigation{}
 	samplingPreviews := map[string]samplingTablePreview{}
 	measurementPreviews := map[string]runtimeMeasurementPublishedPreview{}
-	contentDictionary := runtimeMeasurementContentDictionary{identity: ctx.AnswerRequestIdentity, sources: contentSources}
+	groups := measurementGroupNavigation{roles: groupRoles, reuse: groupReuse}
+	contentDictionary := runtimeMeasurementContentDictionary{identity: ctx.AnswerRequestIdentity, sources: contentSources, groups: groups}
 	sourcePresentations := runtimeMeasurementSourceNavigation{}
 	previewRows := 0
-	for i, table := range choices {
+	for _, i := range groups.order(choices, budgetKeys) {
+		table := choices[i]
 		writtenNotes := map[string]bool{}
 		sourceTitle := sourcePresentations.selectorWithIdentity(&b, table, ctx.AnswerRequestIdentity)
 		if automatic[table.ObservationID+"\x00"+string(table.View)] {
@@ -342,6 +344,7 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 		}
 		key := previewKeys[i]
 		if prior, found := measurementPreviews[key]; key != "" && found {
+			sourceTitle += groups.suffix(table, prior.rows)
 			// Only an actually written representative can be referenced. The
 			// alias inherits the identical partial row/notes preview, not the
 			// unabridged table's completeness or the other query's authority.
@@ -349,6 +352,7 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 				publication.observeMeasurementView(table, false)
 				continue
 			}
+			groups.published(table)
 			detail := publication.measurementViewPresentation(prior.table)
 			publication.observeMeasurementViewDetails(table, detail.rowsComplete, detail.notesComplete)
 			if prior.rows > 0 {
@@ -375,11 +379,8 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 		// Share only exact note bytes, independently of table equivalence.
 		// Definitions precede the selector, so references never depend on a
 		// later record. The original table and its receipt are unchanged.
-		groupKey := investigationOfferedView{table.ObservationID, table.View}
-		if scope := investigationGroupNavigation(table, len(rows), groupRoles[groupKey]); scope != "" {
-			sourceTitle += scope + groupReuse[groupKey]
-			delete(groupReuse, groupKey)
-		}
+		sourceTitle += groups.suffix(table, len(rows))
+		groups.published(table)
 		generalNotes := measurementGeneralNotes(table)
 		scopeNotes := generalNotes[:min(2, len(generalNotes))]
 		var boundaryNotes []string

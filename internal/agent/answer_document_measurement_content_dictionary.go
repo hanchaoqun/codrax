@@ -171,6 +171,7 @@ type runtimeMeasurementContentPreview struct {
 }
 
 type runtimeMeasurementContentDictionary struct {
+	groups  measurementGroupNavigation
 	bodies  map[string]runtimeMeasurementContentPreview
 	data    map[string]runtimeMeasurementContentPreview
 	queries map[string]string
@@ -247,7 +248,8 @@ func (d *runtimeMeasurementContentDictionary) write(b *strings.Builder, w runtim
 			}
 		}
 	}
-	navigation := fmt.Sprintf("- observation_id=%q view=%q label=%q%s; query_receipt=%s; content_ref=%s; output_rows=%d; preview_omitted_rows=%d\n", table.ObservationID, table.View, table.Label, sourceTitle, queryRef, contentRef, len(table.Rows), len(table.Rows)-count)
+	title := sourceTitle + d.groups.suffix(table, count)
+	navigation := fmt.Sprintf("- observation_id=%q view=%q label=%q%s; query_receipt=%s; content_ref=%s; output_rows=%d; preview_omitted_rows=%d\n", table.ObservationID, table.View, table.Label, title, queryRef, contentRef, len(table.Rows), len(table.Rows)-count)
 	if table.MemberSet != nil {
 		raw, _ := json.Marshal(table.MemberSet)
 		navigation += "  member_set=" + string(raw) + "\n"
@@ -271,6 +273,7 @@ func (d *runtimeMeasurementContentDictionary) write(b *strings.Builder, w runtim
 	}
 	b.WriteString(body)
 	publication.writePresentationNavigationCharged(b, writtenDefinition+navigation, len(definition)+len(navigation))
+	d.groups.published(table)
 	d.identity.Commit(definitionUses)
 	if d.bodies == nil {
 		d.bodies = map[string]runtimeMeasurementContentPreview{}

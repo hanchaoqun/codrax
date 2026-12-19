@@ -10,7 +10,7 @@ import (
 
 // This applies equally to legacy reason, structured interpretation, prose
 // and diagrams. It describes a producer's rows, never a model input field.
-const investigationGroupScopeTeaching = "Per source/window/view use original zero-based indices, not preview positions. Rows before detail_rows use detail_by; later subtotals use subtotal_by. subtotal_matches lists retained details matching ALL subtotal keys, not a sum. Keep those keys in every conclusion, including the summary. No global inference from a row. Explain differences without copying the table into aggregate_facts or prose."
+const investigationGroupScopeTeaching = "Per source/window/view use original zero-based indices, not preview positions. Before detail_rows use detail_by; subtotals retain ONLY subtotal_by, never a dropped label. subtotal_matches links retained details by ALL subtotal keys, not addition. Keep keys even in summaries: row peaks, ranges and gaps are not global. Explain differences; don't copy rows into aggregate_facts or prose."
 
 // Derive navigation only from a current, whole producer table. The keys
 // surviving a roll-up are producer coordinates, not subtotal captions or
@@ -65,6 +65,47 @@ func investigationGroupNavigation(t types.RuntimeMeasurementTable, shown int, ro
 		text += "; checked_as=" + role
 	}
 	return text
+}
+
+// Roles belong to selectors, not shared bodies. Keep the roster fallback
+// until the complete navigation entry actually reaches the model.
+type measurementGroupNavigation struct {
+	roles map[investigationOfferedView]string
+	reuse map[investigationOfferedView]string
+}
+
+func (g measurementGroupNavigation) suffix(t types.RuntimeMeasurementTable, shown int) string {
+	k := investigationOfferedView{t.ObservationID, t.View}
+	if scope := investigationGroupNavigation(t, shown, g.roles[k]); scope != "" {
+		return scope + g.reuse[k]
+	}
+	return ""
+}
+
+func (g measurementGroupNavigation) published(t types.RuntimeMeasurementTable) {
+	delete(g.reuse, investigationOfferedView{t.ObservationID, t.View})
+}
+
+// Allocate rows in the original producer order. Only after that, give
+// explicitly checked groups first access to the shared navigation budget.
+// A referenced preview and all its aliases stay in their original relative
+// order: the first definition owns the allocation even if selected later.
+func (g measurementGroupNavigation) order(tables []types.RuntimeMeasurementTable, keys []string) []int {
+	selected := make(map[string]bool)
+	for i, t := range tables {
+		if keys[i] != "" && g.roles[investigationOfferedView{t.ObservationID, t.View}] != "" {
+			selected[keys[i]] = true
+		}
+	}
+	order := make([]int, 0, len(tables))
+	for _, first := range []bool{true, false} {
+		for i, key := range keys {
+			if selected[key] == first {
+				order = append(order, i)
+			}
+		}
+	}
+	return order
 }
 
 func explorerGroupLegend(rows []explorerNativeRowChoice, visible []int, remaining int) string {
