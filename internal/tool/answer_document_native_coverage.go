@@ -3,6 +3,9 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/mermaidcompat"
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -33,7 +36,7 @@ func runtimeDiagramUnmappedParticipantTeaching(rows []RuntimeDiagramRelation, rm
 		return ""
 	}
 	data, _ := json.Marshal(participants)
-	return fmt.Sprintf("requested_native_identity_unverified=%s: the missing proof is the mapping of these requested business roles to observed threads, not the existence of the separately listed verified event pairs. Keep the unproven participant boundary; do not describe it as missing wakeup evidence or delete proved arrows. For an already-authored lane that independently has an exact verified event anchor, the exact requested identity may occupy its first label line with the complete observed thread label on a second <br/> line; this is presentation only and still requires the unproven role boundary. Preserve that lane's node ID, notes and anchors rather than creating a duplicate. A label alone cannot choose a native thread or certify its business role.\n", data)
+	return fmt.Sprintf("requested_native_identity_unverified=%s: the missing proof is the mapping of these requested roles to observed threads, not the existence of the separately listed verified event pairs. Keep the unproven boundary and proved arrows. A sequence lifeline with a distinct verified native anchor per message may show the exact requested identity first and its complete observed thread label on a second <br/> line. Match numeric thread IDs. Preserve that lane's node ID, notes and anchors rather than creating a duplicate. This display never proves a business role.\n", data)
 }
 
 // Called only after participant coverage accepts the document. This is a
@@ -83,4 +86,76 @@ func runtimeThreadDiagramRelationProved(rows []RuntimeDiagramRelation, anchor ty
 		}
 	}
 	return false
+}
+
+// A single requested role has no requested participant graph to separate
+// from local incidence. Keep the mapping unproved on a shared lifeline only
+// when every arrow touching that role independently belongs to that same
+// observed thread. Neither a lookup nor a display label grants a binding.
+func nativeBoundaryOnVerifiedLifeline(doc *types.AnswerDocumentV2, blockIndex int, surfaces []string, participant string, rows []RuntimeDiagramRelation, rm *types.RequestModel) bool {
+	block := doc.Blocks[blockIndex]
+	if block.Diagram.Kind != types.DiagramSequence || !slices.Contains(RuntimeDiagramUnmappedRequestedParticipants(rows, rm), participant) {
+		return false
+	}
+	for i, other := range doc.Blocks {
+		if i != blockIndex && diagramParticipantBlockHasVisibleIncidentEdge(other, surfaces) {
+			return false
+		}
+	}
+	bindings, err := runtimeDiagramParticipantBindings(block, rows)
+	if err != nil {
+		return false
+	}
+	labels := diagramEvidenceNodeLabels(block.Diagram.Body, block.Diagram.Kind)
+	// An unrelated anchor, or another arrow with the same endpoints,
+	// cannot witness this message. Match block-local occurrences one to one.
+	type message struct{ from, to, label string }
+	needed := map[message]int{}
+	var host string
+	for _, edge := range mermaidcompat.ParseEdges(block.Diagram.Body) {
+		incident := false
+		for _, node := range []string{edge.From, edge.To} {
+			if !diagramParticipantTouchesEndpoint(surfaces, node, labels) {
+				continue
+			}
+			if host != "" && host != node {
+				return false
+			}
+			host, incident = node, true
+		}
+		if incident {
+			needed[message{edge.From, edge.To, edge.Label}]++
+		}
+	}
+	lane := bindings[host]
+	observed := runtimeDiagramEndpointLabels(rows)[lane]
+	index := runtimeDiagramThreadIndexOf(rows)
+	if host == "" || observed == "" || !runtimeDiagramLaneJoined(index.groups, lane) {
+		return false
+	}
+	if id, err := strconv.Atoi(participant); err == nil && id != index.subjects[lane].tid {
+		return false
+	}
+	display := strings.TrimSpace(labels[strings.ToLower(host)])
+	if !slices.Contains([]string{participant + "<br/>" + observed, participant + "<br>" + observed, participant + "\\n" + observed}, display) {
+		return false
+	}
+	seen := map[[2]string]bool{}
+	for _, a := range block.EdgeAnchors {
+		if a.FromNode != host && a.ToNode != host {
+			continue
+		}
+		key := message{a.FromNode, a.ToNode, a.VisibleLabel}
+		instance := [2]string{a.FromIdentity, a.ToIdentity}
+		if needed[key] == 0 || seen[instance] || !a.HasEndpointIdentityPair() ||
+			runtimeDiagramAnchorAliasConflict(rows, a) || !runtimeThreadDiagramRelationProved(rows, a) {
+			return false
+		}
+		seen[instance] = true
+		needed[key]--
+		if needed[key] == 0 {
+			delete(needed, key)
+		}
+	}
+	return len(needed) == 0
 }

@@ -1029,7 +1029,7 @@ func diagramParticipantCoverageMismatches(
 	}
 
 	var out []DiagramParticipantCoverageMismatch
-	for _, block := range doc.Blocks {
+	for blockIndex, block := range doc.Blocks {
 		if block.Kind != types.BlockDiagram || block.Diagram == nil {
 			continue
 		}
@@ -1100,6 +1100,12 @@ func diagramParticipantCoverageMismatches(
 			states[idx].bounded = true
 			if !states[idx].independentLocalIncidenceAllowed &&
 				diagramParticipantDocumentHasVisibleIncidentEdge(doc, states[idx].surfaces) {
+				// An unresolved role on an independently verified native lifeline
+				// is still bounded. Never count it as a request-scoped incident.
+				if len(obligations) == 1 && boundary.Participant == states[idx].obligation.Identity &&
+					nativeBoundaryOnVerifiedLifeline(doc, blockIndex, states[idx].surfaces, boundary.Participant, runtimeRelations, &rm) {
+					continue
+				}
 				out = append(out, DiagramParticipantCoverageMismatch{
 					BlockID: block.ID, Participant: states[idx].obligation.Identity,
 					Issue: DiagramParticipantCoverageBoundaryConnected,
@@ -4266,17 +4272,17 @@ func diagramParticipantBlockHasVisibleIncidentEdge(block types.AnswerBlock, surf
 	labels := diagramEvidenceNodeLabels(block.Diagram.Body, block.Diagram.Kind)
 	for _, edge := range mermaidcompat.ParseEdges(block.Diagram.Body) {
 		for _, endpoint := range []string{edge.From, edge.To} {
-			for _, candidate := range []string{
-				strings.TrimSpace(endpoint),
-				diagramParticipantVisibleEndpoint(endpoint, labels),
-			} {
-				if diagramParticipantSurfaceMatches(surfaces, candidate) {
-					return true
-				}
+			if diagramParticipantTouchesEndpoint(surfaces, endpoint, labels) {
+				return true
 			}
 		}
 	}
 	return false
+}
+
+func diagramParticipantTouchesEndpoint(surfaces []string, endpoint string, labels map[string]string) bool {
+	return diagramParticipantSurfaceMatches(surfaces, endpoint) ||
+		diagramParticipantSurfaceMatches(surfaces, diagramParticipantVisibleEndpoint(endpoint, labels))
 }
 
 func diagramParticipantDocumentHasVisibleIncidentEdge(doc *types.AnswerDocumentV2, surfaces []string) bool {
