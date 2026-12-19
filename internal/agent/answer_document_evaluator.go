@@ -1840,6 +1840,10 @@ func renderAnswerDocSubmissionChecklist(ctx *types.AgentContext, view *types.Ans
 					"Emit the principal `table` block as one canonical visible table. When Principal Enumeration Rows or another typed contract requires fields on each visible row, leave block `text` free of a complete Markdown table and use `columns[]` plus visible `items[].cells[]`/`label`, keeping each exact row carrier on the row it identifies; hidden sidecars cannot satisfy visible fields. Otherwise, an already-authored ordinary Markdown table may stay complete in block `text`. For a structured multi-column table, choose one row shape and keep it for every row: (A) omit `items[].label` and put one `cells[]` value per `columns[]` header; or (B) use `label` as the first visible value and put every remaining value in `cells[]`/`text` (then `columns[]` may include that first header or omit only it for a neutral Item/项目 header). Do not declare headers whose row values are absent. Use label/text without columns only when a two-column fallback is genuinely enough. Only an ordinary Markdown table without a typed row-local contract may use citation-only `items[]` sidecars. Each visible row must correspond to a grounded entity, with citations[] entries for every cited file:line.",
 				)
 			case types.BlockSummary:
+				if nativeDetailLayout(ctx, view) {
+					items = append(items, "Emit the required summary and any supporting tables or explanations as sibling blocks, each with its own id. Use a matching offered table once; preserve every separate requirement.")
+					continue
+				}
 				items = append(items,
 					"The `summary` block is REQUIRED and (when no other principal block exists) is the main answer body for this dispatch.",
 				)
@@ -3104,6 +3108,9 @@ func renderAnswerDocBlockContract(ctx *types.AgentContext) string {
 	if len(view.RequiredBlocks) > 0 {
 		b.WriteString("**Required (must emit):**\n\n")
 		for _, req := range view.RequiredBlocks {
+			if req.Kind == types.BlockSummary && nativeDetailLayout(ctx, view) {
+				req.Rationale = "Keep the summary to a short, scoped conclusion. Let tables carry the measurements. Explain differences, derivations, and limits in sections without repeating the table. If no table applies, explain the supporting facts directly."
+			}
 			renderAnswerDocBlockRequirement(&b, req, view, true)
 		}
 		b.WriteString("\n")
