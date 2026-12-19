@@ -18039,6 +18039,7 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 	memberLocationsRequired := answerDocumentRelationMemberSetRequestsVisibleLocations(ctx)
 	sourceInventoryMemberRoster := answerDocRequestedMemberSetUsesExactSourceInventoryRows(ctx)
 	markedMeasurementMembers := answerDocumentHasMarkedMeasurementMembers(ctx)
+	retentionOffered := false
 	memberSetMetadataRepair := false
 	for _, dim := range missing {
 		if dim.Role == types.RequestedAnswerDimensionMemberSet && !sourceInventoryMemberRoster && !markedMeasurementMembers && nativeDisplayDimensionBindingInstruction(ctx, dim.Index, zh) == "" {
@@ -18074,7 +18075,11 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 				} else if sourceInventoryMemberRoster {
 					b.WriteString("  - 请恢复对应的模型成文主清单块：保留 `facet_ids:[\"enumeration_item\"]`，并让每个可见结构化行携带其精确 `source_inventory_row_id`；仅单一家族块保留 `source_inventory_family`，混合/全局块省略。列表 `items[].label/text` 已可承载逐行字段，也可使用 `columns[]` + 可见 `items[].cells[]`；不要补重复 `member_set`，也不要为了字段展示复制第二份清单。\n")
 				} else if markedMeasurementMembers {
-					b.WriteString("  - 已有量测表包含成员归属标记；不要重复补同一标记或复制同一 selector。请核对所选 population 是否完整覆盖所求来源、目标和全部窗口，多个所求成员集需要不同的对应 population；保留部分表的可见数据与边界，不能把省略行或范围未验证当完整。\n")
+					b.WriteString("  - 已有量测表包含成员归属标记；不要重复补同一标记或复制同一 selector。分别核对各名单的来源、目标和全部窗口；保留部分表及边界，不把省略行或未验证范围当完整。\n")
+					if !retentionOffered {
+						b.WriteString(measurementMemberRetentionHint(ctx.Mutable.AnswerDocumentV2(), true))
+						retentionOffered = true
+					}
 				} else {
 					b.WriteString("  - 请在真正承载该成员清单的可见列表/表格块上补隐藏元数据 `facet_ids:[\"member_set\"]`；不要把这个内部标记写进可见标题/正文，也不要标到别的关系或边界清单上。\n")
 				}
@@ -18126,6 +18131,10 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 				b.WriteString("  - Restore the corresponding model-authored principal roster block with `facet_ids:[\"enumeration_item\"]` and the exact `source_inventory_row_id` on every visible structured row; keep `source_inventory_family` only for a single-family block and omit it for a mixed/global block. List `items[].label/text` may already carry row-local fields, or use `columns[]` plus visible `items[].cells[]`; do not add a duplicate `member_set` marker or copy the roster merely to display fields.\n")
 			} else if markedMeasurementMembers {
 				b.WriteString("  - A measurement table already carries the member marker; do not repeat that marker or copy the same selector. Check that the selected population completely covers the requested source, target and all windows; independent member sets need distinct matching populations. Preserve partial tables and their boundaries, without treating omitted rows or unverified scope as complete.\n")
+				if !retentionOffered {
+					b.WriteString(measurementMemberRetentionHint(ctx.Mutable.AnswerDocumentV2(), false))
+					retentionOffered = true
+				}
 			} else {
 				b.WriteString("  - Add hidden metadata `facet_ids:[\"member_set\"]` to the visible list/table block that actually carries this roster. Do not print the marker in the visible title/body or attach it to another relation/boundary list.\n")
 			}
