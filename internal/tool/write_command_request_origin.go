@@ -100,7 +100,7 @@ const writeConstraintCommandLiteral = "command_request_literal"
 
 // One wire shape for the schema and the repair path. It is a sibling
 // constraint, not a property of a command or its report channel.
-const writeCommandOriginTeaching = `Optional in top-level constraints[], never command_invocations[]: {"kind":"` + writeConstraintCommandLiteral + `","target":"<actual channel ID>","note":"<whole command verbatim from request>"}. At most one citation per invocation, not per channel. For stdout and exit together, target either ID (including report_as) and keep both channel links. Only a single cd DIR && command span cites cwd. ` +
+const writeCommandOriginTeaching = `Optional in top-level constraints[], never command_invocations[]: {"kind":"` + writeConstraintCommandLiteral + `","target":"<actual channel ID>","note":"<whole command verbatim from request>"}. Quote only the command, without prose. At most one citation per invocation, not per channel. For stdout and exit together, target either ID (including report_as) and keep both channel links. Only a single cd DIR && command span cites cwd. ` +
 	"If argv/cwd is unclear, omit the invocation; use constraints[] kind=" + types.WriteConstraintUnresolvedCommand + ", target=unbound explicit stdout/command_result contract ID, note=unique verbatim current-request excerpt."
 
 func commandFragmentBounds(raw, fragment string) (left, right string, unique bool) {
@@ -223,6 +223,16 @@ func bindWriteCommandOrigins(raw string, existingTests int, specs []writeRequest
 		}
 		origin, _, err := mixedInvocationOrigin(raw, s, rows)
 		prefix := fmt.Sprintf("command_invocations[%d]", i)
+		// One bad optional citation can coexist with an independently
+		// locatable argv. Point at the bad wire field instead of assigning
+		// the failure to both channels. This is navigation only: reject the
+		// proposal, retain no command, and recheck the entire resubmission.
+		if err != nil && len(rows) == 1 && canonicalCommandMention(raw, s.Argv) != "" {
+			field := fmt.Sprintf("constraints[%d].note", rows[0].wireIndex)
+			repair.Fields = append(repair.Fields, field)
+			problems = append(problems, prefix+": argv already matches a unique command. Keep argv and all requested channel links; fix "+field+" to quote only the command verbatim, with no commentary. Recheck directory separately")
+			continue
+		}
 		if len(rows) > 1 {
 			var fields []string
 			for _, row := range rows {

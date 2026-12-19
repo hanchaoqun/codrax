@@ -39,7 +39,7 @@ func writeRequestedInvocationsSchema() map[string]any {
 		"description": "Declare each separately requested command once: argv is an array starting with the program, not a shell wrapper. A direct function call is a behavior check, not another process. Use run_existing_test for file-selected tests; omit your chosen test runner and its runner-only stdout/exit contracts. " + types.WriteCommandReportTeaching + " This is not authorization or execution; only a matching independent receipt could establish the outcome, not a suite or probe. See top-level constraints for optional citations or unresolved commands.",
 		"items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"argv", "working_dir"}, "anyOf": []map[string]any{{"required": []string{"stdout_contract_ref"}}, {"required": []string{"exit_code_contract_ref"}}},
 			"properties": map[string]any{
-				"argv":                   map[string]any{"type": "array", "minItems": 1, "maxItems": writeInvocationArgLimit, "items": map[string]any{"type": "string"}},
+				"argv":                   map[string]any{"type": "array", "minItems": 1, "maxItems": writeInvocationArgLimit, "items": map[string]any{"type": "string"}, "description": "Program and exact argument values. Quoting used to group words belongs in a verbatim citation, not in the argument value."},
 				"working_dir":            map[string]any{"type": "string", "description": "Canonical repository-relative directory; use . for its root."},
 				"stdout_contract_ref":    channel("ID of the stdout or command_result contract."),
 				"exit_code_contract_ref": channel("ID of the command_result contract for exit status."),
