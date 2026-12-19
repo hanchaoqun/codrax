@@ -46,9 +46,8 @@ func TestHMC409IOGroupBoundariesAcrossStages(t *testing.T) {
 			"no bias direction or lower bound follows",
 			"RQ and BIO link or independence unknown",
 			"Never add or allocate family counts",
-			"depth = simultaneous requests, not union time",
-			"peak = max depth",
-			"mean = request area / window",
+			"depth counts requests at an instant, not union time",
+			"peak = maximum simultaneous count (no denominator); mean = cumulative request time / window duration",
 			"Full union may join successive requests",
 			"Even at low depth: " + types.IORequestStateBoundary,
 		} {

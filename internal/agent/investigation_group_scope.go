@@ -10,7 +10,7 @@ import (
 
 // This applies equally to legacy reason, structured interpretation, prose
 // and diagrams. It describes a producer's rows, never a model input field.
-const investigationGroupScopeTeaching = "Per source/window/view use original zero-based indices, not preview positions. Before detail_rows use detail_by; subtotals retain ONLY subtotal_by, never a dropped label. subtotal_matches links retained details by ALL subtotal keys, not addition. Keep keys even in summaries: row peaks, ranges and gaps are not global. Explain differences; don't copy rows into aggregate_facts or prose."
+const investigationGroupScopeTeaching = "Per source/window/view use original zero-based indices, not preview positions. Before detail_rows use detail_by; subtotals keep ONLY subtotal_by. subtotal_matches joins on ALL subtotal keys, not addition. Keep keys: peaks, ranges and gaps stay local. IO depth counts requests at an instant, not union time. Explain differences; don't copy rows into aggregate_facts or prose."
 
 // Derive navigation only from a current, whole producer table. The keys
 // surviving a roll-up are producer coordinates, not subtotal captions or
