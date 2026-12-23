@@ -8928,9 +8928,6 @@ func renderAnswerDocRequestedAnswerDimensions(ctx *types.AgentContext) string {
 			fmt.Fprintf(&b, " — source quote: %q", dim.SourceQuote)
 		}
 		b.WriteString("\n")
-		if dim.RuntimeGroupMetric != nil && groupCountSingleWindow(ctx) {
-			b.WriteString(groupCountBindingInstruction(dim, lang == "zh"))
-		}
 		if dim.Required && dim.Role == types.RequestedAnswerDimensionMemberSet {
 			if instruction := nativeDisplayDimensionBindingInstruction(ctx, dim.Index, lang == "zh"); instruction != "" {
 				b.WriteString(instruction)
@@ -9001,6 +8998,7 @@ func renderAnswerDocRequestedAnswerDimensions(ctx *types.AgentContext) string {
 			}
 		}
 	}
+	b.WriteString(groupCountBindingInstruction(ctx, dimensions, lang == "zh"))
 	if runtimeWorkRelationRequested && !hasRuntimeWorkRelationDimension {
 		if lang == "zh" {
 			b.WriteString("- 本轮 typed 运行时问题另行声明了一个运行时工作/span/operation 与目标关系子问。\n")
@@ -18013,28 +18011,38 @@ func groupCountSingleWindow(ctx *types.AgentContext) bool {
 	return scope != nil && scope.Comparison == nil && len(scope.ExplicitTimeWindows()) == 1
 }
 
-func groupCountBindingInstruction(dim types.RequestedAnswerDimension, zh bool) string {
-	if dim.Role != types.RequestedAnswerDimensionCount || dim.RuntimeGroupMetric == nil {
+// The analyzer's metric choice describes an obligation, not evidence of
+// the label's meaning. Contrast populations once, including on a one-row
+// repair. GroupCountColumn alone certifies actual display coverage.
+func groupCountBindingInstruction(ctx *types.AgentContext, dims []types.RequestedAnswerDimension, zh bool) string {
+	if !groupCountSingleWindow(ctx) {
 		return ""
 	}
-	// Spell out the requested population, not a claim that a particular
-	// column exists. Only GroupCountColumn can establish that for a bound
-	// table. A sibling distribution shares the observation, not the roster.
-	var cn, en string
-	switch dim.RuntimeGroupMetric.Metric {
-	case types.RuntimeIssueCount:
-		cn, en = "窗内全部发起（含未获配）", "all starts inside, including unmatched"
-	case types.RuntimePairedStartsInWindow:
-		cn, en = "窗内发起且获配（完成可在窗外）", "matched starts inside, even if completed later"
-	case types.RuntimeAcceptedPairCount:
-		cn, en = "与窗口相交的配对（含窗前发起）", "intersecting pairs, including earlier starts"
-	default:
+	var owners []int
+	for _, dim := range dims {
+		m := dim.RuntimeGroupMetric
+		if dim.Role == types.RequestedAnswerDimensionCount && m != nil && m.RosterIndex > 0 &&
+			!slices.Contains(owners, m.RosterIndex) && slices.Contains(types.RuntimeGroupMetricValues(), m.Metric) {
+			owners = append(owners, m.RosterIndex)
+		}
+	}
+	if len(owners) == 0 {
 		return ""
 	}
+	var b strings.Builder
 	if zh {
-		return fmt.Sprintf("  - 逐组看%s。完整同窗分组表 view=members 只绑定第 %d 维；缺列说明范围，不用合计代替。\n", cn, dim.RuntimeGroupMetric.RosterIndex)
+		fmt.Fprintf(&b, "- 按原问和原生表列意逐组核对，不按维度顺序配数：%s缺列说明范围，不用合计代替。\n", types.RuntimeGroupMetricLegend(true))
+	} else {
+		fmt.Fprintf(&b, "- Match the request to native columns by meaning, not dimension order. Per group: %s Disclose missing columns; no total substitution.\n", types.RuntimeGroupMetricLegend(false))
 	}
-	return fmt.Sprintf("  - Per group: %s. Bind only dimension %d on the complete same-window group table (view=members). Disclose missing columns; no total substitution.\n", en, dim.RuntimeGroupMetric.RosterIndex)
+	for _, owner := range owners {
+		if zh {
+			fmt.Fprintf(&b, "  - 对应完整同窗分组表 view=members 只绑定第 %d 维。\n", owner)
+		} else {
+			fmt.Fprintf(&b, "  - Bind only dimension %d on its complete same-window group table (view=members).\n", owner)
+		}
+	}
+	return b.String()
 }
 
 func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []types.RequestedAnswerDimension, lang string) string {
@@ -18082,7 +18090,6 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 			}
 			b.WriteString(requestedAnswerDimensionDisplayRow(index, requestedAnswerDimensionHintLabel(dim, true), true))
 			b.WriteByte('\n')
-			b.WriteString(groupCountBindingInstruction(dim, true))
 			if dim.Role == types.RequestedAnswerDimensionMemberSet {
 				if instruction := nativeDisplayDimensionBindingInstruction(ctx, dim.Index, true); instruction != "" {
 					b.WriteString(instruction)
@@ -18115,6 +18122,7 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 				b.WriteString("  - 请在模型成文、可见的主结论块上设置 `surface_role:\"principal\"`、`facet_ids:[\"conceptual_terminal_resolution\"]`，并从当前 schema 选择一个精确 `conceptual_terminal_resolution:{evidence_id?,conclusion}`。模型选择终点操作和结论；系统只绑定并显示 typed 操作，不扫描或改写正文，也不替模型判断概念目标是否达到。可见正文不要复述机器枚举 token。\n")
 			}
 		}
+		b.WriteString(groupCountBindingInstruction(ctx, missing, true))
 		b.WriteString("\n保留已有结论和引用；某个维度证据不足时，在该维度下写清楚边界。不要写工具外散文。")
 		return b.String()
 	}
@@ -18137,7 +18145,6 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 		}
 		b.WriteString(requestedAnswerDimensionDisplayRow(index, requestedAnswerDimensionHintLabel(dim, false), false))
 		b.WriteByte('\n')
-		b.WriteString(groupCountBindingInstruction(dim, false))
 		if dim.Role == types.RequestedAnswerDimensionMemberSet {
 			if instruction := nativeDisplayDimensionBindingInstruction(ctx, dim.Index, false); instruction != "" {
 				b.WriteString(instruction)
@@ -18170,6 +18177,7 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 			b.WriteString("  - On a model-authored visible principal conclusion block set `surface_role:\"principal\"`, `facet_ids:[\"conceptual_terminal_resolution\"]`, and select one exact `conceptual_terminal_resolution:{evidence_id?,conclusion}` choice from the current schema. The model chooses the terminal operation and conclusion; the system only binds and displays the typed operation without scanning or rewriting prose or deciding whether the conceptual destination was reached. Do not repeat machine enum tokens in visible prose.\n")
 		}
 	}
+	b.WriteString(groupCountBindingInstruction(ctx, missing, false))
 	b.WriteString("\nPreserve existing conclusions and citations; when evidence is missing for a dimension, state that boundary under the dimension. Do not write prose outside the tool call.")
 	return b.String()
 }

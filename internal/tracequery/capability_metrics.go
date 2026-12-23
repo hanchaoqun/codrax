@@ -1,6 +1,10 @@
 package tracequery
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/hanchaoqun/codrax/internal/types"
+)
 
 // Published measurement families, not a promise that every input carries them.
 // Paths are checked against the corresponding serialized output type.
@@ -231,7 +235,7 @@ func capabilityMetricDescriptors() []MetricCapability {
 			o("window_stats.io_latencies", "duration_ms", "ms", BlockIOWaitCaliberIssueToComplete+" or "+BlockIOWaitCaliberBIOQueueToComplete+" as declared by the row"),
 		}, r("", [][]string{{"block_rq_issue", "block_rq_complete"}, {"block_bio_queue", "block_bio_complete"}, {"storage"}, {"filesystem"}}, "sched_switch sched_wakeup sched_blocked_reason", "storage/filesystem name parsed event families, not arbitrary raw prefixes: only start/done profiles admitted by the shared endpoint decoder (including F2FS direct-IO, sync-file, write-begin/end; MMC, SCSI, Android/ext4 profiles) with strict payloads and unique source/layer/request identity can contribute. An inventory event alone is insufficient; ambiguous or incomplete pairs never enter quantiles."), "All samples in each group precede detail truncation. No cross-group/all-layer percentile rollup or P99 averaging. In-flight occupancy is a separate io_inflight measurement, not derivable from quantiles. Request residence is not issuer-blocked time and not causal proof; absence differs from measured zero."),
 		m("io_inflight", "Simultaneously in-flight admitted complete requests, independently grouped by physical source/layer/endpoint family/device/operation.", []CapabilityOutput{
-			o("window_stats.io_inflight.groups", "accepted_pair_count issue_count", "count", "qualified complete pairs versus admitted start endpoints inside the selected query; neither is peak concurrency"),
+			o("window_stats.io_inflight.groups", strings.Join(types.RuntimeGroupMetricValues(), " "), "count", types.RuntimeGroupMetricLegend(false) + " Missing matched starts are unknown. None is peak concurrency."),
 			o("window_stats.io_inflight.groups.values", "peak_requests mean_requests", "requests", "exact half-open interval depth; mean is time-weighted over the entire selected window, including zero contribution from admitted pairs, not proven device idle"),
 			o("window_stats.io_inflight.groups.values", "busy_ms", "ms", "union of qualified intervals clipped to the selected window"),
 			o("window_stats.io_inflight.groups.full_residence_ms", "min max", "ms", "actual issue-to-completion range across all accepted pairs before clipping or witness limits; not device or thread state"),

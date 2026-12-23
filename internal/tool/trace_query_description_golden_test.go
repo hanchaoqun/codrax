@@ -1,5 +1,10 @@
 package tool
 
+// EVOLUTION RECORD 2026-12-23 (HMC455): teach the matched-start subset and
+// four-cell denominator once after the existing issue_count explanation.
+// No dispatch change; the inverse literal below the current snapshot chain
+// checks all preceding bytes. The IO pair is not a matched h2/h3 dispatch A/B.
+
 // EVOLUTION RECORD 2026-12-13 (HMC392): replace only the ambiguous IO
 // reader-language example in the existing shared measurement teaching.
 // No new dispatch instructions, keys, views or causal permissions. The
