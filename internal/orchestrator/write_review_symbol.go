@@ -138,22 +138,7 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 	if len(scope) == 0 || len(scope) > 4 || !slices.Equal(scope, active.ExpectedPaths) {
 		return rows
 	}
-	missing := map[string]bool{}
-	covered := map[string]bool{}
-	for _, x := range ledger.Obligations {
-		if x.Kind != "changed_symbol" || x.Source != "verification_probe" || x.Category != "probe_changed_symbol" ||
-			x.ReportPlanID != plan.ID || x.Path != "" || x.RelatedPath != "" || x.Symbol == "" {
-			continue
-		}
-		if x.Status == types.VerificationProofLedgerItemMissing && x.ReasonCode == "verification_probe_target_execution_unobserved" {
-			missing[x.Symbol] = true
-		}
-		if x.Status == types.VerificationProofLedgerItemCovered && x.ReasonCode == "verification_probe_changed_symbol_coupled" {
-			if path, ok := strings.CutPrefix(x.Symbol, "path:"); ok && slices.Contains(scope, path) {
-				covered[x.Symbol] = true
-			}
-		}
-	}
+	missing, covered := reviewExecutionRefs(plan.ID, scope, ledger)
 	if len(missing) == 0 && len(covered) == 0 {
 		return rows
 	}
@@ -161,10 +146,10 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 	if owner == nil || owner.ID != plan.ID || !sameReviewDeclarations(owner, plan) {
 		return rows
 	}
+	paths := o.originalReviewPaths(run, owner, scope)
 	// A synthetic review may have no equivalent source PatchReview. Never
 	// infer graph coverage from the provisional file request alone.
 	if len(covered) > 0 {
-		paths := reviewPathCriteria(run, owner, report, scope)
 		executed := executedGraphRequests(plan, owner, report, ledger, rows, covered, missing)
 		rows = slices.DeleteFunc(slices.Clone(rows), func(row string) bool {
 			if executed[row] {
@@ -200,11 +185,9 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 		}
 	}
 	aliases := reviewSymbolAliases(plan, scope, rows)
-	// A retry that merely imported the module cannot reproduce the old
-	// provisional row from its own report. Recover that dispatch identity
-	// from the original snapshot, but use only the current missing verdict.
+	// Only the current verdict supplies the replacement criterion.
 	if len(pathRows) > 0 {
-		for row, prior := range o.originalReviewPaths(run, owner, scope) {
+		for row, prior := range paths {
 			if exact[prior] != "" && !covered[prior] {
 				aliases[row] = reviewSymbolRequest{name: prior}
 			}
@@ -234,8 +217,28 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 	return out
 }
 
-// The selected source attempt minted the cumulative criteria. A historical
-// execution may identify a provisional row, never satisfy the current check.
+func reviewExecutionRefs(planID string, scope []string, ledger types.VerificationProofLedger) (missing, covered map[string]bool) {
+	missing, covered = map[string]bool{}, map[string]bool{}
+	for _, x := range ledger.Obligations {
+		if x.Kind != "changed_symbol" || x.Source != "verification_probe" || x.Category != "probe_changed_symbol" ||
+			x.ReportPlanID != planID || x.Path != "" || x.RelatedPath != "" || x.Symbol == "" {
+			continue
+		}
+		if x.Status == types.VerificationProofLedgerItemMissing && x.ReasonCode == "verification_probe_target_execution_unobserved" {
+			missing[x.Symbol] = true
+		}
+		if x.Status == types.VerificationProofLedgerItemCovered && x.ReasonCode == "verification_probe_changed_symbol_coupled" {
+			if path, ok := strings.CutPrefix(x.Symbol, "path:"); ok && slices.Contains(scope, path) {
+				covered[x.Symbol] = true
+			}
+		}
+	}
+	return missing, covered
+}
+
+// Only the selected source attempt identifies the original rows. A synthetic
+// plan loses execution authority for a hit, but retains a genuine miss.
+// Neither historical result can satisfy the current check.
 func (o *Orchestrator) originalReviewPaths(run *types.WriteWorkflowRun, owner *types.ChangePlan, scope []string) map[string]string {
 	source := workflowReportOwningBatch(run, owner.ID)
 	if source == nil || source.ID == "" || source.ID == run.ActiveBatchID ||
@@ -247,33 +250,36 @@ func (o *Orchestrator) originalReviewPaths(run *types.WriteWorkflowRun, owner *t
 		return nil
 	}
 	first, _ := o.loadWorkflowAttemptReport(attempt)
-	if first == nil || !first.Passed || first.PlanID != owner.ID {
+	if first == nil || !first.Passed || first.PlanID != owner.ID || !o.selectedReviewReport(*source, owner.ID, "passed", first) {
 		return nil
 	}
-	paths := reviewPathCriteria(run, owner, first, scope)
-	for row, ref := range paths {
-		path, ok := strings.CutPrefix(ref, "path:")
-		if !ok || !slices.Contains(scope, path) || reviewExecutedTarget(owner, first, ref, path, "", "") == nil {
-			delete(paths, row)
-		}
-	}
-	return paths
-}
-
-// Replay only the dispatch projection, without rebuilding the cumulative
-// diff or saving a second convention graph. The producer owns the entire
-// criterion, including its ledger ID. This view can never grant evidence.
-func reviewPathCriteria(run *types.WriteWorkflowRun, owner *types.ChangePlan, report *types.ChangeReport, scope []string) map[string]string {
+	// Replay the exact producer row (including its ledger ID) separately
+	// from the authoritative source verdict.
+	missing, covered := reviewExecutionRefs(owner.ID, scope, types.BuildVerificationProofLedger(owner, first, nil))
 	view := &types.ChangePlan{
 		ID: "plan-cumulative-" + sanitizeWorkflowArtifactID(run.RunID), TargetPaths: scope,
 		VerificationProbes: types.ChangePlanVerificationProbes(owner),
 	}
 	refs := map[string]string{}
-	for _, item := range verificationProofLedgerRepairQueueItems(view, report) {
-		if item.Kind == "changed_symbol" && item.Code == "python_target_execution_unobserved" &&
-			item.EvidenceRef == "verification_probe:probe_changed_symbol" {
-			refs[impactRepairSuccessCriteria([]impactRepairQueueItem{item})[0]] = item.Symbol
+	for _, item := range verificationProofLedgerRepairQueueItems(view, first) {
+		path, ok := strings.CutPrefix(item.Symbol, "path:")
+		if !ok || !slices.Contains(scope, path) || item.Kind != "changed_symbol" ||
+			item.EvidenceRef != "verification_probe:probe_changed_symbol" {
+			continue
 		}
+		switch item.Code {
+		case "python_target_execution_unobserved":
+			if reviewExecutedTarget(owner, first, item.Symbol, path, "", "") == nil {
+				continue
+			}
+		case "verification_probe_target_execution_unobserved":
+			if !missing[item.Symbol] || covered[item.Symbol] {
+				continue
+			}
+		default:
+			continue
+		}
+		refs[impactRepairSuccessCriteria([]impactRepairQueueItem{item})[0]] = item.Symbol
 	}
 	return refs
 }

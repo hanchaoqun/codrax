@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -3647,6 +3648,8 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 		placementCovered := map[string]struct{}{}
 		changed := map[string]struct{}{}
 		declaredChanged := map[string]struct{}{}
+		executionTargets := map[string]struct{}{}
+		executedTargets := map[string]struct{}{}
 		executionReceiptRequired := false
 		baselineExpected := false
 		for _, probe := range types.ChangePlanVerificationProbes(plan) {
@@ -3670,8 +3673,16 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 			if observed.Applies {
 				executionReceiptRequired = true
 				for _, path := range boundPaths {
+					ref := "path:" + path
+					declared := slices.Contains(probe.ChangedSymbolRefs, ref)
+					if declared {
+						executionTargets[ref] = struct{}{}
+					}
 					if exactVerificationProbePathObserved(path, observed.Paths) {
-						changed["path:"+path] = struct{}{}
+						changed[ref] = struct{}{}
+						if declared {
+							executedTargets[ref] = struct{}{}
+						}
 					}
 				}
 				// The observer proves execution, not the relationship between
@@ -3728,8 +3739,15 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 			}
 		}
 		if len(required) > 0 || len(placementRequired) > 0 || len(softRequired) > 0 {
+			// Only a receipt for the same explicitly bound target can close
+			// its execution debt. A sibling path or an unrelated probe's
+			// declaration cannot, even if the overall process passed.
+			unobserved := subtractStringSet(executionTargets, executedTargets)
+			for ref := range unobserved {
+				delete(changed, ref)
+			}
 			changedRefs := sortedStringSet(changed)
-			if len(changedRefs) == 0 {
+			if len(changedRefs) == 0 || len(unobserved) > 0 {
 				declaredRefs := sortedStringSet(declaredChanged)
 				reasonCode := "verification_probe_missing_changed_symbol_ref"
 				detail := "passed verification probes did not name changed symbols"
@@ -3740,6 +3758,9 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 				if executionReceiptRequired {
 					reasonCode = "verification_probe_target_execution_unobserved"
 					detail = "passed verification probes named changed targets but no complete current-invocation execution observation covered their changed code owners"
+					if len(changedRefs) > 0 {
+						declaredRefs = sortedStringSet(unobserved)
+					}
 				}
 				out = append(out, types.VerificationConfidenceRecord{
 					Source:            "verification_probe",
@@ -3750,7 +3771,8 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 					ChangedSymbolRefs: declaredRefs,
 					Detail:            detail,
 				})
-			} else {
+			}
+			if len(changedRefs) > 0 {
 				out = append(out, types.VerificationConfidenceRecord{
 					Source:            "verification_probe",
 					Category:          "probe_changed_symbol",
