@@ -13,6 +13,15 @@ import (
 // A conditional probe can pass twice on one delivery while only the first
 // invocation runs the edited function. Never borrow its execution on retry.
 func TestHMC411MissingPathOnReview(t *testing.T) {
+	checkMissingPathOnReview(t, false)
+}
+
+func TestHMC411MissingPathOnFullReview(t *testing.T) {
+	checkMissingPathOnReview(t, true)
+}
+
+func checkMissingPathOnReview(t *testing.T, full bool) {
+	t.Helper()
 	f := newControllerRegistrationFixtureForDelivery(t, "slice-1")
 	o, p := f.o, f.source
 	ctx := o.busCtx
@@ -27,6 +36,14 @@ func TestHMC411MissingPathOnReview(t *testing.T) {
 	p.VerificationProbes = []types.VerificationProbe{{ID: "caller", Language: "python", WorkingDir: ".",
 		Code:         "import os\nfrom value import increment\nassert callable(increment)\nif os.environ.get('CODRAX_HMC411_CALL') == 'yes':\n    assert increment(4) == 5",
 		ContractRefs: []string{"increment-result"}, ChangedSymbolRefs: []string{"path:value.py"}}}
+	if full {
+		for _, id := range []string{"direct", "negative", "positive"} {
+			c := p.BehaviorContracts[0]
+			c.ID = id
+			p.BehaviorContracts = append(p.BehaviorContracts, c)
+			p.VerificationProbes[0].ContractRefs = append(p.VerificationProbes[0].ContractRefs, id)
+		}
+	}
 	f.ir.Request.BehaviorContracts = p.BehaviorContracts
 	ctx.Mutable.SetWriteAnalysisIR(f.ir)
 	stampChangePlanImpactObligations(p, o.writeImpactGraphProvider())
@@ -55,7 +72,19 @@ func TestHMC411MissingPathOnReview(t *testing.T) {
 	}
 	batch := activeWorkflowBatchForUpdate(run, run.ActiveBatchID)
 	original := slices.Clone(batch.SuccessCriteria)
-	if batch.ExecutionMode != types.WriteWorkflowBatchExecutionVerifyOnly || len(original) != 2 ||
+	if batch.ExecutionMode != types.WriteWorkflowBatchExecutionVerifyOnly {
+		t.Fatal("expected verify-only review")
+	}
+	if full {
+		if len(original) != 4 {
+			t.Fatalf("expected four behavior requests: %q", original)
+		}
+		for _, row := range original {
+			if _, ok := types.ParseProofBehaviorCriterion(row); !ok {
+				t.Fatalf("expected behavior request: %q", row)
+			}
+		}
+	} else if len(original) != 2 ||
 		!strings.Contains(original[1], "code=python_target_execution_unobserved paths=value.py symbol=path:value.py ") {
 		t.Fatalf("missing provisional path: %q", original)
 	}
@@ -72,6 +101,35 @@ func TestHMC411MissingPathOnReview(t *testing.T) {
 	batch.Attempts = append(batch.Attempts, types.WriteWorkflowAttempt{Kind: "verify", Status: "unverified", ReasonCode: "verification_proof_incomplete", PlanID: p.ID, ReportID: batch.VerifyRef})
 	ctx.Mutable.SetWriteWorkflowRun(run)
 	next, ok := o.verificationProofPlanningFollowupDecision(run, p, review)
+	if full {
+		if !ok || len(next.SuccessCriteria) != 4 || !slices.Equal(next.SuccessCriteria[:3], original[:3]) ||
+			!strings.Contains(next.SuccessCriteria[3], "code=verification_probe_target_execution_unobserved paths=value.py symbol=path:value.py ") {
+			t.Fatalf("four behavior requests displaced the current missing target: %+v", next)
+		}
+		if !slices.Equal(batch.SuccessCriteria, original) {
+			t.Fatal("rewrote the completed review")
+		}
+		for _, c := range p.BehaviorContracts {
+			if types.BehaviorContractRefHasVerificationWitness(p, review, c.ID) {
+				t.Fatalf("invented assertion for %s", c.ID)
+			}
+		}
+		// A restored preview with an already visible target stays in order.
+		path := next.SuccessCriteria[3]
+		batch.SuccessCriteria = slices.Insert(slices.Clone(original), 1, path)
+		if got, ok := o.verificationProofPlanningFollowupDecision(run, p, review); !ok ||
+			!slices.Equal(got.SuccessCriteria, batch.SuccessCriteria[:4]) {
+			t.Fatalf("moved an already visible path: %+v", got)
+		}
+		// A previous report cannot promote a path even if its exact row
+		// remains in restored criteria beyond the four visible seats.
+		batch.SuccessCriteria = append(slices.Clone(original), path)
+		if got, ok := o.verificationProofPlanningFollowupDecision(run, p, report); !ok ||
+			!slices.Equal(got.SuccessCriteria, original) {
+			t.Fatalf("stale report changed seat priority: %+v", got)
+		}
+		return
+	}
 	if !ok || len(next.SuccessCriteria) != 2 || next.SuccessCriteria[0] != original[0] ||
 		!strings.Contains(next.SuccessCriteria[1], "code=verification_probe_target_execution_unobserved paths=value.py symbol=path:value.py ") {
 		t.Fatalf("want just caller and current missing path: %+v", next)

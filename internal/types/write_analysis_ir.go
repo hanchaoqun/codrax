@@ -1,9 +1,12 @@
 package types
 
+// WriteCommandScopeTeaching also applies when repairing a rejected invocation.
+const WriteCommandScopeTeaching = "Keep a separately requested direct function call as ordinary behavior even if also in argv. Preserve its inputs and requested observations; do not invent a result or turn a return value into stdout or report_as. Only a separately requested process missing exact argv or cwd is unresolved."
+
 // WriteCommandReportTeaching is shared by the declaration schema and the
 // initial/retry grounding guidance. Reporting a value is not predicting it.
 const WriteCommandReportTeaching = `Report actual results in command_invocations: "stdout_contract_ref":{"report_as":"out"},"exit_code_contract_ref":{"report_as":"status"}. Use a fresh ID per requested channel. Never repeat a report in behavior_contracts, even under another ID. Each report creates required=true, polarity=expected, operator=satisfies, expected="". Do not predict stdout or assume a successful exit. For requested comparisons, link the explicit contract by string ID instead; use equals for exact comparison and preserve stdout whitespace including any final newline. ` +
-	`Do not turn imports, calls or prints inside argv alone into extra behavior_contracts. Keep a separately requested direct function call and its assertions as behavior, not another process, even if the call also appears in argv.`
+	`Do not turn imports, calls or prints inside argv alone into extra behavior_contracts. ` + WriteCommandScopeTeaching
 
 // WriteAnalysisJSONShapeFirstTeaching is the single compact carrier rule used
 // by the write-analysis skill and emit tool. It is intentionally stated before

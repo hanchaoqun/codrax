@@ -227,11 +227,13 @@ func reviewBehaviorRef(item impactRepairQueueItem, scope []string) string {
 	return ""
 }
 
+const reviewSeatLimit = 4
+
 // Budget review work, not producer rows. The ledger and findings remain
 // intact. Keep the original priority and first position of each obligation,
 // preferring its precise proof reason over a generic impact alias.
 func reviewSeats(plan *types.ChangePlan, items []impactRepairQueueItem) []impactRepairQueueItem {
-	const limit = 4
+	const limit = reviewSeatLimit
 	contracts := types.ChangePlanVerificationBehaviorContracts(plan)
 	required := types.RequiredWriteBehaviorContractIDs(contracts, true)
 	command := make(map[string]bool)

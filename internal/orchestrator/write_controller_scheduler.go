@@ -9455,8 +9455,8 @@ func verificationProofProbePlanningFollowupDecisionWithCapability(
 	if len(next.SuccessCriteria) == 0 {
 		return nil, false
 	}
-	if len(next.SuccessCriteria) > 4 {
-		next.SuccessCriteria = next.SuccessCriteria[:4]
+	if len(next.SuccessCriteria) > reviewSeatLimit {
+		next.SuccessCriteria = next.SuccessCriteria[:reviewSeatLimit]
 	}
 	return next, true
 }

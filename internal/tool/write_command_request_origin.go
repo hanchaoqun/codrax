@@ -100,8 +100,8 @@ const writeConstraintCommandLiteral = "command_request_literal"
 
 // One wire shape for the schema and the repair path. It is a sibling
 // constraint, not a property of a command or its report channel.
-const writeCommandOriginTeaching = `Optional in top-level constraints[], never command_invocations[]: {"kind":"` + writeConstraintCommandLiteral + `","target":"<actual channel ID>","note":"<whole command verbatim from request>"}. Quote only the command, without prose. At most one citation per invocation, not per channel. For stdout and exit together, target either ID (including report_as) and keep both channel links. Only a single cd DIR && command span cites cwd. ` +
-	"If argv/cwd is unclear, omit the invocation; use constraints[] kind=" + types.WriteConstraintUnresolvedCommand + ", target=unbound explicit stdout/command_result contract ID, note=unique verbatim current-request excerpt."
+const writeCommandOriginTeaching = `Optional in top-level constraints[], never command_invocations[]: {"kind":"` + writeConstraintCommandLiteral + `","target":"<actual channel ID>","note":"<whole command verbatim, no prose>"}. Cite once per invocation; target either channel ID (including report_as) and keep both links if requested. Only one cd DIR && command span cites cwd. ` +
+	"For an unresolved process, omit the invocation; use constraints[] kind=" + types.WriteConstraintUnresolvedCommand + ", target=unbound explicit stdout/command_result contract ID, note=unique verbatim current-request excerpt."
 
 func commandFragmentBounds(raw, fragment string) (left, right string, unique bool) {
 	if fragment == "" {
@@ -193,7 +193,7 @@ func mixedInvocationOrigin(raw string, spec writeRequestedInvocation, citations 
 	}
 	if !completeCommandFragment(raw, quote) {
 		if canonicalCommandMention(raw, spec.Argv) != quote {
-			return "", "", fmt.Errorf("command_request_literal must cite one complete command in the current request, without added arguments or directory; if argv is unclear keep the outcome as an unresolved_command_request")
+			return "", "", fmt.Errorf("command_request_literal must cite one complete command in the current request, without added arguments or directory")
 		}
 		return types.WriteCommandArgvMention, quote, nil
 	}
@@ -299,7 +299,7 @@ func bindWriteCommandOrigins(raw string, existingTests int, specs []writeRequest
 		}
 	}
 	repair.Code = "write_command_origin_required"
-	repair.Hint = strings.Join(problems, "; ") + ". " + scope + " Keep run_existing_test, caller behavior and other commands with their channel links. Drop invented processes, their citations and runner-only contracts together. " + writeCommandOriginTeaching
+	repair.Hint = strings.Join(problems, "; ") + ". " + scope + " Keep run_existing_test and other commands with their channel links. Drop invented processes, their citations and runner-only contracts together. " + types.WriteCommandScopeTeaching + " " + writeCommandOriginTeaching
 	return &repair
 }
 

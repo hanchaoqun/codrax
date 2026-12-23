@@ -186,7 +186,7 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 	}
 	exact := map[string]string{}
 	var order []string
-	missingPath := false
+	pathRows := map[string]bool{}
 	for _, item := range verificationConfidenceRepairQueueItems(plan, report) {
 		if item.Kind != "changed_symbol" || item.EvidenceRef != "verification_probe:probe_changed_symbol" ||
 			item.Code != "verification_probe_target_execution_unobserved" || !missing[item.Symbol] ||
@@ -195,13 +195,15 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 		}
 		exact[item.Symbol] = impactRepairSuccessCriteria([]impactRepairQueueItem{item})[0]
 		order = append(order, item.Symbol)
-		missingPath = missingPath || strings.HasPrefix(item.Symbol, "path:")
+		if path, ok := strings.CutPrefix(item.Symbol, "path:"); ok && slices.Contains(scope, path) && !covered[item.Symbol] {
+			pathRows[exact[item.Symbol]] = true
+		}
 	}
 	aliases := reviewSymbolAliases(plan, scope, rows)
 	// A retry that merely imported the module cannot reproduce the old
 	// provisional row from its own report. Recover that dispatch identity
 	// from the original snapshot, but use only the current missing verdict.
-	if missingPath {
+	if len(pathRows) > 0 {
 		for row, prior := range o.originalReviewPaths(run, owner, scope) {
 			if exact[prior] != "" && !covered[prior] {
 				aliases[row] = reviewSymbolRequest{name: prior}
@@ -217,6 +219,16 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 	for _, symbol := range order {
 		if !slices.Contains(out, exact[symbol]) {
 			out = append(out, exact[symbol])
+		}
+	}
+	// Reserve one seat for current execution work only if every exact
+	// missing path would fall outside the deduplicated planning preview.
+	if len(out) > reviewSeatLimit && len(pathRows) > 0 {
+		out = dedupTrimControllerStrings(out)
+		if i := slices.IndexFunc(out, func(row string) bool { return pathRows[row] }); i >= reviewSeatLimit {
+			row := out[i]
+			copy(out[reviewSeatLimit:i+1], out[reviewSeatLimit-1:i])
+			out[reviewSeatLimit-1] = row
 		}
 	}
 	return out
