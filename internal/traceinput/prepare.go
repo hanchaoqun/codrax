@@ -462,12 +462,22 @@ func bind(ctx context.Context, source, query, preview string, bindings map[strin
 func packetPreparationPreview(source string, sourceBytes int64, h pcapinput.Header, limit int) (string, error) {
 	required := fmt.Sprintf("# codrax-source: %s\nClassic PCAP 2.4; source_bytes=%d; link_type=%d; timestamp_resolution=%s.\nQuery material: original binary. Preparation: global header validated; packet records not queried.\nClock: native epoch seconds; no Trace-clock alignment.\nQuery (optional limit):\ntrace_query {\"source\":\"attached_trace\",\"view\":\"packet_inventory\"}\ntrace_query {\"source\":\"attached_trace\",\"view\":\"packet_flows\"}\n", source, sourceBytes, h.LinkType, h.Resolution)
 	optional := []string{
-		"Inventory: complete record counts with bounded record preview; endpoint groups: TCP/UDP directional frame counts/bytes, not sessions.\n",
-		"DNS timing: use view=packet_dns on the same source for UDP/53 pairs, percentiles and requests with no observed reply.\n",
-		"For one IP, set packet_target_ip on packet_flows. Either endpoint matches; no full-traffic fallback on zero.\n",
-		"Queries validate packet records; malformed tails remain partial. Preview limits do not bound the scanned population.\n",
-		"No scheduler time, line or thread filters apply. Captured/original frame bytes are separate quantities, not payload or bandwidth.\n",
+		"Inventory: counts. TCP/UDP flows are not sessions.\n",
+		"view=packet_dns: UDP/53 pairs and timing.\n",
+		"packet_target_ip only for packet_flows; either endpoint.\n",
 	}
+	if h.LinkType == pcapinput.LinkTypeLinuxSLL2 {
+		optional = append(optional,
+			"view="+tracequery.ViewPacketTCPHandshakes+": SYN/SYN-ACK/final ACK.\n",
+			"view="+tracequery.ViewPacketTCPOverlaps+": overlap, not proven loss.\n",
+			"view="+tracequery.ViewPacketTCPFirstByte+": first data vs stream start.\n",
+			"view="+tracequery.ViewPacketTCPThroughput+": TCP rates by direction, 5 s.\n",
+		)
+	}
+	optional = append(optional,
+		"Malformed tails: inventory/flows may be partial; DNS and TCP views require a complete scan. Preview limits do not bound the scanned population.\n",
+		"No scheduler time, line or thread filters apply. Captured/original frame bytes are separate quantities, not payload or bandwidth.\n",
+	)
 	return preparationPreviewWithTeaching(required, optional, limit)
 }
 

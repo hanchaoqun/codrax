@@ -48,9 +48,10 @@ type IOInFlightGroup struct {
 	// PairedStartsInWindow is the intersection of the accepted-pair and
 	// arrival populations, not the size of either. Only a finite pure time
 	// query has this half-open-window statistic. Old publications omit it.
-	PairedStartsInWindow *int                            `json:"paired_starts_in_window,omitempty"`
-	EndpointWindowCounts *IOInFlightEndpointWindowCounts `json:"endpoint_window_counts,omitempty"`
-	FullResidenceMs      *IOInFlightResidenceRange       `json:"full_residence_ms,omitempty"`
+	PairedStartsInWindow  *int                             `json:"paired_starts_in_window,omitempty"`
+	EndpointWindowCounts  *IOInFlightEndpointWindowCounts  `json:"endpoint_window_counts,omitempty"`
+	SimultaneousEndpoints *IOInFlightSimultaneousEndpoints `json:"simultaneous_endpoints,omitempty"`
+	FullResidenceMs       *IOInFlightResidenceRange        `json:"full_residence_ms,omitempty"`
 	// IssueCount counts admitted start endpoints inside the selected query,
 	// independently of whether they later formed an unambiguous complete pair.
 	IssueCount              int                    `json:"issue_count"`
@@ -81,6 +82,22 @@ type IOInFlightEndpointWindowCounts struct {
 	NeitherInside int `json:"neither_inside"`
 }
 
+// IOInFlightSimultaneousEndpoints counts distinct in-window instants with
+// both actual issues and completions of positive-duration accepted pairs.
+// A measured zero has no First; a missing account is not a measured zero.
+type IOInFlightSimultaneousEndpoints struct {
+	Count int                          `json:"count"`
+	First *IOInFlightSimultaneousPoint `json:"first,omitempty"`
+}
+
+// Counts at one trace timestamp in seconds, not a pairing or ordering
+// between the completing and newly issued requests.
+type IOInFlightSimultaneousPoint struct {
+	Ts          float64 `json:"ts"`
+	Issues      int     `json:"issues"`
+	Completions int     `json:"completions"`
+}
+
 // IOInFlightResidenceRange measures actual issue-to-completion times of
 // every admitted pair, not their window intersections or retained witnesses.
 // Nil means empty, unmeasurable or unpublished; a zero-width range is real.
@@ -90,20 +107,22 @@ type IOInFlightResidenceRange struct {
 }
 
 // IOInFlightOperationRollup combines distinct native operation partitions
-// of one source, layer, endpoint family and known device. Counts may add;
-// values are measured on the merged timeline. No detail roster is implied.
+// of one source, layer, endpoint family and known device. Pair and arrival
+// counts add; simultaneous instants and depth use the merged timeline.
+// No detail roster is implied.
 type IOInFlightOperationRollup struct {
-	SourcePath           string                          `json:"source_path"`
-	Layer                string                          `json:"layer"`
-	EndpointFamily       string                          `json:"endpoint_family"`
-	Dev                  string                          `json:"dev"`
-	OperationCount       int                             `json:"operation_count"`
-	AcceptedPairCount    int                             `json:"accepted_pair_count"`
-	IssueCount           int                             `json:"issue_count"`
-	EndpointWindowCounts *IOInFlightEndpointWindowCounts `json:"endpoint_window_counts,omitempty"`
-	FullResidenceMs      *IOInFlightResidenceRange       `json:"full_residence_ms,omitempty"`
-	Values               *IOInFlightValues               `json:"values,omitempty"`
-	DepthDuration        *IntervalDepthDuration          `json:"depth_duration,omitempty"`
+	SourcePath            string                           `json:"source_path"`
+	Layer                 string                           `json:"layer"`
+	EndpointFamily        string                           `json:"endpoint_family"`
+	Dev                   string                           `json:"dev"`
+	OperationCount        int                              `json:"operation_count"`
+	AcceptedPairCount     int                              `json:"accepted_pair_count"`
+	IssueCount            int                              `json:"issue_count"`
+	EndpointWindowCounts  *IOInFlightEndpointWindowCounts  `json:"endpoint_window_counts,omitempty"`
+	SimultaneousEndpoints *IOInFlightSimultaneousEndpoints `json:"simultaneous_endpoints,omitempty"`
+	FullResidenceMs       *IOInFlightResidenceRange        `json:"full_residence_ms,omitempty"`
+	Values                *IOInFlightValues                `json:"values,omitempty"`
+	DepthDuration         *IntervalDepthDuration           `json:"depth_duration,omitempty"`
 }
 
 // IOInFlightMember preserves endpoints from the existing successful matcher.

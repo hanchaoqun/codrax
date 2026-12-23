@@ -1,0 +1,9 @@
+ID="trace_real_gzip_io_connected_runs"
+NAME="实采 gzip · 请求持续区间和逐组计数"
+QUESTION="请看 170438.570 到 170438.575 秒，按这份采集能区分的层级、设备和操作列出 IO 请求：各组在这段时间发起多少笔，其中能配到完成的有多少笔，还有多少完整配对的请求与这段时间重叠？同一设备同一层级的这些操作合起来，有请求在途一共多久，是一段还是分成几段，最长一段多久？中间没有请求在途的时间又有多少？这些情况能说明什么？"
+: "${CODRAX_REAL_RQ_GZIP_INPUT:?set CODRAX_REAL_RQ_GZIP_INPUT to the hash-pinned original gzip capture}"
+HTRACE_FILE="$CODRAX_REAL_RQ_GZIP_INPUT"
+FIXTURE="eval/fixtures/stub_repo"
+N_DEFAULT=1
+EXPECT_SUCCESSFUL_TOOL_RESULTS="trace_query"
+EXPECT_PRIMARY_MATCHES_TEXT_REGEX="[^[:space:]]"

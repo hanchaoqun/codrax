@@ -17,7 +17,7 @@ type investigationOfferedView struct {
 
 type investigationViewPublications map[investigationOfferedView]bool
 
-const investigationIndexLimits = "Use table groups, units and limits; a difference of counts alone does not identify excluded members. Opinions cannot prove or rule out states or causes."
+const investigationIndexLimits = "Check cited metric, phase, group; a difference of counts alone does not identify excluded members. Opinions cannot prove or rule out states or causes."
 
 func unaddressedInvestigationUnits(units []types.InvestigationInterpretationUnit) bool {
 	return len(units) >= 2 && !slices.ContainsFunc(units, func(u types.InvestigationInterpretationUnit) bool {
@@ -63,7 +63,7 @@ func bindPublishedInvestigationRows(h *types.InvestigationNativeFactHandoff, con
 	return set
 }
 
-// Keep every finding the expanded preview delivered. Try adding whole
+// First keep every finding the expanded preview delivered. Try adding whole
 // findings in the same priority order (addressed first), always emitting
 // original ordinals. Count absent expanded units, not compression savings.
 func extendInvestigationPreview(p investigationInterpretationPreview, h *types.InvestigationNativeFactHandoff, contexts map[int][]investigationNativeReferenceContext, facts boundedInvestigationFactSources, twins map[string]string, published investigationViewPublications, headerBudget, bodyBudget int) (string, investigationInterpretationPreview) {
@@ -114,40 +114,90 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 			try(at, i, true)
 		}
 	}
+	// A successful extension can still leave only isolated summaries.
+	// Compete once from scratch, never trading whole or addressed units
+	// for wider coverage. The caller validated freshness; binding above
+	// requires every cited view and its notes in the same dispatch.
+	if len(set.units) != n || p.sanitized || len(ordinals) == 0 || len(ordinals) == n {
+		return header, p
+	}
+	current := set.coverage(ordinals)
+	if current.grouped {
+		return header, p
+	}
+	original, incumbent := p, header
+	header, ordinals, omitted = "", nil, p.totalBytes
+	for _, i := range set.additionalRowOrder(nil, bodyBudget) {
+		at, _ := slices.BinarySearch(ordinals, i)
+		try(at, i, true)
+	}
+	candidate := set.coverage(ordinals)
+	if !candidate.improves(current) {
+		return incumbent, original
+	}
+	// Re-key scope labels to the new dictionary. As with the citation
+	// legend, spend only pooled navigation slack, never more prose.
+	spare := headerBudget - len(header) + bodyBudget - p.publishedBytes
+	labels := set.scopeLegend(ordinals, set.sources(ordinals), headerBudget+bodyBudget)
+	if labels != "" {
+		if investigationCitationLegend(contexts, ordinals, spare-len(labels)) == "" {
+			return incumbent, original
+		}
+		header = investigationIndexHeading + labels + header[len(investigationIndexHeading):]
+	}
 	return header, p
 }
 
-func (set publishedInvestigationRows) additionalRowOrder(shown []int, budget int) []int {
-	type row struct {
-		investigationOfferedView
-		index int
-	}
-	grouped := false
-	seen := map[row]bool{}
-	collect := func(i int, dst map[row]bool) {
+type investigationPublishedRow struct {
+	investigationOfferedView
+	index int
+}
+
+type investigationRowCoverage struct {
+	rows      map[investigationPublishedRow]bool
+	whole     int
+	addressed int
+	grouped   bool
+}
+
+func (candidate investigationRowCoverage) improves(current investigationRowCoverage) bool {
+	return candidate.grouped && candidate.whole >= current.whole &&
+		candidate.addressed >= current.addressed && len(candidate.rows) > len(current.rows)
+}
+
+func (set publishedInvestigationRows) coverage(shown []int) investigationRowCoverage {
+	result := investigationRowCoverage{whole: len(shown), rows: make(map[investigationPublishedRow]bool)}
+	for _, i := range shown {
+		if len(set.units[i].NativeRefs) > 0 {
+			result.addressed++
+		}
 		for j, r := range set.units[i].NativeRefs {
 			c := set.contexts[i][j]
-			grouped = grouped || c.publishedInRequest && len(c.RowGroups) != 0
+			result.grouped = result.grouped || c.publishedInRequest && len(c.RowGroups) != 0
 			for _, index := range r.RowIndices {
-				key := row{investigationOfferedView{r.ObservationID, r.View}, index}
-				if !seen[key] {
-					dst[key] = true
-				}
+				result.rows[investigationPublishedRow{investigationOfferedView{r.ObservationID, r.View}, index}] = true
 			}
 		}
 	}
-	for _, i := range shown {
-		collect(i, seen)
-	}
+	return result
+}
+
+func (set publishedInvestigationRows) additionalRowOrder(shown []int, budget int) []int {
+	seen := set.coverage(shown)
+	grouped := seen.grouped
 	var order []int
 	coverage := make([]int, len(set.units))
 	for i, u := range set.units {
 		if _, present := slices.BinarySearch(shown, i); present || len(u.Text) > budget {
 			continue
 		}
-		more := map[row]bool{}
-		collect(i, more)
-		coverage[i] = len(more)
+		more := set.coverage([]int{i})
+		grouped = grouped || more.grouped
+		for key := range more.rows {
+			if !seen.rows[key] {
+				coverage[i]++
+			}
+		}
 		if len(u.NativeRefs) == 0 {
 			coverage[i] = -1 // addressed findings first, as above
 		}
@@ -164,8 +214,20 @@ func (set publishedInvestigationRows) encode(ordinals []int, headerBudget, bodyB
 	return set.encodeRows(ordinals, headerBudget, bodyBudget, false)
 }
 
-func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, bodyBudget int, reuseGroups bool) (string, string, bool) {
+func (set publishedInvestigationRows) sources(ordinals []int) []string {
 	var sources []string
+	for _, i := range ordinals {
+		for _, r := range set.units[i].NativeRefs {
+			if !slices.Contains(sources, r.ObservationID) {
+				sources = append(sources, r.ObservationID)
+			}
+		}
+	}
+	return sources
+}
+
+func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, bodyBudget int, reuseGroups bool) (string, string, bool) {
+	sources := set.sources(ordinals)
 	var units [][]any
 	var addresses [][][]any
 	var offered []types.InvestigationInterpretationUnit
@@ -176,10 +238,6 @@ func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, b
 		for j, r := range u.NativeRefs {
 			c := set.contexts[i][j]
 			index := slices.Index(sources, r.ObservationID)
-			if index < 0 {
-				index = len(sources)
-				sources = append(sources, r.ObservationID)
-			}
 			ref := []any{index, r.View, r.RowIndices}
 			if reuseGroups && len(c.RowGroups) > 0 {
 				// The exact table already supplies the group columns and
@@ -236,6 +294,12 @@ func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, b
 	ids, _ := json.Marshal(sources)
 	const inline = "[unit, refs, text, boundaries?, unverified support_refs?]. Refs"
 	if header, body, ok := investigationInlineIndex(inline, ids, units, headerBudget, bodyBudget); ok {
+		// Labels are navigation only. Spend spare header bytes after fitting
+		// all addresses and findings, never move the ID dictionary for them.
+		if legend := set.scopeLegend(ordinals, sources, headerBudget-len(header)); legend != "" {
+			header = investigationIndexHeading + legend + header[len(investigationIndexHeading):]
+		}
+		header, body = set.withSharedRowLimit(ordinals, header, body, headerBudget, bodyBudget)
 		return header, body, true
 	}
 
@@ -248,8 +312,84 @@ func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, b
 	return investigationSharedAddressIndex(offered, ids, addresses, ordinals, headerBudget, bodyBudget)
 }
 
+const investigationIndexHeading = "## Independent Investigation Interpretation\n\n"
+
+// This is optional guidance from the exact cited publications. It can
+// consume spare space only after the index fits. Never displace a finding,
+// move a limitation away from its unit, or share a rule across scopes.
+func (set publishedInvestigationRows) withSharedRowLimit(ordinals []int, header, body string, headerBudget, bodyBudget int) (string, string) {
+	var basis investigationNativeReferenceLimitBasis
+	var refs int
+	for _, i := range ordinals {
+		contexts := set.contexts[i]
+		if len(contexts) == 0 || len(contexts) != len(set.units[i].NativeRefs) {
+			return header, body
+		}
+		for _, c := range contexts {
+			current := investigationNativeReferenceLimitBasis{c.QueryWindow, c.QuerySelection, c.ThreadTID, c.UseLimit}
+			if !c.publishedInRequest || c.UseLimit == "" || refs > 0 && current != basis {
+				return header, body
+			}
+			basis = current
+			refs++
+		}
+	}
+	if refs < 2 {
+		return header, body
+	}
+	encoded, err := json.Marshal(basis.UseLimit)
+	if err != nil {
+		return header, body
+	}
+	line := "All cited rows: use_limit=" + string(encoded) + "\n"
+	intro := investigationIndexHeading + line
+	tail := header[len(investigationIndexHeading):]
+	if len(intro)+len(tail) <= headerBudget {
+		return intro + tail, body
+	}
+	if len(intro) <= headerBudget && len(tail)+len(body) <= bodyBudget {
+		return intro, tail + body
+	}
+	return header, body
+}
+
+// Scope is often in the native table label (e.g. starts vs completions),
+// not in its numeric rows. Key by the offered source ordinal, not the
+// original selector order. Never infer a label from a sibling view.
+func (set publishedInvestigationRows) scopeLegend(ordinals []int, sources []string, spare int) string {
+	const prefix = "scope_by_source="
+	if len(sources) < 2 || spare <= len(prefix) {
+		return ""
+	}
+	labels := make(map[int]string)
+	for _, i := range ordinals {
+		for j, ref := range set.units[i].NativeRefs {
+			c := set.contexts[i][j]
+			if !c.publishedInRequest {
+				return ""
+			}
+			if len(c.ParentGroup) != 0 || len(c.RowGroups) != 0 {
+				continue // the address already carries its group
+			}
+			index := slices.Index(sources, ref.ObservationID)
+			if prev, found := labels[index]; index < 0 || c.Label == "" || (found && prev != c.Label) {
+				return ""
+			}
+			labels[index] = c.Label
+		}
+	}
+	if len(labels) < 2 {
+		return ""
+	}
+	raw, err := json.Marshal(labels)
+	if err != nil || len(prefix)+len(raw)+1 > spare {
+		return ""
+	}
+	return prefix + string(raw) + "\n"
+}
+
 func investigationInlineIndex(schema string, ids []byte, entries any, headerBudget, bodyBudget int) (string, string, bool) {
-	header := "## Independent Investigation Interpretation\n\nAdvisory only. " + schema + " [source, view, rows, group?] index supplied tables (zero-based); [] is unaddressed. " + investigationIndexLimits + " observation_ids="
+	header := investigationIndexHeading + "Advisory. " + schema + " [source,view,rows,group?] zero-based; [] unaddressed. " + investigationIndexLimits + " observation_ids="
 	return investigationIndexPayload(header, ids, entries, headerBudget, bodyBudget)
 }
 

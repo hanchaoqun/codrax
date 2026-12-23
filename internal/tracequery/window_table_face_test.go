@@ -22,6 +22,7 @@ func TestWindowFaceQueryClassifiesEveryQueryField(t *testing.T) {
 		"schedulerWakeCompletions": true, "chainAnchorWindowsByPID": true,
 		// Not keyable: a bound raw perf record makes the key empty.
 		"rawPerfRecordBinding": true,
+		"statsSchedulerHead":   true,
 	}
 	kept := map[string]bool{}
 	ft := reflect.TypeOf(windowFaceQuery{})
@@ -41,6 +42,17 @@ func TestWindowFaceQueryClassifiesEveryQueryField(t *testing.T) {
 		default:
 			t.Errorf("Query.%s is not classified for the window face key", name)
 		}
+	}
+}
+
+func TestHMC415PreloadedSchedulerHeadHasNoSharedWindowKey(t *testing.T) {
+	q := Query{TimeStart: 1, TimeEnd: 2}
+	if _, ok := windowFaceQueryOf(q); !ok {
+		t.Fatal("ordinary query lost its key")
+	}
+	q.statsSchedulerHead = newSchedulerHeadSnapshot(q.TimeStart)
+	if _, ok := windowFaceQueryOf(q); ok {
+		t.Fatal("private scheduler snapshot entered a shared window key")
 	}
 }
 
@@ -104,9 +116,10 @@ func TestWindowTableFacesKeyInputsNotTheAskingViewPublic(t *testing.T) {
 	}
 	// Window, target and every kept input are.
 	for name, edit := range map[string]func(*Query){
-		"window": func(q *Query) { q.TimeEnd = 34579.505 },
-		"target": func(q *Query) { q.PID = 59567 },
-		"limit":  func(q *Query) { q.Limit = 20 },
+		"window":             func(q *Query) { q.TimeEnd = 34579.505 },
+		"target":             func(q *Query) { q.PID = 59567 },
+		"limit":              func(q *Query) { q.Limit = 20 },
+		"paired frame spans": func(q *Query) { q.CollectPairedFrameSpans = true },
 	} {
 		other := run("window_stats", edit)
 		if other.WindowTableFaces().Stats == stats.WindowTableFaces().Stats {

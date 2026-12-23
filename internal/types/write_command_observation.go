@@ -53,8 +53,9 @@ func (c WriteBehaviorContract) ExpectedForDisplay() string {
 	return c.Expected
 }
 
-// Framing renders short specifications atomically and never emits a partial
-// executable expression for long argv. The full spec stays in the plan.
+// A specification describes the request, not the state of its execution.
+// The same declaration can still be visible after the verifier observed it.
+// Never emit a partial executable expression for long argv.
 func (o *WriteCommandObservation) Framing() string {
 	if o == nil {
 		return ""
@@ -65,14 +66,11 @@ func (o *WriteCommandObservation) Framing() string {
 	b, _ := json.Marshal(o)
 	if len(b) > 180 {
 		if o.LiteralSupport != "" {
-			return "proposed_command_only=" + o.SpecID() + " channel=" + o.Channel + " literal_support=" + o.LiteralSupport
+			return "command_spec=" + o.SpecID() + " channel=" + o.Channel + " literal_support=" + o.LiteralSupport
 		}
-		return "requested_command_only=" + o.SpecID() + " channel=" + o.Channel + " (argv/cwd omitted from preview; full spec in contract)"
+		return "command_spec=" + o.SpecID() + " channel=" + o.Channel + " (argv/cwd omitted from preview; full spec in contract)"
 	}
-	if o.LiteralSupport != "" {
-		return "proposed_command_only=" + string(b)
-	}
-	return "requested_command_only=" + string(b)
+	return "command_spec=" + string(b)
 }
 
 // A declaration for another process is neither ordinary test coverage nor

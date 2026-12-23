@@ -254,10 +254,20 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 	if msg := validateWriteBehaviorContractEnums(p.BehaviorContracts); msg != "" {
 		return errResult(t.Name(), msg), nil
 	}
-	invocations, err := decodeWriteRequestedInvocations(p.CommandInvocations, &p.BehaviorContracts)
+	invocations, reports, err := decodeWriteRequestedInvocations(p.CommandInvocations)
 	if err != nil {
 		return errResult(t.Name(), "emit_write_analysis rejected: "+err.Error()), nil
 	}
+	if err := validateWriteInvocationSpecs(invocations, p.BehaviorContracts); err != nil {
+		return errResult(t.Name(), "emit_write_analysis rejected: "+err.Error()), nil
+	}
+	citations := indexWriteCommandCitations(invocations, p.Constraints)
+	if repair := writeInvocationOwnershipRepair(invocations, p.BehaviorContracts, p.Constraints); repair != nil {
+		r, err := failEmitWithRepair(t.Name(), time.Now(), repair, "emit_write_analysis rejected: %s", repair.Hint)
+		r.UnresolvedCommandMentions = unboundCommandMentions(currentObjective, invocations, citations)
+		return r, err
+	}
+	p.BehaviorContracts = append(p.BehaviorContracts, reports...)
 	if err := bindWriteRequestedInvocations(p.BehaviorContracts, invocations); err != nil {
 		return errResult(t.Name(), "emit_write_analysis rejected: "+err.Error()), nil
 	}
@@ -266,10 +276,10 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 	// conservative accounting if the stage ultimately has to fall back.
 	defer func() {
 		if !result.Success {
-			result.UnresolvedCommandMentions = unboundCommandMentions(currentObjective, invocations, constraints)
+			result.UnresolvedCommandMentions = unboundCommandMentions(currentObjective, invocations, citations)
 		}
 	}()
-	if repair := bindWriteCommandOrigins(currentObjective, existingTests, invocations, constraints, p.BehaviorContracts); repair != nil {
+	if repair := bindWriteCommandOrigins(currentObjective, existingTests, invocations, citations, p.BehaviorContracts); repair != nil {
 		return failEmitWithRepair(t.Name(), time.Now(), repair, "emit_write_analysis rejected: %s", repair.Hint)
 	}
 	pending, err := bindUnresolvedCommandRequests(currentObjective, constraints, p.BehaviorContracts)
@@ -472,11 +482,11 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 					"required": []string{"kind"},
 					"properties": map[string]any{
 						"kind":   map[string]any{"type": "string", "description": "Short label like preserve_api / no_external_deps / match_existing_style. Use preserve_regression_test when the user explicitly says an existing regression test, input, fixture, snapshot, or assertion is intentional or must be kept; this protects the existing baseline assertion/oracle rather than authorizing its expected output to be changed to match a new implementation. Pick the closest fit; free string is fine. " + types.WriteExistingTestIntentTeaching},
-						"target": map[string]any{"type": "string", "description": "Path or symbol the constraint applies to. Use '*' when global. " + types.WriteProtectedBaselineTargetTeaching},
+						"target": map[string]any{"type": "string", "description": "Command citations use a channel ID; other constraints use a path, symbol or '*' when global. " + types.WriteProtectedBaselineTargetTeaching},
 						"note":   map[string]any{"type": "string", "description": "Short quote of the user's wording, when applicable."},
 					},
 				},
-				"description": "Must-keep / must-not-touch the user mentioned. Skip when the user did not mention any.",
+				"description": "User constraints and command citations. " + writeCommandOriginTeaching,
 			},
 			"command_invocations": writeRequestedInvocationsSchema(),
 			"expected_outcomes": map[string]any{
@@ -491,7 +501,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 					"properties": map[string]any{
 						"id": map[string]any{
 							"type":        "string",
-							"description": "Stable short id, e.g. c1 or raises-valueerror. Used by verification_probes.contract_refs.",
+							"description": "Stable unique ID. For ordinary checks use project_test_observations[].contract_refs or verification_probes[].contract_refs as applicable. Reference independent comparisons in command_invocations by string ID. Never redeclare a report_as ID here.",
 						},
 						"kind": map[string]any{
 							"type": "string",
@@ -586,7 +596,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 							"properties": map[string]any{
 								"subject": map[string]any{
 									"type":        "string",
-									"description": "Grounded working or contrasting reference surface for this contract, such as a nearby API call, command, or expression named by the request or light repo inspection.",
+									"description": "Reference observable and its input or conditions, distinct from the main subject.",
 								},
 								"operator": map[string]any{
 									"type": "string",
@@ -594,19 +604,19 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 								},
 								"expected": map[string]any{
 									"type":        "string",
-									"description": "The comparator's operand; use the same expected-value rule as the main contract.",
+									"description": "For equals, give the reference result, not a constant used to calculate it. For satisfies, describe the rule.",
 								},
 								"relation": map[string]any{
 									"type":        "string",
 									"enum":        []string{"same_as", "consistent_with", "contrasts_with", "regression_baseline"},
-									"description": "How the fixed subject should relate to the comparator. same_as means the fixed subject should match the comparator's observable behavior; contrasts_with means the comparator is intentionally different evidence.",
+									"description": "same_as requires evidence for equal observations under the stated conditions. The same rule can yield different results for different inputs. Use contrasts_with for intentional differences.",
 								},
 								"evidence_ref": map[string]any{
 									"type":        "string",
-									"description": "Optional source such as issue text, runtime log, or file:line evidence supporting the comparator.",
+									"description": "Cite the reference's own source here (e.g. file:line); keep the main subject's evidence_ref on the contract.",
 								},
 							},
-							"description": "Optional typed baseline/comparator when the issue or light repo inspection gives both a failing subject and a known working/contrasting reference. Do not infer from keywords; use only grounded evidence.",
+							"description": "Optional comparison or baseline. State the grounded relation explicitly; omit comparator if no comparison is established.",
 						},
 						"evidence_ref": map[string]any{
 							"type":        "string",
@@ -619,7 +629,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 					},
 					"required": []string{"id", "kind", "expected"},
 				},
-				"description": "Optional typed observables the plan/probes should satisfy or preserve. Prefer these when the request names exception type, output path, repository file layout, status code, command result, stdout text, rendered text placement, or a concrete invariant. Separate observed pre-fix failures from expected fixed behavior with polarity=observed vs polarity=expected/forbidden. For bugs that should stop raising, use operator=not_raises with polarity=expected; use operator=raises only when the fixed behavior is supposed to raise. When evidence includes a known working or contrasting reference surface, attach it as comparator so probes can verify the relationship instead of only proving no-crash. When evidence includes relative placement inside rendered text, retain that local meaning in placement{}. " + types.WritePlacementRefsTeaching + " Do not infer from keywords; emit only facts grounded in the request or light repo inspection.",
+				"description": "Optional typed observables: caller behavior, exception type, output path, repository layout, requested comparisons, rendered placement or other concrete invariants. Report-only command channels belong in command_invocations, not here. Separate observed pre-fix failures from expected fixed behavior with polarity=observed vs polarity=expected/forbidden. For bugs that should stop raising, use operator=not_raises with polarity=expected; use operator=raises only when the fixed behavior is supposed to raise. When evidence includes a known working or contrasting reference surface, attach it as comparator so probes can verify the relationship instead of only proving no-crash. When evidence includes relative placement inside rendered text, retain that local meaning in placement{}. " + types.WritePlacementRefsTeaching + " Do not infer from keywords; emit only facts grounded in the request or light repo inspection.",
 			},
 			"phase_proposal": map[string]any{
 				"type": "object",

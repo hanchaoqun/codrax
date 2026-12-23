@@ -59,6 +59,9 @@ var diagramIdentityCensusQuoteAnchorAllowlist = map[diagramIdentityCensusKey]boo
 	// Collection-work policy anchors only its source quote. Neither the mode
 	// nor the numeric per-group budget is matched against request text.
 	{"emit_analysis_artifact_work.go", "parseRuntimeArtifactWorkProfile"}: true,
+	// The two typed TIDs are checked separately. Only the supplied quote
+	// may be anchored against the current request here.
+	{"emit_analysis_trace_frame_pair.go", "bindTraceFramePairTargetQuote"}: true,
 }
 
 // Keep this new non-diagram owner quote-only: replacing SourceQuote by Value
@@ -66,6 +69,7 @@ var diagramIdentityCensusQuoteAnchorAllowlist = map[diagramIdentityCensusKey]boo
 var diagramIdentityCensusQuoteOnlyArguments = map[diagramIdentityCensusKey][2]string{
 	{"trace_query_event_selection_source.go", "traceQueryEventSelectionSourceRepair"}: {"rm.RawRequest", "strings.TrimSpace(filter.SourceQuote)"},
 	{"emit_analysis_artifact_work.go", "parseRuntimeArtifactWorkProfile"}:             {"raw", "copy.SourceQuote"},
+	{"emit_analysis_trace_frame_pair.go", "bindTraceFramePairTargetQuote"}:            {"raw", "profile.SourceQuote"},
 }
 
 var diagramIdentityCensusHardArms = map[string]bool{
@@ -263,6 +267,21 @@ func TestDiagramIdentityAuthorityCensus(t *testing.T) {
 		if !found {
 			t.Fatalf("work-policy owner acquired %s matching permission: %v", nonQuote, offenders)
 		}
+	}
+	const frameOwner = "emit_analysis_trace_frame_pair.go"
+	mutated = map[string]string{frameOwner: strings.Replace(files[frameOwner],
+		"sourceQuotePresentInCurrentRequest(raw, profile.SourceQuote)",
+		"sourceQuotePresentInCurrentRequest(raw, pair.Current.Marker)", 1)}
+	offenders, _, err = diagramIdentityAuthorityCensus(mutated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found = false
+	for _, offender := range offenders {
+		found = found || strings.Contains(offender, "bindTraceFramePairTargetQuote uses a non-provenance argument")
+	}
+	if !found {
+		t.Fatalf("paired frame helper acquired marker matching permission: %v", offenders)
 	}
 	// The native participant bridge may reuse the accepted short identity, but
 	// it must not turn quote membership into an arbitrary substring match.

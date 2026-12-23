@@ -17,7 +17,7 @@ import shutil
 import stat
 import tempfile
 
-from write_plan_oracle import InvalidDelivery, exact_artifact, git, identifier, load, require, resolve_commit
+from write_plan_oracle import InvalidDelivery, artifact_roots, exact_artifact, git, identifier, load, require, resolve_commit
 
 
 def write_json(path, value, exclusive=False):
@@ -185,7 +185,7 @@ def publish(repository, tree, destination):
             shutil.rmtree(backup)
 
 
-def materialize(plan_path, outdir, scratch, run_id):
+def materialize(plan_path, outdir, scratch, run_id, binding=None):
     seed, _ = load(outdir / ("run-" + run_id + ".delivery-seed.json"))
     repo = repo_root(scratch)
     require(seed.get("schema_version") == 1 and seed.get("repo_root") == str(repo), "seed_repo_mismatch")
@@ -195,10 +195,7 @@ def materialize(plan_path, outdir, scratch, run_id):
     require(git(repo, "rev-parse", seed_sha + "^{tree}").decode().strip() == seed.get("tree_sha"), "seed_tree_mismatch")
     plan, _ = load(plan_path)
     final_id = identifier(plan.get("id"))
-    roots = [outdir, plan_path.parent, scratch / ".codrax/plans"]
-    worktree = plan.get("worktree_path")
-    if isinstance(worktree, str) and worktree:
-        roots.append(Path(worktree) / ".codrax/plans")
+    roots, _ = artifact_roots(plan_path, plan, outdir, scratch, binding)
     final, _ = load(exact_artifact(roots, final_id + ".final.json"))
     require(final.get("kind") == "final_report" and isinstance(final.get("plan"), dict)
             and final["plan"].get("id") == final_id, "final_plan_mismatch")
@@ -260,13 +257,14 @@ def main():
     export.add_argument("--outdir", required=True, type=Path)
     export.add_argument("--scratch", required=True, type=Path)
     export.add_argument("--run-id", required=True)
+    export.add_argument("--binding", type=Path)
     args = parser.parse_args()
     if args.command == "capture":
         capture(args.repo, args.seed)
         return 0
     identifier(args.run_id)
     try:
-        receipt = materialize(args.plan, args.outdir, args.scratch, args.run_id)
+        receipt = materialize(args.plan, args.outdir, args.scratch, args.run_id, args.binding)
     except (InvalidDelivery, OSError, UnicodeError, ValueError) as exc:
         receipt = {"status": "invalid", "reason_code": str(exc)}
     write_json(args.outdir / ("run-" + args.run_id + ".materialization.json"), receipt)

@@ -198,7 +198,7 @@ func (t *EmitPlanSkeleton) Execute(ctx *types.BusContext, params json.RawMessage
 	var p emitPlanSkeletonParams
 	if err := dec.Decode(&p); err != nil {
 		res, decodeErr := failStrictDecodeWithErrorMessage(t.Name(), time.Now(), err, nil, params, t.Name()+" rejected: ", "")
-		return withPlanDecodeRepair(res, decodeErr, &p, err, emitPlanSkeletonSchemaReminder)
+		return withPlanDecodeRepair(res, decodeErr, params, &p, err, emitPlanSkeletonSchemaReminder)
 	}
 
 	if strings.TrimSpace(p.Summary) == "" {
@@ -211,6 +211,9 @@ func (t *EmitPlanSkeleton) Execute(ctx *types.BusContext, params json.RawMessage
 			planRepairPackWithEnums(t.Name(), "verification_probe_invalid", rej, []string{"$.verification_probes"}, supportedVerificationProbeLanguageSet())), nil
 	}
 	probes = normalizePlanProbePathsForActiveRepo(ctx, probes)
+	if len(probes) != 0 && nativeAssertionRepairOnly(ctx) {
+		return rejectAssertionRepairProbe(t.Name()), nil
+	}
 	if len(p.Changes) == 0 {
 		if len(p.ProjectTestObservations) > 0 {
 			return emitNativeTestRegistration(ctx, t.Name(), emitChangePlanParams{

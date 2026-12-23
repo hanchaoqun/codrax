@@ -152,7 +152,7 @@ func (c tcpDataCapture) scan(ctx context.Context, path string) (tcpDataCapture, 
 	if inv.Status != "complete" {
 		return tcpDataCapture{}, errors.New("pcap_tcp_capture_incomplete")
 	}
-	if inv.Header.LinkType != 276 {
+	if inv.Header.LinkType != LinkTypeLinuxSLL2 {
 		return tcpDataCapture{}, errHandshakeDomain
 	}
 

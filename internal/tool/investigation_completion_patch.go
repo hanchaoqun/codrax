@@ -29,6 +29,10 @@ func applyInvestigationCompletionPatch(ctx *types.BusContext, params json.RawMes
 		if !allowed[field] {
 			return nil, fmt.Errorf("repair_patch cannot edit %q; edit only %s", field, strings.Join(fields, ", "))
 		}
+		// JSON null decodes to zero in a fresh []int. It is not row zero.
+		if strings.HasPrefix(field, "/native_fact_handoff/interpretation_units/") && strings.Contains(field, "/row_indices/") && string(value) == "null" {
+			return nil, fmt.Errorf("repair_patch %q: expected a zero-based integer row index", field)
+		}
 		var err error
 		draft, err = replaceCompletionField(draft, strings.Split(strings.TrimPrefix(field, "/"), "/"), value)
 		if err != nil {

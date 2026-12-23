@@ -368,6 +368,81 @@ func TestHMC403NativeRetentionExcludesWriteAnalysisCommandDebt(t *testing.T) {
 	}
 }
 
+func TestHMC414NativeFrameEvidenceBoundToPublication(t *testing.T) {
+	path, err := filepath.Abs("../tool/testdata/frame_lock_work/target.systrace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := &types.AgentContext{RepoRoot: filepath.Dir(path), WorkDir: t.TempDir(), AgentName: types.AgentExplorer, Stage: types.StageExplore,
+		Mutable: types.NewMutableState("Explain frame delay on thread 110")}
+	params, err := json.Marshal(map[string]any{
+		"source": "path", "path": path, "view": "frame_root_cause_bundle", "pid": 110,
+		"time_start": 24, "time_end": 24.044,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := (&tool.TraceQuery{}).Execute(types.ToolBusContext(ctx, types.AgentExplorer), params)
+	if err != nil || !ctx.Mutable.CurrentNativeTracePublication(r) || len(r.TraceFrameBundleCoveredViews) == 0 || len(r.Observations) == 0 {
+		t.Fatalf("need a sealed frame bundle: %v, %.180s", err, r.Summary)
+	}
+	for name, alter := range map[string]func(*types.ToolResult){
+		"views": func(b *types.ToolResult) { b.TraceFrameBundleCoveredViews = nil },
+		"samples": func(b *types.ToolResult) {
+			b.TraceFrameSpanSamples = []types.TraceFrameSpanSample{{Path: []string{"transplant"}}}
+		},
+		"holder": func(b *types.ToolResult) { b.TraceFrameLockWork = []types.TraceLockWorkWindow{{HolderTID: 999}} },
+		"wait":   func(b *types.ToolResult) { b.TraceFrameWaitEvidence = &types.TraceFrameWaitEvidence{TargetTID: 999} },
+		"delay":  func(b *types.ToolResult) { b.TraceFrameDelay = []types.TraceFrameDelaySection{{Phase: "transplant"}} },
+		"window": func(b *types.ToolResult) {
+			b.Observations[0].TraceBundleWindowStat = !b.Observations[0].TraceBundleWindowStat
+		},
+		"joint": func(b *types.ToolResult) {
+			b.Observations[0].TraceFrameJoint = &types.TraceFrameJointAnalysis{RenderTID: 999}
+		},
+		"diagnosis": func(b *types.ToolResult) {
+			b.Observations[0].TraceBlockingDiagnosis = &types.TraceBlockingDiagnosis{Omitted: 99}
+		},
+		"comparison": func(b *types.ToolResult) {
+			b.Observations[0].TraceComparisonMeasurements = []types.TraceComparisonMeasurement{{Metric: "transplant"}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := r
+			bad.Observations = append([]types.ObservationRecord(nil), r.Observations...)
+			alter(&bad)
+			if ctx.Mutable.CurrentNativeTracePublication(bad) {
+				t.Errorf("changed %s borrowed the original source receipt", name)
+			}
+			before := ctx.Mutable.NativeFactRetentionStatus().RetainedQueries
+			ctx.Mutable.AppendDispatchToolResult(bad)
+			ctx.Mutable.ResetDispatchToolResults()
+			if ctx.Mutable.NativeFactRetentionStatus().RetainedQueries != before {
+				t.Error("changed frame admitted to retention")
+			}
+		})
+	}
+	if ctx.Mutable.NativeFactRetentionStatus().RetainedQueries != 0 {
+		t.Error("contaminated retention before unmodified publication")
+	}
+	r.NativeFrameSelection = &types.NativeFrameSelection{Status: "navigation only"}
+	r.TraceFrameBundleReview = "presentation only"
+	ctx.Mutable.AppendDispatchToolResult(r)
+	ctx.Mutable.ResetDispatchToolResults()
+	got := hmc325BoundaryInput(ctx).ToolResults
+	if len(got) != 1 || !ctx.Mutable.CurrentNativeTracePublication(got[0]) || got[0].NativeFrameSelection != nil || got[0].TraceFrameBundleReview != "" {
+		t.Fatal("lost current frame evidence or retained navigation/review")
+	}
+	if !reflect.DeepEqual(got[0].TraceFrameBundleCoveredViews, r.TraceFrameBundleCoveredViews) || len(got[0].Observations) != len(r.Observations) {
+		t.Fatal("frame scope changed during retention")
+	}
+	for i, row := range r.Observations {
+		if row.TraceBundleWindowStat != got[0].Observations[i].TraceBundleWindowStat {
+			t.Fatalf("window scope changed at row %d", i)
+		}
+	}
+}
+
 // Explicit small field ownership inventories force a review when either
 // shared envelope evolves. They do not infer authority from field names.
 func TestHMC325NativeRetentionFieldOwnershipInventory(t *testing.T) {
@@ -377,12 +452,17 @@ func TestHMC325NativeRetentionFieldOwnershipInventory(t *testing.T) {
 	}{
 		{types.ToolResult{}, map[string][]string{
 			"write analysis dispatch only, not a native fact":                  {"UnresolvedCommandMentions"},
+			"frame selection and review, not native evidence":                  {"NativeFrameSelection", "TraceFrameBundleReview"},
+			"frame evidence in generation-local native wire":                   {"TraceFrameBundleCoveredViews", "TraceFrameSpanSamples", "TraceFrameLockWork", "TraceFrameWaitEvidence", "TraceFrameDelay"},
+			"consumer projection, not a fresh publication":                     {"frameWindowStatsOnly"},
 			"native encoded core":                                              {"ToolName", "RawRef", "Observations", "TraceEvidenceAuthority", "EnumerationAuthority", "Timestamp", "Success"},
 			"explicit native wire/private witness":                             {"TraceQuerySourceRead", "TraceQueryWindowReplay", "TraceEventSelectionAcquisition", "TraceStatistics", "RuntimeMeasurementPair", "TraceBusinessSpanCandidates", "TraceBusinessSpanRefs"},
 			"admission rejection flag, not fresh facts":                        {"TraceViewCancellation", "ReusedFromRunMemo"},
 			"other-tool/navigation/advice/telemetry, outside native fact core": {"Summary", "Repair", "Refinement", "Handoff", "PathDiscovery", "CommandMeasurement", "VCSHistory", "ReadCoverage", "RuntimeArtifactRead", "SourceInventory", "ArtifactReadNavigation", "TraceCatalogIndependentFailure", "RuntimeTimings", "OptionalCarrierOutcomes"},
 		}},
 		{types.ObservationRecord{}, map[string][]string{
+			"frame measurements in native encoded core":           {"TraceFrameJoint", "TraceBlockingDiagnosis", "TraceComparisonMeasurements"},
+			"frame window row membership in private wire":         {"TraceBundleWindowStat"},
 			"native encoded core":                                 {"EventSearchInventory", "MeasurementSources", "StateAccounting", "ID", "Origin", "Producer", "Role", "GroundingPolicy", "ProvenanceLane", "ClaimAuthority", "SourceRef", "Span", "EvidenceKind", "AnchorKind", "EvidenceScope", "GroundingStatus", "ClaimKey", "Subject", "Predicate", "Object", "Value", "Unit", "ValueContext", "Negative", "ResultCount", "Enumeration", "Summary", "RawExcerpt", "RichNotes", "ModelNotes", "SupportRefs", "SurfaceTerms", "ObservedAt", "Scope", "Confidence", "SystemSupplement"},
 			"private immutable witness":                           {"runtimeRawMeasurementPublication", "runtimeMeasurementFactIdentity", "aggregateKind", "runtimeSamplingPublication", "runtimeResourcePublication", "ioRequestIdentity", "traceWakeupDispatchMint", "traceWindowTable", "traceQueryCallCapacityStampAt"},
 			"explicit native wire plus private projection target": {"IORequestEndpoints"},

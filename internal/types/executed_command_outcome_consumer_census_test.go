@@ -125,7 +125,9 @@ var registeredOutcomeSwitches = []outcomeSwitchRegistration{
 	{dir: "internal/tool", file: "run_tests_parsers.go", fn: "parsePytestJSONReportBytes", domain: outcomeDomainOther},
 	{dir: "internal/tool", file: "run_tests_parsers.go", fn: "parsePytestTextCaseRows", domain: outcomeDomainOther},
 	// Hint-injection evaluation outcome (OutcomeInjectHint …).
-	{dir: "internal/agent", file: "agent.go", fn: "Execute", domain: outcomeDomainOther},
+	{dir: "internal/agent", file: "agent.go", fn: "execute", domain: outcomeDomainOther},
+	// A shader-cache observation, not the outcome of an executed command.
+	{dir: "internal/tracequery", file: "frame_operations.go", fn: "frameOperations", domain: outcomeDomainOther},
 	// Answer-document patch outcome metadata words.
 	{dir: "internal/agent", file: "answer_document_evaluator.go", fn: "answerDocPatchCapabilityHintKey", domain: outcomeDomainOther},
 	// profilerPluginOutcome enum (an int-typed frame-outcome lane whose

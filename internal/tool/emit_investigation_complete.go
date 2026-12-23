@@ -113,6 +113,7 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 			"__INTERPRETATION_ROLE_TEACHING__", string(interpretationTeachingJSON[1:len(interpretationTeachingJSON)-1]),
 			"__INTERPRETATION_UNITS_TEACHING__", string(unitTeachingJSON[1:len(unitTeachingJSON)-1]),
 			"__INTERPRETATION_UNITS_CAP__", strconv.Itoa(types.MaxInvestigationInterpretationUnits),
+			"__NATIVE_MEASUREMENTS_CAP__", strconv.Itoa(types.MaxInvestigationNativeMeasurements),
 			"__NATIVE_ROW_REFS_TEACHING__", string(nativeRowTeachingJSON[1:len(nativeRowTeachingJSON)-1]),
 			"__NATIVE_ROW_REFS_CAP__", strconv.Itoa(types.MaxInvestigationNativeRowReferences),
 			"__NATIVE_ROW_INDICES_CAP__", strconv.Itoa(types.MaxInvestigationNativeRowIndices),
@@ -126,7 +127,7 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 				"type":"object", "additionalProperties":false,
 				"description":"Optional separated handoff for native measurements. Select existing runtime_measurement observation_id/view pairs instead of restating their values. Put every independent diagnosis, hypothesis, negative finding, source explanation and scope caveat in interpretation_units or legacy interpretation; both stay advisory, never causal evidence. With this contract reason is lifecycle rationale only. After this completion is accepted and its references rebind to current sources, the separated interpretation alone owns the current analysis narrative; units take precedence over the legacy string, and reason stays in lifecycle audit. Interpretation truncation and native-view publication completeness are disclosed separately, never repaired by replaying reason. Other investigation notes are preserved. This does not waive any completion or evidence requirement.",
 				"properties": {
-					"runtime_measurements":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"observation_id":{"type":"string"},"view":{"type":"string","enum":["summary","members","distribution","timeline"]}},"required":["observation_id","view"],"additionalProperties":false}},
+					"runtime_measurements":{"type":"array","minItems":1,"maxItems":__NATIVE_MEASUREMENTS_CAP__,"items":{"type":"object","properties":{"observation_id":{"type":"string"},"view":{"type":"string","enum":["summary","members","distribution","timeline"]}},"required":["observation_id","view"],"additionalProperties":false}},
 					"answer_display":{"type":"array","maxItems":16,"description":"Optional explicit final-display subset of runtime_measurements, only for requested native facts. The system rebinds and displays all retained rows and notes; inspected views are not automatically selected. No completeness, requested-dimension, source-code or causal authority is added.","items":{"type":"object","properties":{"observation_id":{"type":"string"},"view":{"type":"string","enum":["summary","members","distribution","timeline"]}},"required":["observation_id","view"],"additionalProperties":false}},
 					"interpretation":{"type":"string","description":"Legacy independent interpretation and missing-evidence boundaries, without copying selected native numbers. Omit when non-empty interpretation_units carries the analysis; an empty string explicitly means no independent interpretation. A supplied value must be a string, not null."},
 					"interpretation_units":{"type":"array","maxItems":__INTERPRETATION_UNITS_CAP__,"description":"__INTERPRETATION_UNITS_TEACHING__","items":{"type":"object","additionalProperties":false,"properties":{"text":{"type":"string","minLength":1},"boundaries":{"type":"array","maxItems":8,"items":{"type":"string","minLength":1}},"support_refs":{"type":"array","maxItems":16,"items":{"type":"string","minLength":1}},"native_refs":{"type":"array","maxItems":__NATIVE_ROW_REFS_CAP__,"description":"__NATIVE_ROW_REFS_TEACHING__","items":{"type":"object","additionalProperties":false,"properties":{"observation_id":{"type":"string"},"view":{"type":"string","enum":["summary","members","distribution","timeline"]},"row_indices":{"type":"array","minItems":1,"maxItems":__NATIVE_ROW_INDICES_CAP__,"uniqueItems":true,"items":{"type":"integer","minimum":0}}},"required":["observation_id","view","row_indices"]}}},"required":["text"]}},
@@ -154,7 +155,7 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 			"result_kind": {
 				"type": "string",
 				"enum": ["resolved", "absence", "unresolved"],
-				"description": "Structured terminal disposition for this investigation. Use 'resolved' when the evidence supports an honest positive/citable answer. Optional details can remain unproven and should retain their caveats. Use 'absence' only for a supported zero / no-such-target / nothing-found answer with absence_justification. Use 'unresolved' only when the single-frame dominant-sleep completion check identifies a missing wait/completion link after focused follow-up; name that gap in reason."
+				"description": "Top-level terminal disposition, alongside confidence. Use 'resolved' when the evidence supports an honest positive/citable answer. Optional details can remain unproven and should retain their caveats. Use 'absence' only for a supported zero / no-such-target / nothing-found answer with absence_justification. Use 'unresolved' only when the single-frame dominant-sleep completion check identifies a missing wait/completion link after focused follow-up; name that gap in reason."
 			},
 			"absence_justification": {
 				"type": "string",
@@ -2122,7 +2123,10 @@ func decodeEmitInvestigationCompleteParamsStrict(ctx *types.BusContext, name str
 	// Resolve the current offer lazily, only on a misplaced key. An omitted
 	// handoff or display selector cannot be taught from the static schema.
 	available := sync.OnceValue(func() bool { return len(NativeFactHandoffChoices(ctx)) > 0 })
-	placement := strictDecodePlacement{schema: schema, offered: func(container, key string) bool {
+	placement := strictDecodePlacement{schema: schema, submitted: params, offered: func(container, key string) bool {
+		if container == "" {
+			return key != "repair_patch" && (key != "native_fact_handoff" || available())
+		}
 		return container == "native_fact_handoff" && available() &&
 			(key != "answer_display" || len(NativeFactAnswerDisplayChoices(ctx)) > 0)
 	}}
@@ -2720,9 +2724,9 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		repair := managedDeliveryNativeHandoffRepair(nativeFactHandoffErr)
 		if failure, ok := nativeFactHandoffErr.(managedDeliveryNativeHandoffError); ok && len(failure.choices) > 0 {
 			var fields []string
-			if len(failure.rowUnits) > 0 && len(failure.rows.InvalidRows) != 0 {
-				for _, row := range failure.rows.InvalidRows {
-					fields = append(fields, fmt.Sprintf("/native_fact_handoff/interpretation_units/%d/native_refs/%d", row.Unit, row.Ref))
+			if len(failure.rowUnits) > 0 {
+				for _, row := range failure.rows.IndexEdits(failure.rowUnits) {
+					fields = append(fields, fmt.Sprintf("/native_fact_handoff/interpretation_units/%d/native_refs/%d/row_indices/%d", row.UnitIndex, row.RefIndex, *row.RowPosition))
 				}
 			} else {
 				for _, issue := range failure.violations {

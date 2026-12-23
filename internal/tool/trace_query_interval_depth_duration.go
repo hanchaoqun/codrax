@@ -14,7 +14,30 @@ func disjointPeakDuration(d *tracequery.IntervalDepthDuration) string {
 	if d == nil || d.PeakSpans < 2 || d.PeakDepth <= 0 || !(d.PeakDurationMs > 0 && d.PeakDurationMs <= d.WindowMs) {
 		return ""
 	}
-	return fmt.Sprintf("峰值分 %d 段，合计 %.12g ms。", d.PeakSpans, d.PeakDurationMs)
+	return fmt.Sprintf("峰值分 %d 段，合计 %.12g ms%s。", d.PeakSpans, d.PeakDurationMs, peakSpanBounds(d))
+}
+
+func peakSpanBounds(d *tracequery.IntervalDepthDuration) string {
+	r := d.PeakSpanMs
+	if d.PeakSpans < 2 || r == nil || !(0 < r.Min && r.Min <= r.Max && r.Max <= d.PeakDurationMs && d.PeakDurationMs <= d.WindowMs) {
+		return ""
+	}
+	short, long := fmt.Sprintf("%.12g", r.Min), fmt.Sprintf("%.12g", r.Max)
+	if short == long {
+		return "" // no visible spread at the same precision as the native table
+	}
+	return fmt.Sprintf("，单段最短 %s ms、最长 %s ms", short, long)
+}
+
+func peakDurationTableNote(d *tracequery.IntervalDepthDuration) string {
+	note := traceQueryIntervalDepthDuration(d)
+	if note == "" {
+		return ""
+	}
+	if bounds := peakSpanBounds(d); bounds != "" {
+		return note + "峰值" + strings.TrimPrefix(bounds, "，") + "。"
+	}
+	return note
 }
 
 // These are display values from the same group/window as the other native

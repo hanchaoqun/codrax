@@ -191,7 +191,7 @@ func StreamTCPHandshakes(ctx context.Context, path string, limit int) (TCPHandsh
 	if inv.Status != "complete" {
 		return TCPHandshakesResult{}, errors.New("pcap_tcp_capture_incomplete")
 	}
-	if inv.Header.LinkType != 276 {
+	if inv.Header.LinkType != LinkTypeLinuxSLL2 {
 		return TCPHandshakesResult{}, errHandshakeDomain
 	}
 	out := TCPHandshakesResult{View: "tcp_handshakes", Status: "complete", Scope: "single_initial_syn_adjacent_tcp_handshake_at_capture_point", TimeUnit: "microseconds", SourceSHA256: fmt.Sprintf("%x", h.Sum(nil)), SourceBytes: inv.SourceBytes, PacketCount: inv.PacketCount, sourcePath: path, sourceIdentity: inv.sourceIdentity}

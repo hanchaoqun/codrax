@@ -12,6 +12,40 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+func nativeAssertionRepairOnly(ctx *types.BusContext) bool {
+	return ctx != nil && ctx.Mutable != nil && ctx.Mode.IsWrite() && ctx.PipelineStage == types.StagePlan &&
+		ctx.Mutable.NativeAssertionRepairOnly()
+}
+
+// A fresh planning grant is the only live delivery binding after an empty
+// round. Checking it can restrict planning, never authorize verification.
+func PendingRegistrationDeliveryMatches(ctx *types.BusContext, planID string, delivery types.VerificationDeliverySnapshot) bool {
+	if ctx == nil || ctx.Mutable == nil || !delivery.Valid() || delivery.SourcePlanID != planID {
+		return false
+	}
+	g := ctx.Mutable.NativeTestRegistrationAuthorization()
+	if g == nil || ctx.Mutable.ChangePlan() != nil || g.Delivery.SourcePlanID != planID ||
+		verificationProbeExecutionDigest(g.Delivery) != verificationProbeExecutionDigest(delivery) {
+		return false
+	}
+	root, err := filepath.EvalSymlinks(ctx.RepoRoot)
+	if err != nil {
+		return false
+	}
+	if root, err = filepath.Abs(root); err != nil || root != g.RepositoryRoot {
+		return false
+	}
+	_, err = verificationDeliveryPhysicalCommit(ctx, root, delivery, true)
+	current := ctx.Mutable.NativeTestRegistrationAuthorization()
+	return err == nil && current != nil && current.ID == g.ID && ctx.Mutable.ChangePlan() == nil
+}
+
+func rejectAssertionRepairProbe(name string) types.ToolResult {
+	const detail = "Changed targets already executed. A Python probe cannot repair the outstanding native assertions. Read the entire current test file and register only directly checked project_test_observations with changes: []; leave unsupported assertions unverified."
+	return rejectPlanToolResult(name, name+" rejected: "+detail,
+		planRepairPackFromReason(name, "native_assertion_repair_only", detail, []string{"$.project_test_observations"}, nil))
+}
+
 // Both structured exits use one atomic publication path. This is a new
 // controller-authorized, read-only registration, not a relaxed source plan or
 // a probe-only sentinel. Nothing below edits source, tests or old reports.

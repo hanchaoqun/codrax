@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/hanchaoqun/codrax/internal/types"
 )
 
 // Rank-0 rows are lossless side-lane disclosures, not election candidates.
@@ -254,7 +256,7 @@ func selectRootCauseRankCapSurvivors(candidates []RootCauseRankItem, limit int) 
 	if limit <= 0 {
 		return candidates, nil
 	}
-	limit += rootCauseRankPlatformVocabularyOnChainSeats(candidates)
+	limit += rootCauseRankSupplementalOnChainSeats(candidates)
 	if len(candidates) <= limit {
 		return candidates, nil
 	}
@@ -293,15 +295,24 @@ func selectRootCauseRankCapSurvivors(candidates []RootCauseRankItem, limit int) 
 	return survivors, capDead
 }
 
-// rootCauseRankPlatformVocabularyOnChainSeats counts the on-chain rows of
-// vocabulary-classified work. They are additional to the board cap, so that no
-// row that would have been published without the vocabulary loses its seat to
-// one of them. At most one row per platform seat exists, which bounds the
-// growth of the board.
-func rootCauseRankPlatformVocabularyOnChainSeats(candidates []RootCauseRankItem) int {
+// Vocabulary additions and measured breakdowns of the target's own time
+// must not evict the dependency seats that justify the published accounts.
+// Keep the same election order; reserve once per measured mechanism, not
+// per occurrence. This bounds growth by the producer vocabulary. A token
+// alone is not a measurement: require the engine's underlying intervals.
+func rootCauseRankSupplementalOnChainSeats(candidates []RootCauseRankItem) int {
 	seats := 0
+	measured := make(map[string]bool)
 	for i := range candidates {
-		if candidates[i].platformVocabularyMinted && rootCauseItemIsOnChain(candidates[i]) {
+		item := &candidates[i]
+		if !rootCauseItemIsOnChain(*item) {
+			continue
+		}
+		if item.platformVocabularyMinted {
+			seats++
+		} else if item.OnChainBasis == RootCauseOnChainBasisSelfDeterministicSpan &&
+			len(item.semanticMemberIntervals) > 0 && types.TraceMeasuredMarkerMechanism(item.Type) && !measured[item.Type] {
+			measured[item.Type] = true
 			seats++
 		}
 	}

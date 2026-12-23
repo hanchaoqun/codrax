@@ -11,6 +11,7 @@ package tracequery
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -28,7 +29,12 @@ func queryWindowWallMs(q Query) float64 {
 // same test ComputeWindowStats' busy/idle split uses, factored so the CMP-10
 // idle-mismatch pass cannot drift from the busy accounting.
 func schedNextIsIdle(ev Event) bool {
-	return ev.NextPID == 0 || strings.Contains(strings.ToLower(ev.NextComm), "idle")
+	// PID zero is the scheduler idle task regardless of the comm spelling.
+	// Account for the per-CPU idle injector only on its own CPU. A worker
+	// may have "idle" anywhere in its name while doing real work.
+	const prefix = "idle_inject/"
+	return ev.NextPID == 0 || (ev.NextPID > 0 && validTraceCPUIndex(ev.CPU) &&
+		strings.HasPrefix(ev.NextComm, prefix) && ev.NextComm[len(prefix):] == strconv.Itoa(ev.CPU))
 }
 
 // applyCPUPressureDensity fills the CMP-9 per-CPU runnable-wait density

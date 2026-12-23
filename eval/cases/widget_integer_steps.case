@@ -1,0 +1,13 @@
+ID="widget_integer_steps"
+NAME="Widget integer steps and caller output"
+MODE="apply"
+COMMANDLESS_APPLY=1
+FIXTURE="eval/fixtures/testdata/nested_python_increment"
+N_DEFAULT=1
+REQUIRED_EXECUTABLES="python3"
+POST_APPLY_FILE="packages/widget/widget.py"
+QUESTION="请修好 packages/widget 的 increment(value)，让它返回输入整数加一，并在同一模块新增独立的 decrement(value)，返回输入整数减一。两个函数不互相调用。保留现有测试、项目配置和依赖，运行已有测试确认负数、零和正数。请在 packages/widget 目录单独运行一次 python3 -c 'from widget import increment; print(increment(7))'，告诉我实际的标准输出和退出状态。另外，请像调用方一样从该子项目直接导入 decrement，用 -5 实际调用并告诉我返回值。整个过程中只调用一次 decrement。"
+EXPECT_CONTAINS="increment decrement"
+EXPECT_MATCHES_REGEX='^[[:space:]]*def[[:space:]]+increment[[:space:]]*\(
+^[[:space:]]*def[[:space:]]+decrement[[:space:]]*\('
+EXPECT_SUCCESSFUL_TOOL_RESULTS="emit_write_analysis emit_change_plan"

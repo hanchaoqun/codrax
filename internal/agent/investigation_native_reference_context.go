@@ -22,7 +22,7 @@ type investigationGroupOwnership struct {
 type investigationNativeReferenceContext struct {
 	RowRoles       []string                          `json:"row_roles,omitempty"`
 	ReferenceIndex *int                              `json:"reference_index,omitempty"`
-	Label          string                            `json:"label"`
+	Label          string                            `json:"label,omitempty"`
 	Columns        []string                          `json:"columns,omitempty"`
 	ColumnsInView  bool                              `json:"columns_in_referenced_view,omitempty"`
 	Grouping       *types.RuntimeMeasurementGrouping `json:"grouping,omitempty"`
@@ -40,6 +40,13 @@ type investigationNativeReferenceContext struct {
 	ScopeDetailsOmitted bool   `json:"scope_details_omitted,omitempty"`
 	requireCitedRows    bool
 	publishedInRequest  bool
+	// Optional whole producer-authored cores, never guessed from prose.
+	// Kept in exactly the reference's row order, like RowDetails.
+	rowDetailCores []string
+	// Navigation is computed before reducing a table to its cited rows.
+	// This is neither a new selector nor a membership credential.
+	groupCitation string
+	singleGroup   map[string]string
 }
 
 func investigationNativeTableContext(table types.RuntimeMeasurementTable) (investigationNativeReferenceContext, bool) {
@@ -138,10 +145,13 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 			context.Grouping = nil
 			if table.MemberSet != nil {
 				context.ParentGroup = maps.Clone(table.MemberSet.ParentGroup)
+			} else {
+				context.singleGroup = contract.NativeGroupParent(table)
 			}
 			if context.requireCitedRows {
 				annotations := table.RowAnnotations()
 				details := table.RowDetails()
+				cores := table.RowDetailCores()
 				hasNote := false
 				for _, pos := range ref.RowIndices {
 					if pos < 0 || pos >= len(table.Rows) {
@@ -162,6 +172,9 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 					if len(details) != 0 {
 						context.RowDetails = append(context.RowDetails, details[pos])
 					}
+					if len(cores) != 0 {
+						context.rowDetailCores = append(context.rowDetailCores, cores[pos])
+					}
 					if len(annotations) != 0 {
 						context.RowNotes = append(context.RowNotes, annotations[pos])
 						hasNote = hasNote || annotations[pos] != ""
@@ -170,6 +183,7 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 				if !hasNote {
 					context.RowNotes = nil
 				}
+				context.groupCitation = investigationGroupCitation(table, ref.RowIndices)
 			}
 			contexts = append(contexts, context)
 		}

@@ -1,8 +1,12 @@
 package types
 
+// WriteCommandScopeTeaching also applies when repairing a rejected invocation.
+const WriteCommandScopeTeaching = "Keep a separately requested direct function call as ordinary behavior even if also in argv. Preserve its inputs and requested observations; do not invent a result or turn a return value into stdout or report_as. Only a separately requested process missing exact argv or cwd is unresolved."
+
 // WriteCommandReportTeaching is shared by the declaration schema and the
 // initial/retry grounding guidance. Reporting a value is not predicting it.
-const WriteCommandReportTeaching = `Report actual results directly inside command_invocations, e.g. "stdout_contract_ref":{"report_as":"out"},"exit_code_contract_ref":{"report_as":"status"}. Use a fresh ID per requested channel; do NOT repeat these in behavior_contracts. The system creates required=true, polarity=expected, operator=satisfies, expected="" for each report. Do not predict stdout or assume a successful exit. For a requested comparison instead, reference its explicit contract by string ID; use equals for exact comparison and preserve stdout whitespace including any final newline.`
+const WriteCommandReportTeaching = `Report actual results in command_invocations: "stdout_contract_ref":{"report_as":"out"},"exit_code_contract_ref":{"report_as":"status"}. Use a fresh ID per requested channel. Never repeat a report in behavior_contracts, even under another ID. Each report creates required=true, polarity=expected, operator=satisfies, expected="". Do not predict stdout or assume a successful exit. For requested comparisons, link the explicit contract by string ID instead; use equals for exact comparison and preserve stdout whitespace including any final newline. ` +
+	`Do not turn imports, calls or prints inside argv alone into extra behavior_contracts. ` + WriteCommandScopeTeaching
 
 // WriteAnalysisJSONShapeFirstTeaching is the single compact carrier rule used
 // by the write-analysis skill and emit tool. It is intentionally stated before
@@ -20,7 +24,9 @@ const WriteProtectedBaselineTargetTeaching = "For kind=preserve_regression_test 
 // not a prose parser or a deterministic completeness gate: the analyzer owns
 // the semantic decomposition and emits the typed dimensions downstream agents
 // can verify.
-const WriteAnalysisIndependentOutcomeTeaching = "Emit one short expected_outcomes[] entry for every independent success or non-regression dimension that the user explicitly requires; do not merge or omit a dimension to fit an item-count target. These entries are analyzer-proposed planning guidance, not verifier authority: do not invent exact examples, counts, values, or transitions, and never let an entry override the current request, an exact preserve constraint, inspected source, or an executed test. A constraint that protects observable behavior should use a grounded behavior contract when exact evidence exists. Most tasks need 2-8 entries; when the request has more independent dimensions, preserve them all."
+const WriteAnalysisIndependentOutcomeTeaching = "Emit one short expected_outcomes[] entry for every independent success or non-regression dimension that the user explicitly requires; do not merge or omit a dimension to fit an item-count target. These entries are analyzer-proposed planning guidance, not verifier authority: do not invent exact examples, counts, values, or transitions, and never let an entry override the current request, an exact preserve constraint, inspected source, or an executed test. " +
+	"Keep execution prerequisites (working directory, import, construction) in the caller contract's subject or ordered setup steps, not a duplicate behavior_contract. If setup itself is an independently required result, keep its own required contract. Put must-not-change restrictions in constraints[]. " +
+	"A constraint that protects observable behavior should use a grounded behavior contract when exact evidence exists. Most tasks need 2-8 entries; when the request has more independent dimensions, preserve them all."
 
 // WriteAnalysisIR is the write-mode peer to AnalysisIR. It captures
 // what the user wants to do as a code-modification task, framed in

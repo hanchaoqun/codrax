@@ -205,12 +205,27 @@ func answerDocSeparatedNativeFactHandoff(ctx *types.AgentContext, p *answerDocNa
 	// compact it for a current, bounded native fact set; never treat a
 	// stale or partly bound handoff as an unaddressed one.
 	rowIndex := nativeReferencesCurrent && (projection.nativeViewsComplete() || boundedInvestigationFactScope(ctx))
+	headerBudget := len(header)
+	shown := preview.shown
 	advisoryIndex := len(factSources) > 0 && projection.independentUnits && unaddressedInvestigationUnits(h.InterpretationUnits)
 	if preview.partial && !preview.sanitized && (rowIndex || advisoryIndex) {
 		if lead, body, ok := investigationPublishedRowIndex(h, referenceContexts, factSources, twins, published, len(header), budget); ok {
 			header, preview.text, preview.publishedBytes = lead, body, len(body)
+			shown = make([]int, len(h.InterpretationUnits))
+			for i := range shown {
+				shown[i] = i
+			}
 		} else if lead, extended := extendInvestigationPreview(preview, h, referenceContexts, factSources, twins, published, len(header), budget); lead != "" {
 			header, preview = lead, extended
+			shown = preview.shown
+		}
+	}
+	if nativeReferencesCurrent && !preview.indexOnly && !preview.sanitized && len(shown) > 0 {
+		// The dictionary may already occupy part of the body. Charge only
+		// unspent navigation space; the original prose cap is never raised.
+		spare := headerBudget - len(header) + budget - preview.publishedBytes
+		if legend := investigationCitationLegend(referenceContexts, shown, spare); legend != "" {
+			header = investigationIndexHeading + legend + header[len(investigationIndexHeading):]
 		}
 	}
 	if frameDraft && p != nil {

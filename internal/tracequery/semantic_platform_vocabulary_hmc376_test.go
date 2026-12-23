@@ -243,8 +243,11 @@ func consumer(n string) bool { _, ok := semanticPlatformVocabularyLookup(n); ret
 	// operator pattern's family in that pool. Kept: a seat pool, not a gate,
 	// completion path or score, reads the owner.
 	pins := map[string][]string{
-		"semanticPlatformVocabulary":             {"semanticPlatformVocabularyLookup", "semanticPlatformVocabularyNearMiss"},
-		"semanticPlatformVocabularyLookup":       {"traceSpanSemanticWorkClassWithOwner", "traceSpanNearMissesSemanticWorkClassification", "traceSpanSemanticStance", "TraceSpanVocabulary"},
+		"semanticPlatformVocabulary":       {"semanticPlatformVocabularyLookup", "semanticPlatformVocabularyNearMiss"},
+		"semanticPlatformVocabularyLookup": {"traceSpanSemanticWorkClassWithOwner", "traceSpanNearMissesSemanticWorkClassification", "traceSpanSemanticStance", "TraceSpanVocabulary", "semanticPlatformMembership"},
+		// Seat ownership reads only typed operation/phase membership,
+		// never an independent stance, score or admission decision.
+		"semanticPlatformMembership":             {"platformOperationMembers", "completePlatformWait"},
 		"semanticPlatformVocabularyNearMiss":     {"traceSpanNearMissesSemanticWorkClassification"},
 		"traceSpanSemanticWorkClassWithOwner":    {"traceSpanSemanticWorkClass", "semanticSpanMintedByPlatformVocabulary", "partitionTraceMarkSpansBySemanticOwner", "traceSpanSemanticStance", "semanticSeatRetentionKey"},
 		"semanticSpanMintedByPlatformVocabulary": {"init", "semanticSpanCapLowerBoundCaveat", "semanticFamilyMintedByPlatformVocabulary", "FoldSemanticSpanFamilies", "computeBusinessSpanMentions"},
@@ -263,7 +266,7 @@ func consumer(n string) bool { _, ok := semanticPlatformVocabularyLookup(n); ret
 		// five places that must agree. init hands the same predicate to the
 		// projection package, where every reader lane and every merge of
 		// projection rows asks it.
-		"semanticSpanRecordsWait": {"init", "FoldSemanticSpanFamilies", "semanticSpanIsTargetOwnWork", "targetSemanticRunningMs", "stampOwnWorkOnCPU", "semanticSpanAdmitsHostEdgeLane"},
+		"semanticSpanRecordsWait": {"init", "FoldSemanticSpanFamilies", "semanticSpanIsTargetOwnWork", "targetSemanticRunningMs", "stampOwnWorkOnCPU", "semanticSpanAdmitsHostEdgeLane", "platformOperationMembers", "reconcileRecordedWaitMeasurements", "hasRecordedWaitRelay"},
 		"TraceSpanVocabulary":     {},
 		// The advisory naming-drift signal: two caveat builders and the
 		// exported census wrapper. No lane, tier, gate or score reads it.

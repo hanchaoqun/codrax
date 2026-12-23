@@ -12,7 +12,7 @@ func qualifyNativeAnswerDisplayPublication(p *RuntimeMeasurementPublication, ori
 		return
 	}
 	if scope.HasExplicitTimeWindows() {
-		if _, exact := scope.MatchExplicitTimeWindow(start, end); !exact {
+		if _, exact := scope.matchMeasurementWindow(start, end); !exact {
 			return
 		}
 	}

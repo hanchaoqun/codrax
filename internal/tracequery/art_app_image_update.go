@@ -44,8 +44,11 @@ func measureMarkerRunning(q Query, target ThreadRef, markers []TraceSpanSummary,
 }
 
 func measureMarkerState(q Query, target ThreadRef, markers []TraceSpanSummary, children map[int][]foldInterval, cache *chainQueryCache, mechanism, phase string, state ThreadState) (RootCauseRankItem, bool) {
-	minimumNS := max(1, (jointTimeNS(q.TimeEnd)-jointTimeNS(q.TimeStart)+19)/20)
-	return measureMarkerStateWithMinimum(q, target, markers, children, cache, mechanism, phase, state, minimumNS)
+	return measureMarkerStateWithMinimum(q, target, markers, children, cache, mechanism, phase, state, markerStateMinimumNS(q))
+}
+
+func markerStateMinimumNS(q Query) int64 {
+	return max(1, (jointTimeNS(q.TimeEnd)-jointTimeNS(q.TimeStart)+19)/20)
 }
 
 func measureMarkerStateWithMinimum(q Query, target ThreadRef, markers []TraceSpanSummary, children map[int][]foldInterval, cache *chainQueryCache, mechanism, phase string, state ThreadState, minimumNS int64) (RootCauseRankItem, bool) {
@@ -56,12 +59,19 @@ func measureMarkerStateWithMinimum(q Query, target ThreadRef, markers []TraceSpa
 }
 
 func measureMarkerStateGroups(q Query, target ThreadRef, groups map[ThreadState][]TraceSpanSummary, children map[int][]foldInterval, cache *chainQueryCache, mechanism, phase string, minimumNS int64) (RootCauseRankItem, bool) {
+	item, members := measureMarkerStateEvidence(q, target, groups, children, cache, mechanism, phase, minimumNS)
+	return item, len(members) > 0
+}
+
+// Only members actually priced in a successful measurement can supersede
+// an elapsed-time fact. Neither a matching marker nor its preview is proof.
+func measureMarkerStateEvidence(q Query, target ThreadRef, groups map[ThreadState][]TraceSpanSummary, children map[int][]foldInterval, cache *chainQueryCache, mechanism, phase string, minimumNS int64) (RootCauseRankItem, []TraceSpanSummary) {
 	if q.TargetScope == TargetScopeProcess || q.TimeEnd <= q.TimeStart {
-		return RootCauseRankItem{}, false
+		return RootCauseRankItem{}, nil
 	}
 	timeline := cache.timeline(q, target)
 	if timeline.IntegrityFailure != "" || timeline.MeasurementDomain == nil {
-		return RootCauseRankItem{}, false
+		return RootCauseRankItem{}, nil
 	}
 	var hits []foldInterval
 	var members []TraceSpanSummary
@@ -114,13 +124,10 @@ func measureMarkerStateGroups(q Query, target ThreadRef, groups map[ThreadState]
 		msByState[state] = float64(stateNS) / 1e6
 		hits = append(hits, union...)
 	}
-	if len(members) == 0 {
-		return RootCauseRankItem{}, false
+	if len(members) == 0 || measuredNS < minimumNS {
+		return RootCauseRankItem{}, nil
 	}
 	merged := foldIntervalUnion(hits)
-	if measuredNS < minimumNS {
-		return RootCauseRankItem{}, false
-	}
 	if phase == "" {
 		phase = semanticVocabOperationHead(members[0].Name)
 	}
@@ -163,5 +170,5 @@ func measureMarkerStateGroups(q Query, target ThreadRef, groups map[ThreadState]
 	}
 	item.semanticMemberIntervals = merged
 	item.MemberLineRanges = (SemanticSpanFamily{Members: members}).MemberLineRangeEntries()
-	return item, true
+	return item, members
 }

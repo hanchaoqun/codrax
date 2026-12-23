@@ -21,6 +21,10 @@ const (
 	DefaultLimit      = 32
 	MaxLimit          = 64
 	PacketPrefixBytes = 4096
+
+	// LinkTypeLinuxSLL2 is the Linux cooked v2 header. A declared link
+	// type is not a pairing witness: each record still needs an interface.
+	LinkTypeLinuxSLL2 = 276
 )
 
 type Header = tracewire.PacketHeader
@@ -332,7 +336,7 @@ func decodePacket(p *Packet, link uint16, b []byte) (domain packetDomain, transp
 		}
 		packetType(p, binary.BigEndian.Uint16(b[0:2]))
 		offset, protocol = 16, binary.BigEndian.Uint16(b[14:16])
-	case 276:
+	case LinkTypeLinuxSLL2:
 		if len(b) < 20 {
 			return
 		}

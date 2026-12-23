@@ -275,7 +275,7 @@ func (t *TraceQuery) Parameters() json.RawMessage {
     "min_duration_ms": {"type":"number","description":"Ignore intervals shorter than this; default 1ms. Legacy exception: for perf_timeline this is a compatible bucket width, not a sample-duration filter, used only when bucket_ms is absent or non-positive; prefer bucket_ms for that view."},
     "include_window_stats": {"type":"boolean","description":"For wakeup_chain, include same-window CPU/IO/binder/irq stats; default true."},
     "core_topology": {"type":"string","description":"Optional CPU core class map for compute-supply evaluation, e.g. \"small=0-3,middle=4-7,big=8-11\" or \"little=0-3,big=4-7\". If omitted, classes are inferred from observed CPU frequency tiers when possible. On devices where each CPU cluster shares one frequency point, frequency-weighted results reuse a same-cluster sampled core's cpu_frequency timeline for cluster members without their own samples (each reuse is disclosed per row/caveat together with its membership source): an explicit map is the authoritative membership, and in its absence clusters are derived from identical cpu_frequency change-point timelines with downward core-number inheritance only (cores above the highest sampled core are never extrapolated), so pass the real topology whenever known — it always overrides the derivation."},
-    "limit": {"type":"integer","description":"event_search inline row cap; default 40. For view=window_sweep this is the hotspot top-K; default 8. PCAP previews: 1..64, default 32."},
+    "limit": {"type":"integer","description":"event_search inline row cap; default __EVENT_SEARCH_DEFAULT_LIMIT__. For view=window_sweep this is the hotspot top-K; default 8. PCAP previews: __PACKET_PREVIEW_LIMIT__."},
     "packet_target_ip": {"type":"string","description":"packet_flows only: one exact IPv4 or IPv6 address on either endpoint (no port, zone or CIDR). Omit for all records. Zero matches never selects other traffic."},
     "bucket_ms": {"type":"number","description":"Bucket width in milliseconds, only for these views/faces. For perf_timeline: positive values take precedence over legacy min_duration_ms; otherwise use positive min_duration_ms, then default 1ms. The engine may increase the width to keep at most 200 buckets and reports requested_bucket_ms (resolved before that bound), bucket_width_source, and actual bucket_ms. Bucketing does not change sample membership, event-weight denominators, or the query window, and does not establish sampling frequency or execution duration. For view=window_sweep coverage: Default 100, clamped to 50..500. For window_stats.io_activity endpoint rates and scheduler_concurrency thread counts: default 100; positive values clamped to 1..60000; zero-contribution buckets and the actual short-tail width are retained, with display omissions reported. Scheduler bucket peaks are distinct from duration-weighted means/distributions; only confirmed closed intervals contribute, not unknown open tails. Other views do not consume this parameter. Accepts integers, floats, or duration strings such as \"100ms\"."}
   }
@@ -295,6 +295,7 @@ func (t *TraceQuery) Parameters() json.RawMessage {
 	schema = strings.ReplaceAll(schema, "__WAKEUP_MAX_DEPTH__", strconv.Itoa(wakeupCapacity.MaxDepth))
 	schema = strings.ReplaceAll(schema, "__WAKEUP_MAX_BRANCHES__", strconv.Itoa(wakeupCapacity.MaxBranches))
 	schema = strings.ReplaceAll(schema, "__WAKEUP_MAX_CHAIN_NODES__", strconv.Itoa(wakeupCapacity.MaxChainNodes))
+	schema = strings.ReplaceAll(schema, "__EVENT_SEARCH_DEFAULT_LIMIT__", strconv.Itoa(traceQueryWidthEventSearchDefaultLimit()))
 	// The typed OR-set cap is the engine's single source (validation, this
 	// schema and the tracediag script validator all read it — V11-2 §40.58).
 	schema = strings.ReplaceAll(schema, "__EVENT_SEARCH_PATTERN_LIMIT__", strconv.Itoa(tracequery.EventSearchPatternLimit))
@@ -307,9 +308,8 @@ func (t *TraceQuery) Parameters() json.RawMessage {
 
 func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out types.ToolResult, executeErr error) {
 	if logging.IsDebug() && ctx != nil {
-		copied := *ctx
-		copied.Ctx = logging.TraceTimingCall(contextFromBus(ctx))
-		ctx = &copied
+		ctx = ctx.ShallowClone()
+		ctx.Ctx = logging.TraceTimingCall(contextFromBus(ctx))
 	}
 	timingCtx := contextFromBus(ctx)
 	callStart := time.Now()
@@ -585,7 +585,7 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 		return t.packetQuery(ctx, p, path, packetTarget)
 	}
 	if traceQuerySourceIsPCAP(path) {
-		return traceQueryPacketSelectionRepair("This source is a packet capture. Retry with view=packet_dns for DNS pairs and timing, view=packet_inventory for packet records or view=packet_flows for bidirectional endpoint groups (optional packet_target_ip). Use source/path and optional limit; scheduler Trace views and coordinates do not apply."), nil
+		return traceQueryPacketSelectionRepair("This source is a packet capture. Retry with view=packet_dns for DNS pairs and timing, view=packet_tcp_handshakes for observed TCP three-way handshakes on Linux SLL2, view=packet_tcp_overlaps for TCP sequence overlaps on Linux SLL2, view=packet_tcp_first_byte for TCP initial data in each direction on Linux SLL2, view=packet_tcp_throughput for TCP data rates on Linux SLL2, view=packet_inventory for packet records or view=packet_flows for bidirectional endpoint groups (optional packet_target_ip). Use source/path and optional limit; scheduler Trace views and coordinates do not apply."), nil
 	}
 	if err := tracequery.ValidateTraceInputPath(runCtx, path); err != nil {
 		// Preserve the established cancellation contract: a warm canceled call
@@ -2864,12 +2864,6 @@ func traceQueryNarrowingSuggestions(q tracequery.Query, reasonCode string) []typ
 
 const tTraceQueryName = "trace_query"
 
-func traceQueryHeavyViewGuardRefinement(ctx *types.BusContext, p traceQueryParams, sourceLabel, path string) *types.ToolRefinementHint {
-	next := p
-	traceQueryApplyEventSearchFallback(&next, true)
-	return traceQueryParamsRefinement(ctx, "trace_query_heavy_view_requires_scope", next, sourceLabel, path, true, []string{"pattern"})
-}
-
 // traceQueryApplyEventSearchFallback rewrites next to the C3 event_search
 // escape-hatch call shape. View name, discovery event types, and the default
 // limit are all sourced from the tracequery capacity table's shared tokens
@@ -3504,14 +3498,17 @@ func (t *TraceQuery) maybeLargeTraceHeavyViewGuard(ctx *types.BusContext, p trac
 		traceQueryHasBoundedTraceScope(p) || traceQueryHasPatternOrSpanScope(p) {
 		return types.ToolResult{}, false
 	}
-	summary := traceQueryHeavyViewGuardSummary(path, sourceLabel, p, info.Size())
+	// Render the example and the retry hint from the same resolved call.
+	next := p
+	traceQueryApplyEventSearchFallback(&next, true)
+	summary := traceQueryHeavyViewGuardSummary(path, sourceLabel, p, next, info.Size())
 	preview, rawRef := StoreBlob(ctx, t.Name(), summary)
 	return types.ToolResult{
 		ToolName:   t.Name(),
 		Success:    true,
 		Summary:    preview,
 		RawRef:     rawRef,
-		Refinement: traceQueryHeavyViewGuardRefinement(ctx, p, sourceLabel, path),
+		Refinement: traceQueryParamsRefinement(ctx, "trace_query_heavy_view_requires_scope", next, sourceLabel, path, true, []string{"pattern"}),
 		Timestamp:  time.Now(),
 	}, true
 }
@@ -3599,7 +3596,7 @@ func traceQueryFullArtifactScopeCoverageObservation(
 	}, true
 }
 
-func traceQueryHeavyViewGuardSummary(path, sourceLabel string, p traceQueryParams, size int64) string {
+func traceQueryHeavyViewGuardSummary(path, sourceLabel string, p, next traceQueryParams, size int64) string {
 	view := firstNonEmptyTraceString(p.View, "window_stats")
 	var b strings.Builder
 	fmt.Fprintf(&b, "[trace_query params: view=%s source=%s path=%s origin=runtime_artifact artifact_id=%s artifact_kind=trace mode=large_trace_heavy_view_guard thread=%s pid=%s pattern=%s span_name=%s platform=%s trace_flavor=%s]\n",
@@ -3617,7 +3614,8 @@ func traceQueryHeavyViewGuardSummary(path, sourceLabel string, p traceQueryParam
 	b.WriteString("# Trace Query: large trace guard\n\n")
 	fmt.Fprintf(&b, "source=%s size_bytes=%d requested_view=%s\n", sanitizeForBanner(path), size, sanitizeForBanner(view))
 	b.WriteString("guard=heavy trace view was not expanded without a bounded time/line/span/pattern scope. A thread or pid alone can still require scanning millions of scheduler events.\n")
-	fmt.Fprintf(&b, "next_call_hint=first narrow the trace with trace_query(view=\"event_search\", pattern=\"<frame id / jank id / exact timestamp / span label>\", event_types=[\"trace_mark\"], limit=40), or trace_query(view=\"span_window\", span_name=\"<span label>\"), then rerun this same view with time_start/time_end or line_start/line_end. For jank/stall analysis, use frame/span-derived windows or roughly %.0f-%.0fms coverage windows before trying sub-%.0fms micro-probes.\n",
+	fmt.Fprintf(&b, "next_call_hint=first narrow the trace with trace_query(view=%q, pattern=\"<frame id / jank id / exact timestamp / span label>\", event_types=%q, limit=%d), or trace_query(view=\"span_window\", span_name=\"<span label>\"), then rerun this same view with time_start/time_end or line_start/line_end. For jank/stall analysis, use frame/span-derived windows or roughly %.0f-%.0fms coverage windows before trying sub-%.0fms micro-probes.\n",
+		next.View, next.EventTypes, next.Limit.Int(),
 		traceQueryPreferredCoverageWindowMinSeconds*1000,
 		traceQueryPreferredCoverageWindowMaxSeconds*1000,
 		traceQueryMicroWindowProbeSeconds*1000)
@@ -5263,6 +5261,7 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 	// before long rank/resource detail can fall into the blob preview gap.
 	if result.WindowStats != nil {
 		b.WriteString(render.RenderFrameRunningAccount(result.WindowStats.FrameRunning, ""))
+		writeIOPairingDiagnostics(&b, result.WindowStats.IOInFlight, false)
 		writeTraceBusinessSpanSchedulerPreview(&b, result.WindowStats.TraceSpans, payloadRef)
 		if len(result.WindowStats.TopRunning)+len(result.WindowStats.RunnableTop)+len(result.WindowStats.SleepTop)+len(result.WindowStats.DStateTop)+len(result.WindowStats.IOWaitTop)+len(result.WindowStats.StateChurn)+len(result.WindowStats.StateDrilldownPlan) > 0 {
 			b.WriteString("- " + types.TraceSchedulerStateAccountingSummaryGuidance + "\n")
@@ -5297,6 +5296,10 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 	writeTraceSleepInventoryPreview(&b, traceQueryTargetWindowStatesAccount(result), payloadRef)
 	writeTraceBinderWaitInventoryPreview(&b, traceQueryTargetWindowStatesAccount(result), payloadRef)
 	writeTraceIntervalDepthDurationHead(&b, result.WindowStats)
+	var ioRollupOverflow string
+	if result.WindowStats != nil {
+		ioRollupOverflow = writeIOResidencePreview(&b, result.WindowStats.IOInFlight)
+	}
 	for _, suppression := range result.LifecycleSuppressions {
 		fmt.Fprintf(&b, "lifecycle_suppression conflict_tid=%d signal=%s boundary_line=%d boundary_ts=%.6f scope=%s affects_target=%t affected_lanes=%s preserved_lanes=%s frame_ownership_status=%s candidate_selectors=%s suggested_queries=%s\n",
 			suppression.ConflictTID, sanitizeForBanner(suppression.Signal), suppression.BoundaryLine, suppression.BoundaryTs,
@@ -5859,8 +5862,8 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 			// finalizer's precise authority.  A single request's issue→complete
 			// interval is elapsed wall clock even though it is not target blocking;
 			// only the cross-request request·ms sum below is non-wall-clock.
-			fmt.Fprintf(&b, "- io_latency family=%s dev=%s op=%s sector=%d len=%d request_residence=%.3fms request_clock_scope=single_request_elapsed_wall_clock_not_target_blocking wait_caliber=%s issue=%s complete=%s%s%s source=%s lines=%d-%d\n",
-				sanitizeForBanner(io.EndpointFamily), io.Dev, io.Op, io.Sector, io.Len, io.DurationMs, sanitizeForBanner(firstNonEmpty(io.WaitCaliber, tracequery.BlockIOWaitCaliberIssueToComplete)), traceThreadLabel(io.IssueThread), traceThreadLabel(io.CompleteThread), traceQueryIORequestTimeDetail(io.IssueTs, io.CompleteTs), wake, traceQuerySourceBasename(io.SourcePath), io.IssueLine, io.CompleteLine)
+			fmt.Fprintf(&b, "- io_latency family=%s dev=%s op=%s %s request_residence=%.3fms request_clock_scope=single_request_elapsed_wall_clock_not_target_blocking wait_caliber=%s issue=%s complete=%s%s%s source=%s lines=%d-%d\n",
+				sanitizeForBanner(io.EndpointFamily), io.Dev, io.Op, io.SectorRangeDisplay(), io.DurationMs, sanitizeForBanner(firstNonEmpty(io.WaitCaliber, tracequery.BlockIOWaitCaliberIssueToComplete)), traceThreadLabel(io.IssueThread), traceThreadLabel(io.CompleteThread), traceQueryIORequestTimeDetail(io.IssueTs, io.CompleteTs), wake, traceQuerySourceBasename(io.SourcePath), io.IssueLine, io.CompleteLine)
 		}
 		if result.WindowStats.IOLatencyOverflowCount > 0 {
 			fmt.Fprintf(&b, "- io_latency_overflow pairs=%d request_ms_sum=%.3frequest·ms (non-wall-clock; requests may overlap; beyond the display cap; target/chain ranking and blocking recover strict completion-to-issuer wake requests from the full census; generic evidence and other requests remain bounded context)\n",
@@ -6007,6 +6010,7 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 		for _, storage := range result.WindowStats.StorageLatencyByLayer {
 			writeTraceStorageLatency(&b, storage)
 		}
+		b.WriteString(ioRollupOverflow)
 		writeTraceIOInFlight(&b, result.WindowStats.IOInFlight)
 		writeTraceIOActivity(&b, result.WindowStats.IOActivity)
 		writeTraceSchedulerConcurrency(&b, result.WindowStats.SchedulerConcurrency)
@@ -6118,6 +6122,9 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 			writeTraceCPUOccupancy(&b, result.WindowStats.CPUOccupancy)
 			writeTraceComputeSupplyBalance(&b, result.WindowStats.ComputeSupplyBalance)
 			writeTraceClusterFrequencyCeilings(&b, result.WindowStats.ClusterFrequencyCeilings)
+		}
+		if result.WindowStats.IOActivity != nil {
+			b.WriteString("- Raw retrieval inventory below may include the right endpoint. Use io_activity for selected IO endpoint counts, not these lookup hits.\n")
 		}
 		fmt.Fprintf(&b, "- counts block_issue=%d block_remap=%d block_complete=%d binder=%d binder_received=%d binder_aux=%d irq=%d softirq=%d memory=%d storage=%d filesystem=%d power=%d ability=%d xpower=%d hi_sysevent=%d workqueue=%d dma_fence=%d blocked_reason=%d iowait_blocked=%d\n\n",
 			result.WindowStats.BlockIssueCount, result.WindowStats.BlockRemapCount, result.WindowStats.BlockCompleteCount, result.WindowStats.BinderCount, result.WindowStats.BinderReceivedCount, result.WindowStats.BinderAuxCount, result.WindowStats.IRQCount, result.WindowStats.SoftIRQCount, result.WindowStats.MemoryEventCount, result.WindowStats.StorageEventCount, result.WindowStats.FilesystemEventCount, result.WindowStats.PowerEventCount, result.WindowStats.AbilityEventCount, result.WindowStats.XPowerEventCount, result.WindowStats.HiSystemEventCount, result.WindowStats.WorkqueueEventCount, result.WindowStats.DMAFenceEventCount, result.WindowStats.BlockedReasonCount, result.WindowStats.IOWaitBlockedCount)
@@ -8924,7 +8931,7 @@ func traceQueryWindowValue(start, end float64) string {
 	if start <= 0 && end <= 0 {
 		return ""
 	}
-	return fmt.Sprintf("%.6f..%.6f", start, end)
+	return types.FormatTraceTimeRange(start, end, "..")
 }
 
 // traceQuerySelectedWindowNoteValue renders the typed selected-window basis
@@ -11110,6 +11117,7 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 	// roster/chain authority merely by sharing a subject and time window.
 	out = append(out, types.MarkTraceWindowTableFace(traceQuerySleepInventoryObservations(traceQueryTargetWindowStatesAccount(result), ref, scope, at), result.WindowTableFaces().Target)...)
 	out = append(out, types.MarkTraceWindowTableFace(traceQueryBinderWaitInventoryObservations(traceQueryTargetWindowStatesAccount(result), ref, scope, at), result.WindowTableFaces().Target)...)
+	out = appendTraceComparisonObservation(out, result, ref, scope, at)
 
 	// NEW-9 (adversarial re-review 2026-07-04): a capacity-truncated result
 	// (typed per-view compaction channel non-empty — row budgets cut the TAIL;
@@ -11125,14 +11133,6 @@ func traceQueryTypedObservations(result tracequery.Result, sourceLabel, payloadR
 		types.StampTraceQueryCallCapacityTruncated(out)
 	}
 
-	if measurements := traceQueryComparisonMeasurements(result, ref); len(measurements) > 0 {
-		for i := range out {
-			if out[i].SourceRef.Path == ref.Path && out[i].SourceRef.QueryScopeID == ref.QueryScopeID {
-				out[i].TraceComparisonMeasurements = measurements
-				break
-			}
-		}
-	}
 	out = traceQueryApplyArtifactProvenance(result, out)
 	traceQueryBindFirstDispatches(result, out)
 	out = traceQueryResourceMeasurementPublications(out)
@@ -14424,8 +14424,8 @@ func traceQueryTypedIOLatencyObservations(stats tracequery.WindowStats, ref type
 		if stats.IOLatencyOverflowCount > 0 {
 			notes = append(notes, [2]string{types.TraceNoteKeyCapacityTruncated, "true"})
 		}
-		summary := fmt.Sprintf("block IO %s %s %s sector=%d len=%d request_residence(%s)=%.3fms; issue=%s; complete=%s",
-			io.EndpointFamily, io.Dev, io.Op, io.Sector, io.Len, caliber, io.DurationMs,
+		summary := fmt.Sprintf("block IO %s %s %s %s request_residence(%s)=%.3fms; issue=%s; complete=%s",
+			io.EndpointFamily, io.Dev, io.Op, io.SectorRangeDisplay(), caliber, io.DurationMs,
 			issuer, traceThreadLabel(io.CompleteThread))
 		if io.CompletionWokeIssuer && io.IssuerBlockedMs > 0 && io.WakeupTs >= io.IssuerBlockedStartTs {
 			notes = append(notes,

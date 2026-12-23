@@ -15,6 +15,7 @@ type statusErrorKind string
 
 const (
 	statusErrorNone        statusErrorKind = ""
+	statusErrorAttempt     statusErrorKind = "attempt"
 	statusErrorRecoverable statusErrorKind = "recoverable"
 	statusErrorFatal       statusErrorKind = "fatal"
 	statusErrorCancelled   statusErrorKind = "cancelled"
@@ -139,6 +140,9 @@ var (
 func classifyStatusError(row *taskRow) statusErrorKind {
 	if row == nil {
 		return statusErrorNone
+	}
+	if row.attemptOnly && row.errorMsg != "" {
+		return classifyEndError(row.errorMsg, true)
 	}
 	candidate := strings.ToLower(strings.TrimSpace(row.errorMsg))
 	detail := strings.ToLower(strings.TrimSpace(row.detail))
@@ -396,6 +400,16 @@ func classifyEventError(errMsg string) statusErrorKind {
 	// will fire, so the calmer ↻ shape avoids screaming ✗ on a
 	// recoverable mid-flight error.
 	return statusErrorRecoverable
+}
+
+// Recoverable is not the same as scheduled for retry. Both end-event
+// surfaces and the retained row must respect the producer's scope.
+func classifyEndError(msg string, attemptOnly bool) statusErrorKind {
+	kind := classifyEventError(msg)
+	if attemptOnly && kind == statusErrorRecoverable {
+		return statusErrorAttempt
+	}
+	return kind
 }
 
 func hasMarker(text string, markers []string) bool {

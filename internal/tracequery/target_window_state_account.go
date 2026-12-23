@@ -464,14 +464,6 @@ func buildTargetWindowStateAccount(idx *Index, tl TimelineResult, ok bool, targe
 				markedWork = append(markedWork, foldIntervalSubtract(work, supplementaryChildren[marker.StartLine])...)
 			}
 		}
-		gc := gcCollectionMarkers(closed)
-		if len(gc) > 0 {
-			gcChildren := markerChildIntervals(closed, gc)
-			for _, marker := range gc {
-				work := []foldInterval{{start: marker.StartTs, end: marker.EndTs}}
-				markedWork = append(markedWork, foldIntervalSubtract(work, gcChildren[marker.StartLine])...)
-			}
-		}
 		memory := runtimeMemoryMarkerGroups(closed)
 		for _, markers := range [][]TraceSpanSummary{memory.pageFault, memory.directReclaim} {
 			for _, marker := range markers {
@@ -491,13 +483,13 @@ func buildTargetWindowStateAccount(idx *Index, tl TimelineResult, ok bool, targe
 			markedWork = append(markedWork, foldIntervalSubtract(work, children[marker.StartLine])...)
 		}
 		reviewed := reviewedExecutionMarkers(closed)
-		for _, markers := range [][]TraceSpanSummary{reviewed.jit, reviewed.nativeUpload, reviewed.frameUpload} {
-			for _, marker := range markers {
-				work := []foldInterval{{start: marker.StartTs, end: marker.EndTs}}
-				markedWork = append(markedWork, foldIntervalSubtract(work, reviewed.children[marker.StartLine])...)
-			}
+		// This account measures all exclusive Running, independent of the
+		// rank's significance threshold. A low-cost marker is still work.
+		for _, marker := range reviewed.members {
+			work := []foldInterval{{start: marker.StartTs, end: marker.EndTs}}
+			markedWork = append(markedWork, foldIntervalSubtract(work, reviewed.children[marker.StartLine])...)
 		}
-		semanticStats := withoutGCCollectionSpans(reviewed.withoutLegacySpans(*stats), gc)
+		semanticStats := withoutExecutionSpans(*stats, reviewed.members)
 		account.DeterministicRunningMs = targetSemanticRunningMs(&semanticStats, target, window, running, markedWork...)
 	}
 	stampWindowStateBoundaryFolds(account, tl)

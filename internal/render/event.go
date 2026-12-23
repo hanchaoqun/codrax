@@ -454,6 +454,9 @@ type Event struct {
 	MCPCallCount  int
 	FactCount     int
 	Error         string
+	// AttemptOnly marks a failed dispatch, not a decision to retry or
+	// terminate. Unmarked legacy events retain their existing semantics.
+	AttemptOnly bool
 
 	// Analysis-ready payload: the analyzer's task graph projected onto
 	// renderer-consumable fields. Populated only on EventAnalysisReady.

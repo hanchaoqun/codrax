@@ -290,6 +290,9 @@ func composeDockRow1(s dockRowState) string {
 	glyph := s.frame
 	glyphStyle := statusSpinner
 	switch activityGlyphFor(s.activity.kind) {
+	case activityGlyphWarning:
+		glyph = string(glyphWarning)
+		glyphStyle = statusWarningMuted
 	case activityGlyphRecoverable:
 		glyph = string(glyphRecoverable)
 		glyphStyle = statusRecoverable
@@ -300,6 +303,8 @@ func composeDockRow1(s dockRowState) string {
 	word := activityPhrase(s.activity, s.lang)
 	wordStyle := statusStream
 	switch s.activity.kind {
+	case activityAttemptEnded:
+		wordStyle = statusWarningMuted
 	case activityWaitingPipeline, activityWaitingDispatch, activityWaitingNode:
 		wordStyle = statusMeta // calmer hue when nothing is actively happening
 	case activityRepoMapScanning:

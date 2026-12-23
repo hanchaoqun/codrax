@@ -7,6 +7,28 @@ import (
 	"testing"
 )
 
+func TestHMC439ReviewedExecutionIsNotANewExit(t *testing.T) {
+	cmd := ExecutedCommand{Command: strings.Repeat("long-command-", 100), Source: "pre_suite_verification_probe",
+		Outcome: ExecutedCommandOutcomeExecuted, ReviewedProbeReportID: "source",
+		ProbeExecution: &VerificationProbeExecutionReceipt{ExecutionID: "original"}}
+	got := renderExecutedCommandContext(cmd)
+	if !strings.HasPrefix(got, "execution=reviewed") || !strings.Contains(got, "not rerun") || strings.Contains(got, "exit=") {
+		t.Fatal(got)
+	}
+	for _, change := range []func(*ExecutedCommand){
+		func(c *ExecutedCommand) { c.ProbeExecution = nil },
+		func(c *ExecutedCommand) { c.ReviewedProbeReportID = "" },
+		func(c *ExecutedCommand) { c.ExitCode = 1 },
+		func(c *ExecutedCommand) { c.Source = "native" },
+	} {
+		other := cmd
+		change(&other)
+		if VerificationCommandNonExecutionDisplay(other) != "" {
+			t.Fatal("unrelated or failed execution misrepresented")
+		}
+	}
+}
+
 func TestSuiteSkippedWriteContextUsesNonExecutionMeaning(t *testing.T) {
 	for _, policy := range []bool{false, true} {
 		t.Run(fmt.Sprint(policy), func(t *testing.T) {

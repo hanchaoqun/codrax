@@ -66,6 +66,7 @@ func (c RuntimeWorkRelationConclusion) IsValid() bool {
 // never inferred from the work name or model-authored prose.
 type RuntimeWorkRelationRow struct {
 	ObservationID      string
+	ArtifactLabel      string
 	WorkLabel          string
 	Subject            string
 	MeasuredDurationMS float64
@@ -78,6 +79,9 @@ type RuntimeWorkRelationRow struct {
 	businessMeasurement RuntimeWorkBusinessMeasurement
 	businessMeasured    bool
 	semanticMeasurement RuntimeWorkSemanticMeasurement
+	// Disclosure only. Comparison uses the source's own requested scope.
+	// Neither a nearby query nor a work occurrence defines that population.
+	supplementaryQuery bool
 	// FrameCausalityApplicable (RECEIPT-1, §40.31.1 ○14 → §40.32, 2026-09-02)
 	// is the analyzer's typed frame decision (FrameCausalityQualifierApplicable)
 	// stamped on the system-bound row at contract build time: the receipt's
@@ -123,6 +127,22 @@ func (m RuntimeWorkSemanticMeasurement) HasQueryWindow() bool {
 
 func (r RuntimeWorkRelationRow) SemanticSpanMeasurement() RuntimeWorkSemanticMeasurement {
 	return r.semanticMeasurement
+}
+
+func (r RuntimeWorkRelationRow) queryWindow() (float64, float64) {
+	if r.businessMeasured {
+		return r.businessMeasurement.QueryStartTs, r.businessMeasurement.QueryEndTs
+	}
+	return r.semanticMeasurement.QueryStartTs, r.semanticMeasurement.QueryEndTs
+}
+
+// SupplementaryQuery returns the actual query, never the event's span.
+func (r RuntimeWorkRelationRow) SupplementaryQuery() string {
+	if !r.supplementaryQuery {
+		return ""
+	}
+	start, end := r.queryWindow()
+	return FormatTraceTimeRange(start, end, "–")
 }
 
 // RuntimeWorkRelationContract is active only when the analyzer explicitly
@@ -197,6 +217,7 @@ func buildRuntimeWorkRelationContractFromProjection(input ObservationLedgerInput
 				continue
 			}
 			row.FrameCausalityApplicable = frameQuestion
+			row.ArtifactLabel = projection.ArtifactLabel
 			seen[id] = true
 			rows = append(rows, row)
 		}
@@ -211,11 +232,51 @@ func buildRuntimeWorkRelationContractFromProjection(input ObservationLedgerInput
 			continue
 		}
 		row.FrameCausalityApplicable = frameQuestion
+		_, label, path := traceCausalProjectionArtifactIdentity(record)
+		// Preserve disambiguated labels for captures with equal basenames.
+		for _, projection := range set.Projections {
+			if path != "" && path == projection.ArtifactPath && projection.ArtifactLabel != "" {
+				label = projection.ArtifactLabel
+				break
+			}
+		}
+		row.ArtifactLabel = label
 		seen[row.ObservationID] = true
 		rows = append(rows, row)
 	}
 	if len(rows) == 0 {
 		return nil
+	}
+	// Keep the complete causal projection and every published conclusion.
+	// Carry the difference in time rulers through full and partial authoring.
+	scope := ledger.RuntimeArtifactScopeProfile
+	if scope != nil && (scope.HasExplicitTimeWindows() || scope.Comparison != nil) {
+		var byID map[string]*RuntimeArtifactScopeProfile
+		if scope.Comparison != nil {
+			byID = make(map[string]*RuntimeArtifactScopeProfile, len(rows))
+			for _, row := range rows {
+				byID[row.ObservationID] = nil
+			}
+			for _, record := range ledger.Records {
+				if _, offered := byID[record.ID]; !offered {
+					continue
+				}
+				if local, ok := ledger.RuntimeDisplayScope(record, scope); ok {
+					byID[record.ID] = local
+				}
+			}
+		}
+		for i, row := range rows {
+			local := scope
+			if byID != nil {
+				local = byID[row.ObservationID]
+			}
+			start, end := row.queryWindow()
+			if local.HasExplicitTimeWindows() && traceQueryScopeWindowPresent(start, end) {
+				_, exact := local.matchMeasurementWindow(start, end)
+				rows[i].supplementaryQuery = !exact
+			}
+		}
 	}
 	// HMC376: order key, never the raw coordinate — two queries' rows must not
 	// swap places when the same capture is read from another directory. Rows

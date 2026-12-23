@@ -38,6 +38,17 @@ func blockIORequestResidenceCaliber(family string) string {
 	return BlockIOWaitCaliberIssueToComplete
 }
 
+// SectorRangeDisplay labels the native sector + count pair, not the separate
+// issue byte field. Member keys and request endpoints keep the raw values.
+func (io IOLatencySummary) SectorRangeDisplay() string {
+	label := fmt.Sprintf("sector=%d len=%d", io.Sector, io.Len)
+	switch io.EndpointFamily {
+	case blockEndpointFamilyRQ, blockEndpointFamilyBIO:
+		return label + " len_unit=sectors"
+	}
+	return label
+}
+
 func blockIOIssuerWaitState(state ThreadState) bool {
 	switch state {
 	case StateSSleep, StateDSleep:

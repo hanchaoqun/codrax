@@ -100,7 +100,7 @@ var emitAnalysisHardArmRegistry = map[string]emitAnalysisHardArm{
 	"types.IsREPLControlInput":                                  {"host_precondition", "the request itself is a local REPL control input, not a code question"},
 	"decodeStrictNormalizedToolParams":                          {"schema_shape", "strict decode of the params payload (unknown/misplaced/malformed fields); its failure result is returned through a variable and pinned by strict_decode tests"},
 	"missingEmitAnalysisRequiredTopLevelFields":                 {"schema_shape", "presence of runtime-required top-level carriers"},
-	"p.CompletenessObligation == nil":                           {"schema_shape", "presence-required typed decision (r193)"},
+	"missingEmitAnalysisRequiredDecisions":                      {"schema_shape", "presence-required typed completeness decision (r193) and runtime question profile only with an attached runtime carrier"},
 	`scenario == types.ScenarioChitchat && chitchatReply == ""`: {"internal_consistency", "CHATFIX-1: declared chitchat scenario without its reply"},
 	"validateAnalysisInput":                                     {"schema_shape", "declared keyword/entity roster floor (advisory today; RejectReason reserved)"},
 	"rejectDegenerateClassification":                            {"schema_shape", "declared analysis intent with an empty keyword+entity roster"},

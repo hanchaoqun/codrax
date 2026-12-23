@@ -61,7 +61,7 @@ func StreamPacketQueryForTarget(ctx context.Context, path, view string, limit in
 		return out, fmt.Errorf("packet_target_ip is only supported for packet_flows")
 	}
 	if !IsPacketView(view) || CanonicalViewName(view) != view {
-		return out, fmt.Errorf("packet execution requires packet_inventory, packet_flows or packet_dns, got %q", view)
+		return out, fmt.Errorf("packet execution requires packet_inventory, packet_flows, packet_dns, packet_tcp_handshakes, packet_tcp_overlaps, packet_tcp_first_byte or packet_tcp_throughput, got %q", view)
 	}
 	if limit < 0 || limit > pcapinput.MaxLimit {
 		return out, fmt.Errorf("packet member limit must be between 0 and %d", pcapinput.MaxLimit)
@@ -86,6 +86,30 @@ func StreamPacketQueryForTarget(ctx context.Context, path, view string, limit in
 			return PacketQueryResult{}, err
 		}
 		out.Payload.PacketDNS, out.receipt = &r, r
+	case ViewPacketTCPHandshakes:
+		r, err := pcapinput.StreamTCPHandshakes(ctx, path, limit)
+		if err != nil {
+			return PacketQueryResult{}, err
+		}
+		out.Payload.PacketTCPHandshakes, out.receipt = &r, r
+	case ViewPacketTCPOverlaps:
+		r, err := pcapinput.StreamTCPOverlaps(ctx, path, limit)
+		if err != nil {
+			return PacketQueryResult{}, err
+		}
+		out.Payload.PacketTCPOverlaps, out.receipt = &r, r
+	case ViewPacketTCPFirstByte:
+		r, err := pcapinput.StreamTCPFirstByte(ctx, path, limit)
+		if err != nil {
+			return PacketQueryResult{}, err
+		}
+		out.Payload.PacketTCPFirstByte, out.receipt = &r, r
+	case ViewPacketTCPThroughput:
+		r, err := pcapinput.StreamTCPThroughput(ctx, path, limit)
+		if err != nil {
+			return PacketQueryResult{}, err
+		}
+		out.Payload.PacketTCPThroughput, out.receipt = &r, r
 	}
 	b, err := json.Marshal(out.Payload)
 	if err != nil {

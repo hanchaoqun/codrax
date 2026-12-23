@@ -25,7 +25,7 @@ func answerDocObservationPresentationCandidates(ctx *types.AgentContext, ledger 
 		}
 		// Launch instance records are presented whole by their own section
 		// (answer_document_launch_instances.go); they take no generic slot.
-		if tool.IsTraceLaunchInstanceRecord(record) {
+		if tool.IsTraceLaunchInstanceRecord(record) || record.IsTraceComparisonEnvelope() {
 			continue
 		}
 		out = append(out, record)

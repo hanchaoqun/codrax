@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/hanchaoqun/codrax/internal/pcapinput"
 )
 
 // This file is the single source of truth for per-view trace_query result-row
@@ -208,9 +210,13 @@ type ViewCompaction struct {
 }
 
 var viewCapacityTable = map[string]ViewCapacity{
-	ViewPacketDNS:           {View: ViewPacketDNS, Execution: ExecutionStreamingPacket, DefaultLimit: 32, MaxLimit: 64, Dimension: CompactionDimensionEvents},
-	ViewPacketFlows:         {View: ViewPacketFlows, Execution: ExecutionStreamingPacket, DefaultLimit: 32, MaxLimit: 64, Dimension: CompactionDimensionEvents},
-	ViewPacketInventory:     {View: ViewPacketInventory, Execution: ExecutionStreamingPacket, DefaultLimit: 32, MaxLimit: 64, Dimension: CompactionDimensionEvents},
+	ViewPacketTCPHandshakes: {View: ViewPacketTCPHandshakes, Execution: ExecutionStreamingPacket, DefaultLimit: pcapinput.DefaultLimit, MaxLimit: pcapinput.MaxLimit, Dimension: CompactionDimensionEvents},
+	ViewPacketTCPOverlaps:   {View: ViewPacketTCPOverlaps, Execution: ExecutionStreamingPacket, DefaultLimit: pcapinput.DefaultLimit, MaxLimit: pcapinput.MaxLimit, Dimension: CompactionDimensionEvents},
+	ViewPacketTCPFirstByte:  {View: ViewPacketTCPFirstByte, Execution: ExecutionStreamingPacket, DefaultLimit: pcapinput.DefaultLimit, MaxLimit: pcapinput.MaxLimit, Dimension: CompactionDimensionEvents},
+	ViewPacketTCPThroughput: {View: ViewPacketTCPThroughput, Execution: ExecutionStreamingPacket, DefaultLimit: pcapinput.DefaultLimit, MaxLimit: pcapinput.MaxLimit, Dimension: CompactionDimensionEvents},
+	ViewPacketDNS:           {View: ViewPacketDNS, Execution: ExecutionStreamingPacket, DefaultLimit: pcapinput.DefaultLimit, MaxLimit: pcapinput.MaxLimit, Dimension: CompactionDimensionEvents},
+	ViewPacketFlows:         {View: ViewPacketFlows, Execution: ExecutionStreamingPacket, DefaultLimit: pcapinput.DefaultLimit, MaxLimit: pcapinput.MaxLimit, Dimension: CompactionDimensionEvents},
+	ViewPacketInventory:     {View: ViewPacketInventory, Execution: ExecutionStreamingPacket, DefaultLimit: pcapinput.DefaultLimit, MaxLimit: pcapinput.MaxLimit, Dimension: CompactionDimensionEvents},
 	ViewPerfSamplingTree:    {View: ViewPerfSamplingTree, Execution: ExecutionIndexedTrace, DefaultLimit: 64, MaxLimit: 256, Dimension: CompactionDimensionEvents},
 	ViewTransactionHandoffs: {View: ViewTransactionHandoffs, Execution: ExecutionIndexedTrace, DefaultLimit: sharedDefaultResultLimit, MaxLimit: TransactionHandoffsLimit, Dimension: CompactionDimensionEvents},
 	ViewProcessMeasurements: {View: ViewProcessMeasurements, Execution: ExecutionIndexedTrace, DefaultLimit: sharedDefaultResultLimit, MaxLimit: ProcessMeasurementsLimit, Dimension: CompactionDimensionIntervals},

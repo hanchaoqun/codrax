@@ -86,9 +86,11 @@ func (p *finalizerRuntimeReceiptPatch) project(ctx *types.AgentContext, original
 		return llm.ToolSchema{}, llm.Message{}, nil
 	}
 	rows := map[string]types.RuntimeWorkRelationRow{}
+	captures := map[string]bool{}
 	if view := types.BuildAnswerSemanticViewForAgentContext(ctx); view != nil && view.RuntimeWorkRelationContract.Active() {
 		for _, row := range view.RuntimeWorkRelationContract.Rows {
 			rows[row.ObservationID] = row
+			captures[row.ArtifactLabel] = true
 		}
 	}
 	choices := map[string]json.RawMessage{}
@@ -112,7 +114,15 @@ func (p *finalizerRuntimeReceiptPatch) project(ctx *types.AgentContext, original
 			id := fmt.Sprintf("r%d", len(ids)+1)
 			ids = append(ids, id)
 			choices[id], _ = json.Marshal(map[string]string{"observation_id": observation, "conclusion": conclusion})
-			notes = append(notes, fmt.Sprintf("%s: %s %s %.3fms; %s; %s; %s", id, row.Subject, row.WorkLabel, row.MeasuredDurationMS, conclusion, row.Credential, row.Boundary))
+			subject := row.Subject
+			if len(captures) > 1 && row.ArtifactLabel != "" {
+				subject = fmt.Sprintf("%q %s", row.ArtifactLabel, subject)
+			}
+			scope := ""
+			if query := row.SupplementaryQuery(); query != "" {
+				scope = " (supplementary query " + query + " s, not the requested total)"
+			}
+			notes = append(notes, fmt.Sprintf("%s: %s %s %.3fms%s; %s; %s; %s", id, subject, row.WorkLabel, row.MeasuredDurationMS, scope, conclusion, row.Credential, row.Boundary))
 		}
 	}
 	if len(ids) == 0 {

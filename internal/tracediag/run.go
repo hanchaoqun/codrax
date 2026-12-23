@@ -210,16 +210,23 @@ func resolveFlavorHint(raw string) (tracequery.TraceFlavor, error) {
 }
 
 // stepOutcome carries one executed step's engine result: exactly one of
-// result / census is set on success.
+// result / census / frames is set on success.
 type stepOutcome struct {
 	result *tracequery.Result
 	census *formatCensus
+	frames *tracequery.FrameCatalog
 	err    error
 }
 
 // runStep dispatches one step to the engine through its exported API only.
 func runStep(ctx context.Context, tracePath string, flavorHint tracequery.TraceFlavor, step *Step) stepOutcome {
 	switch step.View {
+	case tracequery.ViewFrameCatalog:
+		frames, err := tracequery.StreamFrameCatalog(ctx, tracePath, stepQuery(step, flavorHint))
+		if err != nil {
+			return stepOutcome{err: err}
+		}
+		return stepOutcome{frames: &frames}
 	case "event_search":
 		q := stepQuery(step, flavorHint)
 		// Static and generated steps use the SAME visible-row budget. max_lines

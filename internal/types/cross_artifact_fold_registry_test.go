@@ -56,6 +56,7 @@ func crossArtifactFoldRegistry() []crossArtifactFoldRow {
 		{"BuildTraceRankRosterAuthorities", reflect.TypeOf(types.TraceRankRosterAuthority{})},
 		{"BuildTraceTargetStateScopeAuthorities", reflect.TypeOf(types.TraceTargetStateScopeAuthority{})},
 		{"CompileCandidateContract", reflect.TypeOf(types.TraceCauseDecision{})},
+		{"buildRuntimeWorkRelationContractFromProjection", reflect.TypeOf(types.RuntimeWorkRelationRow{})},
 		// The partition roster itself (labels in first-appearance order).
 		{"TraceCausalProjectionSetArtifactLabels", nil},
 		// Ledger-fed per-artifact authorities (partition key already a row field).
@@ -166,22 +167,38 @@ type crossArtifactFoldProducer struct {
 // declarations qualify; adding another scalar or a similarly named function
 // still requires review by the ordinary census.
 func crossArtifactExactScopedConsumer(p crossArtifactFoldProducer) bool {
-	if filepath.ToSlash(filepath.Clean(p.file)) != "trace_frame_evidence_scope.go" || p.decl == nil || p.decl.Recv != nil {
+	if p.decl == nil || p.decl.Recv != nil {
 		return false
 	}
+	file := filepath.ToSlash(filepath.Clean(p.file))
 	var params []string
 	var result string
-	switch p.name {
-	case "BuildTraceFrameEvidenceScopes":
+	switch file + ":" + p.name {
+	case "trace_frame_evidence_scope.go:BuildTraceFrameEvidenceScopes":
 		params, result = []string{"ObservationLedgerInput", "TraceCausalProjectionSet"}, "[]TraceFrameEvidenceScope"
-	case "TraceFrameCommonSelectedStatus":
+	case "trace_frame_evidence_scope.go:TraceFrameCommonSelectedStatus":
 		params, result = []string{"[]TraceFrameEvidenceScope", "TraceCausalProjectionSet"}, "string"
+	case "trace_causal_claim_caliber.go:buildTraceCausalClaimContractFromProjection":
+		// This consensus carries only a closed vocabulary and a ceiling,
+		// never any measured rows or identifiers from the partitions.
+		// A structural conversion fails at compile time if a new field
+		// turns this row-free answer policy into a collection.
+		_ = struct {
+			Allowed []types.TraceCausalClaimCaliber
+			Ceiling types.TraceCausalClaimCaliber
+		}(types.TraceCausalClaimContract{})
+		params, result = []string{"ObservationLedgerInput", "TraceCausalProjectionSet"}, "*TraceCausalClaimContract"
 	default:
 		return false
 	}
 	typeName := func(expr ast.Expr) string {
 		if id, ok := expr.(*ast.Ident); ok {
 			return id.Name
+		}
+		if ptr, ok := expr.(*ast.StarExpr); ok {
+			if id, ok := ptr.X.(*ast.Ident); ok {
+				return "*" + id.Name
+			}
 		}
 		if a, ok := expr.(*ast.ArrayType); ok && a.Len == nil {
 			if id, ok := a.Elt.(*ast.Ident); ok {

@@ -1777,7 +1777,9 @@ JSON
   # Every owner SHA above is a real commit made after the runner's frozen seed;
   # a live-only fixture deliberately has no checkpoint and stays unavailable.
   python3 - "$plan_file" "$applied_sha" "$early_sha" <<'PY'
+import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -1816,6 +1818,35 @@ if final_path.exists():
         "run_id": final["run_id"], "final_plan_id": plan["id"],
         "retained_plan_ids": [owner["plan_id"] for owner in owners], "owners": owners,
     }}
+    if os.environ.get("FAKE_WRITE_COMMANDLESS") == "1":
+        resolved_plan = plan_path.resolve()
+        plan_dir = resolved_plan.parent
+        report = (plan_dir / (plan["id"] + ".report.json")).read_bytes()
+        verify_ref = f'{plan["id"]}.{hashlib.sha256(report).hexdigest()}.report.json'
+        report_path = plan_dir / verify_ref
+        report_path.write_bytes(report)
+        workflow_path = plan_dir / "workflows" / (final["run_id"] + ".json")
+        workflow_path.parent.mkdir(exist_ok=True)
+        final["active_batch_id"] = "batch-fake-write"
+        final["verification"] = {"report_id": verify_ref}
+        workflow_path.write_text(json.dumps({
+            "run_id": final["run_id"], "status": final["run_status"],
+            "active_batch_id": final["active_batch_id"],
+            "batches": [{"id": final["active_batch_id"], "plan_id": plan["id"], "verify_ref": verify_ref}],
+        }))
+        final["artifacts"] = {
+            "workflow_path": str(workflow_path), "plan_path": str(resolved_plan),
+            "report_path": str(report_path),
+        }
+
+        # A rejected tool argument matches the old text search, not a persisted plan.
+        rejected = plan_dir.parent / "blob" / "rejected-arguments.json"
+        rejected.parent.mkdir(exist_ok=True)
+        rejected.write_text(json.dumps({
+            "summary": "rejected edit", "changes": [{"id": "change-rejected", "path": "main.py"}],
+        }))
+        later = int(plan_path.stat().st_mtime) + 2
+        os.utime(rejected, (later, later))
     final_path.write_text(json.dumps(final))
 PY
   printf 'applied\n'
@@ -1861,6 +1892,10 @@ FAKE_WRITE_COMMANDLESS=1 FAKE_WRITE_REPORT=1 CODRAX_BIN="$fake_write_apply" CODR
 write_commandless_dir="$(find "$tmp/eval-results" -maxdepth 1 -type d -name 'runner_write_apply_commandless_summary-*' | sort | tail -1)"
 [[ -n "$write_commandless_dir" ]] || fail "commandless summary result absent"
 assert_eq "$(cat "$write_commandless_dir/run-1.verdict")" PASS "commandless execution is independently verified"
+write_commandless_final="$write_commandless_dir/run-1.repo/.codrax/plans/plan-fake-write-apply.final.json"
+write_commandless_report="$(eval_json_top_string_field "$write_commandless_dir/run-1.write-apply.json" report_path)"
+[[ -f "$write_commandless_report" && "${write_commandless_report##*/}" =~ ^plan-fake-write-apply\.[0-9a-f]{64}\.report\.json$ ]] || fail "commandless receipt lost exact verification report"
+assert_eq "$write_commandless_report" "$(eval_json_nested_string_field "$write_commandless_final" artifacts report_path)" "commandless receipt follows the exact final report path"
 [[ ! -e "$write_commandless_dir/run-1.plan.json" ]] || fail "summary must not manufacture a plan mirror"
 grep -Fq '| 1 | plan-fake-write-apply | yes | 1 | patch | main.py |' "$write_commandless_dir/summary.md" || fail "summary lost receipt-owned commandless plan"
 grep -Fq 'return f' "$write_commandless_dir/summary.md" || fail "summary lost receipt-owned delivered source"

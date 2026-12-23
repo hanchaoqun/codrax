@@ -36,7 +36,7 @@ func renderAnswerDocQueriedIOMeasurementSemantics(ctx *types.AgentContext, ledge
 		// note. Never reintroduce an already-known wider query through this card.
 		requested, qualified := answerDocRuntimeDisplayScope(ctx, ledger, record)
 		if !qualified || requested.HasExplicitTimeWindows() &&
-			record.SourceRef.QueryWindowKnown && !requested.ContainsExplicitTimeWindow(record.SourceRef.QueryWindowStartTs, record.SourceRef.QueryWindowEndTs) {
+			record.SourceRef.QueryWindowKnown && !requested.ContainsMeasurementWindow(record.SourceRef.QueryWindowStartTs, record.SourceRef.QueryWindowEndTs) {
 			continue
 		}
 		records = append(records, record)

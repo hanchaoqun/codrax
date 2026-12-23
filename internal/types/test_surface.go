@@ -115,6 +115,9 @@ type ExecutedCommand struct {
 	// absent from planner input and legacy reports; Command is display-only
 	// for probes and must never substitute for this identity.
 	ProbeExecution *VerificationProbeExecutionReceipt `json:"probe_execution,omitempty"`
+	// ReviewedProbeReportID marks a reference to an earlier execution,
+	// never a second process. The original receipt remains unchanged.
+	ReviewedProbeReportID string `json:"reviewed_probe_report_id,omitempty"`
 
 	// SourceCheckExecution is the source-check executor's receipt, separate
 	// from synthetic aggregate verdicts. Missing/legacy receipts cannot prove

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/hanchaoqun/codrax/internal/tool"
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -19,6 +20,14 @@ func (o *Orchestrator) nativeTestRegistrationSource(prior *types.ChangePlan) (ty
 	ids := o.writeFinalReportAppliedPlanIDs(run)
 	if !activeBatchProofFollowupPurpose(run) || len(ids) != 1 {
 		return types.VerificationDeliverySnapshot{}, nil, nil, fmt.Errorf("read-only registration requires exactly one live applied source")
+	}
+	active := writeflow.CurrentProofPlanningBatch(run, false)
+	owner := workflowReportOwningBatch(run, ids[0])
+	if active == nil || owner == nil || owner.ID == "" || owner.ID == active.ID {
+		return types.VerificationDeliverySnapshot{}, nil, nil, fmt.Errorf("missing source for the current registration follow-up")
+	}
+	if sourceID, issued := writeflow.ProofFollowupSource(run, *active); !issued || sourceID != owner.ID {
+		return types.VerificationDeliverySnapshot{}, nil, nil, fmt.Errorf("registration follow-up does not belong to the applied source")
 	}
 	source := o.loadDurablePlanArtifact(ids[0])
 	if source == nil && prior != nil && prior.ID == ids[0] {
@@ -85,12 +94,102 @@ func (o *Orchestrator) prepareNativeTestRegistration(prior *types.ChangePlan) {
 		return
 	}
 	report := mu.ChangeReport()
-	if report == nil || report.PlanID != delivery.SourcePlanID {
+	retry := prior == nil && report == nil
+	if retry {
+		prior, report = o.pendingRegistrationReview(delivery.SourcePlanID)
+	}
+	restrict := o.reviewExecutedAllTargets(prior, report, targets, retry)
+	if report == nil || report.PlanID != delivery.SourcePlanID || retry && !restrict {
 		report = o.loadWriteFinalReportChangeReport(delivery.SourcePlanID)
 	}
 	if grant := mu.NativeTestRegistrationAuthorization(); grant != nil {
 		mu.InstallNativeTestRegistrationIdentity(grant.ID, report)
+		if restrict {
+			mu.RestrictToNativeAssertionRepair(grant.ID, prior, report)
+		}
 	}
+}
+
+// An empty planning round clears both inputs. Reopen only the selected
+// verify-only predecessor of the still-unplanned batch, not the source's
+// earlier passing report. The ordinary execution checks still apply.
+func (o *Orchestrator) pendingRegistrationReview(sourceID string) (*types.ChangePlan, *types.ChangeReport) {
+	mu := o.busCtx.Mutable
+	run := mu.WriteWorkflowRun()
+	active := writeflow.PendingControllerProofPlanBatch(run)
+	if active == nil || len(active.DependsOn) != 1 || activeBatchHasVerifyFailureHandoff(mu, active.ID) ||
+		writeWorkflowActiveBatchHasFailedVerify(run) {
+		return nil, nil
+	}
+	review := activeWorkflowBatchForUpdate(run, active.DependsOn[0])
+	if review == nil || len(review.Attempts) == 0 {
+		return nil, nil
+	}
+	attempt := review.Attempts[len(review.Attempts)-1]
+	if attempt.Kind != "verify" || attempt.PlanID != sourceID || !isExactReportRef(attempt.ReportID) || attempt.ReportID != review.VerifyRef {
+		return nil, nil
+	}
+	report, _ := o.loadWorkflowAttemptReport(attempt)
+	return o.loadDurablePlanArtifact(sourceID), report
+}
+
+// Only narrow the second, explicitly issued hop after a completed review.
+// A missing report, a stale reference or a real execution gap keeps the
+// normal probe and registration choices. The review is not a new verdict.
+func (o *Orchestrator) reviewExecutedAllTargets(plan *types.ChangePlan, report *types.ChangeReport, targets []string, retry bool) bool {
+	run := o.busCtx.Mutable.WriteWorkflowRun()
+	active := writeflow.CurrentProofPlanningBatch(run, false)
+	if active == nil || len(active.DependsOn) != 1 || plan == nil || plan.PatchEffect == nil ||
+		report == nil || len(targets) == 0 || len(plan.VerificationProbes) == 0 ||
+		!slices.Equal(targets, active.ExpectedPaths) || !slices.Equal(targets, planSourceRepairPaths(plan, 0)) {
+		return false
+	}
+	review := activeWorkflowBatchForUpdate(run, active.DependsOn[0])
+	if review == nil || review.PlanID != "" || review.ExecutionMode != types.WriteWorkflowBatchExecutionVerifyOnly ||
+		review.Status != types.WriteWorkflowBatchComplete || !slices.Equal(review.ExpectedPaths, targets) ||
+		len(review.Attempts) == 0 || review.Attempts[len(review.Attempts)-1].ReasonCode != "verification_proof_incomplete" {
+		return false
+	}
+	matches := tool.CurrentVerificationDeliveryMatches
+	if retry {
+		matches = tool.PendingRegistrationDeliveryMatches
+	}
+	owner := o.reviewBatchSourceOwnerWithDelivery(run, *review, plan, report, "unverified", matches)
+	if !sameReviewDeclarations(owner, plan) || owner.ID != plan.ID {
+		return false
+	}
+	// A reviewed row alone is not an original execution. Rejoin it to
+	// the exact selected source attempt before restricting a later dispatch.
+	batch := workflowReportOwningBatch(run, owner.ID)
+	attempt, ok := selectedWorkflowReportAttempt(run, owner.ID)
+	if !ok || batch == nil || !isExactReportRef(attempt.ReportID) {
+		return false
+	}
+	original, _ := o.loadWorkflowAttemptReport(attempt)
+	if original == nil || !original.Passed || !o.selectedReviewReport(*batch, owner.ID, "passed", original) {
+		return false
+	}
+	// The planner can emit empty optional lists that disappear on disk.
+	// Pair the full effective declarations first, then resolve each receipt
+	// against its own plan, without relaxing the execution resolver.
+	live, durable := types.ChangePlanVerificationProbes(plan), types.ChangePlanVerificationProbes(owner)
+	if !sameReviewProbes(live, durable) {
+		return false
+	}
+	for i, probe := range live {
+		if !types.VerificationProbeUsesExecutionOnlyWitness(probe.Language) ||
+			len(types.ResolveVerificationProbeTargetExecution(plan, probe, report).Paths) == 0 ||
+			len(types.ResolveVerificationProbeTargetExecution(owner, durable[i], original).Paths) == 0 ||
+			!tool.ProbeReviewMatchesSource(o.busCtx, owner, durable[i], original, report, attempt.ReportID) {
+			return false
+		}
+	}
+	for _, path := range targets {
+		if reviewExecutedTarget(owner, report, "path:"+path, path, "", "") == nil {
+			return false
+		}
+	}
+	return true
 }
 
 func (o *Orchestrator) authorizeNativeTestRegistrationVerification(plan *types.ChangePlan) error {

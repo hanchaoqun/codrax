@@ -7,7 +7,7 @@ import "sort"
 // wall-clock intervals. Merge integer endpoint deltas and sweep once; summing
 // group peaks or non-empty durations would double-count concurrent intervals.
 func buildIOInFlightOperationRollups(q Query, groups map[ioInFlightGroupKey]*ioInFlightGroupAccumulator, out *IOInFlightStats) bool {
-	if out.Window == nil || !queryBoundedTimeStart(q) || !queryBoundedTimeEnd(q) {
+	if out.Window == nil {
 		return true
 	}
 	domains := map[ioInFlightGroupKey][]*ioInFlightGroupAccumulator{}
@@ -31,7 +31,7 @@ func buildIOInFlightOperationRollups(q Query, groups map[ioInFlightGroupKey]*ioI
 		counts := &IOInFlightEndpointWindowCounts{}
 		roll := IOInFlightOperationRollup{SourcePath: key.source, Layer: key.layer, EndpointFamily: key.family, Dev: key.dev,
 			OperationCount: len(parts), EndpointWindowCounts: counts}
-		acc := ioInFlightGroupAccumulator{deltas: map[float64]int{}}
+		acc := ioInFlightGroupAccumulator{deltas: map[float64]ioInFlightDelta{}}
 		allKnown := true
 		for _, p := range parts {
 			if q.runCancel.tick() {
@@ -54,7 +54,9 @@ func buildIOInFlightOperationRollups(q Query, groups map[ioInFlightGroupKey]*ioI
 				if q.runCancel.tick() {
 					return false
 				}
-				acc.deltas[ts] += d
+				// Operations may supply opposite sides of the same instant.
+				// Count it once on the merged clock, not once per operation.
+				acc.addDelta(ts, d)
 			}
 		}
 		if !allKnown || roll.AcceptedPairCount == 0 {
@@ -64,6 +66,7 @@ func buildIOInFlightOperationRollups(q Query, groups map[ioInFlightGroupKey]*ioI
 			return false
 		}
 		roll.Values = acc.group.Values
+		roll.SimultaneousEndpoints = acc.group.SimultaneousEndpoints
 		roll.DepthDuration = acc.group.DepthDuration
 		out.OperationRollups = append(out.OperationRollups, roll)
 	}

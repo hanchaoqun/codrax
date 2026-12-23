@@ -71,20 +71,5 @@ func (p *answerDocNativePresentationReceipt) answerFactsCompleteFor(ctx *types.A
 	if p == nil || !aggregateFactsAnswerRequested(ctx) {
 		return false
 	}
-	seen := false
-	for _, r := range answerDocObservationLedger(ctx).Records {
-		if r.Origin != types.AnswerEvidenceOriginRuntimeArtifact ||
-			!types.RuntimeObservationProducerIsDeterministicQuery(r.Producer) {
-			continue
-		}
-		key := nativePresentationKey(r)
-		if key == "" {
-			key = p.eventMirrorKey(r)
-		}
-		if key == "" || !p.queries[key] && !(nativePresentationFamily(r) == "perf_sampling" && p.samplingAggregates[key]) {
-			return false
-		}
-		seen = true
-	}
-	return seen
+	return p.completeQueryFacts(ctx, true)
 }

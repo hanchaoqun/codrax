@@ -39,7 +39,12 @@ func buildWriteProbeExecutionObservationSection(ctx *types.AgentContext, consume
 			return ""
 		}
 		body := types.RenderVerificationProbeExecutionObservations(types.CurrentReportProbeExecutionObservations(report), false)
-		independent := types.RenderIndependentCommandResult(ctx.Mutable.ChangePlan(), report, false)
+		var independent string
+		if consumer == types.WriteConsumerController {
+			independent = types.RenderIndependentCommandEvidence(ctx.Mutable.ChangePlan(), report, writeControllerContractGeneration(ctx).Contracts)
+		} else {
+			independent = types.RenderIndependentCommandResult(ctx.Mutable.ChangePlan(), report, false)
+		}
 		if body == "" {
 			return independent
 		}

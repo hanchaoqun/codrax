@@ -45,6 +45,7 @@ func finishSchedulerConcurrencyGroup(q Query, a *schedulerConcurrencyAccumulator
 	sort.Float64s(points)
 	v := &SchedulerConcurrencyValues{}
 	durations := IntervalDepthDuration{WindowMs: (window.EndTs - window.StartTs) * 1000}
+	var runs intervalPeakRuns
 	histogram := make(map[int]float64)
 	histogramRoundoff := 0.0
 	prepareSchedulerConcurrencyBuckets(&a.group, window, ioActivityBucketMs(q.BucketMs))
@@ -62,7 +63,7 @@ func finishSchedulerConcurrencyGroup(q Query, a *schedulerConcurrencyAccumulator
 		}
 		end := points[i+1]
 		ms := (end - ts) * 1000
-		durations.add(depth, ms)
+		durations.add(depth, ms, &runs)
 		histogram[depth] += ms
 		histogramRoundoff = math.Nextafter(histogramRoundoff+schedulerConcurrencySpanRoundoff(ts, end)+schedulerConcurrencyULP(histogram[depth]), math.Inf(1))
 		accumulateSchedulerConcurrencyBuckets(a.group.Buckets, ts, end, depth)
@@ -82,6 +83,8 @@ func finishSchedulerConcurrencyGroup(q Query, a *schedulerConcurrencyAccumulator
 			a.group.Segments = append(a.group.Segments, SchedulerConcurrencySegment{StartTs: ts, EndTs: end, Threads: depth})
 		}
 	}
+	// Preserve the established single-peak scheduler wire representation.
+	runs.publish(&durations, false)
 	v.PeakThreads = durations.PeakDepth
 	v.MeanThreads = v.ThreadMs / durations.WindowMs
 	if !schedulerConcurrencyFinite(v.ThreadMs) || !schedulerConcurrencyFinite(v.MeanThreads) || !schedulerConcurrencyFinite(v.BusyMs) {

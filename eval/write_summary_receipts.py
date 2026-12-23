@@ -31,10 +31,21 @@ def identity(outdir, scratch, run_id):
     return out, repo, {"outdir": str(out), "scratch": str(repo), "run_id": run_id}
 
 
+def runtime_store(out, repo, run_id):
+    # Multi-repo Auto Pilot runs at the parent, but publishes Git delivery in
+    # the seed's nominated child. Do not grant access to a sibling's runtime.
+    parent = out / f"run-{run_id}.parent"
+    if repo.parent == parent:
+        seed, _ = load(out / f"run-{run_id}.delivery-seed.json")
+        require(seed.get("schema_version") == 1 and seed.get("repo_root") == str(repo), "foreign_seed")
+        return parent / ".codrax"
+    return repo / ".codrax"
+
+
 def owned_plan(plan, out, repo, run_id):
     # Explicit --plan-out or the commandless product's own runtime directory.
     require(plan == out / f"run-{run_id}.plan.json" or
-            plan.is_relative_to(repo / ".codrax"), "foreign_plan")
+            plan.is_relative_to(runtime_store(out, repo, run_id)), "foreign_plan")
 
 
 def materialized_source(out, repo, run_id, plan_id, receipt):
@@ -44,7 +55,7 @@ def materialized_source(out, repo, run_id, plan_id, receipt):
     seed, _ = load(seed_path)
     final_path = path(receipt.get("final_report_path"))
     require(final_path == out / (plan_id + ".final.json") or
-            final_path.is_relative_to(repo / ".codrax"), "foreign_final")
+            final_path.is_relative_to(runtime_store(out, repo, run_id)), "foreign_final")
     final, _ = load(final_path)
     require(final.get("kind") == "final_report" and final.get("plan", {}).get("id") == plan_id,
             "final_plan_mismatch")

@@ -22,12 +22,13 @@ type frameFrequencyInterval struct {
 }
 
 type frameSupplyStatement struct {
-	text    string
-	terms   []string
-	target  bool
-	atCap   bool
-	capOnly bool
-	savedNS int64
+	text      string
+	terms     []string
+	target    bool
+	atCap     bool
+	capOnly   bool
+	savedNS   int64
+	overlapEN string // measured context, not a required mechanism claim
 }
 
 func frameSupplyStatements(frame *types.WorkbenchFrameResult) []frameSupplyStatement {
@@ -51,11 +52,9 @@ func frameSupplyStatements(frame *types.WorkbenchFrameResult) []frameSupplyState
 				} `json:"frequency"`
 			} `json:"participants"`
 			Observations []struct {
-				Name    string `json:"root_cause"`
-				ID      string `json:"root_cause_id"`
-				TID     int    `json:"thread_id"`
-				NS      int64  `json:"impact_duration_ns"`
-				Details string `json:"evidence_details"`
+				ID  string `json:"root_cause_id"`
+				TID int    `json:"thread_id"`
+				NS  int64  `json:"impact_duration_ns"`
 			} `json:"observations"`
 		}
 		if json.Unmarshal(side.Facts["original_frame_supply"], &evidence) != nil {
@@ -90,22 +89,39 @@ func frameSupplyStatements(frame *types.WorkbenchFrameResult) []frameSupplyState
 					} else {
 						msg += "。该重叠只证明上限生效"
 					}
-					statements = append(statements, frameSupplyStatement{msg, terms, target, group.atCap, !group.atCap, f.LimitSaved})
+					statements = append(statements, frameSupplyStatement{text: msg, terms: terms, target: target, atCap: group.atCap, capOnly: !group.atCap, savedNS: f.LimitSaved})
 				}
 			}
 			if len(f.Ramp) > 0 && f.RampSaved > 0 {
 				row := f.Ramp[0]
 				msg := fmt.Sprintf("%s，TID %d 提频慢，CPU%d 的低频 Running 区间 [%.9f, %.9f) s 后观察到升频，整个窗口该线程提频慢折算 %.3f ms", prefix, p.TID, row.CPU, float64(row.Start)/1e9, float64(row.End)/1e9, float64(f.RampSaved)/1e6)
-				statements = append(statements, frameSupplyStatement{msg, []string{"提频慢", "提频延迟", "升频慢", "升频延迟", "升频滞后", "提频滞后", "ramp", "delayed frequency"}, target, false, false, f.RampSaved})
+				statements = append(statements, frameSupplyStatement{text: msg, terms: []string{"提频慢", "提频延迟", "升频慢", "升频延迟", "升频滞后", "提频滞后", "ramp", "delayed frequency"}, target: target, savedNS: f.RampSaved})
 			}
 		}
+		// The original frame can differ from the comparison window. Do not
+		// rebadge a measurement on the latter as an original-frame overlap.
+		window := types.WorkbenchFrameRange{StartNS: side.Frame.StartNS, EndNS: side.Frame.EndNS}
+		if side.OriginalJankWindow != nil {
+			window = side.OriginalJankWindow.Window.WorkbenchFrameRange
+		} else if side.Window != nil {
+			window = side.Window.WorkbenchFrameRange
+		}
+		if !window.Valid() || evidence.Window != window {
+			continue
+		}
+		cn, en := "参考", "Reference"
+		if target {
+			cn, en = "目标", "Target"
+		}
 		for _, o := range evidence.Observations {
-			terms := []string{"未迁", "空闲大核", "高算力核空闲", "idle"}
-			if o.ID == "cpu_higher_capacity_occupied" {
-				terms = []string{"占用", "occupied", "occupancy"}
+			if !types.TraceSchedulerOverlapMechanism(o.ID) || o.TID <= 0 || o.NS <= 0 || o.NS > window.EndNS-window.StartNS {
+				continue
 			}
-			msg := fmt.Sprintf("%s，TID %d，%s，实测重叠 %.3f ms。%s", prefix, o.TID, o.Name, float64(o.NS)/1e6, o.Details)
-			statements = append(statements, frameSupplyStatement{msg, terms, target, false, false, 0})
+			statements = append(statements, frameSupplyStatement{
+				target:    target,
+				text:      fmt.Sprintf("%s%s，TID %d 的运行与“%s”重叠 %.3f ms", cn, prefix, o.TID, types.TraceSemanticWorkLabel(o.ID, true), float64(o.NS)/1e6),
+				overlapEN: fmt.Sprintf("%s frame %d, original window [%.9f, %.9f) s: TID %d running overlapped %s for %.3f ms", en, side.Frame.ID, float64(window.StartNS)/1e9, float64(window.EndNS)/1e9, o.TID, types.TraceSemanticWorkLabel(o.ID, false), float64(o.NS)/1e6),
+			})
 		}
 	}
 	return statements
@@ -124,7 +140,7 @@ var frameSupplyDeniedObservedBinding = regexp.MustCompile(`(?:没有给出|缺�
 func WorkbenchFrameSupplyEvidence(frame *types.WorkbenchFrameResult) string {
 	var b strings.Builder
 	if findings := frameSupplyStatements(frame); len(findings) > 0 {
-		b.WriteString("The following source events are already joined to the identified thread's Running intervals. Explain the observed local mechanism and its known policy type in the answer, even below the whole-frame threshold. Use the concrete cause in the lead when explaining a supply-dominated frame. A slice-only query cannot invalidate the full-source interval join. Only the transfer to wall-clock latency or comparative causality may need further evidence.\n")
+		b.WriteString("Use these original-window joins to the named thread's Running intervals. Report measured frequency policy types even below the whole-frame threshold. Scheduler overlaps are added to the answer automatically; they alone do not establish causality, possible migration or recoverable frame time. A slice-only query cannot invalidate the full-source interval join.\n")
 		for _, finding := range findings {
 			fmt.Fprintln(&b, finding.text)
 		}

@@ -157,7 +157,8 @@ func renderAnswerDocTraceEventInventoryPublicationViewWithIdentity(ledger types.
 	if traceEventInventoryHasJankFields(records) {
 		b.WriteString("- " + skill.TraceJankClockContract + " Compute reported duration from the exact (end_ts_ns - start_ts_ns) difference before converting to milliseconds. The emitter TID, marker PID and appid are distinct identities, not proof of the affected target thread. A jank marker reports a symptom; only independently supported chain evidence can establish its cause.\n")
 	}
-	if traceEventInventoryHasResourceMarkers(records) {
+	hasResources := traceEventInventoryHasResourceMarkers(records)
+	if hasResources {
 		b.WriteString("- " + skill.TraceResourceObservationContract + "\n")
 	}
 	b.WriteString("- Each inventory.row_refs lists its members in original order; resolve each ID in display_rows below. Identical full rows under the same source/clock envelope share display storage only: a shared ID is not a unique-event identity or a reason to merge counts, scopes, generations or causes. There are at most 32 display objects, selected round-robin across queries and spread over each retained member list's first/last and interior positions; repeated references cost no extra object. This bounded positional preview is not a random or representative sample of all matches. prompt_metadata_omission identifies omitted fields and the SHA-256/byte length of their original JSON, not replacement values. Omitted metadata is not an exact source/filter reference. Full accepted receipts remain in the ledger.\n")
@@ -270,6 +271,9 @@ func renderAnswerDocTraceEventInventoryPublicationViewWithIdentity(ledger types.
 	b.WriteString("- ")
 	b.Write(data)
 	b.WriteByte('\n')
+	if metadataOmissions == 0 && hasResources {
+		b.WriteString(resourceSubtypeIndex(members.rows, traceEventInventoryPromptByteLimit-b.Len()-trailerReserve))
+	}
 	fmt.Fprintf(&b, "- query_receipts_shown=%d; prompt_member_rows=%d/%d; objects_with_metadata_omissions=%d; inventory_section_byte_limit=%d. Preview omissions never change the original query counts, completeness or causal authority.\n\n", len(records), rowCount, traceEventInventoryPromptRowLimit, metadataOmissions, traceEventInventoryPromptByteLimit)
 	for n, record := range records {
 		// The original producer receipt owns enumeration completeness. Normal
@@ -316,7 +320,12 @@ func traceEventInventoryHasResourceMarkers(records []types.ObservationRecord) bo
 			if row.Semantics != nil {
 				action := traceEventSemanticKnownText(row.Semantics, "marker.action")
 				name := traceEventSemanticKnownText(row.Semantics, "marker.name")
-				if action == "I" && strings.HasPrefix(name, "NativeHook:") || action == "C" && (name == "HeapSize" || name == "MmapSize") {
+				// The parsed operation can survive the marker.name byte limit
+				// when the full serialized metadata does not.
+				if action == "I" && (traceEventSemanticKnownText(row.Semantics, "resource.operation") != "" || strings.HasPrefix(name, "NativeHook:")) {
+					return true
+				}
+				if action == "C" && (name == "HeapSize" || name == "MmapSize") {
 					return true
 				}
 				continue

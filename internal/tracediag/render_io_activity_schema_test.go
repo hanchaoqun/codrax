@@ -15,6 +15,7 @@ func nonEventSchemaBeforeIOActivity(t *testing.T, typ reflect.Type, schema strin
 	if typ != reflect.TypeOf(tracequery.WindowStats{}) {
 		return schema
 	}
+	schema = schemaBeforeWorkbenchFrames(t, typ, schema)
 	const added = "IOActivity|*tracequery.IOActivityStats|io_activity,omitempty"
 	var prior []string
 	count := 0
@@ -49,7 +50,8 @@ func TestIOActivityDetailFieldDisposition(t *testing.T) {
 	}{
 		{reflect.TypeOf(tracequery.IOActivityStats{}), "Window|*tracequery.IOActivityWindow|window,omitempty;WindowUnavailableReason|string|window_unavailable_reason,omitempty;Population|string|population;IssuerScope|string|issuer_scope;QueryPID|int|query_pid,omitempty;LineStart|int|line_start,omitempty;LineEnd|int|line_end,omitempty;BucketMs|float64|bucket_ms;GroupCount|int|group_count;Groups|[]tracequery.IOActivityGroup|groups,omitempty;OmittedGroups|int|omitted_groups;Coverage|tracequery.IOActivityCoverage|coverage"},
 		{reflect.TypeOf(tracequery.IOActivityWindow{}), "StartTs|float64|start_ts;EndTs|float64|end_ts;EndInclusive|bool|end_inclusive,omitempty"},
-		{reflect.TypeOf(tracequery.IOActivityCoverage{}), "SupportedEndpointCount|int|supported_endpoint_count;RejectedEndpointCount|int|rejected_endpoint_count;UnresolvedSourceCount|int|unresolved_source_count;Reasons|[]string|reasons,omitempty"},
+		{reflect.TypeOf(tracequery.IOActivityCoverage{}), "SupportedEndpointCount|int|supported_endpoint_count;RejectedEndpointCount|int|rejected_endpoint_count;UnresolvedSourceCount|int|unresolved_source_count;Reasons|[]string|reasons,omitempty;EndpointCounts|[]tracequery.IOActivityEndpointCounts|endpoint_counts,omitempty"},
+		{reflect.TypeOf(tracequery.IOActivityEndpointCounts{}), "Layer|string|layer;EndpointFamily|string|endpoint_family;StartCount|int|start_count;DoneCount|int|done_count"},
 		{reflect.TypeOf(tracequery.IOActivityGroup{}), "SourcePath|string|source_path;Layer|string|layer;EndpointFamily|string|endpoint_family;Phase|string|phase;Dev|string|dev;ByteCaliber|string|byte_caliber;Values|tracequery.IOActivityValues|values;Rates|*tracequery.IOActivityRates|rates,omitempty;Directions|[]tracequery.IOActivityDirection|directions;ReadWrite|*tracequery.IOActivityReadWriteRatio|read_write,omitempty;Buckets|[]tracequery.IOActivityBucket|buckets,omitempty;BucketCount|uint64|bucket_count;OmittedBuckets|uint64|omitted_buckets;BucketsUnavailableReason|string|buckets_unavailable_reason,omitempty"},
 		{reflect.TypeOf(tracequery.IOActivityDirection{}), "Direction|string|direction;Values|tracequery.IOActivityValues|values;Rates|*tracequery.IOActivityRates|rates,omitempty"},
 		{reflect.TypeOf(tracequery.IOActivityValues{}), "EventCount|int|event_count;KnownByteEventCount|int|known_byte_event_count;UnknownByteEventCount|int|unknown_byte_event_count;InvalidByteEventCount|int|invalid_byte_event_count;OverflowByteEventCount|int|overflow_byte_event_count;KnownBytes|*uint64|known_bytes,omitempty;BytesOverflow|bool|bytes_overflow;KnownSizeMeanBytes|*float64|known_size_mean_bytes,omitempty;SizeBuckets|[]tracequery.IOActivitySizeBucket|size_buckets"},
@@ -68,5 +70,15 @@ func TestIOActivityDetailFieldDisposition(t *testing.T) {
 				t.Errorf("IO activity detail lost owner: %s.%s", tc.typ, tc.typ.Field(i).Name)
 			}
 		}
+	}
+}
+
+func TestHMC419IOEndpointCountsRenderMeasuredZero(t *testing.T) {
+	body := "io-40 (40) [003] .... 0.020000: block_rq_issue: 8,0 R 4096 () 8 + 8 [io]\n"
+	res := activityRenderQuery(t, body, tracequery.Query{TimeStartSet: true, TimeEnd: .25})
+	report := activityRenderReport(t, &res)
+	const want = "io_activity.coverage.endpoint_counts[0]: layer=block endpoint_family=block_rq start_count=1 done_count=0"
+	if !strings.Contains(report, want) {
+		t.Errorf("query-wide coverage lost its family or zero completion phase: %q", want)
 	}
 }

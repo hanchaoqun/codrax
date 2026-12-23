@@ -1,12 +1,15 @@
 package skill
 
 import (
-	"github.com/hanchaoqun/codrax/internal/tracequery"
+	"slices"
 	"strings"
+
+	"github.com/hanchaoqun/codrax/internal/tracequery"
+	"github.com/hanchaoqun/codrax/internal/types"
 )
 
 // Occupancy is a different ruler from full request latency or issue counts.
-const TraceIOInFlightTeaching = "For simultaneous IO requests use view=\"window_stats\", section io_inflight (not a new view). peak_requests/mean_requests measure half-open complete-pair occupancy, grouped by physical source/layer/endpoint family/device/operation across all issuers; query_pid is not a filter. busy_ms is interval-union time; request_ms is request·ms area; mean divides by the full selected window including zero contribution from admitted pairs. issue_count counts admitted starts, not concurrency. Line bounds retain their existing priority over time bounds: a line-selected cohort has no inferred time denominator, so occupancy values are unavailable; query a time window without line bounds for those values. Read pairing coverage and omitted groups/segments; absent values mean unavailable, not zero. Never extend unpaired requests to the window end, add different IO layers, or equate occupancy with device queue depth, target waiting or a root cause. Use reader language such as 同时在途请求数、平均在途数、在途区间并集（非设备忙闲或排队） with the measured group/window. accepted_pair_count counts complete requests intersecting the query, including carry-in/out, not in-window completions. It and issue_count have different populations: their ratio is not coverage. Full request residence is unclipped; occupancy uses only the intersection with the selected window."
+const TraceIOInFlightTeaching = "For simultaneous IO requests use view=\"window_stats\", section io_inflight (not a new view). peak_requests/mean_requests measure half-open complete-pair occupancy, grouped by physical source/layer/endpoint family/device/operation across all issuers; query_pid is not a filter. busy_ms is interval-union time; request_ms is request·ms area; mean divides by the full selected window including zero contribution from admitted pairs. issue_count counts admitted starts, not concurrency. " + types.RuntimeGroupWindowCounts + " Line bounds retain their existing priority over time bounds: a line-selected cohort has no inferred time denominator, so occupancy values are unavailable; query a time window without line bounds for those values. Read pairing coverage and omitted groups/segments; absent values mean unavailable, not zero. Never extend unpaired requests to the window end, add different IO layers, or equate occupancy with device queue depth, target waiting or a root cause. Use reader language such as 同时在途请求数、平均在途数、在途区间并集（非设备忙闲或排队） with the measured group/window. accepted_pair_count counts complete requests intersecting the query, including carry-in/out, not in-window completions. It and issue_count have different populations: their ratio is not coverage. Full request residence is unclipped; occupancy uses only the intersection with the selected window."
 
 // One explanation at every view-selection site; no duplicate request fields
 // or output-prose validation contract is introduced for this observation.
@@ -32,10 +35,24 @@ type TraceQueryViewTeaching struct {
 // TraceQueryViewTeachings returns the full view table in tool-schema enum
 // order. Every view the tool accepts has exactly one row here.
 func TraceQueryViewTeachings() []TraceQueryViewTeaching {
-	return []TraceQueryViewTeaching{
+	return slices.Clone(orderedViewTeachings)
+}
+
+// The schema owns presentation order. Keep all authored rows (including
+// duplicates or unknowns) visible to the one-to-one contract tests.
+var orderedViewTeachings = func() []TraceQueryViewTeaching {
+	order := make(map[string]int)
+	for i, name := range tracequery.CapabilityViewNames() {
+		order[name] = i + 1
+	}
+	rows := []TraceQueryViewTeaching{
 		{View: tracequery.ViewPacketDNS, When: tracequery.PacketDNSTeaching},
 		{View: tracequery.ViewPacketFlows, Params: "`source`/`path`, optional `packet_target_ip` and preview `limit`", When: tracequery.PacketFlowsTeaching},
 		{View: tracequery.ViewPacketInventory, Params: "`source`/`path` and optional `limit`; no Trace time, line or thread filters", When: tracequery.PacketInventoryTeaching},
+		{View: tracequery.ViewPacketTCPHandshakes, Params: "`source`/`path` and optional preview `limit`; no target or Trace filters", When: tracequery.PacketTCPHandshakesTeaching},
+		{View: tracequery.ViewPacketTCPOverlaps, Params: "`source`/`path` and optional preview `limit`; no target or Trace filters", When: tracequery.PacketTCPOverlapsTeaching},
+		{View: tracequery.ViewPacketTCPFirstByte, Params: "`source`/`path` and optional preview `limit`; no target or Trace filters", When: tracequery.PacketTCPFirstByteTeaching},
+		{View: tracequery.ViewPacketTCPThroughput, Params: "`source`/`path` and optional preview `limit`; no target or Trace filters", When: tracequery.PacketTCPThroughputTeaching},
 		{View: "perf_sampling_tree", Params: "`time_start`/`time_end`, optional `pid`/`thread`; `sampling_depth`/`sampling_root`/`limit` control display only", When: tracequery.PerfSamplingTreeTeaching},
 		{View: tracequery.ViewMeasurements, Params: "`time_start`/`time_end`, optional `line_start`/`line_end` and `limit`; no owner selector", When: tracequery.MeasurementsTeaching},
 		{View: tracequery.ViewTransactionHandoffs, Params: "`time_start`/`time_end` and optional `pid`/`thread`/`target_scope`", When: tracequery.TransactionHandoffsTeaching},
@@ -141,7 +158,11 @@ func TraceQueryViewTeachings() []TraceQueryViewTeaching {
 			When: "one fixed line-backed bundle (wakeup chain, window stats, IPC graph, scheduler latency, blocking calls) over an already-selected window — unlike `recipe`, the included views do not adapt",
 		},
 	}
-}
+	slices.SortStableFunc(rows, func(a, b TraceQueryViewTeaching) int {
+		return order[a.View] - order[b.View]
+	})
+	return rows
+}()
 
 // RenderTraceQueryViewMatrix renders the full table as a single prose run
 // ("`view=\"x\"` for ..., ..., and `view=\"z\"` for ...") suitable for

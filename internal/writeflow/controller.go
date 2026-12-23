@@ -317,7 +317,7 @@ func applyWorkflowBatchPlanMetadata(run *types.WriteWorkflowRun, id string, batc
 		// that justified this non-mutating follow-up. On the minting append
 		// the durable batch is still empty, so copy the whole typed envelope
 		// before the mode becomes locked.
-		locked := run.Batches[i].ExecutionMode != "" || controllerOwnsFollowupBatch(*run, run.Batches[i])
+		locked := run.Batches[i].ExecutionMode != "" || FollowupMetadataProtected(run, run.Batches[i])
 		if !locked {
 			if normalized.Goal != "" {
 				run.Batches[i].Goal = normalized.Goal
@@ -360,20 +360,10 @@ func CurrentProofPlanningBatch(run *types.WriteWorkflowRun, hasVerifyFailure boo
 	if batch == nil {
 		return nil
 	}
-	for _, event := range run.ProgressLedger {
-		if strings.TrimSpace(event.ReasonCode) == "verification_proof_followup_requested" {
-			switch strings.TrimSpace(batch.Purpose) {
-			case "verification_proof_followup":
-				return batch
-			case "impact_and_verification_proof_followup":
-				if !hasVerifyFailure {
-					return batch
-				}
-			}
-			break
-		}
+	if _, ok := ProofFollowupSource(run, *batch); !ok || hasVerifyFailure && strings.TrimSpace(batch.Purpose) == "impact_and_verification_proof_followup" {
+		return nil
 	}
-	return nil
+	return batch
 }
 
 // PendingControllerProofPlanBatch returns the exact plan envelope promised by
@@ -427,7 +417,7 @@ func preserveControllerOwnedBatchPlan(run types.WriteWorkflowRun, batch *WriteBa
 	}
 	for i := range run.Batches {
 		existing := run.Batches[i]
-		if strings.TrimSpace(existing.ID) != id || !controllerOwnsFollowupBatch(run, existing) {
+		if strings.TrimSpace(existing.ID) != id || !FollowupMetadataProtected(&run, existing) {
 			continue
 		}
 		preserved := *batch
@@ -444,21 +434,12 @@ func preserveControllerOwnedBatchPlan(run types.WriteWorkflowRun, batch *WriteBa
 }
 
 func controllerOwnsFollowupBatch(run types.WriteWorkflowRun, batch types.WriteWorkflowBatch) bool {
-	requiredReason := ""
-	switch strings.TrimSpace(batch.Purpose) {
-	case "verification_proof_followup", "impact_and_verification_proof_followup":
-		requiredReason = "verification_proof_followup_requested"
-	case "impact_obligation_followup":
-		requiredReason = "impact_obligation_followup_requested"
-	default:
-		return false
+	if strings.TrimSpace(batch.Purpose) == "impact_obligation_followup" {
+		_, ok := requestedFrom(&run, batch, impactRequested)
+		return ok
 	}
-	for _, item := range run.ProgressLedger {
-		if strings.TrimSpace(item.ReasonCode) == requiredReason {
-			return true
-		}
-	}
-	return false
+	_, ok := ProofFollowupSource(&run, batch)
+	return ok
 }
 
 func markWorkflowBatchCompletionFromLatestVerify(run *types.WriteWorkflowRun, batchID string, decision WriteWorkflowDecision) {

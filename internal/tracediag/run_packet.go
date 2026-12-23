@@ -31,6 +31,14 @@ func nativePacketStatus(res *tracequery.Result) (string, bool) {
 		return res.PacketFlows.Status, true
 	case res.View == tracequery.ViewPacketDNS && res.PacketDNS != nil:
 		return res.PacketDNS.Status, true
+	case res.View == tracequery.ViewPacketTCPHandshakes && res.PacketTCPHandshakes != nil:
+		return res.PacketTCPHandshakes.Status, true
+	case res.View == tracequery.ViewPacketTCPOverlaps && res.PacketTCPOverlaps != nil:
+		return res.PacketTCPOverlaps.Status, true
+	case res.View == tracequery.ViewPacketTCPThroughput && res.PacketTCPThroughput != nil:
+		return res.PacketTCPThroughput.Status, true
+	case res.View == tracequery.ViewPacketTCPFirstByte && res.PacketTCPFirstByte != nil:
+		return res.PacketTCPFirstByte.Status, true
 	}
 	return "", false
 }
@@ -118,8 +126,29 @@ func runPacketScript(ctx context.Context, opts Options, w io.Writer, script *Scr
 	rw.line(fmt.Sprintf("script=%s version=%d steps=%d execution=streaming_packet", filepath.Base(opts.ScriptPath), script.Version, len(script.Steps)))
 	explanation := "说明: 原件只读;时间为 PCAP 原生 epoch 秒,不对齐 Trace 时钟;帧长不是应用载荷。全部记录聚合与最多 64 个可见记录/流分开;max_lines 仅限制展示。"
 	for _, step := range script.Steps {
+		if step.View == tracequery.ViewPacketTCPHandshakes {
+			explanation = "说明: 原件只读;PCAP 记录时间为 epoch 秒，不对齐 Trace。TCP 三包时差看 time_unit，DNS 时差看 unit；均是采集点观测，不是应用响应。只计完整匹配的握手，未见不代表失败。帧长不是应用载荷。全量统计与每类最多 64 个预览分开;max_lines 仅限制展示。"
+			break
+		}
 		if step.View == tracequery.ViewPacketDNS {
 			explanation = "说明: 原件只读;PCAP 记录时间为 epoch 秒，DNS 配对时差按 unit 的微秒或纳秒，不对齐 Trace 时钟。帧长不是应用载荷。全量统计与每类最多 64 个预览分开;max_lines 仅限制展示。"
+		}
+	}
+	for _, step := range script.Steps {
+		if step.View == tracequery.ViewPacketTCPOverlaps {
+			explanation += " TCP 序列重叠不证明重传或丢包，也可能是重复采集。有 candidate_syn_record 的重叠包才是重传候选；elapsed 按 time_unit 计，从最低重复位置首次出现起算。"
+			break
+		}
+	}
+	for _, step := range script.Steps {
+		if step.View == tracequery.ViewPacketTCPThroughput {
+			explanation += " TCP 以首个数据包为起点，每 5 秒一窗，边界包归下一窗。末窗到最后数据包，实测窗长为零则无速率。按方向跨窗识别首见位置，不代表应用吞吐或重传。"
+			break
+		}
+	}
+	for _, step := range script.Steps {
+		if step.View == tracequery.ViewPacketTCPFirstByte {
+			explanation += " TCP 按采集顺序区分发起方首数据后的首个反向数据与反向偏移零；后者可能更早。仅锚点后有 from_initiator，按 time_unit 计；同刻为零，未见不等于零。不是应用响应时间。"
 			break
 		}
 	}

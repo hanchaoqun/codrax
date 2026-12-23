@@ -15,6 +15,8 @@ type orchestratorStatusDebouncer struct {
 	seen           map[string]string
 	lifecycleEnd   map[string]string
 	lifecycleError map[string]string
+	// Owned by one run. A failed dispatch alone does not authorize a retry notice.
+	answerFailure string
 }
 
 // SetEmitter attaches an event emitter for real-time CLI rendering.
@@ -27,6 +29,11 @@ func (o *Orchestrator) SetEmitter(emit render.EventEmitter) {
 	o.emit = func(ev render.Event) {
 		if o.suppressReadStatusEvent(ev) {
 			return
+		}
+		// Stage and node endings precede retry policy. Only a subsequent
+		// retry notice or adapter event can announce another attempt.
+		if ev.Error != "" && (ev.Kind == render.EventStageEnd || ev.Kind == render.EventTaskNodeEnd) {
+			ev.AttemptOnly = true
 		}
 		emit(ev)
 	}
@@ -41,6 +48,15 @@ func (d *orchestratorStatusDebouncer) Reset() {
 	d.seen = nil
 	d.lifecycleEnd = nil
 	d.lifecycleError = nil
+	d.answerFailure = ""
+}
+
+func (d *orchestratorStatusDebouncer) swapAnswerFailure(next string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	last := d.answerFailure
+	d.answerFailure = next
+	return last
 }
 
 func (d *orchestratorStatusDebouncer) Suppress(key, cursor string) bool {

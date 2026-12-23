@@ -84,6 +84,15 @@ func (input ObservationLedgerInput) WithFrameProjectionEvidence() ObservationLed
 			continue
 		}
 		matches := func(result ToolResult) bool {
+			// A second projection may recognize its own display copy. Check
+			// the same producer and full seal again, without ever publishing
+			// this local copy or removing the filter from the ledger.
+			if result.frameWindowStatsOnly {
+				if result.TraceQueryWindowReplay.currentRows != child.TraceQueryWindowReplay.currentRows {
+					return false
+				}
+				result.frameWindowStatsOnly = false
+			}
 			// A wake chain or blocking query can also carry a complete
 			// target-state partition, but lacks the window's work inventory.
 			var query struct {
@@ -309,7 +318,7 @@ func buildRuntimeMeasurementPairPublications(input ObservationLedgerInput) []Run
 					if material := result.RuntimeMeasurementPair.material[sideIndex]; material != nil {
 						original = runtimeMeasurementBoundOriginalSource(input, material, material.SourcePath())
 					} else {
-						original = result.RuntimeMeasurementPair.replay[sideIndex].source.path
+						original = runtimeMeasurementNativeOriginal(input, result.RuntimeMeasurementPair.replay[sideIndex].source)
 					}
 					var requested *RuntimeArtifactScopeProfile
 					if input.RequestModel != nil {
@@ -326,7 +335,7 @@ func buildRuntimeMeasurementPairPublications(input ObservationLedgerInput) []Run
 							continue
 						}
 					}
-					if requested.HasExplicitTimeWindows() && known && !requested.ContainsExplicitTimeWindow(start, end) {
+					if requested.HasExplicitTimeWindows() && known && !requested.ContainsMeasurementWindow(start, end) {
 						side.Status, side.Detail = "outside_requested_window", "实际查询不在已接受的用户窗口中；保留取数状态，不作为该窗口测量。"
 						continue
 					}

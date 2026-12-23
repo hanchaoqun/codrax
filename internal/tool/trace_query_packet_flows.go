@@ -53,7 +53,7 @@ func packetFlowTargetScope(p tracewire.PacketFlowsResult) string {
 }
 
 func packetFlowsPublication(r types.ObservationRecord, p tracewire.PacketFlowsResult) types.RuntimeMeasurementPublication {
-	notes := []string{"来源：" + p.SourcePath, fmt.Sprintf("完整扫描%d条记录，%d条可归组、%d条未归组；共%d个双向端点组合，展示%d组、省略%d组。每组先对完整记录聚合，再按captured帧字节降序展示。", p.PacketCount, p.GroupedPackets, p.UngroupedPackets, p.TrackedFlowCount, len(p.Members), p.OmittedTrackedFlows), "A/B按端点规范顺序命名，不表示客户端/服务端；双向组合不证明连接、会话或请求响应。来源代次、链路、接口已知性、VLAN栈、IP版本、协议及端点均独立分组。", "两种字节数分别是captured帧字节和original报告帧字节，不相加，不等于传输层载荷、业务字节或硬件带宽。方向零包表示本文件未观察到该方向记录；缺时间保持未知，不推断网络未发生。", "epoch秒保原始精度=" + p.Header.Resolution + "；最早/最晚是相应记录观察范围，不是查询窗、连接持续时间或响应时长。不与Trace时钟自动对齐，不授进程、线程、等待或因果权限。", "A→B/B→A方向不同于Linux cooked incoming/outgoing。分片、未知端口或解码不足按原因未归组；合法端口0保留。完整文件扫描不证明采集未丢包；抓包截断和解码前缀受限分别计数。"}
+	notes := []string{"来源：" + p.SourcePath, fmt.Sprintf("范围内%d条记录，%d条可归组、%d条未归组。", p.PacketCount, p.GroupedPackets, p.UngroupedPackets), packetRetentionScope, fmt.Sprintf("按范围内全部记录聚合为%d个双向端点组合，按captured帧字节降序查询保留%d组、省略%d组。每组可有多个方向行。", p.TrackedFlowCount, len(p.Members), p.OmittedTrackedFlows), "A/B按端点规范顺序命名，不表示客户端/服务端；双向组合不证明连接、会话或请求响应。来源代次、链路、接口已知性、VLAN栈、IP版本、协议及端点均独立分组。", "两种字节数分别是captured帧字节和original报告帧字节，不相加，不等于传输层载荷、业务字节或硬件带宽。方向零包表示本文件未观察到该方向记录；缺时间保持未知，不推断网络未发生。", "epoch秒保原始精度=" + p.Header.Resolution + "；最早/最晚是相应记录观察范围，不是查询窗、连接持续时间或响应时长。不与Trace时钟自动对齐，不授进程、线程、等待或因果权限。", "A→B/B→A方向不同于Linux cooked incoming/outgoing。分片、未知端口或解码不足按原因未归组；合法端口0保留。完整文件扫描不证明采集未丢包；抓包截断和解码前缀受限分别计数。"}
 	if p.Target != nil {
 		notes[1] = packetFlowTargetScope(p) + "归组、帧字节和时间均仅限命中记录。"
 	}
@@ -63,7 +63,7 @@ func packetFlowsPublication(r types.ObservationRecord, p tracewire.PacketFlowsRe
 		}
 		return types.RuntimeMeasurementTable{ObservationID: r.ID, View: view, Label: label, Columns: columns, Notes: append([]string(nil), notes...)}
 	}
-	summary := table(types.RuntimeMeasurementSummary, "抓包端点组合统计", []string{"全部记录", "已归组记录", "未归组记录", "端点组合数", "展示组合数", "省略组合数", "文件字节", "captured帧字节", "original帧字节", "截断记录", "最早epoch秒", "最晚epoch秒"})
+	summary := table(types.RuntimeMeasurementSummary, "抓包端点组合统计", []string{"全部记录", "已归组记录", "未归组记录", "端点组合数", "查询保留组合数", "查询省略组合数", "文件字节", "captured帧字节", "original帧字节", "截断记录", "最早epoch秒", "最晚epoch秒"})
 	summary.DefaultPresentation = true
 	summary.Rows = [][]string{{fmt.Sprint(p.PacketCount), fmt.Sprint(p.GroupedPackets), fmt.Sprint(p.UngroupedPackets), fmt.Sprint(p.TrackedFlowCount), fmt.Sprint(len(p.Members)), fmt.Sprint(p.OmittedTrackedFlows), fmt.Sprint(p.SourceBytes), fmt.Sprint(p.CapturedBytes), fmt.Sprint(p.OriginalBytes), fmt.Sprint(p.TruncatedPackets), packetTimestamp(p.MinTimestamp), packetTimestamp(p.MaxTimestamp)}}
 	if t := p.Target; t != nil {
@@ -72,7 +72,7 @@ func packetFlowsPublication(r types.ObservationRecord, p tracewire.PacketFlowsRe
 		summary.Columns = append([]string{"目标 IP", "全件记录", "明确不匹配", "地址无法判定"}, summary.Columns...)
 		summary.Rows[0] = append([]string{t.IP, fmt.Sprint(t.ScannedPackets), fmt.Sprint(t.NonmatchingPackets), fmt.Sprint(t.UnresolvedPackets)}, summary.Rows[0]...)
 	}
-	members := table(types.RuntimeMeasurementMembers, "端点组合与逐方向统计（有限组预览）", []string{"展示组", "观察域", "协议", "端点A", "端点B", "方向", "包数", "captured帧字节", "original帧字节", "最早epoch秒", "最晚epoch秒", "截断包数", "解码前缀受限包数"})
+	members := table(types.RuntimeMeasurementMembers, "端点组合与逐方向统计（查询保留组）", []string{"查询组序号", "观察域", "协议", "端点A", "端点B", "方向", "包数", "captured帧字节", "original帧字节", "最早epoch秒", "最晚epoch秒", "截断包数", "解码前缀受限包数"})
 	for i, flow := range p.Members {
 		directions := []struct {
 			label string

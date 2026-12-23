@@ -173,8 +173,8 @@ func MeasureWorkbenchPairedEvidence(ctx context.Context, idx *Index, side *types
 	}
 	if len(sleep) > 0 {
 		for _, span := range completePhysicalThreadMarkers(idx, tid, stats.traceSpanFullInventory, nil) {
-			row, ok := blockingSpanCandidateFromTraceSpan(span)
-			if !ok || row.BlockingKind == "" {
+			info, ok := parseLockContentionPayload(span.Name)
+			if !ok || info.Kind == "" {
 				continue
 			}
 			caller := "Java"

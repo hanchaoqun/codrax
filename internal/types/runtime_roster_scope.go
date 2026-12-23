@@ -16,7 +16,12 @@ type RuntimeRosterRequest struct {
 	ParentGroup  map[string]string `json:"parent_group,omitempty"`
 }
 
-const RuntimeRosterTeaching = "For an explicitly requested native roster, query_groups names the groups themselves (population_id io_inflight_groups or cpu_state_frequency_groups); group_members names rows inside one parent. For group_members give population_id and parent_group axes: accepted_io_pairs uses layer, endpoint_family, device, operation; known_size_operation_bands uses layer, endpoint_family, phase, device, byte_caliber; accepted_state_intervals and state_concurrency_depths use state. Name only the parent the user requests; otherwise omit runtime_roster and use a supported principal list. A complete group's contents do not list all groups."
+const (
+	runtimeDimensionPath   = "$.requested_answer_dimensions.dimensions[]."
+	RuntimeRosterPath      = runtimeDimensionPath + "runtime_roster"
+	RuntimeRosterPlacement = RuntimeRosterPath + " belongs on a role=member_set row"
+	RuntimeRosterTeaching  = RuntimeRosterPlacement + ". For an explicitly requested native roster, query_groups names the groups themselves (population_id io_inflight_groups or cpu_state_frequency_groups); group_members names rows inside one parent. For group_members give population_id and parent_group axes: accepted_io_pairs uses layer, endpoint_family, device, operation; known_size_operation_bands uses layer, endpoint_family, phase, device, byte_caliber; accepted_state_intervals and state_concurrency_depths use state. Name only the parent the user requests; otherwise omit runtime_roster and use a supported principal list. A complete group's contents do not list all groups."
+)
 
 type groupRosterDefinition struct {
 	predicate string

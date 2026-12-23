@@ -49,6 +49,21 @@ func isWriteTrioNodeKind(kind string) bool {
 	return false
 }
 
+func endActivity(ev Event) activityState {
+	switch classifyEndError(ev.Error, ev.AttemptOnly) {
+	case statusErrorAttempt:
+		return activityState{kind: activityAttemptEnded, detail: ev.Error}
+	case statusErrorFatal:
+		return activityState{kind: activityErrorFatal, detail: ev.Error}
+	case statusErrorCancelled:
+		return activityState{kind: activityCancelled, detail: ev.Error}
+	case statusErrorRecoverable:
+		return activityState{kind: activityErrorRecoverable, detail: ev.Error}
+	default:
+		return activityState{kind: activityWaitingDispatch}
+	}
+}
+
 func (r *Renderer) handleEvent(ev Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -192,6 +207,17 @@ func (r *Renderer) handleEvent(ev Event) {
 		}
 		r.recordOrchestratorNoticeTelemetry(ev.NoticeKind)
 		if ev.NoticeKind == NoticeFinalizing {
+			if ev.RetryReason != "" {
+				// This notice schedules a new composition. Keep the separate
+				// progress cue and use the same retry detail on both surfaces.
+				retry := fmt.Sprintf("%c %s · %s", glyphRecoverable,
+					stagePhrase("finalize", r.lang, stagePhraseRetry), attemptErrorDetail(ev.RetryReason))
+				if !r.dockEnabled && r.dock == nil {
+					r.emitNonTTYLine(retry)
+				} else {
+					r.commitLineLocked(retry)
+				}
+			}
 			r.activity = activityState{kind: activityFinalizing}
 			r.streamTail = ""
 			r.streamChars = 0
@@ -353,29 +379,11 @@ func (r *Renderer) handleEvent(ev Event) {
 		if row := r.findRunningStageRow(string(ev.Stage), string(ev.Agent)); row != nil {
 			row.endTime = ev.Timestamp
 			row.errorMsg = ev.Error
+			row.attemptOnly = ev.AttemptOnly
 			row.okFinished = ev.Error == ""
 			if row == r.current {
 				r.current = nil
-				// Errored stage: hold the matching activity shape on
-				// row 1 so the user sees the failure before the next
-				// dispatch overwrites it. classifyEventError uses the
-				// same fatalMarkers / cancelledMarkers / recoverable
-				// priority as classifyStatusError → dock row 1 reads
-				// the same severity as the just-committed scrollback
-				// line (no more ↻ on row 1 + ✗ in scrollback for the
-				// same event).
-				if ev.Error != "" {
-					switch classifyEventError(ev.Error) {
-					case statusErrorFatal:
-						r.activity = activityState{kind: activityErrorFatal, detail: ev.Error}
-					case statusErrorCancelled:
-						r.activity = activityState{kind: activityCancelled, detail: ev.Error}
-					default:
-						r.activity = activityState{kind: activityErrorRecoverable, detail: ev.Error}
-					}
-				} else {
-					r.activity = activityState{kind: activityWaitingDispatch}
-				}
+				r.activity = endActivity(ev)
 				r.streamTail = ""
 			}
 			r.commitStageDoneLocked(row, 0)
@@ -508,6 +516,7 @@ func (r *Renderer) handleEvent(ev Event) {
 			row.endTime = time.Time{}
 			row.okFinished = false
 			row.errorMsg = ""
+			row.attemptOnly = false
 			row.dispatchGen = r.dispatchGen
 			r.lastNodeStartAt = ev.Timestamp
 			r.lastNodeStartKind = row.nodeKind
@@ -529,23 +538,13 @@ func (r *Renderer) handleEvent(ev Event) {
 			row.paused = false
 			row.endTime = ev.Timestamp
 			row.errorMsg = ev.Error
+			row.attemptOnly = ev.AttemptOnly
 			row.okFinished = ev.Error == ""
 			row.skipped = ev.NodeSkipped
 			topicTotal := r.countTopicSiblings()
 			if row == r.current {
 				r.current = nil
-				if ev.Error != "" {
-					switch classifyEventError(ev.Error) {
-					case statusErrorFatal:
-						r.activity = activityState{kind: activityErrorFatal, detail: ev.Error}
-					case statusErrorCancelled:
-						r.activity = activityState{kind: activityCancelled, detail: ev.Error}
-					default:
-						r.activity = activityState{kind: activityErrorRecoverable, detail: ev.Error}
-					}
-				} else {
-					r.activity = activityState{kind: activityWaitingDispatch}
-				}
+				r.activity = endActivity(ev)
 				r.streamTail = ""
 			}
 			r.commitStageDoneLocked(row, topicTotal)
@@ -1645,6 +1644,10 @@ func (r *Renderer) formatStageDoneLine(row *taskRow, topicTotal int) string {
 	var glyphStyle, labelStyle = statusSuccessMuted, statusPrimaryDone
 	var label string
 	switch errKind {
+	case statusErrorAttempt:
+		glyph = string(glyphWarning)
+		glyphStyle = statusWarningMuted
+		label = attemptErrorLabel(row.errorMsg, r.lang)
 	case statusErrorFatal:
 		glyph = string(glyphFatal)
 		glyphStyle = statusFatal
@@ -2652,8 +2655,7 @@ func (r *Renderer) handleEventNonTTY(ev Event) {
 			break
 		}
 		if ev.Error != "" {
-			glyph, state := nonTTYEndErrorShape(ev.Error)
-			r.emitNonTTYLine(fmt.Sprintf("%s %s · %s", glyph, r.nonTTYStageLabel(string(ev.Stage), state), ev.Error))
+			r.emitNonTTYEndError(ev, canonicalStageKey(string(ev.Stage)))
 		} else {
 			r.emitNonTTYLine(fmt.Sprintf("✓ %s", r.nonTTYStageLabel(string(ev.Stage), stagePhraseDone)))
 		}
@@ -2661,8 +2663,7 @@ func (r *Renderer) handleEventNonTTY(ev Event) {
 		r.emitNonTTYLine(fmt.Sprintf("→ %s", r.nonTTYTaskNodeLabel(ev, stagePhraseRunning)))
 	case EventTaskNodeEnd:
 		if ev.Error != "" {
-			glyph, state := nonTTYEndErrorShape(ev.Error)
-			r.emitNonTTYLine(fmt.Sprintf("%s %s · %s", glyph, r.nonTTYTaskNodeLabel(ev, state), ev.Error))
+			r.emitNonTTYEndError(ev, r.nonTTYTaskNodeKey(ev))
 		} else {
 			r.emitNonTTYLine(fmt.Sprintf("✓ %s", r.nonTTYTaskNodeLabel(ev, stagePhraseDone)))
 		}
@@ -2787,6 +2788,23 @@ func (r *Renderer) nonTTYStageLabel(stage string, state stagePhraseState) string
 	return stagePhrase(canonicalStageKey(stage), r.lang, state)
 }
 
+func attemptErrorDetail(msg string) string {
+	return strings.Join(strings.Fields(stripAnsiEscapes(msg)), " ")
+}
+
+func attemptErrorLabel(msg, lang string) string {
+	return stagePhrase("", lang, stagePhraseAttempt) + " · " + attemptErrorDetail(msg)
+}
+
+func (r *Renderer) emitNonTTYEndError(ev Event, key string) {
+	if classifyEndError(ev.Error, ev.AttemptOnly) == statusErrorAttempt {
+		r.emitNonTTYLine(fmt.Sprintf("%c %s", glyphWarning, attemptErrorLabel(ev.Error, r.lang)))
+		return
+	}
+	glyph, state := nonTTYEndErrorShape(ev.Error)
+	r.emitNonTTYLine(fmt.Sprintf("%s %s · %s", glyph, stagePhrase(key, r.lang, state), ev.Error))
+}
+
 // nonTTYEndErrorShape picks the glyph + phrase column for an
 // EventStageEnd / EventTaskNodeEnd that carries an Error on the
 // non-TTY surface. Severity comes from classifyEventError — the SAME
@@ -2831,13 +2849,17 @@ func (r *Renderer) nonTTYStageOwnedByTaskNode(ev Event) bool {
 }
 
 func (r *Renderer) nonTTYTaskNodeLabel(ev Event, state stagePhraseState) string {
+	return stagePhrase(r.nonTTYTaskNodeKey(ev), r.lang, state)
+}
+
+func (r *Renderer) nonTTYTaskNodeKey(ev Event) string {
 	kind := strings.TrimSpace(ev.NodeKind)
 	if kind == "" && ev.NodeID != "" {
 		if row := r.findNodeRow(ev.NodeID); row != nil {
 			kind = row.nodeKind
 		}
 	}
-	return stagePhrase(canonicalStageKey(kind), r.lang, state)
+	return canonicalStageKey(kind)
 }
 
 func (r *Renderer) findFinishedStageRowAt(stage string, ts time.Time) *taskRow {

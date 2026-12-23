@@ -65,6 +65,8 @@ func (r Result) WindowTableFaces() WindowTableFaces { return r.windowFaces }
 //     published face is complete (a fired run discards the face).
 //   - schedulerWakeCompletions: recomputed from (idx, q) inside
 //     ComputeWindowStats (withSchedulerWakeCompletions).
+//   - statsSchedulerHead: local memo installed on a private query copy
+//     inside the stats sweep. Never reuse a key for a preloaded snapshot.
 //   - chainAnchorWindowsByPID: keyed as the lane (StatsLane).
 //
 // Every other field is kept, including ones no face reads today: a field is
@@ -92,6 +94,7 @@ type windowFaceQuery struct {
 	EventFieldFilters         []EventFieldFilter
 	SpanName                  string
 	FrameWindowAutoDerived    bool
+	CollectPairedFrameSpans   bool `json:",omitempty"`
 	InteractionDirection      string
 	RecipeName                string
 	MinDurationMs             float64
@@ -110,9 +113,10 @@ type windowFaceQuery struct {
 }
 
 // windowFaceQueryOf returns the canonical face query; ok=false when the query
-// carries an input that cannot be keyed (a bound raw perf record).
+// carries an input that cannot be keyed (a bound raw perf record or a
+// scheduler snapshot without an independent source-generation identity).
 func windowFaceQueryOf(q Query) (windowFaceQuery, bool) {
-	if q.rawPerfRecordBinding != nil {
+	if q.rawPerfRecordBinding != nil || q.statsSchedulerHead != nil {
 		return windowFaceQuery{}, false
 	}
 	return windowFaceQuery{
@@ -123,7 +127,8 @@ func windowFaceQueryOf(q Query) (windowFaceQuery, bool) {
 		EventTypes: q.EventTypes, EventNames: q.EventNames, TraceMarkActions: q.TraceMarkActions,
 		Pattern: q.Pattern, Patterns: q.Patterns, EventFieldFilters: q.EventFieldFilters,
 		SpanName: q.SpanName, FrameWindowAutoDerived: q.FrameWindowAutoDerived, InteractionDirection: q.InteractionDirection,
-		RecipeName: q.RecipeName, MinDurationMs: q.MinDurationMs, Limit: q.Limit, BucketMs: q.BucketMs,
+		CollectPairedFrameSpans: q.CollectPairedFrameSpans,
+		RecipeName:              q.RecipeName, MinDurationMs: q.MinDurationMs, Limit: q.Limit, BucketMs: q.BucketMs,
 		PerfTimelineDefaultBucket: q.perfTimelineDefaultBucket, CoreTopology: q.CoreTopology,
 		TraceFlavor: q.TraceFlavor, TraceFlavorHint: q.TraceFlavorHint, TraceFlavorHintSource: q.TraceFlavorHintSource,
 		TracePlatform: q.TracePlatform, TracePlatformHint: q.TracePlatformHint, TracePlatformSource: q.TracePlatformSource,

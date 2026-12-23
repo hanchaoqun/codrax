@@ -435,6 +435,8 @@ func formatTraceWaitWakeEvidenceFromLedgerWithOptions(
 	type wakeupEdge struct {
 		waker, wakee, ts, latency, latencyCaliber string
 		measuredWait                              string
+		dispatch                                  string
+		dispatchKey                               string
 		processDisplay                            string
 		wakerCPU, wakeeTargetCPU, cpuRelation     string
 		tsValue                                   float64
@@ -536,6 +538,24 @@ func formatTraceWaitWakeEvidenceFromLedgerWithOptions(
 			edge.tsValue, _ = strconv.ParseFloat(ts, 64)
 			if wait, ok := types.DecodeTraceWakeupMeasuredWait(record); ok {
 				edge.measuredWait = types.TraceWakeupMeasuredWaitDisplay(wait)
+				// This receipt, unlike target_cpu or the end of a runnable
+				// preview, binds the selected segment to a real switch-in.
+				if d, e, valid := types.DecodeTraceWakeupFirstDispatch(record); valid &&
+					ts == fmt.Sprintf("%.6f", e.Timestamp) && edge.latency == record.Value {
+					// Keep the selected wait, its physical start and clipping
+					// status. The receipt proves that the segment ends at wake,
+					// so the repeated interval label can pay for the switch.
+					start, clipped := "unknown", "unknown"
+					if wait.ActualStartTs != nil {
+						start = strconv.FormatFloat(*wait.ActualStartTs, 'f', -1, 64)
+						clipped = strconv.FormatBool(*wait.ActualStartTs < wait.StartTs)
+					}
+					edge.dispatch = fmt.Sprintf("measured_wait=[%.9f,%.9f)s state=%s start_line=%d actual_start=%s start_clipped=%s first_dispatch=%ss CPU%d ready=%.3fms",
+						wait.StartTs, wait.EndTs, wait.SegmentState, wait.StartLine, start, clipped,
+						strconv.FormatFloat(d.Timestamp, 'f', -1, 64), d.CPU, (d.Timestamp-e.Timestamp)*1000)
+					key, _ := json.Marshal([]any{e.IndexPath, e.Waker, e.Wakee, e.Line, e.Timestamp, d.Line, d.Timestamp, d.CPU})
+					edge.dispatchKey = string(key)
+				}
 			}
 			edges = append(edges, edge)
 			continue
@@ -1156,6 +1176,9 @@ func formatTraceWaitWakeEvidenceFromLedgerWithOptions(
 		if degradedPlacement {
 			fmt.Fprintf(&b, "- target-CPU evidence boundary: all %d valid target_cpu values in the affected query window are zero while wakeups originate on %d CPUs. Preserve the wakeup dependency, timestamp, endpoint roles, priorities, and raw waker CPU; affected target placement and same/cross-CPU classification are not established and are omitted below. This is advisory only and changes no chain, rank, or arithmetic.\n", wakeupTargetCPUIntegrity.ObservedCount, wakeupTargetCPUIntegrity.EmitterCPUCount)
 		}
+		// Repeated queries may publish the same physical switch. Enrich
+		// only its first retained edge without changing sampling or counts.
+		shownDispatch := map[string]bool{}
 		for _, edge := range selectedEdges {
 			line := "- " + edge.waker + " → " + edge.wakee
 			if edge.ts != "" {
@@ -1168,6 +1191,10 @@ func formatTraceWaitWakeEvidenceFromLedgerWithOptions(
 				line += " [" + edge.processDisplay + "]"
 			}
 			if edge.measuredWait != "" {
+				if edge.dispatchKey != "" && !shownDispatch[edge.dispatchKey] && len(edge.dispatch) <= len(edge.measuredWait) {
+					edge.measuredWait = edge.dispatch
+					shownDispatch[edge.dispatchKey] = true
+				}
 				line += " [" + edge.measuredWait + "]"
 			}
 			if edge.wakerCPU != "" || (!edge.targetCPUPlacementDegraded && (edge.wakeeTargetCPU != "" || edge.cpuRelation != "")) {

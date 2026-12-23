@@ -3012,9 +3012,12 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 			if !optionalPatchDeadline.IsZero() && ctx.Context().Err() == nil {
 				rm := requestModelFromContext(ctx)
 				workbenchFrame := rm != nil && rm.NativeFrameSelection != nil && rm.NativeFrameSelection.Workbench != nil
-				// A locally expired publication budget or an explicit frame request can
-				// deliver its accepted answer. Other provider failures reach the caller.
-				if requestCtx.Err() == context.DeadlineExceeded || workbenchFrame || firstFinalizerRequest != nil {
+				// A deadline-bound publication reserves the tail of the stage for
+				// the accepted answer, not a second dispatch of an optional patch.
+				// Its failed delivery receipt above remains authoritative. Without
+				// a publication deadline the caller still owns provider recovery.
+				_, publicationBounded := ctx.Context().Deadline()
+				if publicationBounded || requestCtx.Err() == context.DeadlineExceeded || workbenchFrame || firstFinalizerRequest != nil {
 					logging.Warning("[finalizer] optional post-emit patch request failed; publishing accepted answer: %v", err)
 					break
 				}
@@ -3029,11 +3032,10 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 			// "No transcript available", and trips R4 fail-loud for
 			// a worthless final answer.
 			//
-			// Side-effect only: ParseOutput writes onto the shared
-			// ctx.Mutable (SetTurnAArtifacts / EvidenceClosure / etc.).
-			// The returned StageOutput is discarded; the original LLM
-			// error still propagates so the orchestrator treats the
-			// window as failed and the force-finalize path engages.
+			// Preserve shared state and the structured StageOutput, but
+			// not a completion diagnosis made from an interrupted turn.
+			// In particular, a missing emit is only authoritative after
+			// a completed response, never after a failed request.
 			//
 			// Finalizer preview chunks remain UI-only on transient
 			// EOF/stall. Do not synthesize an assistant message from a
@@ -3048,9 +3050,7 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 			if output == nil {
 				output = &StageOutput{}
 			}
-			if output.Error == "" {
-				output.Error = fmt.Sprintf("LLM call failed: %v", err)
-			}
+			output.Error = fmt.Sprintf("LLM call failed: %v", err)
 			output.ToolResults = allToolResults
 			output.MCPResponses = allMCPResponses
 			if output.MissingPiece == "" {

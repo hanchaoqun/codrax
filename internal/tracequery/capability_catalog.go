@@ -32,12 +32,13 @@ type ViewCapability struct {
 }
 
 type MetricCapability struct {
-	ID           string                 `json:"id"`
-	Summary      string                 `json:"summary"`
-	Outputs      []CapabilityOutput     `json:"outputs"`
-	Requirements CapabilityRequirements `json:"requirements"`
-	Limitations  []string               `json:"limitations"`
-	Filter       *CapabilityFilter      `json:"filter,omitempty"`
+	ID            string                 `json:"id"`
+	Summary       string                 `json:"summary"`
+	OutputCarrier string                 `json:"output_carrier,omitempty"`
+	Outputs       []CapabilityOutput     `json:"outputs"`
+	Requirements  CapabilityRequirements `json:"requirements"`
+	Limitations   []string               `json:"limitations"`
+	Filter        *CapabilityFilter      `json:"filter,omitempty"`
 }
 
 type CapabilityFilter struct {
@@ -48,7 +49,8 @@ type CapabilityFilter struct {
 	MaxPredicates int      `json:"max_predicates"`
 }
 
-// Section is a JSON path in Result; Fields are immediate fields on that
+// Section is a JSON path in Result unless the metric names a standalone
+// output carrier. Fields are immediate fields on that
 // object (or its array members). The catalog describes representative numeric
 // rulers, not a replacement schema for every identity/evidence field.
 type CapabilityOutput struct {
@@ -81,9 +83,9 @@ type InputFormatCapability struct {
 func TraceCapabilities(view string, detail bool) (CapabilityCatalog, error) {
 	catalog := CapabilityCatalog{
 		Version: 1, StaticOnly: true, Evidence: false, CaptureAvailability: "not_evaluated",
-		QueryTimeUnit: "seconds", QueryTimeAxis: "For Trace views, time_start/time_end and normalized event timestamps use artifact-local trace seconds. Native jank start_ts_ns/end_ts_ns remain nanoseconds on that same axis; conversion is a unit conversion, not a new clock alignment. packet_inventory and packet_flows have no time filters and preserve exact native PCAP epoch seconds in their dedicated results, never Trace-local seconds. packet_dns also accepts no time filters and reports capture intervals in capture_us or capture_ns. Other metric units are declared separately; cross-source alignment requires its own receipt.",
+		QueryTimeUnit: "seconds", QueryTimeAxis: "For Trace views, time_start/time_end and normalized event timestamps use artifact-local trace seconds. Native jank start_ts_ns/end_ts_ns remain nanoseconds on that same axis; conversion is a unit conversion, not a new clock alignment. packet_inventory and packet_flows have no time filters and preserve exact native PCAP epoch seconds in their dedicated results, never Trace-local seconds. packet_dns also accepts no time filters and reports capture intervals in capture_us or capture_ns. packet_tcp_handshakes, packet_tcp_overlaps, packet_tcp_first_byte and packet_tcp_throughput report capture intervals in microseconds or nanoseconds without time filters. Other metric units are declared separately; cross-source alignment requires its own receipt.",
 		MissingDataPolicy: "No measurements are produced by this catalog. Inspect actual query coverage and optional fields; missing, unsupported, canceled or unmeasured is not measured zero. Static support proves neither capture contents nor causality.",
-		DescriptorScope:   "Metric outputs are representative existing Result carriers across views, not a replacement result schema or a promise that every path appears in the selected view. Metric references describe related measurement contracts; components are conditional composition choices. Input-format references describe intake routes, not the event families present in a capture.",
+		DescriptorScope:   "Metric paths start at Result unless output_carrier names a standalone JSON artifact. They are representative, not a replacement result schema or a promise that every path appears in the selected view. Metric references describe related measurement contracts; components are conditional composition choices. Input-format references describe intake routes, not the event families present in a capture.",
 	}
 	views := capabilityViewDescriptors()
 	for i := range views {
@@ -127,7 +129,7 @@ func TraceCapabilities(view string, detail bool) (CapabilityCatalog, error) {
 			}
 		}
 		catalog.InputFormats = []InputFormatCapability{
-			{"pcap", "direct_read_only", "Classic PCAP 2.4, either endian, microsecond or nanosecond record timestamps; packet_inventory, packet_flows and packet_dns stream the original file and validate record framing.", "packet_inventory provides record facts; packet_flows provides bounded TCP/UDP bidirectional endpoint grouping, not sessions. packet_dns measures uniquely paired UDP/53 records, not server time. PCAPNG is not supported. Unknown link types retain record length/time with explicit unknown decoding. No Trace-clock, PID, thread, causal or capture-completeness inference is supplied."},
+			{"pcap", "direct_read_only", "Classic PCAP 2.4, either endian, microsecond or nanosecond record timestamps; packet_inventory, packet_flows, packet_dns, packet_tcp_handshakes, packet_tcp_overlaps, packet_tcp_first_byte and packet_tcp_throughput stream the original file and validate record framing.", "packet_inventory provides record facts; packet_flows provides bounded TCP/UDP bidirectional endpoint grouping, not sessions. packet_dns measures uniquely paired UDP/53 records, not server time. packet_tcp_handshakes requires Linux SLL2 and reports only complete matching triples. packet_tcp_overlaps requires Linux SLL2 and distinguishes sequence overlap from retransmission candidates; neither proves retransmission or loss. packet_tcp_first_byte requires Linux SLL2 and distinguishes the first observed reverse data after initiator data from the reverse stream start; neither measures application latency. packet_tcp_throughput requires Linux SLL2 and reports packet payload rates, not link or app throughput. PCAPNG is not supported. Unknown link types retain record length/time with explicit unknown decoding. No Trace-clock, PID, thread, causal or capture-completeness inference is supplied."},
 			{"trace_text", "direct", "Parser-recognized ftrace/systrace/atrace/hitrace text; required semantic fields must parse.", "An extension or raw visibility row does not grant scheduler, duration or causal capability."},
 			{"perf_trace_text", "direct", "Typed perf_sample text with event/weight unit and source provenance.", "Samples do not supply missing scheduler transitions; unaligned clocks cannot be joined."},
 			{"tracebundle", "manifest", "Resolvable material paths with source identity and conversion/clock receipts.", "A manifest is not trace content; each referenced material keeps its own coverage and capability."},

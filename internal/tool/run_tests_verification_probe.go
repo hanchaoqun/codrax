@@ -245,10 +245,16 @@ func runPlanVerificationProbes(ctx *types.BusContext, source string) (*verificat
 		diags        []types.VerificationDiagnostic
 		observations []types.VerificationProbeExecutionObservation
 	)
+	review := claimProbeReview(ctx, source)
+	reviewedBaselines := make(map[string]types.ExecutedCommand)
 	for _, probe := range probes {
 		res, mismatch := verificationProbeLanguageTargetMismatchResult(ctx, plan, probe, source)
 		if !mismatch {
-			res = runSingleVerificationProbe(ctx, probe, source)
+			var reviewed bool
+			res, reviewed = review.execution(ctx, plan, probe, source, reviewedBaselines)
+			if !reviewed {
+				res = runSingleVerificationProbe(ctx, probe, source)
+			}
 		}
 		retainVerificationProbeExecutionOutput(ctx, plan.ID, probe, &res)
 		observations = types.MergeVerificationProbeExecutionObservations(observations, res.ExecutionObservations)
@@ -322,7 +328,7 @@ func runPlanVerificationProbes(ctx *types.BusContext, source string) (*verificat
 		}
 		diags = append(diags, observed...)
 	}
-	commands = append(commands, runExpectedFailureVerificationProbeBaselines(ctx, source)...)
+	commands = append(commands, runProbeBaselines(ctx, reviewedBaselines)...)
 	summary := ""
 	if !passed {
 		summary = strings.TrimSpace(strings.Join(outputs, "\n\n"))
@@ -936,7 +942,12 @@ func createVerificationProbeTempDir(repoRoot, language string) (string, error) {
 }
 
 func runPythonVerificationProbe(ctx *types.BusContext, probe types.VerificationProbe, id, wd, rel, source string) verificationProbeRunResult {
-	targetObservation := preparePythonTargetObservation(ctx, probe)
+	before := beginProbeTree(ctx, probe, source)
+	// A baseline runs on the old tree, not on the applied new-side lines.
+	var targetObservation *pythonTargetObservation
+	if source != verificationProbeBaselineSource {
+		targetObservation = preparePythonTargetObservation(ctx, probe)
+	}
 	defer targetObservation.cleanup()
 	timeout := time.Duration(probe.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
@@ -971,7 +982,8 @@ func runPythonVerificationProbe(ctx *types.BusContext, probe types.VerificationP
 	}
 	supRes := SupervisedRun(execCtx, cmd, caps)
 	duration := time.Since(start)
-	output := stdout.String()
+	actualStdout := stdout.String()
+	output := actualStdout
 	if stderr.Len() > 0 {
 		if output != "" {
 			output += "\n"
@@ -1000,10 +1012,14 @@ func runPythonVerificationProbe(ctx *types.BusContext, probe types.VerificationP
 	}
 	passed := supRes.Err == nil
 	reasonCode := ""
+	// Only the structured Python status can identify a regression pair.
+	// SystemExit, exceptions and missing stdout may also be tests_failed.
+	pairCandidate := false
 	if outcome == types.ExecutedCommandOutcomeExecuted && probeStatus.Outcome != "" {
 		switch probeStatus.Outcome {
 		case "passed":
 			passed = passed && probeStatus.ExitCode == 0
+			pairCandidate = passed && exitCode == 0 && source == "pre_suite_verification_probe"
 		case "assertion_failed":
 			passed = false
 			if assertionImportReason := pythonVerificationProbeAssertionImportReason(ctx, output); assertionImportReason != "" {
@@ -1012,6 +1028,7 @@ func runPythonVerificationProbe(ctx *types.BusContext, probe types.VerificationP
 				reasonCode = assertionImportReason
 			} else {
 				failureKind = types.FailureKindTestsFailed
+				pairCandidate = source == verificationProbeBaselineSource && probeStatus.ExitCode == 1 && exitCode == 1
 			}
 		case "system_exit":
 			passed = false
@@ -1055,7 +1072,7 @@ func runPythonVerificationProbe(ctx *types.BusContext, probe types.VerificationP
 	var missingExpected []string
 	if passed && len(probe.ExpectedStdout) > 0 {
 		for _, fragment := range probe.ExpectedStdout {
-			if !strings.Contains(stdout.String(), fragment) {
+			if !strings.Contains(actualStdout, fragment) {
 				missingExpected = append(missingExpected, fragment)
 			}
 		}
@@ -1093,6 +1110,13 @@ func runPythonVerificationProbe(ctx *types.BusContext, probe types.VerificationP
 		id, rel, outcome, exitCode, duration)
 	commandText := "python -c <verification_probe:" + id + ">"
 	executionReceipt := verificationProbeExecutionReceipt(ctx, probe, cmd, timeout, start, supRes.Err, verificationProbeInvocationRoles{})
+	if source == "pre_suite_verification_probe" && executionReceipt != nil && passed && exitCode == 0 && outcome == types.ExecutedCommandOutcomeExecuted {
+		// Bind the isolated process stream before sealing the target observation.
+		executionReceipt.DisplayStdout = types.ProbeDisplayStdout(probe, actualStdout)
+	}
+	if pairCandidate && (passed || source == verificationProbeBaselineSource) {
+		finishProbeTree(ctx, before, executionReceipt, source == verificationProbeBaselineSource)
+	}
 	targetObservation.finish(executionReceipt)
 	return verificationProbeRunResult{
 		Report: &types.ChangeReport{

@@ -39,12 +39,9 @@ type SeatFrameCausalityIndex map[string]bool
 // run, then the reverse in the next). The seat-level rule is therefore:
 //   - an EVALUATING typed-row result speaks for its own seats
 //     (absent/unavailable/flow-unproven ⇒ frame_unproven; present ⇒ proven);
-//   - a NON-evaluating typed-row result inherits the evaluated verdict of
-//     the SAME ARTIFACT (scoped by the records' typed SourceRef.Path /
-//     ArtifactID — a multi-artifact compare run never leaks one trace's
-//     verdict onto another's seats): frame_unproven iff some typed-row
-//     evaluator on that artifact found the frame evidence
-//     absent/unavailable/unproven and none proved it;
+//   - a NON-evaluating typed-row result inherits restrictions only from
+//     evaluators of the same capture, target and query window. Presence
+//     elsewhere cannot clear missing evidence here;
 //   - a zero-row result (the T3-1 exploratory probe class) never taints and
 //     never proves — it is not an evaluator.
 //
@@ -80,30 +77,33 @@ func BuildSeatFrameCausalityIndex(input types.ObservationLedgerInput) SeatFrameC
 			return true, false
 		}
 	}
-	artifactKey := func(result types.ToolResult) string {
-		for _, record := range result.Observations {
-			if path := strings.TrimSpace(record.SourceRef.Path); path != "" {
-				return path
-			}
-			if id := strings.TrimSpace(record.SourceRef.ArtifactID); id != "" {
-				return id
-			}
-		}
-		return ""
+	type frameScope struct {
+		capture, clock, thread, target string
+		pid                            int
+		window                         bool
+		start, end                     float64
+		lineRange                      bool
+		first, last                    int
 	}
-	artifactUnproven := map[string]bool{}
-	artifactProven := map[string]bool{}
+	scope := func(ref types.ObservationSourceRef) frameScope {
+		return frameScope{
+			capture: firstNonEmpty(ref.CaptureIdentityPath, ref.Path, ref.ArtifactID),
+			clock:   ref.TimeDomain, thread: ref.QueryTargetThread, target: ref.QueryTargetScope, pid: ref.QueryTargetPID,
+			window: ref.QueryWindowKnown, start: ref.QueryWindowStartTs, end: ref.QueryWindowEndTs,
+			lineRange: ref.QueryLineRangeKnown, first: ref.QueryLineStart, last: ref.QueryLineEnd,
+		}
+	}
+	withheld := map[frameScope]bool{}
 	for _, result := range results {
 		authority, ok := isTraceResult(result)
 		if !ok {
 			continue
 		}
 		if evaluated, unproven := frameVerdict(authority); evaluated {
-			key := artifactKey(result)
-			if unproven {
-				artifactUnproven[key] = true
-			} else {
-				artifactProven[key] = true
+			for _, record := range result.Observations {
+				if key := scope(record.SourceRef); key.capture != "" {
+					withheld[key] = withheld[key] || unproven
+				}
 			}
 		}
 	}
@@ -111,14 +111,9 @@ func BuildSeatFrameCausalityIndex(input types.ObservationLedgerInput) SeatFrameC
 	out := make(SeatFrameCausalityIndex)
 	for i, result := range results {
 		authority, isTypedTrace := isTraceResult(result)
-		seatFrameUnproven := false
+		var evaluated, unproven bool
 		if isTypedTrace {
-			if evaluated, unproven := frameVerdict(authority); evaluated {
-				seatFrameUnproven = unproven
-			} else {
-				key := artifactKey(result)
-				seatFrameUnproven = artifactUnproven[key] && !artifactProven[key]
-			}
+			evaluated, unproven = frameVerdict(authority)
 		}
 		if !result.Success {
 			continue
@@ -136,8 +131,12 @@ func BuildSeatFrameCausalityIndex(input types.ObservationLedgerInput) SeatFrameC
 				continue
 			}
 			seen[id] = true
-			if seatFrameUnproven {
-				out[id] = true
+			if evaluated {
+				out[id] = unproven
+			} else if isTypedTrace {
+				if restricted, checked := withheld[scope(record.SourceRef)]; checked {
+					out[id] = restricted
+				}
 			}
 		}
 	}
@@ -155,6 +154,7 @@ func BuildSeatFrameCausalityIndex(input types.ObservationLedgerInput) SeatFrameC
 type SeatFrameCausalityAuthority struct {
 	Applicable bool
 	Paired     bool
+	Targeted   bool
 	Index      SeatFrameCausalityIndex
 }
 
@@ -166,7 +166,9 @@ func BuildSeatFrameCausalityAuthority(input types.ObservationLedgerInput) SeatFr
 		return SeatFrameCausalityAuthority{}
 	}
 	paired := input.RequestModel.RuntimeArtifactScopeProfile != nil && input.RequestModel.RuntimeArtifactScopeProfile.Comparison.Valid()
-	return SeatFrameCausalityAuthority{Applicable: true, Paired: paired, Index: BuildSeatFrameCausalityIndex(input)}
+	selection := input.RequestModel.NativeFrameSelection
+	targeted := selection != nil && (selection.Pair != nil || selection.HasVerifiedWorkbenchFrame())
+	return SeatFrameCausalityAuthority{Applicable: true, Paired: paired, Targeted: targeted, Index: BuildSeatFrameCausalityIndex(input)}
 }
 
 // NodeQualifier shares the same evidence boundary for the report headline and
@@ -174,12 +176,26 @@ func BuildSeatFrameCausalityAuthority(input types.ObservationLedgerInput) SeatFr
 // An ART phase's measured Running also needs a separate frame link, even when
 // the same trace contains a verified frame.
 func (a SeatFrameCausalityAuthority) NodeQualifier(node types.TraceCausalProjectionNode) string {
-	qualifier := a.SeatQualifier(append([]string{node.EvidenceID}, node.MergedEvidenceIDs...)...)
+	ids := append([]string{node.EvidenceID}, node.MergedEvidenceIDs...)
+	qualifier := a.SeatQualifier(ids...)
 	if qualifier == types.TraceCausalQualifierProven &&
 		((a.Paired || types.TraceMeasuredMarkerMechanism(node.TypeToken)) && !candidateCausalityExplicitlyProven(node.Causality) ||
-			types.TracePriorityMechanismQualifier(node) != "" ||
-			node.Causality == "on_wakeup_chain" || node.Causality == "overlap_only") {
+			types.TracePriorityMechanismQualifier(node) != "") {
 		return types.TraceCausalQualifierFrameUnproven
+	}
+	// A present frame is not a mechanism link. An absent key, unlike a
+	// checked false verdict, means no evaluator spoke for this seat. Keep
+	// its bare chain qualifier; compileCandidate separately requires explicit
+	// causality for status=proven.
+	if qualifier == types.TraceCausalQualifierProven && (node.Causality == "on_wakeup_chain" || node.Causality == "overlap_only") {
+		if a.Targeted {
+			return types.TraceCausalQualifierFrameUnproven
+		}
+		for _, id := range ids {
+			if _, checked := a.Index[strings.TrimSpace(id)]; checked {
+				return types.TraceCausalQualifierFrameUnproven
+			}
+		}
 	}
 	return qualifier
 }

@@ -209,13 +209,6 @@ func (t *EmitAnswerDocument) canonicalParameters() json.RawMessage {
       "description": "Shared pool of file-line citations. Per-item citation_ref and citation_refs values are zero-based indexes into this array.",
       "items": {"type": "object"}
     },
-    "runtime_work_binding": {
-      "type": "object",
-      "description": "First select the visible answer block and one exact observation_id/conclusion pair offered by blocks[].runtime_work_relation. Select all three fields yourself; the system binds that choice and supplies its block ownership metadata.",
-      "properties": {"block_id":{"type":"string"},"observation_id":{"type":"string"},"conclusion":{"type":"string"}},
-      "required": ["block_id","observation_id","conclusion"],
-      "additionalProperties": false
-    },
     "exact_resolution": {"type": "object", "description": "Optional exact-resolution contract result (status / anchor / context_mode)."},
     "missing_requested_roles": {
       "type": "array",

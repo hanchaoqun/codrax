@@ -42,9 +42,13 @@ func CollectPairedFrameSpans(idx *Index, q Query, result Result) []types.TraceFr
 	if len(nodes) == 0 {
 		return nil
 	}
-	contentions := make(map[int]TraceSpanSummary)
-	for _, span := range stats.traceSpanFullInventory {
-		if span.Thread.PID == q.PID && span.Kind == "sync" && isBlockingLikeText(span.Name) {
+	contentions := make(map[int]*TraceSpanSummary, len(nodes))
+	for i := range nodes {
+		contentions[nodes[i].StartLine] = nil
+	}
+	for i := range stats.traceSpanFullInventory {
+		span := &stats.traceSpanFullInventory[i]
+		if _, selected := contentions[span.StartLine]; selected && span.Thread.PID == q.PID && span.Kind == "sync" {
 			contentions[span.StartLine] = span
 		}
 	}
@@ -58,10 +62,10 @@ func CollectPairedFrameSpans(idx *Index, q Query, result Result) []types.TraceFr
 		label := node.Name
 		span := types.ObservationSpan{StartTs: node.ActualStartTs, EndTs: *node.ActualEndTs, LineStart: node.StartLine, LineEnd: node.EndLine}
 		var wait *types.TraceFrameLockWait
-		if raw, ok := contentions[node.StartLine]; ok {
-			if candidate, classified := blockingSpanCandidateFromTraceSpan(raw); classified && candidate.BlockingKind != "" {
-				if candidate.BlockingFromSite != "" || candidate.HolderSite != "" || candidate.WaitObject != "" {
-					label = candidate.BlockingKind + ": " + firstNonEmpty(candidate.BlockingFromSite, candidate.WaitObject) + " → " + candidate.HolderSite
+		if raw := contentions[node.StartLine]; raw != nil {
+			if info, classified := parseLockContentionPayload(raw.Name); classified && info.Kind != "" {
+				if from := firstNonEmpty(info.BlockingFromSite, info.WaitObject); from != "" && info.HolderSite != "" {
+					label = info.Kind + ": " + from + " → " + info.HolderSite
 				}
 				if waiter == nil {
 					if result.FrameRootCauseBundle != nil {
@@ -72,7 +76,7 @@ func CollectPairedFrameSpans(idx *Index, q Query, result Result) []types.TraceFr
 						waiter = &timeline
 					}
 				}
-				wait = measurePairedFrameLockWait(idx, q, stats, waiter, raw, candidate, span)
+				wait = measurePairedFrameLockWait(idx, q, stats, waiter, *raw, info, span)
 			}
 		}
 		path := append(append([]string(nil), paths[node.ParentID]...), label)
@@ -86,9 +90,9 @@ func CollectPairedFrameSpans(idx *Index, q Query, result Result) []types.TraceFr
 	return samples
 }
 
-func measurePairedFrameLockWait(idx *Index, q Query, stats *WindowStats, waiter *TimelineResult, raw TraceSpanSummary, candidate CriticalBlockingCandidate, span types.ObservationSpan) *types.TraceFrameLockWait {
-	wait := &types.TraceFrameLockWait{Span: span, Kind: candidate.BlockingKind, WaiterTID: candidate.Thread.PID,
-		WaitSite: candidate.BlockingFromSite, HolderSite: candidate.HolderSite, OwnerNamespaceTID: candidate.Peer.PID, MarkerOwnerChain: candidate.HolderHandoff}
+func measurePairedFrameLockWait(idx *Index, q Query, stats *WindowStats, waiter *TimelineResult, raw TraceSpanSummary, info lockContentionInfo, span types.ObservationSpan) *types.TraceFrameLockWait {
+	wait := &types.TraceFrameLockWait{Span: span, Kind: info.Kind, WaiterTID: raw.Thread.PID,
+		WaitSite: info.BlockingFromSite, HolderSite: info.HolderSite, OwnerNamespaceTID: info.Owner.PID, MarkerOwnerChain: info.OwnerHandoff}
 	var covered, blocked float64
 	for _, state := range waiter.Intervals {
 		start, end := max(state.StartTs, span.StartTs), min(state.EndTs, span.EndTs)
@@ -110,12 +114,16 @@ func measurePairedFrameLockWait(idx *Index, q Query, stats *WindowStats, waiter 
 		return wait
 	}
 
-	row := blockingSpanRow{cand: candidate, spanNsPID: raw.SpanPID, payloadOwnerTid: candidate.Peer.PID}
+	// Resolve the namespace and corroborating wake exactly as for the blocking
+	// view. No duration, rank or blocking candidate is published by this path.
+	row := blockingSpanRow{spanNsPID: raw.SpanPID, payloadOwnerTid: info.Owner.PID,
+		cand: CriticalBlockingCandidate{Thread: raw.Thread, Peer: info.Owner, BlockingKind: info.Kind,
+			StartTs: raw.StartTs, EndTs: raw.EndTs, HolderHandoff: info.OwnerHandoff}}
 	resolveBlockingSpanRowCounterpart(idx, &row)
 	peer, source := row.cand.Peer, row.cand.HolderSource
 	last := wait.Blocked[len(wait.Blocked)-1]
-	wake := resolveCounterpartViaWakeupEdge(idx, candidate.Thread, last.StartTs, last.EndTs)
-	if source == CounterpartSourceWakeupEdge && (!wake.OK || wake.Waker.PID != peer.PID || wake.Waker.TGID != candidate.Thread.TGID) {
+	wake := resolveCounterpartViaWakeupEdge(idx, raw.Thread, last.StartTs, last.EndTs)
+	if source == CounterpartSourceWakeupEdge && (!wake.OK || wake.Waker.PID != peer.PID || wake.Waker.TGID != raw.Thread.TGID) {
 		return wait
 	}
 	if peer.PID <= 0 || source == "" {

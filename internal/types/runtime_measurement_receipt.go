@@ -38,6 +38,13 @@ type RuntimeMeasurementTable struct {
 	// its general preface; subsequent offsets are exclusive row ends.
 	RowDetailOffsets []int  `json:"row_detail_offsets,omitempty"`
 	RowDetailKey     string `json:"row_detail_key,omitempty"`
+	// Bytes in each row's complete shared explanation, excluding extra
+	// facts carried by this view only. Absent on independent/legacy views.
+	SharedRowDetailBytes []int `json:"shared_row_detail_bytes,omitempty"`
+	// Producer-defined prefix lengths for a compact display of each detail.
+	// These offsets never authorize a new measurement or replace full notes.
+	RowDetailCoreBytes []int                         `json:"row_detail_core_bytes,omitempty"`
+	SharedQueryNotes   *RuntimeMeasurementQueryNotes `json:"shared_query_notes,omitempty"`
 	// RowLabels are producer-supplied navigation only, never member IDs.
 	RowLabels []string `json:"row_labels,omitempty"`
 	// Grouping addresses the producer's own cells. It is display navigation
@@ -162,6 +169,12 @@ func (t RuntimeMeasurementTable) Clone() RuntimeMeasurementTable {
 	out.RowNoteIndices = append([]int(nil), t.RowNoteIndices...)
 	out.RowNoteKeys = append([]string(nil), t.RowNoteKeys...)
 	out.RowDetailOffsets = append([]int(nil), t.RowDetailOffsets...)
+	out.SharedRowDetailBytes = append([]int(nil), t.SharedRowDetailBytes...)
+	out.RowDetailCoreBytes = append([]int(nil), t.RowDetailCoreBytes...)
+	if t.SharedQueryNotes != nil {
+		q := *t.SharedQueryNotes
+		out.SharedQueryNotes = &q
+	}
 	out.RowLabels = append([]string(nil), t.RowLabels...)
 	if t.Rows != nil {
 		out.Rows = make([][]string, len(t.Rows))

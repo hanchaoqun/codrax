@@ -246,6 +246,18 @@ func (b *bodySink) emit(s string) {
 // renderStepBody renders one successful step outcome into its body lines.
 func renderStepBody(step *Step, outcome stepOutcome) stepBody {
 	sink := &bodySink{cap: step.EffectiveMaxLines()}
+	if catalog := outcome.frames; catalog != nil {
+		// One row per closed pair; unclosed markers never acquire endpoints.
+		// Count before applying the display budget, including a metadata-only cut.
+		shown := min(len(catalog.Frames), max(0, sink.cap-1))
+		sink.emit(fmt.Sprintf("frame_catalog scanned_lines=%d closed_frames=%d unclosed_frames=%d shown=%d omitted=%d",
+			catalog.ScannedLines, len(catalog.Frames), catalog.Unclosed, shown, len(catalog.Frames)-shown))
+		for _, frame := range catalog.Frames[:shown] {
+			sink.emit(fmt.Sprintf("frame=%s vsync=%d tid=%d thread=%q start_ns=%d end_ns=%d lines=%d-%d",
+				frame.ID, frame.Vsync, frame.TID, clampToken(frame.Thread), frame.StartNS, frame.EndNS, frame.StartLine, frame.EndLine))
+		}
+		return stepBody{lines: sink.lines, total: 1 + len(catalog.Frames)}
+	}
 	if outcome.census != nil {
 		renderFormatCensus(outcome.census, sink.emit)
 		return stepBody{lines: sink.lines, total: sink.total}
@@ -676,10 +688,17 @@ func renderResultDetail(res *tracequery.Result, emit func(string)) {
 }
 
 func renderNonEventResultDetail(res *tracequery.Result, emit func(string)) {
-	var pending []deferredDetail
+	var support, pending []deferredDetail
 	policy := nonEventDetailPolicy
 	policy.deferredQueue = &pending
+	if policy.selectedView = selectedDetailView(res); policy.selectedView != "" {
+		policy.afterView = &support
+	}
 	renderResultDetailWithPolicy(res, emit, &policy)
+	policy.afterView = nil
+	for _, item := range support {
+		walkDetailWithPolicy(item.value, item.path, item.emit, item.depth, &policy)
+	}
 	// Retain every deferred line and its original source path/header. Only
 	// scheduling changes; the body sink still applies/counts the same cap.
 	policy.deferredQueue = nil
@@ -709,7 +728,9 @@ func renderResultDetailWithPolicy(res *tracequery.Result, emit func(string), pol
 			}
 			emit(s)
 		}
-		walkDetailWithPolicy(fv, path, lazyEmit, 0, policy)
+		if !policy.deferSupport(v, field, deferredDetail{value: fv, path: path, emit: lazyEmit}) {
+			walkDetailWithPolicy(fv, path, lazyEmit, 0, policy)
+		}
 	}
 }
 
@@ -835,7 +856,7 @@ var packetFlowTargetDetailType = func() reflect.Type {
 
 func walkStructDetailWithPolicy(v reflect.Value, path string, emit func(string), depth int, policy *detailRenderPolicy) {
 	t := v.Type()
-	if packetInventoryExactDetailTypes[t] || packetFlowsExactDetailTypes[t] || packetDNSExactDetailTypes[t] || t == packetFlowTargetDetailType {
+	if packetInventoryExactDetailTypes[t] || packetFlowsExactDetailTypes[t] || packetDNSExactDetailTypes[t] || packetTCPExactDetailTypes[t] || packetOverlapsExactDetailTypes[t] || packetFirstByteExactDetailTypes[t] || packetThroughputExactDetailTypes[t] || t == packetFlowTargetDetailType {
 		// Packet DTO presence is native evidence: required zero/false survives,
 		// optional nil stays unknown, and exact epoch strings are never aligned.
 		renderExactNativeDTO(v, path, emit, depth, policy)
@@ -851,11 +872,12 @@ func walkStructDetailWithPolicy(v reflect.Value, path string, emit func(string),
 		}
 		return
 	case reflect.TypeOf(tracequery.IOActivityStats{}), reflect.TypeOf(tracequery.IOActivityCoverage{}), reflect.TypeOf(tracequery.IOActivityWindow{}),
+		reflect.TypeOf(tracequery.IOActivityEndpointCounts{}),
 		reflect.TypeOf(tracequery.IOActivityGroup{}), reflect.TypeOf(tracequery.IOActivityDirection{}), reflect.TypeOf(tracequery.IOActivityValues{}),
 		reflect.TypeOf(tracequery.IOActivitySizeBucket{}), reflect.TypeOf(tracequery.IOActivityRates{}), reflect.TypeOf(tracequery.IOActivityReadWriteRatio{}), reflect.TypeOf(tracequery.IOActivityBucket{}):
 		renderIOActivityDetail(v, path, emit, depth, policy)
 		return
-	case reflect.TypeOf(tracequery.IOInFlightValues{}), reflect.TypeOf(tracequery.IOInFlightSegment{}), reflect.TypeOf(tracequery.IOInFlightWindow{}), reflect.TypeOf(tracequery.IOInFlightResidenceRange{}):
+	case reflect.TypeOf(tracequery.IOInFlightValues{}), reflect.TypeOf(tracequery.IOInFlightSegment{}), reflect.TypeOf(tracequery.IOInFlightWindow{}), reflect.TypeOf(tracequery.IOInFlightResidenceRange{}), reflect.TypeOf(tracequery.IOInFlightSimultaneousEndpoints{}):
 		renderIOInFlightDetail(v.Interface(), path, emit)
 		return
 	case reflect.TypeOf(tracequery.SchedulerConcurrencyValues{}), reflect.TypeOf(tracequery.SchedulerConcurrencySegment{}), reflect.TypeOf(tracequery.SchedulerConcurrencyWindow{}):
@@ -958,8 +980,12 @@ func walkStructDetailWithPolicy(v reflect.Value, path string, emit func(string),
 			if field.Anonymous {
 				childPath = path
 			}
+			item := deferredDetail{value: fv, path: childPath, emit: emit, depth: depth + 1}
 			if policy != nil && policy.deferredQueue != nil && policy.deferredBulk[t][field.Name] {
-				*policy.deferredQueue = append(*policy.deferredQueue, deferredDetail{value: fv, path: childPath, emit: emit, depth: depth + 1})
+				*policy.deferredQueue = append(*policy.deferredQueue, item)
+				continue
+			}
+			if policy.deferSupport(v, field, item) {
 				continue
 			}
 			walkDetailWithPolicy(fv, childPath, emit, depth+1, policy)

@@ -32,9 +32,23 @@ type ioInFlightEndpoints struct {
 
 type ioInFlightStarts map[ioInFlightGroupKey]int
 
+// Net depth uses clipped intervals; endpoint multiplicities use only actual
+// instants. In particular a zero net change need not mean an empty bucket.
+type ioInFlightDelta struct {
+	net, issues, completions int
+}
+
 type ioInFlightGroupAccumulator struct {
 	group  IOInFlightGroup
-	deltas map[float64]int
+	deltas map[float64]ioInFlightDelta
+}
+
+func (acc *ioInFlightGroupAccumulator) addDelta(ts float64, d ioInFlightDelta) {
+	bucket := acc.deltas[ts]
+	bucket.net += d.net
+	bucket.issues += d.issues
+	bucket.completions += d.completions
+	acc.deltas[ts] = bucket
 }
 
 // Counts precede the merge. Never restart a missing range after overflow,
@@ -189,8 +203,10 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 		}
 		acc := &ioInFlightGroupAccumulator{group: IOInFlightGroup{
 			SourcePath: key.source, Layer: key.layer, EndpointFamily: key.family, Dev: key.dev, Operation: key.operation,
-		}, deltas: map[float64]int{}}
-		if out.Window != nil && queryBoundedTimeStart(q) && queryBoundedTimeEnd(q) {
+		}, deltas: map[float64]ioInFlightDelta{}}
+		// This is the resolved measurement window, not permission to start
+		// a projection. A backfilled zero is a real endpoint here.
+		if out.Window != nil {
 			acc.group.EndpointWindowCounts = &IOInFlightEndpointWindowCounts{}
 		}
 		groups[key] = acc
@@ -218,6 +234,17 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 		if c := acc.group.EndpointWindowCounts; c != nil {
 			issue := out.Window.StartTs <= pair.start && pair.start < out.Window.EndTs
 			complete := out.Window.StartTs <= pair.end && pair.end < out.Window.EndTs
+			// A real completion at the inclusive left edge still counts even
+			// though this request contributes no in-window depth. Point pairs
+			// keep their endpoint partition but cannot exchange with themselves.
+			if pair.start < pair.end {
+				if issue {
+					acc.addDelta(pair.start, ioInFlightDelta{issues: 1})
+				}
+				if complete {
+					acc.addDelta(pair.end, ioInFlightDelta{completions: 1})
+				}
+			}
 			switch {
 			case issue && complete:
 				c.BothInside++
@@ -241,8 +268,8 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 		if end <= start {
 			return
 		}
-		acc.deltas[start]++
-		acc.deltas[end]--
+		acc.addDelta(start, ioInFlightDelta{net: 1})
+		acc.addDelta(end, ioInFlightDelta{net: -1})
 	}
 	for _, pair := range block.census {
 		if q.runCancel.tick() {
@@ -370,9 +397,11 @@ func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOIn
 		return false
 	}
 	values := &IOInFlightValues{}
+	points := &IOInFlightSimultaneousEndpoints{}
 	durations := IntervalDepthDuration{WindowMs: (window.EndTs - window.StartTs) * 1000}
 	depth := 0
-	lastDepth := -1
+	var runs, positive intervalPeakRuns
+	inGap := false
 	previous := window.StartTs
 	segments := []IOInFlightSegment{}
 	for _, ts := range times {
@@ -381,20 +410,16 @@ func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOIn
 		}
 		if ts > previous {
 			ms := (ts - previous) * 1000
-			// Count connected spans on the complete sweep, including a
-			// rollup with no timeline retained. A change of requests at
-			// constant depth is not a second span. A new high resets both
-			// the span count and (in add) the cumulative peak time.
-			if depth > durations.PeakDepth {
-				durations.PeakSpans = 1
-			} else if depth == durations.PeakDepth && depth != lastDepth {
-				durations.PeakSpans++
-			}
-			lastDepth = depth
-			durations.add(depth, ms)
+			durations.add(depth, ms, &runs)
 			values.RequestMs += float64(depth) * ms
 			if depth > 0 {
 				values.BusyMs += ms
+				positive.open += ms
+				inGap = false
+			} else if !inGap {
+				positive.close()
+				durations.ZeroSpans++
+				inGap = true
 			}
 			if keepSegments {
 				if len(segments) > 0 && segments[len(segments)-1].Requests == depth {
@@ -406,10 +431,22 @@ func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOIn
 		}
 		// Consume each timestamp once. Simultaneous completions and starts
 		// change the next half-open segment together, never a transient peak.
-		depth += acc.deltas[ts]
+		delta := acc.deltas[ts]
+		if delta.issues > 0 && delta.completions > 0 {
+			points.Count++
+			if points.First == nil {
+				points.First = &IOInFlightSimultaneousPoint{Ts: ts, Issues: delta.issues, Completions: delta.completions}
+			}
+		}
+		depth += delta.net
 		delete(acc.deltas, ts)
 		previous = ts
 	}
+	runs.publish(&durations, true)
+	positive.close()
+	durations.PositiveSpans = positive.count
+	durations.LongestPositiveMs = positive.bounds.Max
+	acc.group.SimultaneousEndpoints = points
 	values.PeakRequests = durations.PeakDepth
 	values.MeanRequests = values.RequestMs / durations.WindowMs
 	if !ioInFlightFinite(values.RequestMs) || !ioInFlightFinite(values.BusyMs) || !ioInFlightFinite(values.MeanRequests) {

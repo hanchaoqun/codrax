@@ -89,7 +89,7 @@ func (t RuntimeMeasurementTable) coversMemberSetData(rm *RequestModel) bool {
 			return false
 		}
 	}
-	_, matched := rm.RuntimeArtifactScopeProfile.MatchExplicitTimeWindow(s.windowStart, s.windowEnd)
+	_, matched := rm.RuntimeArtifactScopeProfile.matchMeasurementWindow(s.windowStart, s.windowEnd)
 	return matched
 }
 
@@ -128,7 +128,7 @@ func RuntimeMeasurementMemberSetSelections(selected []AnswerRuntimeMeasurementRe
 			seen[key] = true
 			out = append(out, receipt)
 			s := receipt.BoundTable.coverageScope
-			index, _ := rm.RuntimeArtifactScopeProfile.MatchExplicitTimeWindow(s.windowStart, s.windowEnd)
+			index, _ := rm.RuntimeArtifactScopeProfile.matchMeasurementWindow(s.windowStart, s.windowEnd)
 			windows[index] = append(windows[index], *receipt.BoundTable)
 		}
 	}

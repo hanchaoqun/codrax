@@ -272,6 +272,38 @@ func WorkbenchFramePairFocus(frame *types.WorkbenchFrameResult) string {
 // Project measured facts omitted from a paired lead without replacing its
 // authored interpretation. Contradictions still go through normal validation.
 func retainPairedFrameLead(doc *types.AnswerDocumentV2, frame *types.WorkbenchFrameResult, zh bool) {
+	findings := frameSupplyStatements(frame)
+	// Single and paired frames carry the same measured context. Only an
+	// exact previous rendering suppresses re-insertion on a patch retry.
+	var overlaps []string
+	for _, f := range findings {
+		if f.overlapEN == "" {
+			continue
+		}
+		line := f.overlapEN + "."
+		if zh {
+			line = f.text + "。"
+		}
+		if !slices.Contains(overlaps, line) {
+			overlaps = append(overlaps, line)
+		}
+	}
+	if len(overlaps) != 0 {
+		note := "These overlaps do not establish the cause or time recoverable."
+		if zh {
+			note = "仅凭这些重叠不能断定卡顿原因或可节省的时长。"
+		}
+		paragraph := strings.Join(append(overlaps, note), " ")
+		for i := range doc.Blocks {
+			block := &doc.Blocks[i]
+			if block.SystemGeneratedKind == "" && strings.TrimSpace(block.Text) != "" {
+				if !strings.Contains(block.Text, paragraph) {
+					block.Text += "\n\n" + paragraph
+				}
+				break
+			}
+		}
+	}
 	row, ok := frameCallbackComparison(frame)
 	if !ok {
 		return
@@ -305,8 +337,8 @@ func retainPairedFrameLead(doc *types.AnswerDocumentV2, frame *types.WorkbenchFr
 			}
 		}
 		if zh {
-			for _, finding := range frameSupplyStatements(frame) {
-				if finding.target && !finding.capOnly && (!finding.mentioned(text) ||
+			for _, finding := range findings {
+				if finding.overlapEN == "" && finding.target && !finding.capOnly && (!finding.mentioned(text) ||
 					finding.savedNS > 0 && !strings.Contains(text, fmt.Sprintf("%.3f", float64(finding.savedNS)/1e6))) {
 					parts = append(parts, finding.text+"。")
 				}
@@ -433,7 +465,7 @@ func WorkbenchFrameAnswerEvidence(frame *types.WorkbenchFrameResult, records []t
 		seen := make(map[string]bool)
 		for _, record := range records {
 			ref := record.SourceRef
-			if record.Producer != "trace_query" || ref.QueryTargetPID != a.TID || !ref.QueryWindowKnown ||
+			if !types.RuntimeObservationProducerIsDeterministicQuery(record.Producer) || ref.QueryTargetPID != a.TID || !ref.QueryWindowKnown ||
 				(record.Predicate != "target_cpu_running" && !types.TraceObservationHasStateAccounting(record)) ||
 				(!types.RuntimeArtifactComparisonPathEqual(ref.Path, side.Path, "") && !types.RuntimeArtifactComparisonPathEqual(ref.CaptureIdentityPath, side.Path, "")) {
 				continue
@@ -669,6 +701,9 @@ func checkWorkbenchFrameAnswer(doc *types.AnswerDocumentV2, frame *types.Workben
 		}
 	}
 	for _, finding := range frameSupplyStatements(frame) {
+		if finding.overlapEN != "" {
+			continue
+		}
 		if finding.target && finding.atCap && (frameSupplyDeniedJoin.MatchString(narrative.String()) || frameSupplyDeniedObservedBinding.MatchString(narrative.String())) {
 			problems = append(problems, "Correct the denial of target-thread overlap. Cite this measured Running interval at the policy cap: "+finding.text+". Only the upstream trigger or counterfactual frame latency can be open.")
 			break

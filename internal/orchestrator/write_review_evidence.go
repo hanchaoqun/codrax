@@ -14,27 +14,24 @@ import (
 // The original verification passed; a later verify-only attempt can have a
 // passing report but be unverified because assertion evidence is incomplete.
 func (o *Orchestrator) reviewSourceOwner(run *types.WriteWorkflowRun, source *types.ChangePlan, report *types.ChangeReport, status string) *types.ChangePlan {
+	active, ok := activeWorkflowBatch(run)
+	if !ok {
+		return nil
+	}
+	return o.reviewBatchSourceOwner(run, active, source, report, status)
+}
+
+func (o *Orchestrator) reviewBatchSourceOwner(run *types.WriteWorkflowRun, batch types.WriteWorkflowBatch, source *types.ChangePlan, report *types.ChangeReport, status string) *types.ChangePlan {
+	return o.reviewBatchSourceOwnerWithDelivery(run, batch, source, report, status, tool.CurrentVerificationDeliveryMatches)
+}
+
+func (o *Orchestrator) reviewBatchSourceOwnerWithDelivery(run *types.WriteWorkflowRun, batch types.WriteWorkflowBatch, source *types.ChangePlan, report *types.ChangeReport, status string, matches func(*types.BusContext, string, types.VerificationDeliverySnapshot) bool) *types.ChangePlan {
 	if source == nil || report == nil || source.ID != report.PlanID ||
 		!report.Passed || types.BehaviorContractVerificationStateConflict(source, report) {
 		return nil
 	}
 	// A valid seal alone does not identify the active attempt after a retry.
-	active, ok := activeWorkflowBatch(run)
-	if !ok || !isExactReportRef(active.VerifyRef) {
-		return nil
-	}
-	var attempt types.WriteWorkflowAttempt
-	for i := len(active.Attempts) - 1; i >= 0; i-- {
-		if active.Attempts[i].Kind == "verify" {
-			attempt = active.Attempts[i]
-			break
-		}
-	}
-	if attempt.PlanID != source.ID || attempt.ReportID != active.VerifyRef || attempt.Status != status {
-		return nil
-	}
-	receipt, _ := o.loadWorkflowAttemptReceipt(attempt)
-	if !reportartifact.ReceiptMatchesReport(receipt, report) {
+	if !o.selectedReviewReport(batch, source.ID, status, report) {
 		return nil
 	}
 	d, ok := types.ResolveVerificationDelivery(source)
@@ -47,10 +44,28 @@ func (o *Orchestrator) reviewSourceOwner(run *types.WriteWorkflowRun, source *ty
 	applied := o.loadDurablePlanArtifact(d.SourcePlanID)
 	durable, ok := verificationSourcePlanDelivery(applied)
 	if !ok || !verificationDeliveriesEqual(d, durable) || verificationPhysicalRoot(applied.WorktreePath) != root ||
-		!tool.CurrentVerificationDeliveryMatches(o.busCtx, source.ID, d) {
+		!matches(o.busCtx, source.ID, d) {
 		return nil
 	}
 	return applied
+}
+
+func (o *Orchestrator) selectedReviewReport(batch types.WriteWorkflowBatch, planID, status string, report *types.ChangeReport) bool {
+	if !isExactReportRef(batch.VerifyRef) {
+		return false
+	}
+	for i := len(batch.Attempts) - 1; i >= 0; i-- {
+		attempt := batch.Attempts[i]
+		if attempt.Kind != "verify" {
+			continue
+		}
+		if attempt.PlanID != planID || attempt.ReportID != batch.VerifyRef || attempt.Status != status {
+			return false
+		}
+		receipt, _ := o.loadWorkflowAttemptReceipt(attempt)
+		return reportartifact.ReceiptMatchesReport(receipt, report)
+	}
+	return false
 }
 
 // Empty optional lists disappear on persistence, including expected_stdout
@@ -212,25 +227,52 @@ func reviewBehaviorRef(item impactRepairQueueItem, scope []string) string {
 	return ""
 }
 
+const reviewSeatLimit = 4
+
 // Budget review work, not producer rows. The ledger and findings remain
 // intact. Keep the original priority and first position of each obligation,
 // preferring its precise proof reason over a generic impact alias.
 func reviewSeats(plan *types.ChangePlan, items []impactRepairQueueItem) []impactRepairQueueItem {
-	const limit = 4
+	const limit = reviewSeatLimit
 	contracts := types.ChangePlanVerificationBehaviorContracts(plan)
 	required := types.RequiredWriteBehaviorContractIDs(contracts, true)
 	command := make(map[string]bool)
 	for _, c := range contracts {
 		command[c.ID] = c.CommandObservation != nil
 	}
-	scope := planSourceRepairPaths(plan, limit)
+	paths := planSourceRepairPaths(plan, limit+1)
+	scope := paths[:min(limit, len(paths))]
+	// Only a matching primary obligation can share its seat with the
+	// method diagnostic. Never infer equal scope from truncated paths.
+	// Keep this budget rule out of reviewBehaviorRef: an observed command
+	// or probe cannot discharge a missing native assertion.
+	primary := make(map[string]bool)
+	exactScope := func(item impactRepairQueueItem) bool {
+		return len(paths) > 0 && len(paths) <= limit && item.Source == "verification_proof_ledger" &&
+			item.CoverageStatus == impactCoverageUnverified && !command[item.ContractRef] &&
+			len(item.Paths) == len(scope) && reviewContractScope(item, scope)
+	}
+	for _, item := range items {
+		if item.Code == "behavior_contract_observation_missing" && item.EvidenceRef == "change_plan_behavior_contract" && exactScope(item) {
+			primary[item.ContractRef] = true
+		}
+	}
+	method := func(item impactRepairQueueItem) bool {
+		return primary[item.ContractRef] && item.Code == types.VerificationProjectTestAssertionNotObservedReasonCode &&
+			item.EvidenceRef == "project_test_observation:project_test_contract_refs" && exactScope(item)
+	}
 	seats := make([]impactRepairQueueItem, 0, len(items))
 	index := make(map[string]int)
 	for _, item := range items {
 		ref := reviewBehaviorRef(item, scope)
+		isMethod := method(item)
+		if isMethod {
+			ref = item.ContractRef
+		}
 		if _, ok := required[ref]; ok {
 			if i, found := index[ref]; found {
-				if item.Source == "verification_proof_ledger" && item.EvidenceRef == "change_plan_behavior_contract" {
+				isContract := item.Source == "verification_proof_ledger" && item.EvidenceRef == "change_plan_behavior_contract"
+				if (isMethod || isContract) && !method(seats[i]) {
 					item.Priority = seats[i].Priority
 					seats[i] = item
 				}

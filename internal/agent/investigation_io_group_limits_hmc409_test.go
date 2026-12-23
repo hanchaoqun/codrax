@@ -43,7 +43,11 @@ func TestHMC409IOGroupBoundariesAcrossStages(t *testing.T) {
 	for stage, input := range map[string]string{"investigation": schema.Description, "final": final} {
 		for _, limit := range []string{
 			"excluded starts include in-scope unpaired or ambiguity-suppressed starts",
+			"no bias direction or lower bound follows",
+			"RQ and BIO link or independence unknown",
 			"Never add or allocate family counts",
+			"depth counts requests at an instant, not union time",
+			"peak = maximum simultaneous count (no denominator); mean = cumulative request time / window duration",
 			"Full union may join successive requests",
 			"Even at low depth: " + types.IORequestStateBoundary,
 		} {

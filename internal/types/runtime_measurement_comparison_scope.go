@@ -2,6 +2,7 @@ package types
 
 import (
 	"context"
+
 	"github.com/hanchaoqun/codrax/internal/attachment"
 )
 
@@ -36,7 +37,7 @@ func runtimeMeasurementQueryDisplayScopeForSource(input ObservationLedgerInput, 
 	}
 	// Event receipts own individual points and are projected row-by-row from a
 	// wider lookup envelope; other native query windows must be contained.
-	if requested.HasExplicitTimeWindows() && known && !requested.ContainsExplicitTimeWindow(start, end) && r.Predicate != TraceEventSearchInventoryPredicate && !resourcePoints {
+	if requested.HasExplicitTimeWindows() && known && !requested.ContainsMeasurementWindow(start, end) && r.Predicate != TraceEventSearchInventoryPredicate && !resourcePoints {
 		return nil, false
 	}
 	return requested, true
@@ -80,6 +81,9 @@ func runtimeMeasurementOriginalSourceReplay(input ObservationLedgerInput, result
 	if nav := ref.nativeNavigation; nav != nil {
 		path, _, current := consumer.resolveTracePreparedQuerySource(context.Background(), nav)
 		if current && path == source.Path {
+			if nav.material == nil {
+				return runtimeMeasurementNativeOriginal(input, nav.source), ref
+			}
 			return runtimeMeasurementBoundOriginalSource(input, nav.material, path), ref
 		}
 		return "", TraceQueryWindowReplayRef{}
@@ -90,9 +94,37 @@ func runtimeMeasurementOriginalSourceReplay(input ObservationLedgerInput, result
 		path, _, current = consumer.ResolveTraceQueryWindowReplay(ref)
 	}
 	if current && path == source.Path {
-		return path, ref
+		return runtimeMeasurementNativeOriginal(input, ref.source), ref
 	}
 	return "", TraceQueryWindowReplayRef{}
+}
+
+// The caller has validated the physical read and epoch. Restore only the
+// unique request spelling that still names this exact file version. Never
+// change replay paths or equate aliases during ordinary path comparison.
+func runtimeMeasurementNativeOriginal(input ObservationLedgerInput, source TraceQuerySourceReadRef) string {
+	if input.RequestModel == nil || input.RequestModel.RuntimeArtifactScopeProfile == nil ||
+		input.RequestModel.RuntimeArtifactScopeProfile.Comparison == nil {
+		return source.path
+	}
+	owner := ""
+	for _, side := range input.RequestModel.RuntimeArtifactScopeProfile.Comparison.Sides() {
+		path, identity, ok := traceSourcePhysicalPath(RuntimeArtifactComparisonLocalPath(side.Path, input.RepoRoot))
+		if !ok || !source.identity.SameVersion(identity) {
+			continue
+		}
+		if !RuntimeArtifactComparisonPathEqual(path, source.path, input.RepoRoot) {
+			if identity.Strong() {
+				return "" // A second hard link is not an independent capture.
+			}
+			continue
+		}
+		if owner != "" {
+			return ""
+		}
+		owner = side.Path
+	}
+	return owner
 }
 
 func runtimeMeasurementBoundOriginalSource(input ObservationLedgerInput, material *attachment.TraceMaterial, original string) string {

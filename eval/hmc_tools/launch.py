@@ -5,6 +5,7 @@
                 --bin <absolute frozen codrax binary> \\
                 --providers-args '--providers /abs/providers.yaml' \\
                 [--env A:KEY=VALUE] [--env KEY=VALUE] [--freeze manifest.json] \\
+                [--require-observe-command B] \\
                 [--timeout 1800] [--barrier-timeout 90] [--repo DIR]
 
 What it does, and nothing more:
@@ -47,6 +48,7 @@ import hmc_common as c  # noqa: E402
 RUNS_PER_CASE = "1"  # the only value this tool can pass to eval/run.sh
 BARRIER_EXIT = 97    # wrapper: the two entries did not meet
 SHAPE_EXIT = 98      # wrapper: run.sh called the product in an unexpected shape
+OBSERVE_COMMAND = "CODRAX_EVAL_OBSERVE_COMMAND"
 
 
 # --------------------------------------------------------------------------
@@ -131,7 +133,29 @@ def parse_cases(items):
     return cases
 
 
-def parse_env(items):
+def valid_command_input(raw):
+    """Check the wire shape of tool.ParseReviewedCommand, never resolve or run it."""
+    try:
+        if len(raw.encode("utf-8")) > 128 << 10:
+            return False
+        words = json.loads(raw)
+        if not isinstance(words, list) or not 2 <= len(words) <= 65:
+            return False
+        if any(not isinstance(w, str) or "\0" in w or "\ufffd" in w for w in words):
+            return False
+        directory, program = words[:2]
+        if not directory.strip() or "\\" in directory or ":" in directory:
+            return False
+        if directory != "." and any(part in ("", ".", "..") for part in directory.split("/")):
+            return False
+        if not program.strip() or program in (".", "..") or program.startswith("-") or "/" in program or "\\" in program:
+            return False
+        return len(directory.encode("utf-8")) <= 4096 and sum(len(w.encode("utf-8")) for w in words[1:]) <= 16384
+    except (ValueError, RecursionError):
+        return False
+
+
+def parse_env(items, required_side=None):
     env = {"A": {}, "B": {}}
     for item in items or []:
         key, sep, value = item.partition("=")
@@ -142,8 +166,16 @@ def parse_env(items):
             sides, key = (key[0],), key[2:]
         if key in ("CODRAX_BIN", "CODRAX_PROVIDER_ARGS_RAW", "EVAL_RESULTS_ROOT"):
             raise c.ToolError("%s is owned by the launcher" % key)
+        # Check provenance before the ordinary per-side override logic can
+        # flatten a shared or duplicate grant into a single dictionary entry.
+        if required_side and key == OBSERVE_COMMAND:
+            if sides != (required_side,) or key in env[required_side]:
+                raise c.ToolError("provide %s exactly once, only for side %s" % (key, required_side))
         for side in sides:
             env[side][key] = value
+    if required_side and not valid_command_input(env[required_side].get(OBSERVE_COMMAND, "")):
+        raise c.ToolError('expected --env %s:%s=["relative directory","program",...] with exact JSON strings'
+                          % (required_side, OBSERVE_COMMAND))
     return env
 
 
@@ -173,7 +205,12 @@ def cmd_run(args):
     if not c.regular_file(runner):
         raise c.ToolError("eval/run.sh not found under %s" % repo)
     cases = parse_cases(args.case)
-    extra = parse_env(args.env)
+    required = args.require_observe_command or []
+    if len(required) > 1:
+        raise c.ToolError("require %s for exactly one side, once" % OBSERVE_COMMAND)
+    if required and any(arg.partition("=")[0] == "--observe-command" for arg in args.providers_args.split()):
+        raise c.ToolError("use side-local %s, not a shared --observe-command flag" % OBSERVE_COMMAND)
+    extra = parse_env(args.env, required[0] if required else None)
     real_bin = args.bin
     if not os.path.isabs(real_bin) or os.path.islink(real_bin) or not c.regular_file(real_bin) \
             or not os.access(real_bin, os.X_OK):
@@ -223,6 +260,8 @@ def cmd_run(args):
               "runs_per_case": int(RUNS_PER_CASE), "barrier_timeout_seconds": args.barrier_timeout,
               "tool": {"launch.py": c.sha256_file(me), "hmc_common.py": c.sha256_file(os.path.realpath(c.__file__))},
               "jobs": jobs}
+    if required:
+        intent["require_observe_command"] = required[0]
     c.save_json(os.path.join(root, "launch-intent-v1.json"), intent)
 
     children = {}
@@ -327,6 +366,8 @@ def main(argv=None):
                    help="value of CODRAX_PROVIDER_ARGS_RAW, e.g. '--providers /abs/providers.yaml'")
     r.add_argument("--env", action="append",
                    help="KEY=VALUE for both cases or A:KEY=VALUE / B:KEY=VALUE for one (repeatable)")
+    r.add_argument("--require-observe-command", action="append", choices=("A", "B"),
+                   help="require exactly one explicit --env SIDE:CODRAX_EVAL_OBSERVE_COMMAND=<JSON> for this side")
     r.add_argument("--freeze", help="frozen manifest verified before launch and after each case")
     r.add_argument("--timeout", type=float, default=1800.0, help="outer seconds per case from spawn (default 1800)")
     r.add_argument("--barrier-timeout", type=float, default=90.0,

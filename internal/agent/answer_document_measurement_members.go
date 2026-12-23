@@ -1,10 +1,45 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/types"
 )
+
+// A marked native table without an eligible dimension binding may be the
+// best available display. Acknowledging the current draft is not evidence
+// of completeness. Never offer a partial or ambiguous list as a full patch.
+func measurementMemberRetentionHint(doc *types.AnswerDocumentV2, zh bool) string {
+	if doc == nil {
+		return ""
+	}
+	const maxBytes = 512
+	var ids []string
+	seen := make(map[string]bool)
+	for _, b := range doc.Blocks {
+		id := strings.TrimSpace(b.ID)
+		if id == "" || id != b.ID || seen[id] {
+			return ""
+		}
+		seen[id] = true
+		if b.SystemGeneratedKind == types.AnswerSystemGeneratedBlockUnknown {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	patch, err := json.Marshal(map[string][]string{"unchanged_block_ids": ids})
+	if err != nil || len(patch) > maxBytes {
+		return ""
+	}
+	if zh {
+		return fmt.Sprintf("  - 不要为补名单而替换摘要或删掉趋势。若没有更完整的合格表、现有内容已答且无其他修订，只提交 %s 原样保留；这不证明完整。\n", patch)
+	}
+	return fmt.Sprintf("  - Do not replace the summary or drop trends to repair a roster. If there is no more complete eligible table, the content is already answered and no other edit is needed, submit only %s to retain it. This does not prove completeness.\n", patch)
+}
 
 func nativeDisplayDimensionBindingInstruction(ctx *types.AgentContext, index int, zh bool) string {
 	if ctx == nil {

@@ -77,8 +77,33 @@ func TestBuildAnswerDocumentParametersForProjectsExactRuntimeWorkReceiptChoices(
 	if got := second["conclusion"].(map[string]any)["const"]; got != string(types.RuntimeWorkRelationConclusionRelationUnproven) {
 		t.Fatalf("second model-selectable conclusion const=%v", got)
 	}
+	var binding struct {
+		OneOf []struct {
+			Properties           map[string]any
+			Required             []string
+			AdditionalProperties *bool
+		}
+	}
+	if err := json.Unmarshal(root.Properties["runtime_work_binding"], &binding); err != nil || len(binding.OneOf) != len(choices) {
+		t.Fatalf("full-document binding must select from exactly the block choices: %v %+v", err, binding)
+	}
+	for i, option := range binding.OneOf {
+		if option.AdditionalProperties == nil || *option.AdditionalProperties ||
+			!reflect.DeepEqual(option.Required, []string{"observation_id", "conclusion", "block_id"}) ||
+			!reflect.DeepEqual(option.Properties["block_id"], map[string]any{"type": "string"}) {
+			t.Fatalf("unsealed binding %d: %+v", i, option)
+		}
+		delete(option.Properties, "block_id")
+		if !reflect.DeepEqual(option.Properties, choices[i].(map[string]any)["properties"]) {
+			t.Fatalf("binding %d borrowed a different evidence pair: %+v", i, option)
+		}
+	}
 
 	view.RuntimeWorkRelationContract = nil
+	if strings.Contains(string(BuildAnswerDocumentParametersFor(view)), "runtime_work_binding") ||
+		strings.Contains(string(BuildAnswerDocumentParametersFor(nil)), "runtime_work_binding") {
+		t.Fatal("a dispatch without typed choices cannot offer free-form binding")
+	}
 	_, props = answerDocumentProjectedBlockSchema(t, BuildAnswerDocumentParametersFor(view))
 	if _, exposed := props["runtime_work_relation"]; exposed {
 		t.Fatal("unrelated dispatch must not expose runtime-work receipt mental load")

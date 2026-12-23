@@ -18,6 +18,8 @@ type NativeTestRegistrationAuthorization struct {
 	contextDigest                      string
 	identitySnapshot                   string                     // bounded historical display only; never serialized
 	identityChoices                    []NativeTestIdentityChoice // dispatch-local selectors, not evidence
+	assertionRepairs                   []nativeAssertionRepair    // nonempty only on a proven assertion-only retry
+	reviewHints                        []reviewedAssertionHint    // presentation only; never an execution or registration grant
 }
 
 type nativeTestRegistrationExecution struct{ digest, root, contextDigest string }
@@ -32,6 +34,8 @@ func cloneNativeRegistrationAuthorization(in *NativeTestRegistrationAuthorizatio
 	_ = json.Unmarshal(body, &out.Contracts)
 	out.TargetPaths = append([]string(nil), in.TargetPaths...)
 	out.identityChoices = append([]NativeTestIdentityChoice(nil), in.identityChoices...)
+	out.assertionRepairs = append([]nativeAssertionRepair(nil), in.assertionRepairs...)
+	out.reviewHints = append([]reviewedAssertionHint(nil), in.reviewHints...)
 	return &out
 }
 
@@ -91,10 +95,19 @@ func (m *MutableState) NativeTestRegistrationAuthorization() *NativeTestRegistra
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	g := m.nativeTestRegistrationAuthorization
-	if g == nil || g.contextDigest != m.nativeRegistrationContextDigestLocked() {
+	if g == nil || g.ID == "" || g.contextDigest != m.nativeRegistrationContextDigestLocked() {
 		return nil
 	}
 	return cloneNativeRegistrationAuthorization(g)
+}
+
+// Sibling tools run until the end of a response, even after a successful
+// registration. A spent grant can still deny probes, never authorize an emit.
+func (m *MutableState) NativeAssertionRepairOnly() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	g := m.nativeTestRegistrationAuthorization
+	return g.AssertionRepairOnly() && g.contextDigest == m.nativeRegistrationContextDigestLocked()
 }
 
 func (m *MutableState) RevokeNativeTestRegistrationAuthorization() {
@@ -115,6 +128,15 @@ func (m *MutableState) InstallNativeTestRegistration(plan *ChangePlan, authoriza
 		len(plan.SupersededBehaviorContracts) != 0 || len(plan.SupersededBehaviorContractIDs) != 0 ||
 		nativeRegistrationHash(plan.BehaviorContracts) != nativeRegistrationHash(g.Contracts) {
 		return fmt.Errorf("registration may only bind existing tests to the unchanged active contracts")
+	}
+	if g.AssertionRepairOnly() {
+		for _, row := range plan.ProjectTestObservations {
+			for _, ref := range row.ContractRefs {
+				if !g.allowsAssertionRepair(row.TestPath, ref) {
+					return fmt.Errorf("this registration can repair only pending declarations for the same test file")
+				}
+			}
+		}
 	}
 	// Read checks acquire their own lock; the generation is checked again in
 	// the publication critical section so a reset cannot lend an old read.
@@ -161,6 +183,13 @@ func (m *MutableState) InstallNativeTestRegistration(plan *ChangePlan, authoriza
 	m.changePlan = plan
 	m.partialChangePlan = nil
 	m.nativeTestRegistrationAuthorization = nil
+	if current.AssertionRepairOnly() {
+		// Consume the token and all selectors. Keep only the scoped restriction
+		// until the controller revokes it at the dispatch boundary.
+		m.nativeTestRegistrationAuthorization = &NativeTestRegistrationAuthorization{
+			contextDigest: current.contextDigest, assertionRepairs: current.assertionRepairs,
+		}
+	}
 	return nil
 }
 

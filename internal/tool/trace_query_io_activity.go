@@ -70,6 +70,29 @@ func traceQueryIOActivityBasis(s *tracequery.IOActivityStats) string {
 	return fmt.Sprintf("lines=%d..%d; continuous_time_denominator_unavailable=%s", s.LineStart, s.LineEnd, s.WindowUnavailableReason)
 }
 
+// These are independent event counts across the selection, not an assertion
+// that two endpoint families describe the same requests. A single-device
+// table gets only its own family's comparison, never another group's rows.
+func ioActivityEndpointScope(s *tracequery.IOActivityStats, group *tracequery.IOActivityGroup) string {
+	count := func(n int, label string) string {
+		if n != 1 {
+			label += "s"
+		}
+		return strconv.Itoa(n) + " " + label
+	}
+	var rows []string
+	for _, c := range s.Coverage.EndpointCounts {
+		if group != nil && (c.Layer != group.Layer || c.EndpointFamily != group.EndpointFamily) {
+			continue
+		}
+		rows = append(rows, ioEndpointFamilyLabel(c.EndpointFamily)+": "+count(c.StartCount, "start")+", "+count(c.DoneCount, "completion"))
+	}
+	if len(rows) == 0 {
+		return ""
+	}
+	return "Query scope (all sources, all devices, all operations; events, not pairs): " + strings.Join(rows, "; ") + ". Cross-layer request identity is unknown."
+}
+
 func writeTraceIOActivity(b *strings.Builder, s *tracequery.IOActivityStats) {
 	if s == nil {
 		return
@@ -77,6 +100,9 @@ func writeTraceIOActivity(b *strings.Builder, s *tracequery.IOActivityStats) {
 	fmt.Fprintf(b, "- io_activity %s; groups=%d omitted_groups=%d; supported_endpoints=%d rejected_endpoints=%d unresolved_sources=%d; capture completeness unknown\n",
 		traceQueryIOActivityBasis(s), s.GroupCount, s.OmittedGroups, s.Coverage.SupportedEndpointCount, s.Coverage.RejectedEndpointCount, s.Coverage.UnresolvedSourceCount)
 	b.WriteString("  - Each phase counts raw endpoint events, not pairs. Directions partition its total and can combine several operations; a missing group is not a measured zero.\n")
+	if scope := ioActivityEndpointScope(s, nil); scope != "" {
+		fmt.Fprintf(b, "  - %s\n", scope)
+	}
 	for _, g := range s.Groups {
 		fmt.Fprintf(b, "  - %s source=%q; %s; time_buckets=%d omitted_buckets=%d\n", traceQueryIOActivityGroup(g), g.SourcePath, traceQueryIOActivitySummary(g), g.BucketCount, g.OmittedBuckets)
 	}
@@ -127,7 +153,7 @@ func traceQueryTypedIOActivityObservations(s *tracequery.IOActivityStats, ref ty
 		Origin: types.AnswerEvidenceOriginRuntimeArtifact, Producer: "trace_query", Role: types.AnswerAggregateRoleSupportingCoverage,
 		GroundingPolicy: types.ClaimGroundingHard, ProvenanceLane: types.ObservationProvenanceArtifactSpan, SourceRef: ref,
 		ClaimKey: "io_activity_coverage", Subject: "IO endpoint capture", Predicate: "io_activity_coverage",
-		Summary:   fmt.Sprintf("supported_endpoints=%d rejected_endpoints=%d unresolved_sources=%d groups=%d omitted_groups=%d; capture completeness unknown", s.Coverage.SupportedEndpointCount, s.Coverage.RejectedEndpointCount, s.Coverage.UnresolvedSourceCount, s.GroupCount, s.OmittedGroups),
+		Summary:   strings.TrimSpace(ioActivityEndpointScope(s, nil) + fmt.Sprintf(" supported_endpoints=%d rejected_endpoints=%d unresolved_sources=%d groups=%d omitted_groups=%d; capture completeness unknown", s.Coverage.SupportedEndpointCount, s.Coverage.RejectedEndpointCount, s.Coverage.UnresolvedSourceCount, s.GroupCount, s.OmittedGroups)),
 		RichNotes: traceQueryTypedKVNotes([][2]string{{types.TraceNoteKeyIOActivityBasis, traceQueryIOActivityBasis(s)}, {types.TraceNoteKeyIOActivityScope, strings.Join(s.Coverage.Reasons, "; ") + "; no absence or target-blocking proof"}}), ObservedAt: at, Confidence: 1})
 	return out
 }

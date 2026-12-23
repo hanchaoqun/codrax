@@ -360,6 +360,8 @@ func topicDisplayText(row *taskRow) string {
 //  6. row running → animated spinner frame in dim grey, state="running"
 func (r *Renderer) statusIcon(row *taskRow, frame string, errKind statusErrorKind) (string, *pterm.Style, string) {
 	switch errKind {
+	case statusErrorAttempt:
+		return string(glyphWarning), statusWarningMuted, "attempt"
 	case statusErrorFatal:
 		return string(glyphFatal), statusFatal, "failed"
 	case statusErrorCancelled:
@@ -429,6 +431,8 @@ func friendlyPrimaryText(row *taskRow, errKind statusErrorKind, lang string) str
 // hasMarker scans) and the caller often already has the value.
 func primaryTextLifecycle(row *taskRow, errKind statusErrorKind) stagePhraseState {
 	switch errKind {
+	case statusErrorAttempt:
+		return stagePhraseAttempt
 	case statusErrorRecoverable:
 		return stagePhraseRetry
 	}
@@ -555,6 +559,8 @@ func friendlyDetailText(row *taskRow, errKind statusErrorKind, lang string, now 
 		return ""
 	}
 	switch errKind {
+	case statusErrorAttempt:
+		return attemptErrorDetail(row.errorMsg)
 	case statusErrorRecoverable:
 		if p := recoverableDetailPhrase(row, lang); p != "" {
 			return p

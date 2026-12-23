@@ -31,10 +31,23 @@ type IOActivityWindow struct {
 }
 
 type IOActivityCoverage struct {
-	SupportedEndpointCount int      `json:"supported_endpoint_count"`
-	RejectedEndpointCount  int      `json:"rejected_endpoint_count"`
-	UnresolvedSourceCount  int      `json:"unresolved_source_count"`
-	Reasons                []string `json:"reasons,omitempty"`
+	SupportedEndpointCount int                        `json:"supported_endpoint_count"`
+	RejectedEndpointCount  int                        `json:"rejected_endpoint_count"`
+	UnresolvedSourceCount  int                        `json:"unresolved_source_count"`
+	Reasons                []string                   `json:"reasons,omitempty"`
+	EndpointCounts         []IOActivityEndpointCounts `json:"endpoint_counts,omitempty"`
+}
+
+// IOActivityEndpointCounts partitions admitted endpoint events over the
+// entire query (all sources, devices and operations), not just shown groups.
+// A zero phase is explicit within an observed family. Missing families,
+// rejected rows and older results do not establish zeros. These are neither
+// unique requests nor successful pairs; no byte measures are combined.
+type IOActivityEndpointCounts struct {
+	Layer          string `json:"layer"`
+	EndpointFamily string `json:"endpoint_family"`
+	StartCount     int    `json:"start_count"`
+	DoneCount      int    `json:"done_count"`
 }
 
 type IOActivityGroup struct {

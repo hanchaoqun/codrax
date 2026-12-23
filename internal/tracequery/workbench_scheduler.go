@@ -38,7 +38,7 @@ func readWorkbenchSchedulerEvents(ctx context.Context, path string, tid int, sco
 			!(priority && strings.Contains(line.Text, "sched_pi_setprio:")) {
 			return true
 		}
-		ev, ok := ParseLine(line.Number, line.Text, intern)
+		ev, ok := parseLineFn(line.Number, line.Text, intern)
 		if !ok {
 			return true
 		}

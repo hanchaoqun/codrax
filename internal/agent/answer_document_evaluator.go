@@ -1840,6 +1840,10 @@ func renderAnswerDocSubmissionChecklist(ctx *types.AgentContext, view *types.Ans
 					"Emit the principal `table` block as one canonical visible table. When Principal Enumeration Rows or another typed contract requires fields on each visible row, leave block `text` free of a complete Markdown table and use `columns[]` plus visible `items[].cells[]`/`label`, keeping each exact row carrier on the row it identifies; hidden sidecars cannot satisfy visible fields. Otherwise, an already-authored ordinary Markdown table may stay complete in block `text`. For a structured multi-column table, choose one row shape and keep it for every row: (A) omit `items[].label` and put one `cells[]` value per `columns[]` header; or (B) use `label` as the first visible value and put every remaining value in `cells[]`/`text` (then `columns[]` may include that first header or omit only it for a neutral Item/项目 header). Do not declare headers whose row values are absent. Use label/text without columns only when a two-column fallback is genuinely enough. Only an ordinary Markdown table without a typed row-local contract may use citation-only `items[]` sidecars. Each visible row must correspond to a grounded entity, with citations[] entries for every cited file:line.",
 				)
 			case types.BlockSummary:
+				if nativeDetailLayout(ctx, view) {
+					items = append(items, "Emit the required summary and any supporting tables or explanations as sibling blocks, each with its own id. Use a matching offered table once; preserve every separate requirement.")
+					continue
+				}
 				items = append(items,
 					"The `summary` block is REQUIRED and (when no other principal block exists) is the main answer body for this dispatch.",
 				)
@@ -3104,6 +3108,9 @@ func renderAnswerDocBlockContract(ctx *types.AgentContext) string {
 	if len(view.RequiredBlocks) > 0 {
 		b.WriteString("**Required (must emit):**\n\n")
 		for _, req := range view.RequiredBlocks {
+			if req.Kind == types.BlockSummary && nativeDetailLayout(ctx, view) {
+				req.Rationale = "Keep the summary to a short, scoped conclusion. Let tables carry the measurements. Explain differences, derivations, and limits in sections without repeating the table. If no table applies, explain the supporting facts directly."
+			}
 			renderAnswerDocBlockRequirement(&b, req, view, true)
 		}
 		b.WriteString("\n")
@@ -7241,8 +7248,8 @@ func answerDocRuntimeFactAuthorityRowWithIdentity(record types.ObservationRecord
 	if object := strings.TrimSpace(record.Object); object != "" {
 		parts = append(parts, fmt.Sprintf("object=`%s`", object))
 	}
-	if value := strings.TrimSpace(record.Value); value != "" {
-		parts = append(parts, fmt.Sprintf("value=`%s%s`", value, strings.TrimSpace(record.Unit)))
+	if value := types.FormatObservationAuthorityValue(record); value != "" {
+		parts = append(parts, fmt.Sprintf("value=`%s`", value))
 	}
 	intervalLabel := "interval"
 	if meaning := types.TraceObservationStateAccountingMeaning(record, false); meaning != "" {
@@ -7260,7 +7267,7 @@ func answerDocRuntimeFactAuthorityRowWithIdentity(record types.ObservationRecord
 		}
 		queryWindow := "unknown"
 		if start, end, known := types.TraceObservationContinuousQueryWindow(ref); known {
-			queryWindow = fmt.Sprintf("%.6f..%.6f", start, end)
+			queryWindow = types.FormatTraceTimeRange(start, end, "..")
 			if answerDocSchedulerConcurrencyPredicate(predicate) {
 				queryWindow = answerDocCausalIOQueryWindow(record)
 			}
@@ -7278,7 +7285,7 @@ func answerDocRuntimeFactAuthorityRowWithIdentity(record types.ObservationRecord
 		}
 	}
 	if record.Span.EndTs > record.Span.StartTs {
-		parts = append(parts, fmt.Sprintf("%s=`%.6f..%.6f`", intervalLabel, record.Span.StartTs, record.Span.EndTs))
+		parts = append(parts, fmt.Sprintf("%s=`%s`", intervalLabel, types.FormatTraceTimeRange(record.Span.StartTs, record.Span.EndTs, "..")))
 	}
 	appendNote := func(label, key string) {
 		if value := traceQueryObservationSupplementNoteValue(record, key); value != "" {
@@ -8876,9 +8883,13 @@ func renderAnswerDocRequestedAnswerDimensions(ctx *types.AgentContext) string {
 		b.WriteString("## 用户要求的答案维度\n\n")
 		b.WriteString("- 当前问题显式要求最终答案保留下面这些可见维度。请把它们自然地呈现为小标题、表格列、列表标签或紧凑段落标签。\n")
 		b.WriteString("- " + requestedAnswerDimensionDisplayInstruction(true))
-		b.WriteString("- 如果答案按多个主体逐项展开（例如逐提交、逐日志事件、逐 trace span、逐组件、逐文件），每个主体下面都应尽量显式保留这些维度标签；某一维没有证据时，在该主体下说明边界，不要补编。\n")
-		b.WriteString("- 这些维度是展示契约，不是新的证据来源；不要为没有证据支撑的维度编造内容，证据不足时在边界说明中说清楚。\n")
-		b.WriteString("- 每个维度都是独立的可见输出面；即使共用证据，图也不能吞掉用户另行要求的清单、表格或解释。按内部排序安排这些输出面；如果图在清单之前，先给图，再在图后给清单。\n")
+		if layout := groupedAnswerLayout(ctx, view, true); layout != "" {
+			b.WriteString("- " + layout)
+		} else {
+			b.WriteString("- 如果答案按多个主体逐项展开（例如逐提交、逐日志事件、逐 trace span、逐组件、逐文件），每个主体下面都应尽量显式保留这些维度标签；某一维没有证据时，在该主体下说明边界，不要补编。\n")
+			b.WriteString("- 这些维度是展示契约，不是新的证据来源；不要为没有证据支撑的维度编造内容，证据不足时在边界说明中说清楚。\n")
+			b.WriteString("- 每个维度都是独立的可见输出面；即使共用证据，图也不能吞掉用户另行要求的清单、表格或解释。按内部排序安排这些输出面；如果图在清单之前，先给图，再在图后给清单。\n")
+		}
 		if callChainMemberRoster {
 			b.WriteString("- 本轮的成员清单与调用链端点边是两个独立的 typed 责任。普通关键函数/成员清单块只设置 `facet_ids:[\"member_set\"]`，不要同时设置 `principal_path_edge`、directed `claim_uses` 或 `edge_anchors`；精确端点边另用独立块承载。只有清单的每一行本身就是一条精确端点边时才能合并。请在第一稿就分块，不要等校验修补。\n")
 		}
@@ -8887,9 +8898,13 @@ func renderAnswerDocRequestedAnswerDimensions(ctx *types.AgentContext) string {
 		b.WriteString("## User-Requested Answer Dimensions\n\n")
 		b.WriteString("- The current request explicitly asks the final answer to preserve the visible dimensions below. Render them naturally as headings, table columns, list labels, or compact paragraph labels.\n")
 		b.WriteString("- " + requestedAnswerDimensionDisplayInstruction(false))
-		b.WriteString("- When the answer is organized by multiple subjects (for example per commit, log event, trace span, component, or file), preserve these dimension labels under each subject where possible; if a dimension lacks evidence, state that boundary under that subject instead of inventing content.\n")
-		b.WriteString("- These dimensions are presentation guidance, not new evidence origins. Do not invent unsupported content; disclose missing evidence in a boundary note or caveat.\n")
-		b.WriteString("- Every dimension is an independent visible output surface. Even when surfaces share evidence, a diagram must not absorb a separately requested list, table, or explanation. Follow the internal order for these output surfaces; when the diagram precedes a roster, render the roster after the diagram.\n")
+		if layout := groupedAnswerLayout(ctx, view, false); layout != "" {
+			b.WriteString("- " + layout)
+		} else {
+			b.WriteString("- When the answer is organized by multiple subjects (for example per commit, log event, trace span, component, or file), preserve these dimension labels under each subject where possible; if a dimension lacks evidence, state that boundary under that subject instead of inventing content.\n")
+			b.WriteString("- These dimensions are presentation guidance, not new evidence origins. Do not invent unsupported content; disclose missing evidence in a boundary note or caveat.\n")
+			b.WriteString("- Every dimension is an independent visible output surface. Even when surfaces share evidence, a diagram must not absorb a separately requested list, table, or explanation. Follow the internal order for these output surfaces; when the diagram precedes a roster, render the roster after the diagram.\n")
+		}
 		if callChainMemberRoster {
 			b.WriteString("- The requested member roster and the call-chain endpoint edges are two independent typed responsibilities. An ordinary key-function/member roster block uses only `facet_ids:[\"member_set\"]`; do not also attach `principal_path_edge`, directed `claim_uses`, or `edge_anchors`. Put the exact endpoint edges in a separate block. Merge them only when every roster row is itself one exact endpoint edge. Separate these blocks in the first draft instead of relying on repair.\n")
 		}
@@ -8913,9 +8928,6 @@ func renderAnswerDocRequestedAnswerDimensions(ctx *types.AgentContext) string {
 			fmt.Fprintf(&b, " — source quote: %q", dim.SourceQuote)
 		}
 		b.WriteString("\n")
-		if dim.RuntimeGroupMetric != nil && groupCountSingleWindow(ctx) {
-			b.WriteString(groupCountBindingInstruction(dim, lang == "zh"))
-		}
 		if dim.Required && dim.Role == types.RequestedAnswerDimensionMemberSet {
 			if instruction := nativeDisplayDimensionBindingInstruction(ctx, dim.Index, lang == "zh"); instruction != "" {
 				b.WriteString(instruction)
@@ -8986,6 +8998,7 @@ func renderAnswerDocRequestedAnswerDimensions(ctx *types.AgentContext) string {
 			}
 		}
 	}
+	b.WriteString(groupCountBindingInstruction(ctx, dimensions, lang == "zh"))
 	if runtimeWorkRelationRequested && !hasRuntimeWorkRelationDimension {
 		if lang == "zh" {
 			b.WriteString("- 本轮 typed 运行时问题另行声明了一个运行时工作/span/operation 与目标关系子问。\n")
@@ -17998,14 +18011,38 @@ func groupCountSingleWindow(ctx *types.AgentContext) bool {
 	return scope != nil && scope.Comparison == nil && len(scope.ExplicitTimeWindows()) == 1
 }
 
-func groupCountBindingInstruction(dim types.RequestedAnswerDimension, zh bool) string {
-	if dim.Role != types.RequestedAnswerDimensionCount || dim.RuntimeGroupMetric == nil {
+// The analyzer's metric choice describes an obligation, not evidence of
+// the label's meaning. Contrast populations once, including on a one-row
+// repair. GroupCountColumn alone certifies actual display coverage.
+func groupCountBindingInstruction(ctx *types.AgentContext, dims []types.RequestedAnswerDimension, zh bool) string {
+	if !groupCountSingleWindow(ctx) {
 		return ""
 	}
-	if zh {
-		return fmt.Sprintf("  - 此项按第 %d 维逐组列出；完整同窗原生表只绑定那一维。无凭证时说明范围，不要改写为总数。\n", dim.RuntimeGroupMetric.RosterIndex)
+	var owners []int
+	for _, dim := range dims {
+		m := dim.RuntimeGroupMetric
+		if dim.Role == types.RequestedAnswerDimensionCount && m != nil && m.RosterIndex > 0 &&
+			!slices.Contains(owners, m.RosterIndex) && slices.Contains(types.RuntimeGroupMetricValues(), m.Metric) {
+			owners = append(owners, m.RosterIndex)
+		}
 	}
-	return fmt.Sprintf("  - This count belongs to each row of dimension %d. Bind only that parent on the complete same-window native table. Without evidence state the limit, not a total.\n", dim.RuntimeGroupMetric.RosterIndex)
+	if len(owners) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	if zh {
+		fmt.Fprintf(&b, "- 按原问和原生表列意逐组核对，不按维度顺序配数：%s缺列说明范围，不用合计代替。\n", types.RuntimeGroupMetricLegend(true))
+	} else {
+		fmt.Fprintf(&b, "- Match the request to native columns by meaning, not dimension order. Per group: %s Disclose missing columns; no total substitution.\n", types.RuntimeGroupMetricLegend(false))
+	}
+	for _, owner := range owners {
+		if zh {
+			fmt.Fprintf(&b, "  - 对应完整同窗分组表 view=members 只绑定第 %d 维。\n", owner)
+		} else {
+			fmt.Fprintf(&b, "  - Bind only dimension %d on its complete same-window group table (view=members).\n", owner)
+		}
+	}
+	return b.String()
 }
 
 func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []types.RequestedAnswerDimension, lang string) string {
@@ -18024,6 +18061,7 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 	memberLocationsRequired := answerDocumentRelationMemberSetRequestsVisibleLocations(ctx)
 	sourceInventoryMemberRoster := answerDocRequestedMemberSetUsesExactSourceInventoryRows(ctx)
 	markedMeasurementMembers := answerDocumentHasMarkedMeasurementMembers(ctx)
+	retentionOffered := false
 	memberSetMetadataRepair := false
 	for _, dim := range missing {
 		if dim.Role == types.RequestedAnswerDimensionMemberSet && !sourceInventoryMemberRoster && !markedMeasurementMembers && nativeDisplayDimensionBindingInstruction(ctx, dim.Index, zh) == "" {
@@ -18034,7 +18072,11 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 	var b strings.Builder
 	if zh {
 		b.WriteString("结构化覆盖检查尚未确认以下用户要求已获独立承载；这不等于正文确实缺失。")
-		b.WriteString("先核对现有内容：如果已经回答，只补相应归属或绑定，并保留原有正文；确实缺少内容时，再按维度序号补充最小独立输出面。图不能替代另行要求的清单、表格或解释。")
+		if layout := groupedAnswerLayout(ctx, types.BuildAnswerSemanticViewForAgentContext(ctx), true); layout != "" {
+			b.WriteString(layout)
+		} else {
+			b.WriteString("先核对现有内容：如果已经回答，只补相应归属或绑定，并保留原有正文；确实缺少内容时，再按维度序号补充最小独立输出面。图不能替代另行要求的清单、表格或解释。")
+		}
 		b.WriteString("优先使用 `emit_answer_document_patch` 对现有答案作局部修补；如果 patch 工具不可用，再重新调用 `emit_answer_document`。\n\n")
 		b.WriteString(requestedAnswerDimensionDisplayInstruction(true))
 		if memberSetMetadataRepair {
@@ -18048,14 +18090,17 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 			}
 			b.WriteString(requestedAnswerDimensionDisplayRow(index, requestedAnswerDimensionHintLabel(dim, true), true))
 			b.WriteByte('\n')
-			b.WriteString(groupCountBindingInstruction(dim, true))
 			if dim.Role == types.RequestedAnswerDimensionMemberSet {
 				if instruction := nativeDisplayDimensionBindingInstruction(ctx, dim.Index, true); instruction != "" {
 					b.WriteString(instruction)
 				} else if sourceInventoryMemberRoster {
 					b.WriteString("  - 请恢复对应的模型成文主清单块：保留 `facet_ids:[\"enumeration_item\"]`，并让每个可见结构化行携带其精确 `source_inventory_row_id`；仅单一家族块保留 `source_inventory_family`，混合/全局块省略。列表 `items[].label/text` 已可承载逐行字段，也可使用 `columns[]` + 可见 `items[].cells[]`；不要补重复 `member_set`，也不要为了字段展示复制第二份清单。\n")
 				} else if markedMeasurementMembers {
-					b.WriteString("  - 已有量测表包含成员归属标记；不要重复补同一标记或复制同一 selector。请核对所选 population 是否完整覆盖所求来源、目标和全部窗口，多个所求成员集需要不同的对应 population；保留部分表的可见数据与边界，不能把省略行或范围未验证当完整。\n")
+					b.WriteString("  - 已有量测表包含成员归属标记；不要重复补同一标记或复制同一 selector。分别核对各名单的来源、目标和全部窗口；保留部分表及边界，不把省略行或未验证范围当完整。\n")
+					if !retentionOffered {
+						b.WriteString(measurementMemberRetentionHint(ctx.Mutable.AnswerDocumentV2(), true))
+						retentionOffered = true
+					}
 				} else {
 					b.WriteString("  - 请在真正承载该成员清单的可见列表/表格块上补隐藏元数据 `facet_ids:[\"member_set\"]`；不要把这个内部标记写进可见标题/正文，也不要标到别的关系或边界清单上。\n")
 				}
@@ -18077,11 +18122,16 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 				b.WriteString("  - 请在模型成文、可见的主结论块上设置 `surface_role:\"principal\"`、`facet_ids:[\"conceptual_terminal_resolution\"]`，并从当前 schema 选择一个精确 `conceptual_terminal_resolution:{evidence_id?,conclusion}`。模型选择终点操作和结论；系统只绑定并显示 typed 操作，不扫描或改写正文，也不替模型判断概念目标是否达到。可见正文不要复述机器枚举 token。\n")
 			}
 		}
+		b.WriteString(groupCountBindingInstruction(ctx, missing, true))
 		b.WriteString("\n保留已有结论和引用；某个维度证据不足时，在该维度下写清楚边界。不要写工具外散文。")
 		return b.String()
 	}
 	b.WriteString("Structured coverage has not confirmed an independent carrier for the following user requests; this does not prove that visible content is missing. ")
-	b.WriteString("Check the existing content first: if it already answers the request, repair only its ownership or binding and preserve the prose. If content is actually absent, add the minimum independent surface in dimension order; a diagram does not replace a separately requested roster, table, or explanation. ")
+	if layout := groupedAnswerLayout(ctx, types.BuildAnswerSemanticViewForAgentContext(ctx), false); layout != "" {
+		b.WriteString(layout)
+	} else {
+		b.WriteString("Check the existing content first: if it already answers the request, repair only its ownership or binding and preserve the prose. If content is actually absent, add the minimum independent surface in dimension order; a diagram does not replace a separately requested roster, table, or explanation. ")
+	}
 	b.WriteString("Prefer `emit_answer_document_patch` for a local repair of the existing answer; if the patch tool is unavailable, call `emit_answer_document` again.\n\n")
 	b.WriteString(requestedAnswerDimensionDisplayInstruction(false))
 	if memberSetMetadataRepair {
@@ -18095,7 +18145,6 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 		}
 		b.WriteString(requestedAnswerDimensionDisplayRow(index, requestedAnswerDimensionHintLabel(dim, false), false))
 		b.WriteByte('\n')
-		b.WriteString(groupCountBindingInstruction(dim, false))
 		if dim.Role == types.RequestedAnswerDimensionMemberSet {
 			if instruction := nativeDisplayDimensionBindingInstruction(ctx, dim.Index, false); instruction != "" {
 				b.WriteString(instruction)
@@ -18103,6 +18152,10 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 				b.WriteString("  - Restore the corresponding model-authored principal roster block with `facet_ids:[\"enumeration_item\"]` and the exact `source_inventory_row_id` on every visible structured row; keep `source_inventory_family` only for a single-family block and omit it for a mixed/global block. List `items[].label/text` may already carry row-local fields, or use `columns[]` plus visible `items[].cells[]`; do not add a duplicate `member_set` marker or copy the roster merely to display fields.\n")
 			} else if markedMeasurementMembers {
 				b.WriteString("  - A measurement table already carries the member marker; do not repeat that marker or copy the same selector. Check that the selected population completely covers the requested source, target and all windows; independent member sets need distinct matching populations. Preserve partial tables and their boundaries, without treating omitted rows or unverified scope as complete.\n")
+				if !retentionOffered {
+					b.WriteString(measurementMemberRetentionHint(ctx.Mutable.AnswerDocumentV2(), false))
+					retentionOffered = true
+				}
 			} else {
 				b.WriteString("  - Add hidden metadata `facet_ids:[\"member_set\"]` to the visible list/table block that actually carries this roster. Do not print the marker in the visible title/body or attach it to another relation/boundary list.\n")
 			}
@@ -18124,6 +18177,7 @@ func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []typ
 			b.WriteString("  - On a model-authored visible principal conclusion block set `surface_role:\"principal\"`, `facet_ids:[\"conceptual_terminal_resolution\"]`, and select one exact `conceptual_terminal_resolution:{evidence_id?,conclusion}` choice from the current schema. The model chooses the terminal operation and conclusion; the system only binds and displays the typed operation without scanning or rewriting prose or deciding whether the conceptual destination was reached. Do not repeat machine enum tokens in visible prose.\n")
 		}
 	}
+	b.WriteString(groupCountBindingInstruction(ctx, missing, false))
 	b.WriteString("\nPreserve existing conclusions and citations; when evidence is missing for a dimension, state that boundary under the dimension. Do not write prose outside the tool call.")
 	return b.String()
 }

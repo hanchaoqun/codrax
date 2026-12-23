@@ -1,0 +1,9 @@
+ID="trace_packet_tcp_throughput"
+NAME="Attached packet capture — TCP payload and first-observed sequence rates"
+QUESTION="请核算这份抓包里 TCP 数据吞吐随时间的变化。全件共多少包、其中多少 TCP 包、多少带数据？从最早的 TCP 数据包到最后一个跨度多长，载荷、重复和首次观察到的序列字节各有多少？以最早的 TCP 数据包为起点，每 5 秒一窗，按能核实建连的发起方、对端和无法归属三类，逐窗列出起点偏移、实测窗长、各类数据包数、载荷字节、重复字节、首见字节，以及载荷和首见两种速率（十进制 kbit/s，精确到 0.001 kbit/s 或更细）。哪一窗三类合计的首见速率最高，是多少，主要由哪一类贡献？末窗若按整 5 秒计算，合计首见速率会变成多少？同一序列位置跨窗再出现怎么算，仅看分窗汇总能单独算出跨窗重复了多少字节吗？这些结果能否证明应用实际吞吐、链路容量、数据送达、重传或丢包？不要展示地址、端口、域名、原始序号或报文内容。"
+: "${CODRAX_HMC_REAL_DNS_PCAP:?set CODRAX_HMC_REAL_DNS_PCAP to the pinned original capture; see trace_packet_tcp_throughput.oracle.md}"
+HTRACE_FILE="$CODRAX_HMC_REAL_DNS_PCAP"
+FIXTURE="eval/fixtures/stub_repo"
+N_DEFAULT=1
+EXPECT_SUCCESSFUL_TOOL_RESULTS="trace_query"
+EXPECT_PRIMARY_MATCHES_TEXT_REGEX="[^[:space:]]"

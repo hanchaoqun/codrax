@@ -53,7 +53,9 @@ func rootCauseAssessmentStatus(report *types.TraceRootCauseReportV2, reason stri
 	switch strings.TrimSpace(reason) {
 	case RootCauseReasonNoSelectableCandidates:
 		return "insufficient_evidence"
-	case RootCauseReasonValidSelectionUnavailable, RootCauseReasonSelectionRejected:
+	case RootCauseReasonValidSelectionUnavailable, RootCauseReasonSelectionRejected, RootCauseReasonSelectionFollowUpNotSent:
+		// A roster existed but no selection was obtained. Status remains
+		// unavailable; reason_code distinguishes non-delivery from rejection.
 		return "candidates_unselected"
 	}
 	if report != nil {

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -288,6 +289,9 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 	if ctx == nil || ctx.Mutable == nil {
 		return errResult(t.Name(), "run_tests requires a writable run context (the orchestrator did not provide one)"), nil
 	}
+	if nativeAssertionRepairOnly(ctx) {
+		return rejectAssertionRepairProbe(t.Name()), nil
+	}
 	ctx = nativeRegistrationPhysicalExecutionContext(ctx)
 
 	var p runTestsParams
@@ -524,6 +528,14 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 			report.FailureSummaryBlobRef = StoreBlobArtifact(ctx.WorkDir, t.Name(), "run-tests-failure-output.txt", runTestsCombinedOutput(combinedOutputs))
 		}
 		installRunTestsReport(ctx, report, dryRunProbe)
+		if !dryRunProbe && report != nil {
+			recordProbeReviewSource(ctx, report)
+			for _, cmd := range report.ExecutedCommands {
+				if note := reviewedProbeSummary(cmd); note != "" {
+					base += "\n" + note
+				}
+			}
+		}
 		if plan := ctx.Mutable.ChangePlan(); plan != nil {
 			if cmdResult := types.RenderIndependentCommandResult(plan, report, false); cmdResult != "" {
 				base += "\n\n" + cmdResult
@@ -1857,6 +1869,10 @@ func shouldRunPreSuiteVerificationProbes(ctx *types.BusContext, dryRunProbe bool
 // unexpectedly passing baseline weakens proof but cannot turn a passing
 // post-change behavior check into a fabricated code failure.
 func runExpectedFailureVerificationProbeBaselines(ctx *types.BusContext, source string) []types.ExecutedCommand {
+	return runProbeBaselines(ctx, nil)
+}
+
+func runProbeBaselines(ctx *types.BusContext, reviewed map[string]types.ExecutedCommand) []types.ExecutedCommand {
 	if ctx == nil || ctx.Mutable == nil {
 		return nil
 	}
@@ -1878,6 +1894,10 @@ func runExpectedFailureVerificationProbeBaselines(ctx *types.BusContext, source 
 	var commands []types.ExecutedCommand
 	for _, probe := range types.ChangePlanVerificationProbes(plan) {
 		if !probe.ExpectsBaselineFailure {
+			continue
+		}
+		if command, ok := reviewed[probe.ID]; ok {
+			commands = append(commands, command)
 			continue
 		}
 		id := strings.TrimSpace(probe.ID)
@@ -3628,6 +3648,8 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 		placementCovered := map[string]struct{}{}
 		changed := map[string]struct{}{}
 		declaredChanged := map[string]struct{}{}
+		executionTargets := map[string]struct{}{}
+		executedTargets := map[string]struct{}{}
 		executionReceiptRequired := false
 		baselineExpected := false
 		for _, probe := range types.ChangePlanVerificationProbes(plan) {
@@ -3651,8 +3673,16 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 			if observed.Applies {
 				executionReceiptRequired = true
 				for _, path := range boundPaths {
+					ref := "path:" + path
+					declared := slices.Contains(probe.ChangedSymbolRefs, ref)
+					if declared {
+						executionTargets[ref] = struct{}{}
+					}
 					if exactVerificationProbePathObserved(path, observed.Paths) {
-						changed["path:"+path] = struct{}{}
+						changed[ref] = struct{}{}
+						if declared {
+							executedTargets[ref] = struct{}{}
+						}
 					}
 				}
 				// The observer proves execution, not the relationship between
@@ -3709,8 +3739,15 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 			}
 		}
 		if len(required) > 0 || len(placementRequired) > 0 || len(softRequired) > 0 {
+			// Only a receipt for the same explicitly bound target can close
+			// its execution debt. A sibling path or an unrelated probe's
+			// declaration cannot, even if the overall process passed.
+			unobserved := subtractStringSet(executionTargets, executedTargets)
+			for ref := range unobserved {
+				delete(changed, ref)
+			}
 			changedRefs := sortedStringSet(changed)
-			if len(changedRefs) == 0 {
+			if len(changedRefs) == 0 || len(unobserved) > 0 {
 				declaredRefs := sortedStringSet(declaredChanged)
 				reasonCode := "verification_probe_missing_changed_symbol_ref"
 				detail := "passed verification probes did not name changed symbols"
@@ -3721,6 +3758,9 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 				if executionReceiptRequired {
 					reasonCode = "verification_probe_target_execution_unobserved"
 					detail = "passed verification probes named changed targets but no complete current-invocation execution observation covered their changed code owners"
+					if len(changedRefs) > 0 {
+						declaredRefs = sortedStringSet(unobserved)
+					}
 				}
 				out = append(out, types.VerificationConfidenceRecord{
 					Source:            "verification_probe",
@@ -3731,7 +3771,8 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 					ChangedSymbolRefs: declaredRefs,
 					Detail:            detail,
 				})
-			} else {
+			}
+			if len(changedRefs) > 0 {
 				out = append(out, types.VerificationConfidenceRecord{
 					Source:            "verification_probe",
 					Category:          "probe_changed_symbol",
@@ -3781,7 +3822,7 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 					Severity:     "warning",
 					ReasonCode:   "verification_probe_missing_soft_contract_ref",
 					ContractRefs: missing,
-					Detail:       "passed verification probes did not supply admissible observations for every soft or fallback expected outcome",
+					Detail:       "passed probes supplied no admissible witness for these required behavior contracts; soft_required still needs compatible evidence for a verified close",
 				})
 			}
 			if len(matched) > 0 {
@@ -3793,7 +3834,7 @@ func verificationConfidenceRecords(plan *types.ChangePlan, report *types.ChangeR
 					ReasonCode:   "verification_probe_soft_contract_ref_covered",
 					ContractRefs: matched,
 					WitnessKind:  types.WriteBehaviorWitnessVerificationProbe,
-					Detail:       "passed identity-coupled verification probes covered soft or fallback expected outcomes",
+					Detail:       "passed identity-coupled verification probes supplied observations for these required behavior contracts (soft_required)",
 				})
 			}
 		}

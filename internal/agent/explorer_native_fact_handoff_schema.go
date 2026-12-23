@@ -592,7 +592,7 @@ func projectExplorerNativeFactHandoffSchema(ctx *types.AgentContext, schemas []l
 			root["description"], _ = json.Marshal("Submit confidence and result_kind. For resolved independent analysis with native_fact_handoff.interpretation_units omit reason; the runtime records completion. Other submissions require reason. Use repair_patch alone for a retained draft.")
 			// The report is written once, in finalization. The empty string is
 			// the existing explicit no-analysis value for a tables-only handoff.
-			out[i].Description = "Finish the frame investigation after checking all requested axes. Hand off current evidence and only new findings. The finalizer writes the report. Keep required counts, derivations, members, absence and scope fields."
+			out[i].Description = "Finish the frame investigation after checking all requested axes. Hand off current evidence and only new findings. The report is written separately. Keep required counts, derivations, members, absence and scope fields."
 			fields["interpretation"] = json.RawMessage(`{"type":"string","enum":[""],"description":"Only for tables alone with native_fact_restatement. Use interpretation_units for independent analysis."}`)
 			var units map[string]json.RawMessage
 			_ = json.Unmarshal(fields["interpretation_units"], &units)

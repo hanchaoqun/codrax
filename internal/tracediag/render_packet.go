@@ -8,18 +8,45 @@ import (
 	"github.com/hanchaoqun/codrax/internal/tracequery"
 )
 
-// Admit only the three reviewed public DNS shapes through Result. The
-// private source identity embedded in the query receipt is not a DTO field.
-var packetDNSExactDetailTypes = func() map[reflect.Type]bool {
-	root := reflect.TypeOf(tracequery.Result{}.PacketDNS).Elem()
+// Admit only reviewed public shapes through Result. The private source
+// identity embedded in the query receipt is not a DTO field.
+var packetDNSExactDetailTypes = packetDetails(reflect.TypeOf(tracequery.Result{}.PacketDNS).Elem(), "Members", "Percentiles")
+var packetTCPExactDetailTypes = packetDetails(reflect.TypeOf(tracequery.Result{}.PacketTCPHandshakes).Elem(), "Members")
+var packetOverlapsExactDetailTypes = packetDetails(reflect.TypeOf(tracequery.Result{}.PacketTCPOverlaps).Elem(), "Members")
+var packetThroughputExactDetailTypes = func() map[reflect.Type]bool {
+	root := reflect.TypeOf(tracequery.Result{}.PacketTCPThroughput).Elem()
+	admitted := packetDetails(root, "Members")
+	// All three directions share one reviewed rate shape.
+	if rows, ok := root.FieldByName("Members"); ok && rows.Type.Kind() == reflect.Slice {
+		if rate, ok := rows.Type.Elem().FieldByName("Initiator"); ok && rate.Type.Kind() == reflect.Struct {
+			admitted[rate.Type] = true
+		}
+	}
+	return admitted
+}()
+
+var packetFirstByteExactDetailTypes = func() map[reflect.Type]bool {
+	root := reflect.TypeOf(tracequery.Result{}.PacketTCPFirstByte).Elem()
+	admitted := packetDetails(root, "Members")
+	// All four optional points share the same reviewed DTO. Preserve a
+	// present zero interval without admitting arbitrary nested structs.
+	if rows, ok := root.FieldByName("Members"); ok && rows.Type.Kind() == reflect.Slice {
+		if point, ok := rows.Type.Elem().FieldByName("FirstReverse"); ok && point.Type.Kind() == reflect.Pointer {
+			admitted[point.Type.Elem()] = true
+		}
+	}
+	return admitted
+}()
+
+func packetDetails(root reflect.Type, collections ...string) map[reflect.Type]bool {
 	admitted := map[reflect.Type]bool{root: true}
-	for _, name := range []string{"Members", "Percentiles"} {
+	for _, name := range collections {
 		if f, ok := root.FieldByName(name); ok && f.Type.Kind() == reflect.Slice {
 			admitted[f.Type.Elem()] = true
 		}
 	}
 	return admitted
-}()
+}
 
 func isEmbeddedDNSPair(owner reflect.Type, field reflect.StructField) bool {
 	return field.Anonymous && field.Tag.Get("json") == "" && field.Name == "DNSPair" &&
@@ -84,6 +111,14 @@ func renderPacketStepBody(step *Step, res *tracequery.Result) stepBody {
 		root = reflect.ValueOf(res.PacketDNS).Elem()
 		categories = []string{"Percentiles"}
 		a.dns = true
+	case tracequery.ViewPacketTCPHandshakes:
+		root = reflect.ValueOf(res.PacketTCPHandshakes).Elem()
+	case tracequery.ViewPacketTCPOverlaps:
+		root = reflect.ValueOf(res.PacketTCPOverlaps).Elem()
+	case tracequery.ViewPacketTCPFirstByte:
+		root = reflect.ValueOf(res.PacketTCPFirstByte).Elem()
+	case tracequery.ViewPacketTCPThroughput:
+		root = reflect.ValueOf(res.PacketTCPThroughput).Elem()
 	}
 	a.nativeStatus = formatScalar(root.FieldByName("Status"))
 	if failure := root.FieldByName("Failure"); failure.IsValid() && !failure.IsNil() {

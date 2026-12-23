@@ -224,6 +224,13 @@ func TestNonEventPrioritySchemaPins(t *testing.T) {
 			sum := sha256.Sum256([]byte(previous))
 			got = hex.EncodeToString(sum[:])
 		}
+		// Result already reverses the workbench fields via its packet DNS witness.
+		switch item.typ {
+		case reflect.TypeOf(tracequery.WindowStats{}), reflect.TypeOf(tracequery.ChainResult{}), reflect.TypeOf(tracequery.WakeupEdgeCensusPair{}):
+			previous := schemaBeforeWorkbenchFrames(t, item.typ, schema)
+			sum := sha256.Sum256([]byte(previous))
+			got = hex.EncodeToString(sum[:])
+		}
 		if item.typ == reflect.TypeOf(tracequery.PerfQualitySummary{}) {
 			previous := perfQualitySchemaBeforeFrameStatuses(t, schema)
 			sum := sha256.Sum256([]byte(previous))

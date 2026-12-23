@@ -73,11 +73,28 @@ func (r *TCPDataRate) rates(duration, ticksPerMillisecond uint64) {
 	}
 }
 
-func (r *TCPThroughputResult) windows(ctx context.Context, streams []*tcpDirection, c tcpDataCapture) error {
-	ticksPerMillisecond := uint64(1000)
-	if c.unit == "nanoseconds" {
-		ticksPerMillisecond = 1000000
+func throughputTicksPerMillisecond(unit string) uint64 {
+	if unit == "nanoseconds" {
+		return 1_000_000
 	}
+	return 1000
+}
+
+// Total combines a single complete window, never a preview of the capture.
+// Recompute rates from integer counts using the same clock as each direction.
+func (w TCPThroughputWindow) Total(timeUnit string) TCPDataRate {
+	var total TCPDataRate
+	for _, d := range [...]TCPDataRate{w.Initiator, w.Peer, w.Unattributed} {
+		total.DataPackets += d.DataPackets
+		total.DataBytes += d.DataBytes
+		total.RepeatedBytes += d.RepeatedBytes
+	}
+	total.rates(w.ObservedDuration, throughputTicksPerMillisecond(timeUnit))
+	return total
+}
+
+func (r *TCPThroughputResult) windows(ctx context.Context, streams []*tcpDirection, c tcpDataCapture) error {
+	ticksPerMillisecond := throughputTicksPerMillisecond(c.unit)
 	r.WindowWidth = 5000 * ticksPerMillisecond
 	if len(streams) == 0 {
 		return nil

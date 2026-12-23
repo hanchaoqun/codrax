@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hanchaoqun/codrax/internal/tracefence"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -25,7 +26,7 @@ func CompleteRootCausesFromAnswerTable(report *types.TraceRootCauseReportV2, doc
 		if block.Kind != types.BlockTable || block.SystemGeneratedKind != types.AnswerSystemGeneratedBlockUnknown ||
 			strings.TrimSpace(block.Text) != "" ||
 			!strings.HasPrefix(block.Title, "链上根因") || len(block.Columns) < 4 ||
-			!slices.Equal(block.Columns[:4], []string{"座位", "线程", "类别", "有效归因"}) {
+			!slices.Equal(block.Columns[:4], []string{"座位", "线程", "类别", tracefence.ImpactCaliberEffectiveZH}) {
 			continue
 		}
 		for _, row := range block.Items {

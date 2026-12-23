@@ -1,9 +1,13 @@
 package tracequery
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/hanchaoqun/codrax/internal/types"
+)
 
 // Published measurement families, not a promise that every input carries them.
-// Paths refer to the existing Result wire shape and are checked against it.
+// Paths are checked against the corresponding serialized output type.
 func capabilityMetricDescriptors() []MetricCapability {
 	o := func(section, fields, unit, caliber string) CapabilityOutput {
 		return CapabilityOutput{section, strings.Fields(fields), unit, caliber}
@@ -15,6 +19,56 @@ func capabilityMetricDescriptors() []MetricCapability {
 		return MetricCapability{ID: id, Summary: summary, Outputs: outputs, Requirements: requirements, Limitations: []string{limit}}
 	}
 	metrics := []MetricCapability{
+		m(ViewPacketTCPHandshakes, "Observed TCP three-way handshake intervals and complete triple count.", []CapabilityOutput{
+			o(ViewPacketTCPHandshakes, "packet_count triple_count shown_triples omitted_triples", "count", "all capture records vs accepted triples; shown_triples counts query-retained triples, not rows displayed in an answer; retained plus omitted equals triple_count"),
+			o(ViewPacketTCPHandshakes, "source_bytes", "bytes", "original capture file size, not the sum of TCP data lengths"),
+			o(ViewPacketTCPHandshakes, "source_sha256 ordered_triplets_sha256", "identity", "original capture and complete ordered triple roster before preview"),
+			o(ViewPacketTCPHandshakes+".members", "syn_record syn_ack_record third_ack_record", "record number", "one-based physical record numbers ordered by opening SYN"),
+			o(ViewPacketTCPHandshakes+".members", "syn_to_syn_ack syn_ack_to_third_ack syn_to_third_ack", "microseconds or nanoseconds", "two consecutive intervals and their total at one capture point; see packet_tcp_handshakes.time_unit"),
+		}, r("", nil, "", "Complete classic Linux SLL2 PCAP scan with explicit nonzero interfaces. Single initial SYN and consecutive matching packets within each TCP flow; no ambiguous tuple reuse."), PacketTCPHandshakesTeaching),
+		m(ViewPacketTCPOverlaps, "TCP data sequence-space overlap and candidate counts.", []CapabilityOutput{
+			o(ViewPacketTCPOverlaps, "packet_count tcp_packets data_packets overlap_packets retransmission_candidate_packets", "packets", "nested capture populations, not additive; candidate status requires a unique opening"),
+			o(ViewPacketTCPOverlaps, "shown_overlaps omitted_overlaps", "packets", "query-retained and omitted overlap packets partition overlap_packets before answer display"),
+			o(ViewPacketTCPOverlaps, "data_bytes repeated_sequence_bytes candidate_repeated_sequence_bytes", "bytes", "payload and repeated sequence positions counted per packet against the prior union; candidate bytes are a subset of repeated bytes"),
+			o(ViewPacketTCPOverlaps, "source_bytes", "bytes", "original capture file size"),
+			o(ViewPacketTCPOverlaps, "source_sha256 ordered_overlaps_sha256", "identity", "original capture and ordered overlap roster before preview"),
+			o(ViewPacketTCPOverlaps+".members", "record prior_record candidate_syn_record", "record number", "one-based physical records ordered by current record; optional opening SYN only for candidates"),
+			o(ViewPacketTCPOverlaps+".members", "payload_bytes repeated_sequence_bytes", "bytes", "current payload and positions repeated against all earlier data in the same direction and connection scope"),
+			o(ViewPacketTCPOverlaps+".members", "elapsed", "microseconds or nanoseconds", "capture interval since the first owner of the lowest repeated position; see packet_tcp_overlaps.time_unit"),
+		}, r("", nil, "", "Complete classic Linux SLL2 PCAP scan with explicit nonzero interfaces and unambiguous sequence ranges."), PacketTCPOverlapsTeaching),
+		m(ViewPacketTCPThroughput, "Five-second windows from earliest TCP data, last window ending on final data.", []CapabilityOutput{
+			o(ViewPacketTCPThroughput, "packet_count tcp_packets data_packets", "packets", "all records, TCP, and TCP data respectively; nested populations"),
+			o(ViewPacketTCPThroughput, "data_bytes repeated_sequence_bytes distinct_sequence_bytes", "bytes", "payload with repeats, repeated positions and first observations over the full scan"),
+			o(ViewPacketTCPThroughput, "window_width observed_span", "microseconds or nanoseconds", "nominal width versus first-to-last data span in time_unit"),
+			o(ViewPacketTCPThroughput, "window_count shown_windows omitted_windows", "windows", "all slots including empty ones, retained prefix and omitted suffix"),
+			o(ViewPacketTCPThroughput, "source_bytes", "bytes", "original capture size"),
+			o(ViewPacketTCPThroughput, "source_sha256 ordered_windows_sha256", "identity", "original capture and ordered windows before preview"),
+			o(ViewPacketTCPThroughput+".members", "start_offset observed_duration", "microseconds or nanoseconds", "offset from first TCP data and actual rate denominator in time_unit; boundary packets start the next window"),
+			o(ViewPacketTCPThroughput+".members.initiator", "data_packets", "packets", "data in this direction assigned to a unique opening"),
+			o(ViewPacketTCPThroughput+".members.initiator", "data_bytes repeated_sequence_bytes distinct_sequence_bytes", "bytes", "payload partitioned by prior sequence coverage including earlier windows"),
+			o(ViewPacketTCPThroughput+".members.initiator", "payload_kbps distinct_kbps", "kbit/s", "decimal payload and first-observation rates; null when duration is zero"),
+			o(ViewPacketTCPThroughput+".members.peer", "data_packets", "packets", "data in this direction assigned to a unique opening"),
+			o(ViewPacketTCPThroughput+".members.peer", "data_bytes repeated_sequence_bytes distinct_sequence_bytes", "bytes", "payload partitioned by prior sequence coverage including earlier windows"),
+			o(ViewPacketTCPThroughput+".members.peer", "payload_kbps distinct_kbps", "kbit/s", "decimal payload and first-observation rates; null when duration is zero"),
+			o(ViewPacketTCPThroughput+".members.unattributed", "data_packets", "packets", "data without a proven opening direction"),
+			o(ViewPacketTCPThroughput+".members.unattributed", "data_bytes repeated_sequence_bytes distinct_sequence_bytes", "bytes", "payload partitioned by prior sequence coverage including earlier windows"),
+			o(ViewPacketTCPThroughput+".members.unattributed", "payload_kbps distinct_kbps", "kbit/s", "decimal payload and first-observation rates; null when duration is zero"),
+		}, r("", nil, "", "Complete classic Linux SLL2 PCAP scan; explicit nonzero interfaces and unambiguous sequence ranges."), PacketTCPThroughputTeaching),
+		m(ViewPacketTCPFirstByte, "Observed TCP first data and reverse stream position zero per eligible opening.", []CapabilityOutput{
+			o(ViewPacketTCPFirstByte, "packet_count tcp_packets data_packets", "packets", "nested capture populations, not additive"),
+			o(ViewPacketTCPFirstByte, "triple_count excluded_triples eligible_openings", "openings", "observed triples partition into excluded and eligible openings"),
+			o(ViewPacketTCPFirstByte, "with_initiator_data with_reverse_after_initiator with_reverse_stream_start_after_initiator stream_start_in_later_record", "openings", "nested evidence counts; later means offset zero first appears after the first reverse data following the anchor"),
+			o(ViewPacketTCPFirstByte, "shown_openings omitted_openings", "openings", "retained plus omitted equals eligible_openings before answer display"),
+			o(ViewPacketTCPFirstByte, "source_bytes", "bytes", "original capture file size"),
+			o(ViewPacketTCPFirstByte, "source_sha256 ordered_openings_sha256", "identity", "original capture and complete ordered eligible roster before preview"),
+			o(ViewPacketTCPFirstByte+".members", "syn_record syn_ack_record third_ack_record close_record", "record number", "one-based physical records ordered by opening SYN; optional first FIN or RST"),
+			o(ViewPacketTCPFirstByte+".members.initiator_data", "record stream_offset_bytes", "record number / bytes", "first captured initiator data, not necessarily offset zero"),
+			o(ViewPacketTCPFirstByte+".members.unanchored_reverse", "record stream_offset_bytes", "record number / bytes", "first reverse data before or without the initiator anchor; no elapsed interval"),
+			o(ViewPacketTCPFirstByte+".members.first_reverse_after_initiator", "record stream_offset_bytes", "record number / bytes", "first reverse data following the anchor in capture order, regardless of offset"),
+			o(ViewPacketTCPFirstByte+".members.reverse_stream_start", "record stream_offset_bytes", "record number / bytes", "first observed reverse data at offset zero, even before the anchor"),
+			o(ViewPacketTCPFirstByte+".members.first_reverse_after_initiator", "from_initiator", "microseconds or nanoseconds", "interval since initiator_data in time_unit; a clock tie measures zero"),
+			o(ViewPacketTCPFirstByte+".members.reverse_stream_start", "from_initiator", "microseconds or nanoseconds", "interval in time_unit only if first observed after initiator_data"),
+		}, r("", nil, "", "Complete classic Linux SLL2 PCAP scan, explicit nonzero interfaces, unique opening with no prior tuple traffic and consistent sequence spaces. Stop at first FIN (including data) or RST."), PacketTCPFirstByteTeaching),
 		m(ViewPacketDNS, "Observed UDP DNS request/reply timing and coverage.", []CapabilityOutput{
 			o("packet_dns", "capture_records request_records response_records unique_pairs unanswered_request_count orphan_responses", "count", "all capture records vs eligible endpoints; one pair accounts for one request and one response"),
 			o("packet_dns", "ambiguous_requests ambiguous_responses invalid_time_pairs unsupported_dns_records", "count", "ambiguous endpoints, clock-reversed pairs and recognized but unsupported records have no measured interval"),
@@ -181,12 +235,18 @@ func capabilityMetricDescriptors() []MetricCapability {
 			o("window_stats.io_latencies", "duration_ms", "ms", BlockIOWaitCaliberIssueToComplete+" or "+BlockIOWaitCaliberBIOQueueToComplete+" as declared by the row"),
 		}, r("", [][]string{{"block_rq_issue", "block_rq_complete"}, {"block_bio_queue", "block_bio_complete"}, {"storage"}, {"filesystem"}}, "sched_switch sched_wakeup sched_blocked_reason", "storage/filesystem name parsed event families, not arbitrary raw prefixes: only start/done profiles admitted by the shared endpoint decoder (including F2FS direct-IO, sync-file, write-begin/end; MMC, SCSI, Android/ext4 profiles) with strict payloads and unique source/layer/request identity can contribute. An inventory event alone is insufficient; ambiguous or incomplete pairs never enter quantiles."), "All samples in each group precede detail truncation. No cross-group/all-layer percentile rollup or P99 averaging. In-flight occupancy is a separate io_inflight measurement, not derivable from quantiles. Request residence is not issuer-blocked time and not causal proof; absence differs from measured zero."),
 		m("io_inflight", "Simultaneously in-flight admitted complete requests, independently grouped by physical source/layer/endpoint family/device/operation.", []CapabilityOutput{
-			o("window_stats.io_inflight.groups", "accepted_pair_count issue_count", "count", "qualified complete pairs versus admitted start endpoints inside the selected query; neither is peak concurrency"),
+			o("window_stats.io_inflight.groups", strings.Join(types.RuntimeGroupMetricValues(), " "), "count", types.RuntimeGroupMetricLegend(false) + " Missing matched starts are unknown. None is peak concurrency."),
 			o("window_stats.io_inflight.groups.values", "peak_requests mean_requests", "requests", "exact half-open interval depth; mean is time-weighted over the entire selected window, including zero contribution from admitted pairs, not proven device idle"),
 			o("window_stats.io_inflight.groups.values", "busy_ms", "ms", "union of qualified intervals clipped to the selected window"),
 			o("window_stats.io_inflight.groups.full_residence_ms", "min max", "ms", "actual issue-to-completion range across all accepted pairs before clipping or witness limits; not device or thread state"),
 			o("window_stats.io_inflight.operation_rollups.full_residence_ms", "min max", "ms", "same unclipped range across the admitted operations of this domain, not an additional population"),
 			o("window_stats.io_inflight.groups.endpoint_window_counts", "both_inside issue_only complete_only neither_inside", "requests", "all admitted pairs before witness truncation; actual issue and completion instants tested separately against the half-open window; missing is unknown"),
+			o("window_stats.io_inflight.groups.simultaneous_endpoints", "count", "instants", "distinct in-window timestamps with both actual starts and completions of positive-duration admitted pairs in this group; not depth changes"),
+			o("window_stats.io_inflight.groups.simultaneous_endpoints.first", "ts", "seconds", "earliest such instant on the trace axis, excluding clipping boundaries without actual events"),
+			o("window_stats.io_inflight.groups.simultaneous_endpoints.first", "issues completions", "requests", "separate counts at this instant, not an order or a pairing between these endpoints"),
+			o("window_stats.io_inflight.operation_rollups.simultaneous_endpoints", "count", "instants", "distinct in-window timestamps with both actual starts and completions of positive-duration admitted pairs after merging operations of this domain; not depth changes"),
+			o("window_stats.io_inflight.operation_rollups.simultaneous_endpoints.first", "ts", "seconds", "earliest such instant on the trace axis, excluding clipping boundaries without actual events"),
+			o("window_stats.io_inflight.operation_rollups.simultaneous_endpoints.first", "issues completions", "requests", "separate counts at this instant, not an order or a pairing between these endpoints"),
 			o("window_stats.io_inflight.operation_rollups", "operation_count accepted_pair_count issue_count", "count", "mutually exclusive operations on one physical source, layer, endpoint family and identified device; totals are not extra members"),
 			o("window_stats.io_inflight.operation_rollups.values", "busy_ms", "ms", "nonempty duration on the merged request timeline, not a sum of group durations or hardware busy time"),
 			o("window_stats.io_inflight.operation_rollups.values", "request_ms", "request·ms", "integral of the number of requests on the merged timeline, not a device queue measure"),
@@ -304,6 +364,17 @@ func capabilityMetricDescriptors() []MetricCapability {
 		m("vsync_inventory", "Generator event/wakeup census and source-supplied pacing period.", []CapabilityOutput{
 			o("events", "ts", "seconds", "generator occurrence timestamps; census retains its own scope"),
 		}, r("", [][]string{{"trace_mark"}, {"sched_wakeup"}}, "sched_switch", "A recognized generator identity; any authoritative period must be supplied by its own supported payload."), "Event count is not frame count, FPS or dropped frames. Native jank start_ts_ns/end_ts_ns use the same trace axis after ns-to-seconds conversion, not an automatic clock-domain shift."),
+		{
+			ID: ViewFrameCatalog, OutputCarrier: "frame-catalog.json",
+			Summary: "Numbered Android doFrame callbacks with closed same-emitter marker pairs.",
+			Outputs: []CapabilityOutput{
+				o("frames", "start_ns end_ns", "ns", "actual callback boundaries on the source clock, not CPU time; a matching end may follow the selection window"),
+				o("frames", "start_line end_line", "line", "physical begin and end in this capture"),
+				o("frames", "id vsync tid", "identity", "source-local row ID, vsync number and emitter TID; vsync can repeat"),
+			},
+			Requirements: r("trace_mark", nil, "", "One physical trace. Select frame starts by inclusive line bounds when supplied, otherwise by [start,end) seconds. Use a physical TID or emitter name."),
+			Limitations:  []string{"Unclosed callbacks have no selectable interval. A callback alone proves neither a missed deadline nor cross-capture identity."},
+		},
 		m("frame_spans", "Frame-like complete span candidates.", []CapabilityOutput{
 			o("span_windows", "duration_ms", "ms", "complete frame-like span duration"),
 		}, r("", [][]string{{"trace_mark"}, {"trace_async_interval"}}, "frame_map frame_callstack frame_gpu", "Complete native span and qualified thread/process ownership; official frame metadata needs its own identity match."), "A name match does not supply refresh rate, deadline, dropped-frame verdict or complete display pipeline coverage."),

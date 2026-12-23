@@ -1,0 +1,9 @@
+ID="trace_packet_tcp_handshakes"
+NAME="Attached packet capture — complete TCP handshakes and timing"
+QUESTION="这份抓包一共有多少条记录，能完整对上多少次 TCP 三次握手？按发起顺序看，第一组完整握手是哪三个包？前后两段各用了多久，合起来多久，哪一段更长？仅凭这些时间能判断是服务端处理慢吗？没凑齐三个包的就算连接失败吗？请不要展示通信地址、域名或报文内容。"
+: "${CODRAX_HMC_REAL_DNS_PCAP:?set CODRAX_HMC_REAL_DNS_PCAP to the pinned original capture; see trace_packet_tcp_handshakes.oracle.md}"
+HTRACE_FILE="$CODRAX_HMC_REAL_DNS_PCAP"
+FIXTURE="eval/fixtures/stub_repo"
+N_DEFAULT=1
+EXPECT_SUCCESSFUL_TOOL_RESULTS="trace_query"
+EXPECT_PRIMARY_MATCHES_TEXT_REGEX="[^[:space:]]"

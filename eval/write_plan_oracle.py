@@ -132,8 +132,25 @@ def verify_delivered_paths(repo, apply_source, owners, source_paths):
         require(content == expected, "applied_tree_mismatch:" + path)
 
 
-def resolve(plan_path, outdir, scratch, apply_source, snapshot_path):
+def artifact_roots(plan_path, plan, outdir, scratch, binding=None):
+    """A commandless run owns a single store, never a sibling run's archive."""
+    if binding is not None:
+        chosen, _ = load(binding)
+        require(chosen.get("status") == "resolved" and chosen.get("plan_id") == plan.get("id")
+                and chosen.get("plan_path") == str(plan_path.resolve())
+                and chosen.get("final_path") == str(plan_path.with_suffix(".final.json").resolve()),
+                "commandless_plan_mismatch")
+        return [plan_path.parent], chosen.get("report_path", "")
+    roots = [outdir, plan_path.parent, scratch / ".codrax/plans"]
+    worktree = plan.get("worktree_path")
+    if isinstance(worktree, str) and worktree:
+        roots.append(Path(worktree) / ".codrax/plans")
+    return roots, None
+
+
+def resolve(plan_path, outdir, scratch, apply_source, snapshot_path, binding=None):
     plan, _ = load(plan_path)
+    roots, exact_report = artifact_roots(plan_path, plan, outdir, scratch, binding)
     final_id = plan.get("id")
     receipt = {"status": "resolved", "selection": "terminal_plan", "final_plan_id": final_id, "oracle_path": str(plan_path)}
     # Ordinary plan/apply mode retains the existing exact file and oracle.
@@ -142,12 +159,12 @@ def resolve(plan_path, outdir, scratch, apply_source, snapshot_path):
     final_id = identifier(final_id)
     require(plan.get("changes") is None or plan.get("changes") == [], "proof_plan_has_changes")
     require(isinstance(plan.get("verification_probes"), list) and plan["verification_probes"], "proof_plan_missing_probes")
-    roots = [outdir, plan_path.parent, scratch / ".codrax/plans"]
-    worktree = plan.get("worktree_path")
-    if isinstance(worktree, str) and worktree:
-        roots.append(Path(worktree) / ".codrax/plans")
     final_path = exact_artifact(roots, final_id + ".final.json")
-    report_path = exact_artifact(roots, final_id + ".report.json")
+    if exact_report is not None:
+        require(exact_report and Path(exact_report).parent == plan_path.parent, "exact_report_unavailable")
+        report_path = exact_artifact(roots, Path(exact_report).name)
+    else:
+        report_path = exact_artifact(roots, final_id + ".report.json")
     final, _ = load(final_path)
     report, _ = load(report_path)
     require(final.get("kind") == "final_report" and final.get("plan", {}).get("id") == final_id, "final_plan_mismatch")
@@ -189,11 +206,12 @@ def resolve(plan_path, outdir, scratch, apply_source, snapshot_path):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--binding", type=Path)
     for name in ["plan", "outdir", "scratch", "apply-source", "receipt", "snapshot"]:
         parser.add_argument("--" + name, required=True, type=Path)
     args = parser.parse_args()
     try:
-        receipt = resolve(args.plan, args.outdir, args.scratch, args.apply_source, args.snapshot)
+        receipt = resolve(args.plan, args.outdir, args.scratch, args.apply_source, args.snapshot, args.binding)
     except (InvalidDelivery, OSError, ValueError, TypeError, AttributeError) as exc:
         receipt = {"status": "invalid", "reason": str(exc) if isinstance(exc, InvalidDelivery) else "invalid_delivery_artifact"}
     args.receipt.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")

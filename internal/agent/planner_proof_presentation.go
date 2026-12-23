@@ -14,6 +14,16 @@ type plannerProofPresentation struct {
 	grant *types.NativeTestRegistrationAuthorization
 }
 
+// A closed read budget does not change the proof routes. Recheck the
+// dispatch on each turn: the grant may have been revoked since the prompt.
+func plannerRegistrationAvailable(ctx *types.AgentContext) bool {
+	if ctx == nil || ctx.Mutable == nil {
+		return false
+	}
+	proof := currentPlannerProofPresentation(ctx, ctx.Mutable.WriteWorkflowRun())
+	return proof != nil && proof.grant != nil
+}
+
 func plannerNativeRegistrationFor(ctx *types.AgentContext, run *types.WriteWorkflowRun) *types.NativeTestRegistrationAuthorization {
 	if ctx == nil || ctx.Mutable == nil || run == nil || ctx.RepoRoot == "" {
 		return nil
@@ -45,6 +55,18 @@ func (v *plannerProofPresentation) ownsCriterion(row string) bool {
 	return false
 }
 
+func (v *plannerProofPresentation) reviewedAssertionsVisible() bool {
+	if v.grant == nil || v.grant.AssertionRepairOnly() {
+		return false
+	}
+	for _, row := range v.batch.SuccessCriteria {
+		if c, ok := types.ParseProofBehaviorCriterion(row); ok && v.grant.ReviewedAssertion(c.Ref) != types.ReviewedAssertionUnknown {
+			return true
+		}
+	}
+	return false
+}
+
 // Only a controller-shaped behavior obligation for an exact contract in the
 // private grant gets a more specific evidence requirement. An unrecognized
 // or probe-only row keeps its original wording. No task or answer prose is
@@ -64,6 +86,19 @@ func (v *plannerProofPresentation) criterion(row string) string {
 			fields[required] = "fresh_verification_evidence_required=true"
 			if contract.CommandObservation != nil {
 				fields[required] = "independent_command_receipt_required=true"
+			} else if v.grant.AssertionRepairOnly() && !slices.Contains(v.grant.AssertionRepairRefs(), id) {
+				fields[required] = "outside_registration_scope=true"
+			} else if !v.grant.AssertionRepairOnly() {
+				switch v.grant.ReviewedAssertion(id) {
+				case types.ReviewedSourceUnresolved:
+					fields[required] = "source_line_unresolved=true"
+				case types.ReviewedProbeAssertion:
+					fields[required] = "probe_assertion_unverified=true"
+				case types.ReviewedNativeAssertion:
+					fields[required] = "native_assertion_unverified=true"
+				case types.ReviewedAssertionUnbound:
+					fields[required] = "assertion_unbound=true"
+				}
 			}
 			// Older criteria use evidence_ref as the obligation ID. Only
 			// the current grant can supply the actual source coordinate.
@@ -78,7 +113,11 @@ func (v *plannerProofPresentation) criterion(row string) string {
 				if criterion.Legacy {
 					out = append(out, "contract_ref="+id)
 				}
-				fields = append(out, "source_ref="+contract.EvidenceRef)
+				if v.grant.ReviewedAssertion(id) == types.ReviewedSourceUnresolved {
+					fields = append(out, "original_source_ref="+contract.EvidenceRef)
+				} else {
+					fields = append(out, "source_ref="+contract.EvidenceRef)
+				}
 			}
 			if c := contract.Comparator; contract.CommandObservation == nil && c != nil && c.Relation == types.WriteBehaviorComparatorSameAs && c.EvidenceRef != contract.EvidenceRef {
 				if _, ok := types.ParseAnswerSourceLocationSurface(c.EvidenceRef); ok {

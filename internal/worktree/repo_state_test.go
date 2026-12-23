@@ -8,6 +8,50 @@ import (
 	"testing"
 )
 
+func TestIsCodraxRuntimeIgnoreAppend(t *testing.T) {
+	const block = codraxGitignoreHeader + "\n.codrax/\n"
+	for _, tc := range []struct{ name, before, suffix string }{
+		{"create", "", block},
+		{"empty-file", "", block},
+		{"lf", "build/\n", "\n" + block},
+		{"crlf", "build/\r\n", "\n" + block},
+		{"no-final-newline", "build/", "\n\n" + block},
+		{"comment", "# .codrax/\n", "\n" + block},
+		{"already-present", ".codrax/\r\n", ""},
+		{"already-generated", block, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, ".gitignore")
+			before := []byte(tc.before)
+			if tc.name != "create" {
+				if err := os.WriteFile(path, before, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := EnsureCodraxGitignore(root); err != nil {
+				t.Fatal(err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || string(after) != tc.before+tc.suffix {
+				t.Fatalf("unexpected .gitignore %q: %v", after, err)
+			}
+			if IsCodraxRuntimeIgnoreAppend(before, after) != (tc.suffix != "") {
+				t.Fatal("misclassified the actual writer result")
+			}
+			for _, other := range []string{
+				tc.before, tc.before + ".codrax/\n", string(after) + "other/\n",
+				string(after) + "\n" + block, "custom/\n" + tc.suffix,
+				strings.ReplaceAll(string(after), "\n", "\r\n"),
+			} {
+				if IsCodraxRuntimeIgnoreAppend(before, []byte(other)) {
+					t.Errorf("accepted non-writer change to %q", other)
+				}
+			}
+		})
+	}
+}
+
 // TestDetectRepoState_Ready covers the happy path: a freshly inited
 // repo with one commit returns RepoReady.
 func TestDetectRepoState_Ready(t *testing.T) {

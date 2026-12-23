@@ -40,6 +40,7 @@ func renderExtractorNativeFactHandoff(ctx *types.AgentContext, reason string, fa
 	nativeReferencesCurrent := types.InvestigationNativeRowReferencesCurrent(h, view.RuntimeMeasurementContract)
 	// Only source-owned coordinates may reuse unused lifecycle bytes.
 	// A short rationale does not increase the advisory prose allowance.
+	contexts := investigationNativeReferenceContexts(h, view.RuntimeMeasurementContract)
 	preview := previewInvestigationFactNarrativeWithRowSpace(h, 900, max(0, limit-len(reason)), func(s string) string {
 		s = sanitizePriorDraftForSummary(sanitizeAggregateExcludedCandidatesForPrompt(ctx, s, facts))
 		if len(h.InterpretationUnits) == 0 {
@@ -50,10 +51,13 @@ func renderExtractorNativeFactHandoff(ctx *types.AgentContext, reason string, fa
 			s = sanitizeExtractorStageHandoffText(s)
 		}
 		return s
-	}, nativeReferencesCurrent, investigationNativeReferenceContexts(h, view.RuntimeMeasurementContract), investigationFactSources(ctx, selected), nil)
+	}, nativeReferencesCurrent, contexts, investigationFactSources(ctx, selected), nil)
 	if preview.indexOnly {
 		fmt.Fprintf(&b, "- Investigation follow-up index: %s\n", preview.text)
 	} else if preview.text != "" {
+		if nativeReferencesCurrent && !preview.sanitized {
+			b.WriteString(investigationCitationLegend(contexts, preview.shown, 900-preview.publishedBytes))
+		}
 		fmt.Fprintf(&b, "- Independent interpretation (model-authored advisory; typed evidence remains authoritative): %s\n", preview.text)
 	}
 	return b.String()

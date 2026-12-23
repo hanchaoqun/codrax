@@ -21,12 +21,27 @@ func buildWriteContextPackPromptSection(ctx *types.AgentContext, consumer types.
 		proof = currentPlannerProofPresentation(ctx, run)
 	}
 	if consumer == types.WriteConsumerController || consumer == types.WriteConsumerPlanner || consumer == types.WriteConsumerVerifier {
+		// The controller already sees these exact specifications in its
+		// uncapped task section. An older declaration in the retained pack
+		// must not compete with the current generation or its receipt.
+		var controllerCommands map[string]bool
+		if consumer == types.WriteConsumerController && ctx.Mutable.WriteAnalysisIR() != nil {
+			controllerCommands = make(map[string]bool)
+			for _, c := range writeControllerContractGeneration(ctx).Contracts {
+				if c.CommandObservation != nil && c.ID != "" {
+					controllerCommands[c.ID] = true
+				}
+			}
+		}
 		// These observations have a separately bounded, plan-bound section.
 		// Do not duplicate it or revive superseded/foreign observations in
 		// the ordinary top-N view. The stored pack remains unchanged.
 		filtered := *pack
 		filtered.Items = nil
 		for _, item := range pack.Items {
+			if item.Kind == "behavior_contract" && controllerCommands[item.SourceID] {
+				continue
+			}
 			if item.Kind == "verification_probe_execution_observation" ||
 				(item.Kind == "verification_failure_observation" && consumer != types.WriteConsumerVerifier) {
 				continue

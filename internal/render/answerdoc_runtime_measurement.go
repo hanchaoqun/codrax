@@ -68,7 +68,26 @@ func renderV2RuntimeMeasurementData(b *strings.Builder, block types.AnswerBlock,
 		}
 	}
 	b.WriteByte('\n')
-	for _, note := range table.Notes {
+	notes := table.Notes
+	if placement.detailNotes != nil {
+		notes = placement.detailNotes
+		if lang == answerDocLangZH {
+			b.WriteString("各组的逐行说明见上表对应行。\n\n")
+		} else {
+			b.WriteString("See the corresponding rows of the preceding table for each group's details.\n\n")
+		}
+	}
+	for i, note := range notes {
+		if i >= placement.queryStart && i < placement.queryStart+placement.queryCount {
+			if i == placement.queryStart {
+				if lang == answerDocLangZH {
+					b.WriteString("配对统计见上方同次查询的首份同类说明。\n\n")
+				} else {
+					b.WriteString("See the first pairing counts above for this query and request family.\n\n")
+				}
+			}
+			continue
+		}
 		b.WriteString(measurementPlainText(note))
 		b.WriteString("\n\n")
 	}

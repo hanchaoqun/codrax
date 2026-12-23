@@ -14,6 +14,7 @@ const (
 
 func traceQueryDescriptionBeforeResidenceEvolution(t *testing.T, description string) string {
 	t.Helper()
+	description = traceQueryDescriptionBeforeGroupWindowEvolution(t, description)
 	if strings.Count(description, ioUnionExample) != 1 || strings.Contains(description, oldIOExample) {
 		t.Fatal("expected only the reviewed in-flight reader example")
 	}

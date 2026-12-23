@@ -36,10 +36,10 @@ func writeRequestedInvocationsSchema() map[string]any {
 		}
 	}
 	return map[string]any{"type": "array", "maxItems": writeInvocationCountLimit, "x-codrax-exact-shape": true,
-		"description": "Declare each separately requested command once: argv is an array starting with the program, not a shell wrapper. A direct function call is a behavior check, not another process. Use run_existing_test for file-selected tests; omit your chosen test runner and its runner-only stdout/exit contracts. " + types.WriteCommandReportTeaching + " This is not authorization or execution; only a matching independent receipt could establish the outcome, not a suite or probe. Optional command_request_literal: target=one channel contract ID, note=one complete verbatim command from the current request (prefer a code span or standalone line). Only a same-fragment cd DIR && command also attests a literal directory mention. For a separate process outcome with unclear argv/cwd keep that contract and add a constraint with kind=unresolved_command_request instead, target=its stdout or command_result contract ID, note=one exact current-request excerpt; do not guess argv.",
+		"description": "Declare each separately requested command once: argv is an array starting with the program, not a shell wrapper. Use run_existing_test for file-selected tests; omit your chosen test runner and its runner-only stdout/exit contracts. " + types.WriteCommandReportTeaching + " This is not authorization or execution; only a matching independent receipt could establish the outcome, not a suite or probe. See top-level constraints for optional citations or unresolved commands.",
 		"items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"argv", "working_dir"}, "anyOf": []map[string]any{{"required": []string{"stdout_contract_ref"}}, {"required": []string{"exit_code_contract_ref"}}},
 			"properties": map[string]any{
-				"argv":                   map[string]any{"type": "array", "minItems": 1, "maxItems": writeInvocationArgLimit, "items": map[string]any{"type": "string"}},
+				"argv":                   map[string]any{"type": "array", "minItems": 1, "maxItems": writeInvocationArgLimit, "items": map[string]any{"type": "string"}, "description": "Program and exact argument values. Quoting used to group words belongs in a verbatim citation, not in the argument value."},
 				"working_dir":            map[string]any{"type": "string", "description": "Canonical repository-relative directory; use . for its root."},
 				"stdout_contract_ref":    channel("ID of the stdout or command_result contract."),
 				"exit_code_contract_ref": channel("ID of the command_result contract for exit status."),
@@ -47,17 +47,16 @@ func writeRequestedInvocationsSchema() map[string]any {
 	}
 }
 
-// Lower report declarations before binding so origin, budget, calibration,
-// retries and execution use the same contracts as explicit comparisons.
-// Never edit an existing contract: the binder rejects duplicate IDs.
-func decodeWriteRequestedInvocations(raw json.RawMessage, contracts *[]types.WriteBehaviorContract) ([]writeRequestedInvocation, error) {
+// Keep generated reports separate until their ownership is unambiguous.
+// A generated row has no behavior_contracts[] address in the input.
+func decodeWriteRequestedInvocations(raw json.RawMessage) ([]writeRequestedInvocation, []types.WriteBehaviorContract, error) {
 	if len(raw) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	// In particular, reject nulls before decoding into Go strings.
 	schema, _ := json.Marshal(writeRequestedInvocationsSchema())
 	if err := toolparam.Validate(raw, schema); err != nil {
-		return nil, fmt.Errorf("command_invocations: %w", err)
+		return nil, nil, fmt.Errorf("command_invocations: %w", err)
 	}
 	var wire []struct {
 		Argv       []string        `json:"argv"`
@@ -66,7 +65,7 @@ func decodeWriteRequestedInvocations(raw json.RawMessage, contracts *[]types.Wri
 		ExitCode   json.RawMessage `json:"exit_code_contract_ref"`
 	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	specs := make([]writeRequestedInvocation, len(wire))
 	var reports []types.WriteBehaviorContract
@@ -87,7 +86,7 @@ func decodeWriteRequestedInvocations(raw json.RawMessage, contracts *[]types.Wri
 			}
 			if ch.input[0] == '"' {
 				if err := json.Unmarshal(ch.input, ch.ref); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				continue
 			}
@@ -95,7 +94,7 @@ func decodeWriteRequestedInvocations(raw json.RawMessage, contracts *[]types.Wri
 				ID string `json:"report_as"`
 			}
 			if err := json.Unmarshal(ch.input, &decl); err != nil || decl.ID == "" || strings.TrimSpace(decl.ID) != decl.ID {
-				return nil, fmt.Errorf("command_invocations[%d].%s_contract_ref.report_as needs a fresh ID without outer whitespace", i, ch.channel)
+				return nil, nil, fmt.Errorf("command_invocations[%d].%s_contract_ref.report_as needs a fresh ID without outer whitespace", i, ch.channel)
 			}
 			*ch.ref = decl.ID
 			if s.inlineReports == nil {
@@ -108,26 +107,17 @@ func decodeWriteRequestedInvocations(raw json.RawMessage, contracts *[]types.Wri
 			})
 		}
 	}
-	*contracts = append(*contracts, reports...)
-	return specs, nil
+	return specs, reports, nil
 }
 
-func bindWriteRequestedInvocations(contracts []types.WriteBehaviorContract, specs []writeRequestedInvocation) error {
+func validateWriteInvocationSpecs(specs []writeRequestedInvocation, contracts []types.WriteBehaviorContract) error {
 	if len(specs) > writeInvocationCountLimit {
 		return fmt.Errorf("command_invocations exceeds the %d-entry budget", writeInvocationCountLimit)
 	}
-	byID := make(map[string][]int)
 	for i, c := range contracts {
 		if c.CommandObservation != nil {
 			return fmt.Errorf("behavior_contracts[%d].command_observation is producer-owned; use command_invocations", i)
 		}
-		// Include generated IDs in the collision check, but do not let a
-		// declaration point at an implicitly generated contract.
-		id := strings.TrimSpace(c.ID)
-		if id == "" {
-			id = fmt.Sprintf("contract-%d", i+1)
-		}
-		byID[id] = append(byID[id], i)
 	}
 	seen := map[string]bool{}
 	for i, s := range specs {
@@ -152,7 +142,112 @@ func bindWriteRequestedInvocations(contracts []types.WriteBehaviorContract, spec
 		if s.StdoutRef == "" && s.ExitCodeRef == "" {
 			return fmt.Errorf("command_invocations[%d] needs a stdout_contract_ref or exit_code_contract_ref", i)
 		}
-		for _, binding := range []struct{ channel, ref string }{{types.WriteCommandStdout, s.StdoutRef}, {types.WriteCommandExitCode, s.ExitCodeRef}} {
+	}
+	return nil
+}
+
+func (s writeRequestedInvocation) channels() [2]struct{ channel, ref string } {
+	return [2]struct{ channel, ref string }{{types.WriteCommandStdout, s.StdoutRef}, {types.WriteCommandExitCode, s.ExitCodeRef}}
+}
+
+// Include generated IDs in the collision check, but do not let a
+// declaration point at an implicitly generated contract.
+func writeInvocationContractIndex(contracts []types.WriteBehaviorContract) map[string][]int {
+	byID := make(map[string][]int)
+	for i, c := range contracts {
+		id := strings.TrimSpace(c.ID)
+		if id == "" {
+			id = fmt.Sprintf("contract-%d", i+1)
+		}
+		byID[id] = append(byID[id], i)
+	}
+	return byID
+}
+
+// Report all affected channels in one retry, using only original wire
+// addresses. Never echo proposal values or resolve duplicates by dropping
+// operands. One string link to one explicitly named contract is legitimate.
+func writeInvocationOwnershipRepair(specs []writeRequestedInvocation, contracts []types.WriteBehaviorContract, constraints []emitWriteAnalysisConstraint) *types.ToolRepair {
+	if len(specs) == 0 {
+		return nil
+	}
+	byID := writeInvocationContractIndex(contracts)
+	type claim struct {
+		field  string
+		inline bool
+	}
+	claimed := map[string]claim{}
+	var fields, problems []string
+	omitted := 0
+	add := func(left, right string) {
+		if len(problems) >= 2*writeInvocationCountLimit {
+			omitted++
+			return
+		}
+		for _, path := range []string{left, right} {
+			if !slices.Contains(fields, path) {
+				fields = append(fields, path)
+			}
+		}
+		problems = append(problems, left+" conflicts with "+right)
+	}
+	for i, s := range specs {
+		for _, b := range s.channels() {
+			if b.ref == "" {
+				continue
+			}
+			field := fmt.Sprintf("command_invocations[%d].%s_contract_ref", i, b.channel)
+			inline := s.inlineReports[b.channel]
+			if inline {
+				field += ".report_as"
+			}
+			if first, ok := claimed[b.ref]; ok {
+				add(field, first.field)
+				// A string reference can precede a conflicting inline
+				// declaration. Include the explicit ID in that order too.
+				if !inline || first.inline {
+					continue
+				}
+			}
+			claimed[b.ref] = claim{field, inline}
+			owners := byID[b.ref]
+			if !inline && len(owners) == 1 && contracts[owners[0]].ID == b.ref {
+				continue
+			}
+			for _, index := range owners {
+				add(field, fmt.Sprintf("behavior_contracts[%d].id", index))
+			}
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	// A copied example target would immediately cause a second rejection.
+	// Use the wire indices, not the compacted constraint roster.
+	for i, c := range constraints {
+		if strings.TrimSpace(c.Kind) == writeConstraintCommandLiteral && claimed[strings.TrimSpace(c.Target)].field == "" {
+			if len(problems) >= 2*writeInvocationCountLimit {
+				omitted++
+				continue
+			}
+			field := fmt.Sprintf("constraints[%d].target", i)
+			fields = append(fields, field)
+			problems = append(problems, field+" must cite an actual channel ID for command_request_literal")
+		}
+	}
+	if omitted != 0 {
+		problems = append(problems, fmt.Sprintf("%d additional conflicts omitted", omitted))
+	}
+	return &types.ToolRepair{
+		Code: "write_command_channel_conflict", Fields: fields,
+		Hint: strings.Join(problems, "; ") + ". Use a distinct ID per channel. For report only keep report_as and remove only its duplicate report row. For a requested comparison keep the matching explicit contract, operator and expected bytes; replace the whole channel object with its string ID. If the ID belongs to another check or is implicit, use a fresh ID. Preserve caller checks separately from processes.",
+	}
+}
+
+func bindWriteRequestedInvocations(contracts []types.WriteBehaviorContract, specs []writeRequestedInvocation) error {
+	byID := writeInvocationContractIndex(contracts)
+	for i, s := range specs {
+		for _, binding := range s.channels() {
 			if binding.ref == "" {
 				continue
 			}
@@ -248,6 +343,9 @@ func UnbindWriteRequestedInvocationsForRetry(contracts []types.WriteBehaviorCont
 	check := slices.Clone(contracts)
 	for i := range check {
 		check[i].CommandObservation = nil
+	}
+	if err := validateWriteInvocationSpecs(specs, check); err != nil {
+		return nil, err
 	}
 	if err := bindWriteRequestedInvocations(check, specs); err != nil {
 		return nil, err

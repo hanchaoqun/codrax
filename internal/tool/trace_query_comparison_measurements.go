@@ -8,6 +8,32 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+// Comparison operands belong to the query, not to whichever view happened
+// to publish first. Appending to a measurement record after its producer
+// sealed it would invalidate both endpoint and display-equivalence proofs.
+// Require the same source and scope witness as before. The independent row
+// gets the query's normal provenance, capacity and native publication seal,
+// but no measurement-table, completion or causal authority.
+func appendTraceComparisonObservation(rows []types.ObservationRecord, result tracequery.Result, ref types.ObservationSourceRef, scope, at string) []types.ObservationRecord {
+	for i := range rows {
+		if rows[i].SourceRef.Path != ref.Path || rows[i].SourceRef.QueryScopeID != ref.QueryScopeID {
+			continue
+		}
+		measurements := traceQueryComparisonMeasurements(result, ref)
+		if len(measurements) == 0 {
+			break
+		}
+		const predicate = types.TraceComparisonOperandsPredicate
+		return append(rows, types.ObservationRecord{
+			ID: "trace_query:" + scope + "#" + predicate, Origin: types.AnswerEvidenceOriginRuntimeArtifact,
+			Producer: "trace_query", Role: types.AnswerAggregateRoleSupportingCoverage,
+			SourceRef: ref, Scope: scope, ObservedAt: at, Predicate: predicate,
+			TraceComparisonMeasurements: measurements,
+		})
+	}
+	return rows
+}
+
 // Publish operands from the native result already in memory. Only single
 // physical captures have source-local lines in this comparison contract.
 func traceQueryComparisonMeasurements(result tracequery.Result, ref types.ObservationSourceRef) []types.TraceComparisonMeasurement {

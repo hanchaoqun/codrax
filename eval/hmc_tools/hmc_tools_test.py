@@ -32,12 +32,17 @@ FAKE_RUN_SH = r"""#!/bin/bash
 # CODRAX_PROVIDER_ARGS_RAW, EVAL_RESULTS_ROOT, one product entry per run.
 set -u
 MODE=""; REQUIRED=""
+reviewed_input="${CODRAX_EVAL_OBSERVE_COMMAND:-}"
+unset CODRAX_EVAL_OBSERVE_COMMAND
 source "$1"; N="$2"
 [[ "$N" == "1" ]] || { echo "unexpected N=$N" >&2; exit 2; }
 out="$EVAL_RESULTS_ROOT/$ID-20260101-000000"; mkdir -p "$out/run-1.logs"
 [[ -n "$REQUIRED" ]] && { echo "SKIP missing:$REQUIRED" >"$out/run-1.verdict"; exit 0; }
 read -r -a providers <<<"$CODRAX_PROVIDER_ARGS_RAW"
 extra=(); [[ "$MODE" == "apply" ]] && extra=(--mode=write)
+if [[ "$MODE" == "apply" && -n "$reviewed_input" ]]; then
+  extra+=(--observe-command "$reviewed_input")
+fi
 "$CODRAX_BIN" "${providers[@]}" --repo . --branch main ${extra[@]+"${extra[@]}"} \
   --log-dir "$out/run-1.logs" --request "$QUESTION" >"$out/run-1.out" 2>&1
 if [[ "${TWO_LANES:-}" == "1" ]]; then  # plan lane then apply lane of one run
@@ -281,7 +286,7 @@ class Seal(Base):
 
 
 class LaunchAndOverlap(Base):
-    def launch(self, repo, root, b_case="b.case", extra=()):
+    def launch(self, repo, root, b_case="b.case", extra=(), env=None):
         stub = os.path.join(self.tmp, "stub-codrax")
         if not os.path.exists(stub):
             write(stub, STUB_BIN, 0o700)
@@ -289,7 +294,60 @@ class LaunchAndOverlap(Base):
                    "--case", "A=" + os.path.join(repo, "eval", "cases", "a.case"),
                    "--case", "B=" + os.path.join(repo, "eval", "cases", b_case),
                    "--bin", stub, "--providers-args", "--providers /nonexistent/providers.yaml",
-                   "--timeout", "60", "--barrier-timeout", "10", *extra)
+                   "--timeout", "60", "--barrier-timeout", "10", *extra, env=env)
+
+    def test_observe_command_preflight_refuses_before_creating_root(self):
+        repo, root = self.repo(), os.path.join(self.tmp, "positive")
+        key = "CODRAX_EVAL_OBSERVE_COMMAND"
+        spec = '["nested dir","stub","a=b"]'
+        good = ("--env", "B:" + key + "=" + spec)
+        wrong = ("--env", "A:" + key + "=" + spec)
+        shared = ("--env", key + "=" + spec)
+        required = ("--require-observe-command", "B")
+        ambient = dict(os.environ, **{key: spec})
+        for extra in ((), wrong, shared, good + shared, shared + good, wrong + good, good + good,
+                      good + required, good + ("--require-observe-command", "A"),
+                      good + ("--providers-args", "--providers stub --observe-command=other")):
+            with self.subTest(extra=extra):
+                code, _, err = self.launch(repo, root, extra=required + extra, env=ambient)
+                self.assertEqual(code, 2, err)
+                self.assertIn(key, err)
+                self.assertFalse(os.path.exists(root))
+
+        for bad in ("", "not JSON", "null", "[]", '["."]', '{"cwd":".","argv":["stub"]}',
+                    '[".","stub",null]', '[".","stub",1]', '[".","stub",["a"]]', '[".","stub"] true',
+                    '["","stub"]', '["../x","stub"]', '["a/./b","stub"]', '["/tmp","stub"]',
+                    '[".",""]', '[".","  "]', '[".","./stub"]', '[".","-c"]',
+                    r'[".","stub","\u0000"]', r'[".","stub","\ud800"]',
+                    json.dumps([".", "stub"] + [""] * 64), json.dumps([".", "stub", "x" * 16384])):
+            with self.subTest(value=bad[:50]):
+                code, _, err = self.launch(repo, root, extra=required + ("--env", "B:" + key + "=" + bad))
+                self.assertEqual(code, 2, err[:200])
+                self.assertIn(key, err)
+                self.assertFalse(os.path.exists(root))
+
+    def test_observe_command_is_explicit_exact_and_side_local(self):
+        repo = self.repo()
+        key = "CODRAX_EVAL_OBSERVE_COMMAND"
+        spec = '["nested dir", "stub", "a=b", "", "空 格"]'
+        ambient = dict(os.environ, **{key: '[".","unrequested"]'})
+        for label, extra in (("positive", ("--require-observe-command", "B", "--env", "B:" + key + "=" + spec)),
+                             ("negative", ())):
+            root = os.path.join(self.tmp, label)
+            code, text, err = self.launch(repo, root, extra=extra, env=ambient)
+            self.assertEqual(code, 0, text + err)
+            intent = c.load_json(os.path.join(root, "launch-intent-v1.json"))
+            self.assertEqual(intent.get("require_observe_command"), "B" if label == "positive" else None)
+            for side in "AB":
+                receipt = c.load_json(os.path.join(root, "launch-%s-v1-receipt.json" % side))
+                argv = c.load_json(os.path.join(root, "barrier", side + ".json"))["argv"]
+                if label == "positive" and side == "B":
+                    self.assertEqual(receipt["env"][key], spec)
+                    self.assertEqual(argv.count("--observe-command"), 1)
+                    self.assertEqual(argv[argv.index("--observe-command") + 1], spec)
+                else:
+                    self.assertNotIn(key, receipt["env"])
+                    self.assertNotIn("--observe-command", argv)
 
     def test_two_cases_once_each_behind_one_barrier(self):
         repo, root = self.repo(), os.path.join(self.tmp, "batch")

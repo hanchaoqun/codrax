@@ -4690,13 +4690,12 @@ func runtimeTraceProjectionLeadFrameCausalityUnproven(projection types.TraceCaus
 	// a tool-level fold must not flip the headline while the sidecar keeps
 	// the candidate's own verdict; §40.28 ② 两面同真值).
 	node := runtimeTraceProjRawNode(projection, lead)
-	return tracefinding.SeatFrameCausalityAuthority(authority).NodeQualifier(*node) == types.TraceCausalQualifierFrameUnproven
+	return tracefinding.SeatFrameCausalityAuthority(authority).NodeQualifier(node) == types.TraceCausalQualifierFrameUnproven
 }
 
-// runtimeTraceProjRawNodeEvidenceIDs resolves the compiled projection node
-// behind a tree lead by its EvidenceID and returns that node's evidence set;
-// a lead with no compiled twin (tree-only fold rows) falls back to its own ids.
-func runtimeTraceProjRawNode(projection types.TraceCausalProjection, lead *types.TraceCausalProjectionNode) *types.TraceCausalProjectionNode {
+// runtimeTraceProjRawNode returns the compiled evidence for the first matching
+// lane, or the tree lead itself if it has no compiled twin.
+func runtimeTraceProjRawNode(projection types.TraceCausalProjection, lead *types.TraceCausalProjectionNode) types.TraceCausalProjectionNode {
 	want := strings.TrimSpace(lead.EvidenceID)
 	lanes := [][]types.TraceCausalProjectionNode{
 		projection.PrimaryRootCauses, projection.RankedSeats, projection.OnChainCauses,
@@ -4709,11 +4708,11 @@ func runtimeTraceProjRawNode(projection types.TraceCausalProjection, lead *types
 				if strings.TrimSpace(lane[i].EvidenceID) != want {
 					continue
 				}
-				return &lane[i]
+				return lane[i]
 			}
 		}
 	}
-	return lead
+	return *lead
 }
 
 type runtimeTraceCoverageAuthorityBoundary struct {
@@ -7526,11 +7525,13 @@ func materializeRuntimeTraceSemanticSpanTableBlock(doc *types.AnswerDocumentV2, 
 	// The two tables share the sentence that explains their columns; only the
 	// opening, which says what the rows are, differs.
 	text := "trace 中的确定性语义优化阶段(类校验/JIT编译/着色器编译/运行时编译/纹理上传/GC暂停等)"
-	columnsText := ":每行分别列出原始窗内墙钟与" + tracefence.OptimizationPotentialZH + "；后者仅在存在精确链上归因时发布。链上归因不能证明整段耗时都可消除。时长与 E# 证据均可经证据索引定位到 trace 行号区间。"
+	// The overview already discloses the model's limits through
+	// tracefence.OptimizationMeaningZH/EN. Keep the table on its two rulers.
+	columnsText := ":每行分别列出原始窗内墙钟与" + tracefence.OptimizationPotentialZH + "；后者仅在存在精确链上归因时发布。时长与 E# 证据均可经证据索引定位到 trace 行号区间。"
 	if !zh {
 		title = tracefence.SectionOptimizationEN
 		text = "Deterministic semantic optimization stages found in the trace (class verification, JIT, shader or runtime compilation, texture upload, and explicit GC pauses)"
-		columnsText = ": each row separates raw in-window wall time from " + tracefence.OptimizationPotentialEN + "; the latter is published only when precise on-chain attribution is available. Attribution alone does not establish that the entire duration can be eliminated. Durations and E# tags resolve to trace line spans via the evidence index."
+		columnsText = ": each row separates raw in-window wall time from " + tracefence.OptimizationPotentialEN + "; the latter is published only when precise on-chain attribution is available. Durations and E# tags resolve to trace line spans via the evidence index."
 	}
 	if waits {
 		title = tracefence.SectionRecordedWaitZH

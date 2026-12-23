@@ -103,6 +103,26 @@ func TestHMC404PublicNativeRowRepairs(t *testing.T) {
 		first = append(first, issue{0, 0, member.View, "duplicate_row", &four, &i})
 	}
 	reject(submit(both, unit(compound)), "invalid_unit_shape", len(compound.RowIndices)-1-len(first), first...)
+	// The address space belongs to the source, not the citation budget.
+	// A shape error must explain the independent bound even on a short view.
+	for _, n := range []int{0, types.MaxInvestigationNativeRowIndices + 3} {
+		compound.RowIndices = make([]int, n)
+		result := submit(both, unit(compound))
+		reject(result, "invalid_unit_shape", 0, issue{0, 0, member.View, "invalid_ref_shape", &four, nil})
+		var report struct {
+			Entries []struct {
+				Submitted *int `json:"submitted_count"`
+				Max       int  `json:"max_indices"`
+			} `json:"entries"`
+		}
+		raw := result.Repair.Metadata["native_row_repairs"]
+		if json.Unmarshal([]byte(raw), &report) != nil || len(report.Entries) != 1 ||
+			report.Entries[0].Submitted == nil || *report.Entries[0].Submitted != n ||
+			report.Entries[0].Max != types.MaxInvestigationNativeRowIndices ||
+			!strings.Contains(result.Repair.Hint, "1..max_indices") {
+			t.Errorf("missing per-address count repair: %s", result.Repair.Hint)
+		}
+	}
 	unknown := member
 	unknown.ObservationID = strings.Repeat("unknown-coordinate", 1024)
 	reject(submit(both, unit(unknown)), legacy, 0, issue{0, 0, member.View, "source_not_current", nil, nil})

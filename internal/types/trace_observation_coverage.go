@@ -246,22 +246,36 @@ func traceObservationRecordIsResourcePressure(predicate, claimKey string) bool {
 	return false
 }
 
-func traceObservationCoverageRecordView(record ObservationRecord, dimension string) TraceObservationCoverageRecord {
+// FormatObservationAuthorityValue preserves the producer's calibrated token
+// (including composite_score) for consumers without a separate Unit field.
+// A status is already a complete symbolic value, not a quantity.
+func FormatObservationAuthorityValue(record ObservationRecord) string {
+	value, unit := strings.TrimSpace(record.Value), strings.TrimSpace(record.Unit)
+	if value == "" || unit == "status" {
+		return value
+	}
+	return value + unit
+}
+
+// FormatObservationValue is the reader projection. The adjacent Unit field
+// retains the original kind, so a score need not repeat its internal label.
+func FormatObservationValue(record ObservationRecord) string {
 	value := strings.TrimSpace(record.Value)
-	// 终判⑧ (§29.96.2): the composite-score caliber TOKEN is not a printable
-	// unit suffix — never concatenate it onto the value string (the Unit
-	// field below still carries it for typed consumers).
-	if unit := strings.TrimSpace(record.Unit); value != "" && unit != "" && unit != TraceObservationUnitCompositeScore &&
+	if unit := strings.TrimSpace(record.Unit); value != "" && unit != "" && unit != TraceObservationUnitCompositeScore && unit != "status" &&
 		!strings.HasSuffix(strings.ToLower(value), strings.ToLower(unit)) {
 		value += unit
 	}
+	return value
+}
+
+func traceObservationCoverageRecordView(record ObservationRecord, dimension string) TraceObservationCoverageRecord {
 	return TraceObservationCoverageRecord{
 		ID:                     strings.TrimSpace(record.ID),
 		Dimension:              dimension,
 		Subject:                strings.TrimSpace(record.Subject),
 		Predicate:              strings.TrimSpace(record.Predicate),
 		Object:                 strings.TrimSpace(record.Object),
-		Value:                  value,
+		Value:                  FormatObservationValue(record),
 		Unit:                   strings.TrimSpace(record.Unit),
 		Summary:                strings.TrimSpace(record.Summary),
 		ValueContext:           CloneObservationValueContexts(record.ValueContext),

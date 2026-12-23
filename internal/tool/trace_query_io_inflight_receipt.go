@@ -40,20 +40,28 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	f := func(v float64) string { return strconv.FormatFloat(v, 'g', 12, 64) }
 	label := fmt.Sprintf("IO requests — %s / %s / %s / %s", group.Layer, group.EndpointFamily, group.Dev, group.Operation)
 	window := "Continuous time window unavailable (not a measured zero)"
-	if stats.Window != nil {
+	if ioInFlightHasEndpointWindow(stats) {
 		window = fmt.Sprintf("Window [%s, %s) seconds", traceQueryDisplaySeconds(stats.Window.StartTs), traceQueryDisplaySeconds(stats.Window.EndTs))
 	}
 	notes := []string{window, "Source: " + group.SourcePath,
 		"All issuing threads. Request residence is not thread waiting or response delay. Independent dependency evidence is required for causal attribution.",
-		"Request layers may describe the same IO operation: do not add them. Capture completeness is unknown.",
+		"Cross-layer IO identity is unproven: do not add layers. Capture completeness is unknown.",
 		fmt.Sprintf("Query groups: %d; groups not displayed: %d. Query target PID (%d) does not filter this all-thread account.", stats.GroupCount, stats.OmittedGroups, stats.QueryPID)}
 	if stats.LineStart > 0 || stats.LineEnd > 0 {
 		notes = append(notes, fmt.Sprintf("Query line range: %d–%d; line selection takes precedence over time parameters.", stats.LineStart, stats.LineEnd))
 	}
-	notes = append(notes, ioInFlightCoverageNotes(stats, []tracequery.IOInFlightGroup{group}, nil)...)
+	coverage, family := ioInFlightCoverageNotesAndFamily(stats, []tracequery.IOInFlightGroup{group}, nil)
 	table := func(view types.RuntimeMeasurementView, columns []string, rows [][]string, extra ...string) types.RuntimeMeasurementTable {
-		return types.RuntimeMeasurementTable{ObservationID: r.ID, View: view, Label: label,
-			Columns: columns, Rows: rows, Notes: append(append([]string(nil), notes...), extra...)}
+		t := types.RuntimeMeasurementTable{ObservationID: r.ID, View: view, Label: label,
+			Columns: columns, Rows: rows, Notes: append([]string(nil), notes...)}
+		if stats.OmittedGroups == 0 && (view != types.RuntimeMeasurementTimeline || group.OmittedSegments == 0) &&
+			(view != types.RuntimeMeasurementMembers || group.OmittedMembers == 0 && group.MemberWitnessUnavailableCount == 0) {
+			t.AppendIOPairingNotes(family, coverage)
+		} else {
+			t.Notes = append(t.Notes, coverage...)
+		}
+		t.Notes = append(t.Notes, extra...)
+		return t
 	}
 	summary := table(types.RuntimeMeasurementSummary, ioInFlightSummaryColumns(), [][]string{ioInFlightSummaryCells(group)},
 		"Concurrent-request peak and mean, busy time, request-time area and accepted complete-pair count use successfully paired requests. Starts inside query is a separate count of in-range issue events retained by source and identity checks: it can include unpaired or ambiguous issues, and excludes start endpoints outside the selected range.",
@@ -61,7 +69,7 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	if note := ioResidenceNote(group.FullResidenceMs, group.AcceptedPairCount); note != "" {
 		summary.Notes = append(summary.Notes, note)
 	}
-	if n, ok := traceQueryIOInFlightPairedStarts(group); ok {
+	if n, ok := traceQueryIOInFlightPairedStarts(stats, group); ok {
 		summary.Notes = append(summary.Notes, fmt.Sprintf("Started inside the window AND accepted as complete pairs: %d (intersection of Accepted complete pairs and Starts inside query, not a count of completions inside the window).", n))
 	}
 	// The accepted-pair partition can be known even without an occupancy
@@ -73,13 +81,13 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 		}
 	}
 	if note := ioInFlightEndpointNote(stats, group); note != "" {
-		summary.Notes = append(summary.Notes, note)
+		summary.Notes = append(summary.Notes, note+ioEndpointTimeBoundary)
 	}
-	if peak := traceQueryIntervalDepthDuration(group.DepthDuration); peak != "" {
-		summary.Notes = append(summary.Notes, peak+ioAreaNote(group.Values, group.DepthDuration))
+	if peak := peakDurationTableNote(group.DepthDuration); peak != "" {
+		summary.Notes = append(summary.Notes, peak+ioAreaNote(group.Values, group.DepthDuration)+ioConnectedSpans(group.Values, group.DepthDuration))
 	}
 	if group.Values == nil {
-		if stats.Window == nil {
+		if !ioInFlightHasEndpointWindow(stats) {
 			summary.Notes = append(summary.Notes, "No continuous time denominator is established; concurrency and time measures are unavailable.")
 		} else {
 			summary.Notes = append(summary.Notes, "The time window is known, but no usable complete-pair measurements were established for this group; unavailable is not measured zero.")
@@ -127,7 +135,7 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	members := table(types.RuntimeMeasurementMembers,
 		memberColumns, memberRows,
 		fmt.Sprintf("Accepted complete pairs: %d = displayed witnesses %d + display-limit omissions %d + unavailable endpoint witnesses %d. Concurrency and residence statistics use all accepted pairs, not just these rows; these members do not enumerate the separate issue-event count.", group.AcceptedPairCount, len(group.Members), group.OmittedMembers, group.MemberWitnessUnavailableCount),
-		"Actual endpoints are not clipped; only in-window residence is clipped. A completing thread is not automatically the thread that woke the issuer.")
+		"For in-window depth use only the clipped intersection, never the unclipped actual endpoints. A completing thread is not automatically the thread that woke the issuer.")
 	members.MemberSet = &types.RuntimeMeasurementMemberSet{PopulationID: "accepted_io_pairs", RowIDs: memberIDs, TotalRows: group.AcceptedPairCount,
 		ParentGroup: map[string]string{"layer": group.Layer, "endpoint_family": group.EndpointFamily, "device": group.Dev, "operation": group.Operation},
 		Complete:    stats.OmittedGroups == 0 && group.OmittedMembers == 0 && group.MemberWitnessUnavailableCount == 0}

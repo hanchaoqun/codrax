@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -588,7 +589,7 @@ func buildEmitAnalysisSchema() {
 					"is_cross_component":      map[string]any{"type": "boolean", "description": "True if the question genuinely spans multiple distinct components / subsystems / independently-answerable code regions. Leave false for a single named target that merely needs nearby context, precedence layers, or override stages, and also leave false for one ordered source-to-sink call/flow trace even when that chain crosses files or packages."},
 					"is_relational_lookup":    map[string]any{"type": "boolean", "description": "True if filtering/selecting/counting members of source set X by a relationship to target Y, such as functions that return Z, callers that reach service Y, or role/category members that can invoke capability Y. Pair concrete member-name relation answers with is_category_enumeration=true; pair pure relation counts with is_count_question=true."},
 					"is_category_enumeration": map[string]any{"type": "boolean", "description": "True if asking 'what kinds / types / categories of X exist' or asking for concrete members of a closed/structural set, including relation-qualified members when is_relational_lookup=true."},
-					"has_per_member_table":    map[string]any{"type": "boolean", "description": "True when the request demands a per-member table / per-member rows over a bounded set (\"每个 X 一行\" / \"one row per X from A to B\"), even when the overall intent is an explanation. A finite comparison of multiple named config keys that asks for each key's values/layers is also per-member. The member set becomes a completion obligation."},
+					"has_per_member_table":    map[string]any{"type": "boolean", "description": skill.AnalysisPerMemberTableTeaching},
 					"is_history_lookup":       map[string]any{"type": "boolean", "description": "True when the authoritative evidence source is repository history / authorship metadata (git log / blame / commit history), not a repo file:line. This is an evidence-source flag, not an answer-shape flag: pair it with is_scalar_answer=true only when the principal answer is one literal such as a commit hash/date/author/count; leave is_scalar_answer=false for feature summaries, recent-commit lists, commit comparisons, locating the changed code, explaining the code behind a commit, drawing logic/sequence diagrams from a commit, or history-backed diagnostics."},
 					"is_diagnostic_question":  map[string]any{"type": "boolean", "description": "True only for open-ended cause / current-risk / remediation analysis or regression diagnosis, including whether a similar problem still exists. A finite question asking whether one specified condition affected one specified target uses runtime scope bounded_effect_verdict and keeps this full-diagnosis flag false unless broader diagnosis is separately requested. Applies with or without an attached runtime artifact. False for ordinary architecture tours, code walkthroughs, or log/trace parser mechanism questions."},
 				},
@@ -794,7 +795,7 @@ func buildEmitAnalysisSchema() {
 				},
 				"properties": map[string]any{
 					"scope":                           map[string]any{"type": "string", "enum": runtimeQuestionScopeValues(), "description": "not_applicable, bounded_fact_set, bounded_effect_verdict, causal_diagnosis, relation_analysis, system_overview, or unspecified."},
-					"runtime_work_relation_requested": map[string]any{"type": "boolean", "description": "Required semantic subquestion decision. True only when the CURRENT runtime-artifact request independently asks whether measured or to-be-discovered runtime work/span/operation items relate to a target/outcome, including work identity, measured cost, exact relation credential, and causal boundary. This activates a model-owned answer obligation even when no separate presentation-dimension row is emitted; it never pre-decides related/unrelated/unproven. False outside runtime artifacts or when no such subquestion is requested. Never infer it from exploration or answer prose."},
+					"runtime_work_relation_requested": map[string]any{"type": "boolean", "description": "Required semantic subquestion decision. True only when the CURRENT runtime-artifact request independently asks whether measured or to-be-discovered runtime work/span/operation items relate to a target/outcome, including work identity, measured cost, exact relation credential, and causal boundary. This activates a model-owned answer obligation even when no separate presentation-dimension row is emitted; it never pre-decides related/unrelated/unproven. False outside runtime artifacts or when no such subquestion is requested. Window overlap, grouped counts or load interpretation alone do not ask about a target effect. Never infer it from exploration or answer prose."},
 					"frame_causality_requested":       map[string]any{"type": "boolean", "description": "Required typed decision. True only when the CURRENT runtime-artifact request asks about a rendering frame / dropped or delayed frame / frame window / vsync / render-deadline outcome for the target; false for generic stutter, latency, wait, IO, lock, GC, or scheduling questions that name no frame or render deadline (bare stutter/卡顿 alone is not a frame question), and false outside runtime artifacts. Decision procedure: if the request text names a frame as the diagnosed thing — 帧窗口 / 这一帧 / 丢帧 / 掉帧 / 跳帧 / 卡帧 / 帧率 / vsync / 'frame window' / 'dropped frame' / 'frame deadline' / 'jank of a frame' — set true even when 卡顿 also appears (例: '这一帧窗口内的丢帧根因' → true; '帧窗口内的卡顿原因' → true); if it names only a symptom or a plain time window without any frame word (例: '这个短窗口卡顿原因' / '为什么 runnable 这么久' / 'IO 等待原因') → false. Downstream publishes a frame-causality qualifier only when this is true; it never pre-decides whether frame causality is proven and is never derived from exploration or answer prose."},
 					"fact_families":                   map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string", "enum": runtimeQuestionFactFamilyValues()}, "description": "Principal observed fact families requested by bounded_fact_set or bounded_effect_verdict. Required and non-empty for both finite scopes; forbidden for broader scopes. " + skill.AnalysisRuntimeFactFamilyTeaching},
 					"source_quote":                    map[string]any{"type": "string", "description": "Optional audit anchor for a concrete runtime scope. Prefer the shortest contiguous exact current-request phrase that expresses the requested facts, diagnosis, relation, or overview (for example, copy `卡顿原因`, not a paraphrase assembled from separated words). An empty or unanchored quote is dropped with a warning; scope/fact_families remain the typed contract."},
@@ -883,12 +884,12 @@ func buildEmitAnalysisSchema() {
 							"properties": map[string]any{
 								"runtime_group_metric": map[string]any{"type": "object", "description": types.RuntimeGroupMetricTeaching, "required": []string{"roster_index", "metric"}, "properties": map[string]any{
 									"roster_index": map[string]any{"type": "integer", "minimum": 1},
-									"metric":       map[string]any{"type": "string", "enum": []string{types.RuntimeIssueCount, types.RuntimeAcceptedPairCount}},
+									"metric":       map[string]any{"type": "string", "enum": types.RuntimeGroupMetricValues()},
 								}},
 								"label":          map[string]any{"type": "string", "description": "User-facing dimension label, preferably copied from the current request, such as `diff 线索`, `当前关键代码`, `作用`, `影响`, `阶段表`, or `sequenceDiagram`."},
 								"runtime_roster": map[string]any{"type": "object", "description": types.RuntimeRosterTeaching, "properties": map[string]any{"level": map[string]any{"type": "string", "enum": []string{"query_groups", "group_members"}}, "population_id": map[string]any{"type": "string"}, "parent_group": map[string]any{"type": "object", "additionalProperties": map[string]string{"type": "string"}}}, "required": []string{"level", "population_id"}},
 								"role":           map[string]any{"type": "string", "enum": requestedAnswerDimensionRoleValues(), "description": "Language-neutral dimension role. " + skill.AnalysisMultiSurfaceDimensionTeaching + " source_location means an actual user-visible source file/path or file:line location in the current checkout's implementation; it never means a package name, module name, namespace name, native-library name, or logical component identity. A call-chain request that independently asks for a roster must also declare the typed enumeration/per-member/completeness boundary that owns that member universe. Use source_attribute only for a per-subject package/module/namespace declaration requested through source_inventory_profile.requested_fields. A detached citation pool alone is not a per-member location inventory, although a citation attached to a principal structured item renders its exact file:line for a single non-inventory location dimension. stage_or_workflow denotes a conceptual stage/phase/step sequence or handoff surface; for explain requests it does not imply a source declaration inventory. " + skill.AnalysisBranchBehaviorDimensionTeaching + " " + skill.AnalysisRuntimeDimensionSchemaTeaching},
-								"source_quote":   map[string]any{"type": "string", "description": "Verbatim current-request phrase that states this dimension. If the label itself is verbatim, reuse it."},
+								"source_quote":   map[string]any{"type": "string", "description": "Verbatim current-request phrase that states this dimension. If the label itself is verbatim, reuse it. Coordinated labels sharing a noun may reuse the same complete contiguous phrase; do not splice fragments."},
 								"required":       map[string]any{"type": "boolean", "description": "True for dimensions the user directly requested; false for optional stylistic preferences."},
 								"index":          map[string]any{"type": "integer", "minimum": 1, "description": "1-based order in the current request."},
 							},
@@ -1321,6 +1322,7 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 		}, nil
 	}
 
+	submitted := params
 	params = applyStructuredPayloadCompatWithLegacyStringFieldRepair(t.Name(), params, t.Parameters(),
 		"answer_subject",
 		"predicates",
@@ -1381,7 +1383,18 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 		compatWarnings = append(compatWarnings, warnings...)
 	}
 	var p emitAnalysisParams
-	if _, decodeFailure, err := decodeStrictNormalizedToolParams(t.Name(), params, &p, emitAnalysisMisplacedHints); err != nil {
+	bound := sync.OnceValue(func() []string { return FrameAnalysisBoundFields(ctx) })
+	placement := strictDecodePlacement{
+		schema: t.Parameters(), submitted: submitted,
+		offered: func(container, key string) bool {
+			return container == "" && !slices.Contains(bound(), key)
+		},
+		arrayItemHints: map[string]string{
+			types.RuntimeRosterPath:      types.RuntimeRosterPlacement,
+			types.RuntimeGroupMetricPath: types.RuntimeGroupMetricPlacement,
+		},
+	}
+	if _, decodeFailure, err := decodeStrictNormalizedToolParams(t.Name(), params, &p, emitAnalysisMisplacedHints, placement); err != nil {
 		return *decodeFailure, err
 	}
 	var presenceObject map[string]json.RawMessage
@@ -1404,14 +1417,7 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 	// carrier, which silently disables every downstream typed coverage lane.
 	// This is a single structured-field presence check; it never scans the
 	// request, model prose, thinking, or answer for completeness keywords.
-	var missingDecisions []string
-	if p.CompletenessObligation == nil {
-		missingDecisions = append(missingDecisions, "completeness_obligation")
-	}
-	if p.RuntimeQuestionProfile == nil && emitAnalysisHasRuntimeArtifactCarrier(ctx) {
-		missingDecisions = append(missingDecisions, "runtime_question_profile")
-	}
-	if len(missingDecisions) != 0 {
+	if missingDecisions := missingEmitAnalysisRequiredDecisions(&p, emitAnalysisHasRuntimeArtifactCarrier(ctx)); len(missingDecisions) != 0 {
 		var details []string
 		for _, field := range missingDecisions {
 			switch field {
@@ -2041,8 +2047,11 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 			runtimeProfileErrors = append(runtimeProfileErrors, questionConsistencyErr)
 		}
 		summary := "emit_analysis rejected: runtime profile validation failed: " + strings.Join(runtimeProfileErrors, "; ")
-		if len(runtimeProfileErrors) > 1 && frameRepair == nil {
-			summary += "\nRepair every independently listed error in the same COMPLETE model-owned object. Each canonical field target applies only to its own diagnostic; it does not exempt other listed errors. Preserve unrelated model-owned decisions and required dimensions."
+		if len(runtimeProfileErrors) > 1 {
+			summary += "\nRepair every independently listed error together. Each canonical field target applies only to its own diagnostic. Preserve unrelated model-owned decisions and required dimensions."
+			if frameRepair != nil {
+				summary += " For a local repair, return only complete changed fields; the host merges them with saved decisions before validating the complete object."
+			}
 		}
 		return types.ToolResult{
 			ToolName: t.Name(),
@@ -2759,6 +2768,19 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 
 const EmitAnalysisMissingDecisions = "emit_analysis_missing_decisions"
 const EmitAnalysisFrameDecisions = "emit_analysis_frame_decisions"
+
+// Inspect only presence of the required decisions, never their values or
+// request prose. Publish every missing address in one repair.
+func missingEmitAnalysisRequiredDecisions(p *emitAnalysisParams, hasRuntimeArtifact bool) []string {
+	var missing []string
+	if p.CompletenessObligation == nil {
+		missing = append(missing, "completeness_obligation")
+	}
+	if hasRuntimeArtifact && p.RuntimeQuestionProfile == nil {
+		missing = append(missing, "runtime_question_profile")
+	}
+	return missing
+}
 
 // diagramParticipantNormalizationConflictReceipt explains the otherwise
 // surprising shape where the model submitted participant rows but exact
@@ -5435,7 +5457,7 @@ func parseRuntimeTargetProfile(raw string, runtimeRequestDeclared bool, p *emitR
 			return nil, "runtime_target_profile named_target requires source_quote copied verbatim from the current request", nil
 		}
 		if len(targets) == 0 {
-			return nil, "runtime_target_profile named_target requires at least one structurally valid runtime_targets entry; emit the named process/thread instead of omitting it", nil
+			return nil, "runtime_target_profile named_target requires at least one structurally valid runtime_targets entry; emit the named process/thread in the top-level $.runtime_targets array alongside $.runtime_target_profile", nil
 		}
 		for i, target := range targets {
 			if strings.TrimSpace(target.Source) != "user_explicit" {

@@ -59,6 +59,8 @@ type nativeFactWire struct {
 	RankSubjects           map[int]TraceRankSubjects            `json:",omitempty"`
 	PriorityOverlaps       map[int]TraceRunnablePriorityOverlap `json:",omitempty"`
 	OwnWorkAccounts        map[int]TraceOwnWorkAccountRef       `json:",omitempty"`
+	Frame                  *nativeFactFrame                     `json:",omitempty"`
+	BundleWindowStats      []int                                `json:",omitempty"`
 	BusinessSpans          []TraceBusinessSpanCandidate
 	BusinessRefData        []TraceBusinessSpanCandidate
 	BusinessSources        []nativeFactSourceVersion
@@ -70,6 +72,22 @@ type nativeFactWire struct {
 	StatisticsSource       string
 	PairReplay             [2]nativeFactReplayVersion
 	PairMaterial           [2]string
+}
+
+// Frame comparison consumes these private producer facts after checking the
+// publication seal. Keep them in the same digest and byte budget as the rows,
+// without retaining the review text, selection or a second live result.
+type nativeFactFrame struct {
+	CoveredViews []string                 `json:",omitempty"`
+	Samples      []TraceFrameSpanSample   `json:",omitempty"`
+	LockWork     []nativeFactLockWork     `json:",omitempty"`
+	Wait         *TraceFrameWaitEvidence  `json:",omitempty"`
+	Delay        []TraceFrameDelaySection `json:",omitempty"`
+}
+
+type nativeFactLockWork struct {
+	Window TraceLockWorkWindow
+	Work   []TraceLockWorkInstance // Window.Work is deliberately omitted from public JSON.
 }
 
 type nativeFactSourceVersion struct{ Path, PhysicalSource, Version string }
@@ -132,6 +150,17 @@ func nativeFactWireValue(result ToolResult) nativeFactWire {
 		TraceEvidenceAuthority: result.TraceEvidenceAuthority, EnumerationAuthority: result.EnumerationAuthority,
 		Success: result.Success, Timestamp: result.Timestamp,
 	}, BusinessSpans: result.TraceBusinessSpanCandidates, PairReport: result.RuntimeMeasurementPair.report}
+	if len(result.TraceFrameBundleCoveredViews) != 0 || len(result.TraceFrameSpanSamples) != 0 ||
+		len(result.TraceFrameLockWork) != 0 || result.TraceFrameWaitEvidence != nil || len(result.TraceFrameDelay) != 0 {
+		wire.Frame = &nativeFactFrame{
+			CoveredViews: result.TraceFrameBundleCoveredViews, Samples: result.TraceFrameSpanSamples,
+			Wait: result.TraceFrameWaitEvidence, Delay: result.TraceFrameDelay,
+			LockWork: make([]nativeFactLockWork, len(result.TraceFrameLockWork)),
+		}
+		for i, window := range result.TraceFrameLockWork {
+			wire.Frame.LockWork[i] = nativeFactLockWork{Window: window, Work: window.Work}
+		}
+	}
 	wire.Source, wire.Replay = nativeFactSourceVersionOf(result.TraceQuerySourceRead), nativeFactReplayVersionOf(result.TraceQueryWindowReplay)
 	wire.Statistics = nativeFactReplayVersionOf(result.TraceStatistics.replay)
 	wire.StatisticsAvailability, wire.StatisticsSource = result.TraceStatistics.availability, result.TraceStatistics.physicalSource
@@ -144,6 +173,9 @@ func nativeFactWireValue(result ToolResult) nativeFactWire {
 		wire.BusinessSources = append(wire.BusinessSources, nativeFactSourceVersionOf(ref.source))
 	}
 	for i, row := range result.Observations {
+		if row.TraceBundleWindowStat {
+			wire.BundleWindowStats = append(wire.BundleWindowStats, i)
+		}
 		wire.IOEndpoints = append(wire.IOEndpoints, row.IORequestEndpoints)
 		target := traceIOProjectionTarget{}
 		if row.IORequestEndpoints != nil {
@@ -173,6 +205,11 @@ func nativeFactWireValue(result ToolResult) nativeFactWire {
 }
 
 func nativeFactCoreDigest(result ToolResult) ([32]byte, bool) {
+	// A scoped ledger projection still carries its parent's census. It may
+	// display window rows, but cannot replace or re-publish the full bundle.
+	if result.frameWindowStatsOnly {
+		return [32]byte{}, false
+	}
 	data, err := json.Marshal(nativeFactWireValue(result))
 	if err != nil {
 		return [32]byte{}, false
@@ -294,6 +331,20 @@ func (f *retainedNativeFact) result() (ToolResult, bool) {
 		return ToolResult{}, false
 	}
 	r := wire.Result
+	if frame := wire.Frame; frame != nil {
+		r.TraceFrameBundleCoveredViews, r.TraceFrameSpanSamples = frame.CoveredViews, frame.Samples
+		r.TraceFrameWaitEvidence, r.TraceFrameDelay = frame.Wait, frame.Delay
+		for _, lock := range frame.LockWork {
+			lock.Window.Work = lock.Work
+			r.TraceFrameLockWork = append(r.TraceFrameLockWork, lock.Window)
+		}
+	}
+	for _, i := range wire.BundleWindowStats {
+		if i < 0 || i >= len(r.Observations) {
+			return ToolResult{}, false
+		}
+		r.Observations[i].TraceBundleWindowStat = true
+	}
 	r.TraceQuerySourceRead, r.TraceQueryWindowReplay = f.witness.sourceRead, f.witness.replay
 	r.TraceEventSelectionAcquisition, r.TraceStatistics = f.witness.selection, f.witness.statistics
 	r.RuntimeMeasurementPair = f.witness.pair

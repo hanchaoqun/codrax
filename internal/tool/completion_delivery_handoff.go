@@ -2,6 +2,7 @@ package tool
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -125,14 +126,44 @@ type nativeFactHandoffViolation struct {
 }
 
 type managedDeliveryNativeHandoffError struct {
-	required       bool
-	compact        bool
-	violations     []nativeFactHandoffViolation
-	choices        []types.AnswerRuntimeMeasurementReceipt
-	displayChoices []types.AnswerRuntimeMeasurementReceipt
-	coordinates    nativeFactCoordinateRepairs
-	rowUnits       []types.InvestigationInterpretationUnit
-	rows           types.InvestigationNativeRowRepairs
+	required        bool
+	compact         bool
+	violations      []nativeFactHandoffViolation
+	choices         []types.AnswerRuntimeMeasurementReceipt
+	displayChoices  []types.AnswerRuntimeMeasurementReceipt
+	coordinates     nativeFactCoordinateRepairs
+	rowUnits        []types.InvestigationInterpretationUnit
+	rows            types.InvestigationNativeRowRepairs
+	reviewPositions []int
+}
+
+// Only an explicit, full selection has model-editable positions. Never
+// prescribe deleting a receipt: an independent claim can still need it.
+func nativeMeasurementReviewPositions(p *completionNativeFactHandoff, rows types.InvestigationNativeRowRepairs) []int {
+	if len(p.RuntimeMeasurements) != types.MaxInvestigationNativeMeasurements ||
+		!slices.ContainsFunc(rows.Entries, func(issue types.InvestigationNativeRowIssue) bool { return issue.Code == "not_selected" }) {
+		return nil
+	}
+	type pair struct {
+		id   string
+		view types.RuntimeMeasurementView
+	}
+	used := make(map[pair]bool)
+	for _, receipt := range p.AnswerDisplay {
+		used[pair{receipt.ObservationID, receipt.View}] = true
+	}
+	for _, unit := range p.InterpretationUnits {
+		for _, ref := range unit.NativeRefs {
+			used[pair{ref.ObservationID, ref.View}] = true
+		}
+	}
+	var review []int
+	for i, receipt := range p.RuntimeMeasurements {
+		if !used[pair{receipt.ObservationID, receipt.View}] {
+			review = append(review, i)
+		}
+	}
+	return review
 }
 
 func (e managedDeliveryNativeHandoffError) hint() string {
@@ -144,7 +175,27 @@ func (e managedDeliveryNativeHandoffError) hint() string {
 		rows, _ := json.Marshal(e.rows)
 		b.WriteString("Native row repairs (zero-based interpretation_units / native_refs / row_indices positions): ")
 		b.Write(rows)
-		b.WriteString(". Keep correct references. Cite a pair at most once per unit, with unique rows in [0,row_count) of that exact view. For not_selected, reconcile with runtime_measurements (1–16 applicable pairs); for source_not_current, recheck the source. Advice only, not evidence or validation of the interpretation.")
+		b.WriteString(". " + types.InvestigationNativeRowBudgetTeaching)
+		if slices.ContainsFunc(e.rows.Entries, func(i types.InvestigationNativeRowIssue) bool { return i.MaxIndices > 0 }) {
+			b.WriteString(" Use 1..max_indices rows per reference, not the table length.")
+		}
+		if len(e.reviewPositions) != 0 {
+			positions, _ := json.Marshal(e.reviewPositions)
+			b.WriteString(" Selection full: review runtime_measurements positions ")
+			b.Write(positions)
+			b.WriteString(" (zero-based, no explicit row or display reference). Retain any needed evidence.")
+		}
+		b.WriteString(" Keep correct references.")
+		if slices.ContainsFunc(e.rows.Entries, func(i types.InvestigationNativeRowIssue) bool { return i.RowCount != nil }) {
+			b.WriteString(" Use [0,row_count) of that exact view.")
+		}
+		if slices.ContainsFunc(e.rows.Entries, func(i types.InvestigationNativeRowIssue) bool { return i.Code == "not_selected" }) {
+			b.WriteString(" For not_selected, reconcile with runtime_measurements (1–16 applicable pairs).")
+		}
+		if slices.ContainsFunc(e.rows.Entries, func(i types.InvestigationNativeRowIssue) bool { return i.Code == "source_not_current" }) {
+			b.WriteString(" For source_not_current, recheck the source.")
+		}
+		b.WriteString(" Advice only, not evidence or validation of the interpretation.")
 		return b.String()
 	}
 	teaching := optionalNativeFactHandoffTeaching

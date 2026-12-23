@@ -547,7 +547,7 @@ func renderAnswerDocV2BlockWithNativeData(b *strings.Builder, blk types.AnswerBl
 	case types.BlockDecision:
 		renderV2BlockDecision(b, blk, doc, lang)
 	case types.BlockTable:
-		if placement.number > 0 {
+		if placement.number > 0 || placement.detailNotes != nil || placement.queryCount > 0 {
 			renderV2RuntimeMeasurementData(b, blk, lang, placement)
 		} else {
 			renderV2BlockTable(b, blk, doc, lang)
@@ -567,15 +567,22 @@ func renderV2RuntimeWorkRelationReceipt(b *strings.Builder, blk types.AnswerBloc
 		return
 	}
 	row := receipt.BoundRow
+	if row.SupplementaryQuery() != "" {
+		if lang == answerDocLangZH {
+			b.WriteString("以下为补充查询，不计作指定范围的统计。")
+		} else {
+			b.WriteString("The following supplementary query does not measure the requested window. ")
+		}
+	}
 	if measurement, ordinary := row.BusinessSpanMeasurement(); ordinary {
 		if lang == answerDocLangZH {
-			fmt.Fprintf(b, "**运行时工作关系判断**：`%s`（线程 `%s`）查询窗内实测 %.3fms，区间 %.6f–%.6f 秒（查询窗 %.6f–%.6f 秒）", row.WorkLabel, row.Subject, row.MeasuredDurationMS, measurement.StartTs, measurement.EndTs, measurement.QueryStartTs, measurement.QueryEndTs)
+			fmt.Fprintf(b, "**运行时工作关系判断**：`%s`（线程 `%s`）查询窗内实测 %.3fms，区间 %.6f–%.6f 秒（查询窗 %s 秒）", row.WorkLabel, row.Subject, row.MeasuredDurationMS, measurement.StartTs, measurement.EndTs, types.FormatTraceTimeRange(measurement.QueryStartTs, measurement.QueryEndTs, "–"))
 			if measurement.FullKnown {
 				fmt.Fprintf(b, "；同条记录的原始配对范围 %.6f–%.6f 秒，完整耗时 %.3fms（不是查询窗内耗时）", measurement.FullStartTs, measurement.FullEndTs, measurement.FullDurationMS)
 			}
 			b.WriteString("；已观测到该业务区间及所属线程，但仅凭该打点尚未证明它对目标等待或响应的因果贡献。\n\n")
 		} else {
-			fmt.Fprintf(b, "**Runtime-work relation conclusion**: `%s` (thread `%s`) measured %.3fms in the query window, interval %.6f–%.6f s (query window %.6f–%.6f s)", row.WorkLabel, row.Subject, row.MeasuredDurationMS, measurement.StartTs, measurement.EndTs, measurement.QueryStartTs, measurement.QueryEndTs)
+			fmt.Fprintf(b, "**Runtime-work relation conclusion**: `%s` (thread `%s`) measured %.3fms in the query window, interval %.6f–%.6f s (query window %s s)", row.WorkLabel, row.Subject, row.MeasuredDurationMS, measurement.StartTs, measurement.EndTs, types.FormatTraceTimeRange(measurement.QueryStartTs, measurement.QueryEndTs, "–"))
 			if measurement.FullKnown {
 				fmt.Fprintf(b, "; the same record's full paired range is %.6f–%.6f s, full elapsed %.3fms (not the in-window duration)", measurement.FullStartTs, measurement.FullEndTs, measurement.FullDurationMS)
 			}
@@ -647,7 +654,7 @@ func renderRuntimeSemanticMeasurement(b *strings.Builder, ms float64, m types.Ru
 		b.WriteString(")")
 	}
 	if window {
-		fmt.Fprintf(b, " [%.6f, %.6f)", m.QueryStartTs, m.QueryEndTs)
+		fmt.Fprintf(b, " [%s)", types.FormatTraceTimeRange(m.QueryStartTs, m.QueryEndTs, ", "))
 		if zh {
 			b.WriteString(" 秒")
 		} else {

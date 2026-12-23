@@ -16904,11 +16904,11 @@ func buildRootCauseRankFromWithCache(idx *Index, q Query, chain ChainResult, sta
 		// The request belongs to the issuing business thread.  An IRQ completer
 		// being present elsewhere on the chain never makes this request causal.
 		residenceCaliber := ioLatencyRequestResidenceCaliber(io)
-		summary := fmt.Sprintf("block IO %s %s %s sector=%d len=%d request_residence(%s) projected %.3fms inside the selected window (physical %.3fms)", io.EndpointFamily, io.Dev, io.Op, io.Sector, io.Len, residenceCaliber, projectedMs, io.DurationMs)
+		summary := fmt.Sprintf("block IO %s %s %s %s request_residence(%s) projected %.3fms inside the selected window (physical %.3fms)", io.EndpointFamily, io.Dev, io.Op, io.SectorRangeDisplay(), residenceCaliber, projectedMs, io.DurationMs)
 		lineStart, lineEnd := io.IssueLine, io.CompleteLine
 		if onChain {
 			lineStart, lineEnd = io.IssuerBlockedLine, io.WakeupLine
-			summary = fmt.Sprintf("block IO %s %s %s sector=%d len=%d response_blocked(%s, completion_closed) projected %.3fms inside the selected window (physical %.3fms); request_residence=%.3fms is mechanism evidence and is not additive", io.EndpointFamily, io.Dev, io.Op, io.Sector, io.Len, io.IssuerBlockedState, projectedMs, blockedMs, io.DurationMs)
+			summary = fmt.Sprintf("block IO %s %s %s %s response_blocked(%s, completion_closed) projected %.3fms inside the selected window (physical %.3fms); request_residence=%.3fms is mechanism evidence and is not additive", io.EndpointFamily, io.Dev, io.Op, io.SectorRangeDisplay(), io.IssuerBlockedState, projectedMs, blockedMs, io.DurationMs)
 		}
 		item := rootCauseItem("io_latency", io.IssueThread, backgroundImpactMs(q, projectedMs, hasCausalChain, onChain), 0.86, lineStart, lineEnd, "window_stats", summary)
 		// RSPA M-IO (§29.61.10c): the per-IO credential comes from the native
@@ -17101,14 +17101,16 @@ func buildRootCauseRankFromWithCache(idx *Index, q Query, chain ChainResult, sta
 	// single-span constructor prices the wait row of that member).
 	semanticConsumed := map[int]bool{}
 	semanticItemsStart := len(items)
-	var reviewed reviewedExecutionGroups
+	var reviewed []RootCauseRankItem
 	semanticStats := stats
 	if q.TargetScope != TargetScopeProcess {
 		closed := completePhysicalThreadMarkers(idx, chain.Target.PID, stats.traceSpanFullInventory, nil)
-		reviewed = reviewedExecutionMarkers(closed)
-		gc := gcCollectionMarkers(closed)
-		semanticStats = withoutGCCollectionSpans(reviewed.withoutLegacySpans(stats), gc)
-		for _, marker := range gc {
+		// Transfer only evidence the exact producer actually publishes.
+		// A rejected CPU measurement must not delete the span's wall time.
+		var claimed []TraceSpanSummary
+		reviewed, claimed = measureReviewedExecution(q, chain.Target, reviewedExecutionMarkers(closed), cache)
+		semanticStats = withoutExecutionSpans(stats, claimed)
+		for _, marker := range claimed {
 			markSemanticSpanConsumed(semanticConsumed, stats.TraceSpans, marker)
 		}
 	}
@@ -17154,7 +17156,7 @@ func buildRootCauseRankFromWithCache(idx *Index, q Query, chain ChainResult, sta
 	items = append(items, measureKnownMarkerCPUWork(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
 	items = append(items, measureNetworkMechanisms(idx, q, chain.Target, stats, cache)...)
 	items = append(items, measureRuntimeMemoryMechanisms(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
-	items = append(items, measureReviewedExecution(q, chain.Target, reviewed, cache)...)
+	items = append(items, reviewed...)
 	items = append(items, measureNativeAPIRunning(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
 	items = append(items, measureSupplementaryCPUWork(idx, q, chain.Target, stats.traceSpanFullInventory, cache)...)
 	items = append(items, measureDatabaseMechanisms(idx, q, chain.Target, stats, cache)...)
@@ -17534,7 +17536,7 @@ func buildRootCauseRankFromWithCache(idx *Index, q Query, chain ChainResult, sta
 	// capacity / ordinal assignment, so one segment owns one board seat while
 	// the absorbed observation remains lossless on res.AbsorbedItems.
 	res.Items = items
-	reconcileExactCrossTypeRankSeats(&res)
+	reconcileExactCrossTypeRankSeatsWithChain(&res, &chain, stats.traceSpanFullInventory)
 	// UXR-1 §29.36③ (2026-07-11): the ◇ adjacent IO facet family folds into
 	// ONE interval-union seat (成员 absorbed 明细不占席) — after the exact B4
 	// recon, before sort/capacity/ordinals.
@@ -18527,7 +18529,7 @@ func enrichRootCauseRankWithScheduler(q Query, rank RootCauseRankResult, latency
 	// Idempotent B4 recomputation after enrichment: scheduler additions cannot
 	// silently resurrect the absorbed cross-type seat, and the dedicated
 	// lossless carrier is rejoined to the same exact engine key.
-	reconcileExactCrossTypeRankSeats(&rank)
+	reconcileExactCrossTypeRankSeatsWithChain(&rank, &chain, stats.traceSpanFullInventory)
 	// UXR-1 §29.36③: idempotent adjacent IO facet family recomputation (the
 	// pass reset-first restores its own absorbed members before refolding).
 	reconcileAdjacentIOFacetFamilySeats(&rank)
@@ -24404,7 +24406,7 @@ func buildCriticalBlockingCallsFromStats(idx *Index, q Query, stats WindowStats,
 			ResourceCompletionClosure: io.CompletionWokeIssuer && io.CausalWaitCaliber == BlockIOCausalWaitCaliberCompletionClosedIssuerBlocked,
 			IOValueCaliber:            valueCaliber,
 			IORequestEndpoints:        io.RequestEndpoints(),
-			Summary:                   fmt.Sprintf("block IO %s %s %s sector=%d len=%d request_residence(%s)=%.3fms%s", io.EndpointFamily, io.Dev, io.Op, io.Sector, io.Len, ioLatencyRequestResidenceCaliber(io), io.DurationMs, wakeDetail),
+			Summary:                   fmt.Sprintf("block IO %s %s %s %s request_residence(%s)=%.3fms%s", io.EndpointFamily, io.Dev, io.Op, io.SectorRangeDisplay(), ioLatencyRequestResidenceCaliber(io), io.DurationMs, wakeDetail),
 		})
 	}
 	if q.PID > 0 || q.Thread != "" || q.ThreadInput != "" {
@@ -28289,7 +28291,7 @@ func evidenceFromStats(stats WindowStats) []EvidenceFact {
 			Subject:    threadLabel(io.IssueThread),
 			Predicate:  "io_latency",
 			Object:     threadLabel(io.CompleteThread),
-			Summary:    fmt.Sprintf("block IO %s %s %s sector=%d len=%d request residence (%s) %.3f ms%s", io.EndpointFamily, io.Dev, io.Op, io.Sector, io.Len, ioLatencyRequestResidenceCaliber(io), io.DurationMs, wakeDetail),
+			Summary:    fmt.Sprintf("block IO %s %s %s %s request residence (%s) %.3f ms%s", io.EndpointFamily, io.Dev, io.Op, io.SectorRangeDisplay(), ioLatencyRequestResidenceCaliber(io), io.DurationMs, wakeDetail),
 			LineStart:  io.IssueLine,
 			LineEnd:    io.CompleteLine,
 			StartTs:    io.IssueTs,
