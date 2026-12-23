@@ -1384,9 +1384,16 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 	}
 	var p emitAnalysisParams
 	bound := sync.OnceValue(func() []string { return FrameAnalysisBoundFields(ctx) })
-	placement := strictDecodePlacement{schema: t.Parameters(), submitted: submitted, offered: func(container, key string) bool {
-		return container == "" && !slices.Contains(bound(), key)
-	}}
+	placement := strictDecodePlacement{
+		schema: t.Parameters(), submitted: submitted,
+		offered: func(container, key string) bool {
+			return container == "" && !slices.Contains(bound(), key)
+		},
+		arrayItemHints: map[string]string{
+			types.RuntimeRosterPath:      types.RuntimeRosterPlacement,
+			types.RuntimeGroupMetricPath: types.RuntimeGroupMetricPlacement,
+		},
+	}
 	if _, decodeFailure, err := decodeStrictNormalizedToolParams(t.Name(), params, &p, emitAnalysisMisplacedHints, placement); err != nil {
 		return *decodeFailure, err
 	}

@@ -18,6 +18,8 @@ type strictDecodePlacement struct {
 	submitted json.RawMessage
 	// Empty container denotes a root field.
 	offered func(container, key string) bool
+	// Opt-in schema locations only. No array index is selected for the caller.
+	arrayItemHints map[string]string
 }
 
 func (p strictDecodePlacement) teach(res *types.ToolResult, retErr *error, raw json.RawMessage, entries []strictDecodeUnknown) bool {
@@ -37,6 +39,8 @@ func (p strictDecodePlacement) teach(res *types.ToolResult, retErr *error, raw j
 		_, seen := owners[key]
 		if !seen && parent == "$" {
 			owners[key] = "$"
+		} else if !seen && strings.HasSuffix(parent, "[]") && p.arrayItemHints[path] != "" {
+			owners[key] = parent
 		} else if seen || strings.Count(parent, ".") != 1 || strings.Contains(parent, "[") {
 			owners[key] = "" // multiple owners, a deeper key, or an array item
 		} else {
@@ -44,7 +48,7 @@ func (p strictDecodePlacement) teach(res *types.ToolResult, retErr *error, raw j
 		}
 	}
 
-	var paths, moves, conflicts []string
+	var paths, moves, conflicts, locations []string
 	var other []strictDecodeUnknown
 	// Unlike map decoding, this retains repeated keys and competing values.
 	properties, valid := traceRootCauseRawProperties(raw)
@@ -76,6 +80,15 @@ func (p strictDecodePlacement) teach(res *types.ToolResult, retErr *error, raw j
 		}
 		key := entry.path
 		parent := owners[key]
+		if entry.topLevel && strings.HasSuffix(parent, "[]") {
+			root, _, _ := strings.Cut(strings.TrimPrefix(parent, "$."), ".")
+			if p.offered("", strings.TrimSuffix(root, "[]")) {
+				locations = append(locations, p.arrayItemHints[parent+"."+key])
+			} else {
+				other = append(other, entry)
+			}
+			continue
+		}
 		if !entry.topLevel || parent == "" || parent == "$" || !p.offered(parent, key) {
 			other = append(other, entry)
 			continue
@@ -91,7 +104,7 @@ func (p strictDecodePlacement) teach(res *types.ToolResult, retErr *error, raw j
 	// unknown or an unavailable destination. No relocation is performed.
 	res.Repair.Fields = paths
 	res.Repair = attachToolJSONSurfaceMetadata(res.ToolName, res.Repair)
-	if len(moves)+len(conflicts) == 0 {
+	if len(moves)+len(conflicts)+len(locations) == 0 {
 		return false
 	}
 	var steps []string
@@ -100,6 +113,9 @@ func (p strictDecodePlacement) teach(res *types.ToolResult, retErr *error, raw j
 	}
 	if len(conflicts) > 0 {
 		steps = append(steps, "Resolve conflicting fields explicitly; do not overwrite: "+strings.Join(conflicts, ", "))
+	}
+	if len(locations) > 0 {
+		steps = append(steps, "These fields belong inside array items, not at the root: "+strings.Join(locations, ". ")+". Re-emit the complete object in one retry, preserving other entries and resolving conflicts explicitly; do not overwrite existing values")
 	}
 	if len(other) > 0 {
 		steps = append(steps, "Also fix these unknown fields: "+strings.Join(strictDecodeCensusMessages(other), ", "))

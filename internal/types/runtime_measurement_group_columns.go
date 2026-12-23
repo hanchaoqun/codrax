@@ -10,7 +10,9 @@ const (
 	RuntimeIssueCount           = "issue_count"
 	RuntimeAcceptedPairCount    = "accepted_pair_count"
 	RuntimePairedStartsInWindow = "paired_starts_in_window"
-	RuntimeGroupMetricTeaching  = "Count per IO group, one explicit window: {\"roster_index\":1,\"metric\":\"" + RuntimeIssueCount + "\"} for all starts inside; " + RuntimePairedStartsInWindow + " for the matched subset; " + RuntimeAcceptedPairCount + " for intersecting pairs including earlier starts. Use distinct positive indices; 1 here is the required member_set with runtime_roster query_groups/io_inflight_groups. Omit for totals, concurrency, completions or unknown scope."
+	RuntimeGroupMetricPath      = runtimeDimensionPath + "runtime_group_metric"
+	RuntimeGroupMetricPlacement = RuntimeGroupMetricPath + " belongs on a required role=count row; roster_index references the index of the required role=member_set row with runtime_roster query_groups/io_inflight_groups. Give each row a unique positive index"
+	RuntimeGroupMetricTeaching  = RuntimeGroupMetricPlacement + ". Count per IO group, one explicit window: {\"roster_index\":1,\"metric\":\"" + RuntimeIssueCount + "\"} for all starts inside; " + RuntimePairedStartsInWindow + " for the matched subset; " + RuntimeAcceptedPairCount + " for intersecting pairs including earlier starts. Omit for totals, concurrency, completions or unknown scope."
 )
 
 func RuntimeGroupMetricValues() []string {
