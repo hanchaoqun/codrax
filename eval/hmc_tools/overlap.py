@@ -13,6 +13,7 @@ source of truth, ``eval/request_intervals.py`` (``read_nonsecret``,
 counts the result:
 
 * completed  uniquely proven request/response intervals per case;
+* failed     uniquely closed failures/cancellations, never used for overlaps;
 * ambiguous  busy groups that request_intervals.py refused to pair - they are
              reported and excluded, never guessed;
 * overlaps   every (A interval, B interval) pair with a positive intersection
@@ -50,7 +51,7 @@ def load_parser(repo):
 
 
 def side_intervals(parser, side, logs, started_at, finished_at, offset):
-    completed, ambiguous, diagnostics, sources = [], [], [], []
+    completed, failed, ambiguous, diagnostics, sources = [], [], [], [], []
     if not logs:
         raise c.ToolError("case %s has no product log" % side)
     for log in logs:
@@ -59,11 +60,12 @@ def side_intervals(parser, side, logs, started_at, finished_at, offset):
         if result["schema"] != "codrax.request_intervals.v1" or result["log_sha256"] != c.sha256_file(str(path)):
             raise c.ToolError("parser schema or log bytes changed: %s" % log)
         completed += result["completed"]
+        failed += result.get("failed", [])
         ambiguous += [dict(group, side=side) for group in result["ambiguous"]]
         diagnostics += [dict(item, side=side) for item in result["diagnostics"]]
         sources.append({"path": str(path), "sha256": result["log_sha256"], "counts": result["counts"],
                         "unresolved_request_count": result["unresolved_request_count"]})
-    return completed, ambiguous, diagnostics, sources
+    return completed, failed, ambiguous, diagnostics, sources
 
 
 def from_root(root):
@@ -85,16 +87,16 @@ def from_root(root):
 
 
 def compute(parser, parser_sha, sides):
-    completed, ambiguous, diagnostics, sources = {}, [], [], {}
+    completed, failed, ambiguous, diagnostics, sources = {}, {}, [], [], {}
     for side in ("A", "B"):
         spec = sides[side]
-        done, amb, diag, src = side_intervals(parser, side, spec["logs"], spec["started_at"],
-                                              spec["finished_at"], spec["offset"])
-        completed[side], sources[side] = done, src
+        done, errors, amb, diag, src = side_intervals(parser, side, spec["logs"], spec["started_at"],
+                                                      spec["finished_at"], spec["offset"])
+        completed[side], failed[side], sources[side] = done, errors, src
         ambiguous += amb
         diagnostics += diag
     pairs = parser.overlaps(completed["A"], completed["B"])
-    return {"schema": SCHEMA, "completed": completed, "ambiguous": ambiguous, "diagnostics": diagnostics,
+    return {"schema": SCHEMA, "completed": completed, "failed": failed, "ambiguous": ambiguous, "diagnostics": diagnostics,
             "actual_overlap_proven": bool(pairs), "overlaps": pairs,
             "max_seconds": max((pair["seconds"] for pair in pairs), default=None),
             "logs": sources, "process": {side: {key: sides[side].get(key) for key in
@@ -137,6 +139,7 @@ def main(argv=None):
     except (c.ToolError, ValueError, OSError) as error:
         c.die(str(error))
     counts = {"completed": {side: len(rows) for side, rows in result["completed"].items()},
+              "failed": {side: len(rows) for side, rows in result["failed"].items()},
               "ambiguous": len(result["ambiguous"]), "diagnostics": len(result["diagnostics"]),
               "overlaps": len(result["overlaps"]), "max": result["max_seconds"],
               "actual_overlap_proven": result["actual_overlap_proven"]}

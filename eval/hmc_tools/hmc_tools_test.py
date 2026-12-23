@@ -286,6 +286,27 @@ class Seal(Base):
 
 
 class LaunchAndOverlap(Base):
+    def test_failed_attempt_is_retained_but_never_proves_parallel_traffic(self):
+        repo = self.repo()
+        args = []
+        for side, events in (
+                ("a", [(0, "request", 1), (4, "failure", 1), (5, "request", 2), (9, "response", 2)]),
+                ("b", [(1, "request", 1), (3, "response", 1)])):
+            path = os.path.join(self.tmp, side + ".log")
+            write(path, "".join("2026-10-29T00:00:%02dZ DEBUG [llm] %s: model=shared attempt_id=%d\n" % row
+                                for row in events))
+            args.extend(["--" + side + "-log", path, "--" + side + "-started-at", "2026-10-29T00:00:00Z",
+                         "--" + side + "-finished-at", "2026-10-29T00:00:10Z"])
+        out = os.path.join(self.tmp, "overlap.json")
+        code, text, err = run("overlap.py", "--repo", repo, "--out", out, *args)
+        self.assertEqual(code, 0, text + err)
+        result = c.load_json(out)
+        self.assertFalse(result["actual_overlap_proven"])
+        self.assertEqual(result["failed"]["A"][0]["finish"]["line"], 2)
+        self.assertEqual(result["completed"]["A"][0]["start"]["attempt_id"], "2")
+        self.assertEqual(result["completed"]["B"][0]["start"]["attempt_id"], "1")
+        self.assertEqual(result["logs"]["A"][0]["unresolved_request_count"], 0)
+
     def launch(self, repo, root, b_case="b.case", extra=(), env=None):
         stub = os.path.join(self.tmp, "stub-codrax")
         if not os.path.exists(stub):

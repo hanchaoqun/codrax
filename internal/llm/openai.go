@@ -428,6 +428,11 @@ func retryReasonForError(err error) string {
 	return "transient"
 }
 
+// One local correlation key per L1 attempt across all adapters and workers.
+// Not a provider request ID: an attempt can include an auth refresh or fail
+// before delivery. Never forward it on the wire or derive it from user data.
+var loggedAttemptSequence atomic.Uint64
+
 func (o *OpenAIAdapter) Chat(ctx context.Context, messages []Message, tools []ToolSchema, opts ChatOptions) (Response, error) {
 	if ctx == nil {
 		// Reject nil ctx fail-loud: callers MUST pass either a real
@@ -463,9 +468,10 @@ func (o *OpenAIAdapter) Chat(ctx context.Context, messages []Message, tools []To
 		if cerr := ctx.Err(); cerr != nil {
 			return Response{}, cerr
 		}
-		logging.Debug("[llm] request: model=%s attempt=%d/%d stream=%t messages=%d tools=%d body_bytes=%d timeout=%s first_byte_timeout=%s stall_timeout=%s",
+		attemptID := loggedAttemptSequence.Add(1)
+		logging.Debug("[llm] request: model=%s attempt=%d/%d stream=%t messages=%d tools=%d body_bytes=%d timeout=%s first_byte_timeout=%s stall_timeout=%s attempt_id=%d",
 			o.model, attempt+1, maxAttempts, o.stream, len(messages), len(tools), len(bodyBytes),
-			o.requestTimeout, o.streamFirstByteTimeout, o.streamStallTimeout)
+			o.requestTimeout, o.streamFirstByteTimeout, o.streamStallTimeout, attemptID)
 		if o.stream {
 			resp, err = o.doStreamRequest(ctx, bodyBytes, opts.OnContentDelta, opts.OnReasoningDelta, opts.OnToolCallDelta, opts.OnStreamActivity)
 		} else {
@@ -490,21 +496,28 @@ func (o *OpenAIAdapter) Chat(ctx context.Context, messages []Message, tools []To
 				// The old single message claimed "hit output cap" with
 				// cap=0 in the same line — self-contradictory.
 				if o.maxOutputTokens > 0 {
-					logging.Warning("[llm] response: model=%s finish_reason=length output_tokens=%d cap=%d (hit the client-side max_output_tokens cap from providers.yaml; raise it, or set 0 to defer to the provider ceiling)",
-						o.model, resp.Usage.OutputTokens, o.maxOutputTokens)
+					logging.Warning("[llm] response: model=%s finish_reason=length output_tokens=%d cap=%d attempt_id=%d (hit the client-side max_output_tokens cap from providers.yaml; raise it, or set 0 to defer to the provider ceiling)",
+						o.model, resp.Usage.OutputTokens, o.maxOutputTokens, attemptID)
 				} else {
-					logging.Warning("[llm] response: model=%s finish_reason=length output_tokens=%d cap=0 (no client-side cap configured; the provider/model output ceiling truncated the response)",
-						o.model, resp.Usage.OutputTokens)
+					logging.Warning("[llm] response: model=%s finish_reason=length output_tokens=%d cap=0 attempt_id=%d (no client-side cap configured; the provider/model output ceiling truncated the response)",
+						o.model, resp.Usage.OutputTokens, attemptID)
 				}
 			} else if resp.StopReason == finishReasonDegenerateRepetition {
-				logging.Warning("[llm] response: model=%s finish_reason=%s output_tokens=%d (client-side degeneration breaker truncated a verbatim repetition loop and stopped the stream early)",
-					o.model, resp.StopReason, resp.Usage.OutputTokens)
+				logging.Warning("[llm] response: model=%s finish_reason=%s output_tokens=%d attempt_id=%d (client-side degeneration breaker truncated a verbatim repetition loop and stopped the stream early)",
+					o.model, resp.StopReason, resp.Usage.OutputTokens, attemptID)
 			} else {
-				logging.Debug("[llm] response: model=%s finish_reason=%s output_tokens=%d cap=%d",
-					o.model, resp.StopReason, resp.Usage.OutputTokens, o.maxOutputTokens)
+				logging.Debug("[llm] response: model=%s finish_reason=%s output_tokens=%d cap=%d attempt_id=%d",
+					o.model, resp.StopReason, resp.Usage.OutputTokens, o.maxOutputTokens, attemptID)
 			}
 			return resp, nil
 		}
+		// Close this attempt before any retry or early return. Do not log
+		// provider errors here: they may include request or response data.
+		terminal := "failure"
+		if errors.Is(err, context.Canceled) {
+			terminal = "canceled"
+		}
+		logging.Debug("[llm] %s: model=%s attempt_id=%d", terminal, o.model, attemptID)
 		lastErr = err
 
 		// L1 retry policy:

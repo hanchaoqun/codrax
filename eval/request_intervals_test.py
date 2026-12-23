@@ -12,6 +12,73 @@ def parse(raw, **kwargs):
     return parse_log(raw, "2026-10-29T00:00:00Z", "2026-10-29T00:01:00Z", **kwargs)
 
 
+def tagged(second, kind, ident, **kwargs):
+    return event(second, kind, **kwargs).rstrip() + b" attempt_id=" + str(ident).encode() + b"\n"
+
+
+class AttemptIntervalsTest(unittest.TestCase):
+    def test_failed_and_canceled_do_not_mask_retries_or_prove_overlap(self):
+        raw = (tagged("00", "request", 1) + tagged("02", "failure", 1) +
+               tagged("03", "request", 2) + tagged("04", "canceled", 2) +
+               tagged("05", "request", 3) + tagged("06", "response", 3, level="WARN"))
+        result = parse(raw)
+        self.assertEqual(result["unresolved_request_count"], 0)
+        self.assertEqual(result["ambiguous"], [])
+        self.assertEqual([c["start"]["attempt_id"] for c in result["completed"]], ["3"])
+        self.assertEqual([c["finish"]["kind"] for c in result["failed"]], ["failure", "canceled"])
+        other = parse(event("00", "request") + event("05", "response"))
+        self.assertEqual(overlaps(result["completed"], other["completed"]), [])
+
+    def test_same_model_out_of_order_and_unrelated_open_attempt(self):
+        raw = (tagged("00", "request", 1) + tagged("01", "request", 2) +
+               tagged("02", "request", 3) + tagged("03", "response", 3) +
+               tagged("05", "response", 1))
+        result = parse(raw)
+        self.assertEqual([(c["start"]["line"], c["finish"]["line"]) for c in result["completed"]],
+                         [(1, 5), (3, 4)])
+        self.assertEqual(result["unresolved_request_count"], 1)
+        self.assertEqual(len(result["ambiguous"]), 1)
+
+    def test_attempt_must_be_unique_and_same_model_with_valid_clock(self):
+        start, end = tagged("01", "request", 7), tagged("02", "response", 7)
+        for raw in (start + start + end, start + end + tagged("03", "failure", 7),
+                    start + end + tagged("03", "request", 7) + tagged("04", "response", 7),
+                    start + end + tagged("03", "response", "8 attempt_id=7"),
+                    start + tagged("03", "response", 7, model="y"), start + tagged("00", "response", 7),
+                    start + end.replace(b"00:00:02", b"00:01:02"), start + tagged("03", "response", 8),
+                    start + event("03", "response"), event("00", "request") + end,
+                    tagged("00", "response", 7) + start):
+            with self.subTest(raw=raw):
+                result = parse(raw)
+                self.assertEqual(result["completed"], [])
+                self.assertGreaterEqual(result["unresolved_request_count"], 1)
+                self.assertTrue(result["ambiguous"])
+
+    def test_invalid_attempt_tokens_must_not_fall_back_to_legacy(self):
+        for ident in ("", "00", "0", "invalid", "01", "-1", "18446744073709551616",
+                      "2 attempt_id=3", "3 attempt_id=3"):
+            with self.subTest(ident=ident):
+                result = parse(tagged("00", "request", ident) + tagged("01", "response", ident))
+                self.assertEqual(result["completed"], [])
+                self.assertEqual(result["unresolved_request_count"], 1)
+                self.assertTrue(result["diagnostics"])
+
+    def test_legacy_ambiguity_does_not_consume_keyed_rows_or_vice_versa(self):
+        raw = (event("00", "request") + event("01", "request") + tagged("02", "request", 4) +
+               event("03", "response") + tagged("04", "response", 4) + event("05", "response"))
+        result = parse(raw)
+        self.assertEqual([(c["start"]["line"], c["finish"]["line"]) for c in result["completed"]], [(3, 5)])
+        self.assertTrue(result["ambiguous"][0]["closed"])
+        self.assertEqual(result["unresolved_request_count"], 0)
+
+    def test_mixed_log_cannot_recover_missing_ids_by_adjacency(self):
+        raw = (tagged("00", "request", 1) + event("01", "request") + event("02", "response") +
+               tagged("03", "response", 1))
+        result = parse(raw)
+        self.assertEqual([(c["start"]["line"], c["finish"]["line"]) for c in result["completed"]], [(1, 4)])
+        self.assertEqual(result["diagnostics"][0]["reason"], "unkeyed_pair_in_attempt_log")
+
+
 class RequestIntervalsTest(unittest.TestCase):
     def test_sticky_ambiguity_until_actual_zero(self):
         raw = (event("00", "request") + event("01", "request") + event("02", "response") +

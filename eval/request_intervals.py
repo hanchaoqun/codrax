@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Conservative request/response evidence from logger bytes, never a run verdict.
 
-The current logger has no request ID. Once requests overlap, no member of that
-busy group is uniquely paired, even when only one response remains outstanding.
-Only a proven return to zero permits a later request to start a clean group.
+An attempt ID is local to one log, not a remote request identity. Older logs
+have no IDs: only a proven return to zero permits a new clean busy group.
 """
 import argparse
 from collections import Counter
@@ -14,8 +13,10 @@ from pathlib import Path
 import re
 
 
-EVENT = re.compile(rb"^(\S+) (DEBUG|WARN) \[llm\] (request|response):(?:[ \t]|$)(.*)$")
+EVENT = re.compile(rb"^(\S+) (DEBUG|WARN) \[llm\] (request|response|failure|canceled):(?:[ \t]|$)(.*)$")
 MODEL = re.compile(rb"(?:^|[ \t])model=([^ \t\r\n]+)(?=[ \t\r\n]|$)")
+ATTEMPT = re.compile(rb"(?:^|[ \t])attempt_id(?:=([^ \t\r\n]*))?(?=[ \t\r\n]|$)")
+UINT64 = re.compile(rb"[1-9][0-9]{0,19}")
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -31,6 +32,12 @@ def instant(value, utc_offset_seconds=None):
     delta = utc - EPOCH
     micros = ((delta.days * 86400 + delta.seconds) * 1000000 + delta.microseconds)
     return micros, utc.isoformat(timespec="microseconds").replace("+00:00", "Z"), int(parsed.utcoffset().total_seconds())
+
+
+def _interval(first, last, digest):
+    duration_us = last["epoch_us"] - first["epoch_us"]
+    return {"start": first, "finish": last, "duration_microseconds": duration_us,
+            "duration_seconds": duration_us / 1000000, "log_sha256": digest}
 
 
 def parse_log(raw, started_at, finished_at, *, log="<bytes>", utc_offset_seconds=None):
@@ -54,6 +61,7 @@ def parse_log(raw, started_at, finished_at, *, log="<bytes>", utc_offset_seconds
         valid_utf8 = False
     complete, groups, diagnostics = [], [], []
     counts = {"requests": 0, "responses": 0, "recognized_events": 0}
+    attempts, contested, failed = {}, set(), []
     pending = Counter()
     active = None
     last_us = None
@@ -65,7 +73,8 @@ def parse_log(raw, started_at, finished_at, *, log="<bytes>", utc_offset_seconds
         stamp, level, kind, tail = match.groups()
         kind = kind.decode("ascii")
         counts["recognized_events"] += 1
-        counts["requests" if kind == "request" else "responses"] += 1
+        counter = "cancellations" if kind == "canceled" else kind + "s"
+        counts[counter] = counts.get(counter, 0) + 1
         row = {"log": log, "line": line_number, "kind": kind, "level": level.decode("ascii")}
         errors = []
         models = MODEL.findall(tail)
@@ -93,9 +102,23 @@ def parse_log(raw, started_at, finished_at, *, log="<bytes>", utc_offset_seconds
             last_us = at_us if last_us is None else max(last_us, at_us)
         except (ValueError, UnicodeDecodeError, OverflowError):
             errors.append("invalid_or_unresolved_timestamp")
+        marks = ATTEMPT.findall(tail)
+        tagged = bool(marks) or kind in ("failure", "canceled")
+        if tagged:
+            keys = {m.decode("ascii") for m in marks if UINT64.fullmatch(m) and int(m) < 2**64}
+            if len(marks) == len(keys) == 1:
+                row["attempt_id"] = keys.pop()
+            else:
+                errors.append("missing_duplicate_or_invalid_attempt_id")
+                contested.update(keys)
+            # Wait for EOF: a late duplicate terminal (even a failure) or
+            # repeated start must invalidate what looked like a valid pair.
+            attempts.setdefault(row.get("attempt_id", line_number), []).append(row)
         row["errors"] = errors
         if errors:
             diagnostics.append({"event": row, "reason": "invalid_event_metadata"})
+        if tagged:
+            continue
 
         if kind == "request":
             if active is None:
@@ -129,12 +152,7 @@ def parse_log(raw, started_at, finished_at, *, log="<bytes>", utc_offset_seconds
         active.update(closed=True, last_line=line_number, outstanding_requests=0,
                       outstanding_by_model=[])
         if not active["ambiguous"] and not active["invalid"] and len(active["requests"]) == 1:
-            first = active["requests"][0]
-            duration_us = row["epoch_us"] - first["epoch_us"]
-            complete.append({"start": first, "finish": row,
-                             "duration_microseconds": duration_us,
-                             "duration_seconds": duration_us / 1000000,
-                             "log_sha256": digest})
+            complete.append(_interval(active["requests"][0], row, digest))
         else:
             active["reason"] = "ambiguous_or_invalid_busy_group"
             groups.append(active)
@@ -147,9 +165,33 @@ def parse_log(raw, started_at, finished_at, *, log="<bytes>", utc_offset_seconds
                                             for model, count in pending.items() if count],
                       reason="unfinished_log_group_not_process_state")
         groups.append(active)
-    return {"schema": "codrax.request_intervals.v1", "completed": complete,
+    if attempts:
+        # A single logger cannot switch versions mid-process. In a mixed
+        # file there is no proof a missing ID is a genuine legacy event.
+        for pair in complete:
+            diagnostics.append({"event": pair["start"], "finish": pair["finish"],
+                                "reason": "unkeyed_pair_in_attempt_log"})
+        complete.clear()
+    unresolved = sum(pending.values())
+    for key, rows in attempts.items():
+        first, last = rows[0], rows[-1]
+        if (key not in contested and len(rows) == 2 and first["kind"] == "request"
+                and last["kind"] != "request" and first["model"] == last["model"]
+                and not first["errors"] and not last["errors"]):
+            target = complete if last["kind"] == "response" else failed
+            target.append(_interval(first, last, digest))
+            continue
+        starts = [r for r in rows if r["kind"] == "request"]
+        ends = [r for r in rows if r["kind"] != "request"]
+        unresolved += len(starts)
+        outstanding = Counter(r["model"] for r in starts)
+        groups.append({"log": log, "first_line": first["line"], "requests": starts, "responses": ends,
+                       "ambiguous": True, "invalid": True, "closed": False,
+                       "outstanding_requests": len(starts), "reason": "unproven_attempt_identity_or_terminal",
+                       "outstanding_by_model": [{"model": m, "count": n} for m, n in outstanding.items()]})
+    return {"schema": "codrax.request_intervals.v1", "completed": complete, "failed": failed,
             "ambiguous": groups, "diagnostics": diagnostics, "counts": counts,
-            "unresolved_request_count": sum(pending.values()), "log_sha256": digest,
+            "unresolved_request_count": unresolved, "log_sha256": digest,
             "valid_utf8": valid_utf8, "logger_utc_offset_seconds": utc_offset_seconds,
             "scope": "Only uniquely proven logger intervals; no case verdict, process state, or remote request identity inferred"}
 
