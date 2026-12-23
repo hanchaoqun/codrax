@@ -62,12 +62,16 @@ func buildIOInFlightOperationRollups(q Query, groups map[ioInFlightGroupKey]*ioI
 		if !allKnown || roll.AcceptedPairCount == 0 {
 			continue
 		}
-		if !finishIOInFlightGroup(q, &acc, *out.Window, false) {
+		var peak IOInFlightPeakComposition
+		if !finishIOInFlightGroup(q, &acc, *out.Window, &peak) {
 			return false
 		}
 		roll.Values = acc.group.Values
 		roll.SimultaneousEndpoints = acc.group.SimultaneousEndpoints
 		roll.DepthDuration = acc.group.DepthDuration
+		if roll.DepthDuration != nil && roll.DepthDuration.PeakDepth >= 2 {
+			roll.PeakComposition = &peak
+		}
 		out.OperationRollups = append(out.OperationRollups, roll)
 	}
 	sort.Slice(out.OperationRollups, func(i, j int) bool {

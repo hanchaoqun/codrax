@@ -75,4 +75,9 @@ func TestIOResidenceOriginalGZIP(t *testing.T) {
 	}
 	r := stats.IOInFlight.OperationRollups[0]
 	check("all operations", r.AcceptedPairCount, r.FullResidenceMs, r.Values, expected{19, 56, 706, 2598})
+	// The final 51 µs also include RS: the WCHS peak alone omits them.
+	if d, mix := r.DepthDuration, r.PeakComposition; d == nil || d.PeakDepth != 2 || d.PeakSpans != 9 ||
+		us(d.PeakDurationMs) != 326 || mix == nil || us(mix.SingleOperationMs) != 275 || us(mix.MultipleOperationsMs) != 51 {
+		t.Fatalf("merged peak=%+v composition=%+v", d, mix)
+	}
 }

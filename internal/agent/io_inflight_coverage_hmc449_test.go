@@ -64,6 +64,9 @@ func TestHMC449FamilyWithoutRows(t *testing.T) {
 		if !strings.Contains(text, "在途并集分10段，最长连续0.705999991624 ms；本组空档9段。") {
 			t.Errorf("%s: full-domain continuity lost or inferred from peak depth", surface)
 		}
+		if !strings.Contains(text, "合并峰值中仅一种操作在途") || !strings.Contains(text, "多种操作同时在途") {
+			t.Errorf("%s: missing merged peak composition", surface)
+		}
 	}
 	review := types.ProjectObservationPromptRecords(ledger.Records, &ctx.AnalysisIR.RequestModel, nil, types.SemanticReviewObservationPromptProjectionOptions(types.ObservationPromptRecordLimit))
 	for _, r := range ledger.Records {

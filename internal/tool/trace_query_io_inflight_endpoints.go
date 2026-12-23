@@ -203,6 +203,25 @@ func ioSweepNote(v *tracequery.IOInFlightValues, d *tracequery.IntervalDepthDura
 	return ioSweepCore(v, d, standalone) + ioConnectedSpans(v, d)
 }
 
+// Only the merged timeline owns this partition. Its peak may span
+// changes of operation mix, and need not coincide with any group's peak.
+func ioMergedPeakNote(g tracequery.IOInFlightOperationRollup) string {
+	d, mix := g.DepthDuration, g.PeakComposition
+	if mix == nil || d == nil || g.OperationCount < 2 || g.Values == nil ||
+		d.PeakDepth < 2 || d.PeakDepth != g.Values.PeakRequests || d.PeakSpans < 1 ||
+		!(d.PeakDurationMs > 0 && d.PeakDurationMs <= d.WindowMs) || math.IsInf(d.WindowMs, 0) ||
+		!(mix.SingleOperationMs >= 0 && mix.MultipleOperationsMs >= 0) ||
+		math.Abs(mix.SingleOperationMs+mix.MultipleOperationsMs-d.PeakDurationMs) > d.PeakDurationMs*1e-12 {
+		return ""
+	}
+	// Repeated peaks already carry their total and run count in ioSweepCore.
+	prefix := "合并峰值中"
+	if d.PeakSpans == 1 {
+		prefix = fmt.Sprintf("合并峰值持续%.12g ms：", d.PeakDurationMs)
+	}
+	return prefix + fmt.Sprintf("仅一种操作在途%.12g ms，多种操作同时在途%.12g ms。", mix.SingleOperationMs, mix.MultipleOperationsMs)
+}
+
 func ioSweepCore(v *tracequery.IOInFlightValues, d *tracequery.IntervalDepthDuration, standalone bool) string {
 	if d == nil || !(d.WindowMs > 0 && d.ZeroContributionMs >= 0 && d.ZeroContributionMs <= d.WindowMs) || math.IsInf(d.WindowMs, 0) {
 		return ""
@@ -268,7 +287,8 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 			note = fmt.Sprintf("%d.%s:%s", i+1, address, note)
 		}
 		if includeRollups && i >= len(stats.Groups) && ok {
-			note += ioResidenceOwners(stats, stats.OperationRollups[i-len(stats.Groups)])
+			roll := stats.OperationRollups[i-len(stats.Groups)]
+			note += ioMergedPeakNote(roll) + ioResidenceOwners(stats, roll)
 		}
 		// Only the distribution can present the partition in its own
 		// columns. The roster still requires the complete text below.
@@ -400,10 +420,16 @@ func ioInFlightRollupSummary(stats *tracequery.IOInFlightStats, g tracequery.IOI
 		return ""
 	}
 	v := ioInFlightValueCells(g.Values)
+	// The balance already names all three populations. Repeating those
+	// counts can push the entire atomic subtotal out of the early preview.
+	counts := a.balanceNote()
+	if counts == "" {
+		counts = fmt.Sprintf("窗内发起 %d，其中获配 %d；相交配对 %d。", g.IssueCount, a.pairedStarts(), g.AcceptedPairCount)
+	}
 	return ioSubtotalScope(stats, g.Layer) + fmt.Sprintf("%s（仅该设备、该端点类型的 %d 种操作小计）：", ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, "合并"), g.OperationCount) +
-		ioSweepNote(g.Values, g.DepthDuration, true) + ioResidenceOwners(stats, g) +
-		fmt.Sprintf("峰值 %s 请求，平均 %s 请求。", v[0], v[1]) + a.simultaneousNote(stats, g.SimultaneousEndpoints) + a.balanceNote() +
-		fmt.Sprintf("窗内发起 %d，其中获配 %d；相交配对 %d，配对中窗内完成 %d。", g.IssueCount, a.pairedStarts(), g.AcceptedPairCount, a.pairedCompletions()) +
+		ioSweepNote(g.Values, g.DepthDuration, true) + ioMergedPeakNote(g) + ioResidenceOwners(stats, g) +
+		fmt.Sprintf("峰值 %s 请求，平均 %s 请求。", v[0], v[1]) + a.simultaneousNote(stats, g.SimultaneousEndpoints) + counts +
+		fmt.Sprintf("配对中窗内完成 %d。", a.pairedCompletions()) +
 		a.partitionNote() + ioResidenceNote(g.FullResidenceMs, g.AcceptedPairCount) + "不能据此判断设备排队。"
 }
 

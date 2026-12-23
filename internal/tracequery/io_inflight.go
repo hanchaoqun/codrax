@@ -2,6 +2,7 @@ package tracequery
 
 import (
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -36,6 +37,9 @@ type ioInFlightStarts map[ioInFlightGroupKey]int
 // instants. In particular a zero net change need not mean an empty bucket.
 type ioInFlightDelta struct {
 	net, issues, completions int
+	// Signed number of operations entering/leaving positive depth.
+	// Computed per operation before merging simultaneous endpoints.
+	activeOperations int
 }
 
 type ioInFlightGroupAccumulator struct {
@@ -48,6 +52,7 @@ func (acc *ioInFlightGroupAccumulator) addDelta(ts float64, d ioInFlightDelta) {
 	bucket.net += d.net
 	bucket.issues += d.issues
 	bucket.completions += d.completions
+	bucket.activeOperations += d.activeOperations
 	acc.deltas[ts] = bucket
 }
 
@@ -284,11 +289,6 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 		}
 		add(pair, idx)
 	}
-	// Sweep operation partitions together while their full timestamp deltas
-	// are still available, before the per-operation sweep consumes them.
-	if !buildIOInFlightOperationRollups(q, groups, out) {
-		return nil
-	}
 	// Count only original operation groups. Subtotals repeat their members
 	// and the retained prefix can omit even a whole endpoint family.
 	var blockStarts, storageStarts ioStartCensus
@@ -306,7 +306,7 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 			}
 		}
 		if out.Window != nil && acc.group.AcceptedPairCount > 0 {
-			if !finishIOInFlightGroup(q, acc, *out.Window, true) {
+			if !finishIOInFlightGroup(q, acc, *out.Window, nil) {
 				return nil
 			}
 		} else if out.Window == nil {
@@ -315,6 +315,11 @@ func buildIOInFlightStats(q Query, block blockPairingResult, storage storagePair
 			acc.group.ValuesUnavailableReason = "no_accepted_complete_pairs"
 		}
 		out.Groups = append(out.Groups, acc.group)
+	}
+	// Reuse the full operation sweeps' zero crossings, never the bounded
+	// segment previews. All groups are still present at this point.
+	if !buildIOInFlightOperationRollups(q, groups, out) {
+		return nil
 	}
 	for i := range out.Coverage {
 		c := &out.Coverage[i]
@@ -383,7 +388,7 @@ func ioInFlightHasPairingEvidence(coverage []IOInFlightPairingCoverage) bool {
 	return false
 }
 
-func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOInFlightWindow, keepSegments bool) bool {
+func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOInFlightWindow, merged *IOInFlightPeakComposition) bool {
 	times := make([]float64, 0, len(acc.deltas)+2)
 	for ts := range acc.deltas {
 		if q.runCancel.tick() {
@@ -399,17 +404,27 @@ func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOIn
 	values := &IOInFlightValues{}
 	points := &IOInFlightSimultaneousEndpoints{}
 	durations := IntervalDepthDuration{WindowMs: (window.EndTs - window.StartTs) * 1000}
-	depth := 0
+	depth, active := 0, 0
 	var runs, positive intervalPeakRuns
 	inGap := false
 	previous := window.StartTs
 	segments := []IOInFlightSegment{}
-	for _, ts := range times {
+	for _, ts := range slices.Compact(times) {
 		if q.runCancel.tick() {
 			return false
 		}
 		if ts > previous {
 			ms := (ts - previous) * 1000
+			if merged != nil && depth >= 2 && depth >= durations.PeakDepth {
+				if depth > durations.PeakDepth {
+					*merged = IOInFlightPeakComposition{}
+				}
+				if active == 1 {
+					merged.SingleOperationMs += ms
+				} else {
+					merged.MultipleOperationsMs += ms
+				}
+			}
 			durations.add(depth, ms, &runs)
 			values.RequestMs += float64(depth) * ms
 			if depth > 0 {
@@ -421,7 +436,7 @@ func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOIn
 				durations.ZeroSpans++
 				inGap = true
 			}
-			if keepSegments {
+			if merged == nil {
 				if len(segments) > 0 && segments[len(segments)-1].Requests == depth {
 					segments[len(segments)-1].EndTs = ts
 				} else {
@@ -438,8 +453,17 @@ func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOIn
 				points.First = &IOInFlightSimultaneousPoint{Ts: ts, Issues: delta.issues, Completions: delta.completions}
 			}
 		}
-		depth += delta.net
-		delete(acc.deltas, ts)
+		next := depth + delta.net
+		if merged != nil {
+			active += delta.activeOperations
+		} else if (depth == 0) != (next == 0) {
+			delta.activeOperations = 1
+			if next == 0 {
+				delta.activeOperations = -1
+			}
+			acc.deltas[ts] = delta
+		}
+		depth = next
 		previous = ts
 	}
 	runs.publish(&durations, true)

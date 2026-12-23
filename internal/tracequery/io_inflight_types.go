@@ -123,6 +123,15 @@ type IOInFlightOperationRollup struct {
 	FullResidenceMs       *IOInFlightResidenceRange        `json:"full_residence_ms,omitempty"`
 	Values                *IOInFlightValues                `json:"values,omitempty"`
 	DepthDuration         *IntervalDepthDuration           `json:"depth_duration,omitempty"`
+	PeakComposition       *IOInFlightPeakComposition       `json:"peak_composition,omitempty"`
+}
+
+// Only time at the merged peak (depth >= 2), not all time with overlap.
+// At each instant either one or several native operations are represented.
+// Zero is measured. A missing partition cannot be inferred from group peaks.
+type IOInFlightPeakComposition struct {
+	SingleOperationMs    float64 `json:"single_operation_ms"`
+	MultipleOperationsMs float64 `json:"multiple_operations_ms"`
 }
 
 // IOInFlightMember preserves endpoints from the existing successful matcher.
