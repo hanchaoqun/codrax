@@ -1,5 +1,32 @@
 package types
 
+import (
+	"reflect"
+	"slices"
+)
+
+// A request may keep the same IR, dimension count and labels while the
+// measured population or its parent changes. Cache the full typed snapshot,
+// not the identity of the request or the addresses of its nested selectors.
+func currentAnswerDimensions(ir *AnalysisIR, cached []RequestedAnswerDimension) bool {
+	if ir == nil || !ir.RequestModel.RequestedAnswerDimensions.Active() {
+		return len(cached) == 0
+	}
+	return reflect.DeepEqual(cached, ir.RequestModel.RequestedAnswerDimensions.Dimensions)
+}
+
+func cloneAnswerDimensions(in []RequestedAnswerDimension) []RequestedAnswerDimension {
+	out := slices.Clone(in)
+	for i, d := range out {
+		out[i].RuntimeRoster = d.RuntimeRoster.clone()
+		if d.RuntimeGroupMetric != nil {
+			metric := *d.RuntimeGroupMetric
+			out[i].RuntimeGroupMetric = &metric
+		}
+	}
+	return out
+}
+
 type answerPlanCacheKey struct {
 	analysisIR               *AnalysisIR
 	mutableRevision          uint64
@@ -34,6 +61,9 @@ func (ctx *AgentContext) cachedAnswerSurfacePlan() *AnswerSurfacePlan {
 	}
 	ctx.answerSurfaceCacheMu.Lock()
 	defer ctx.answerSurfaceCacheMu.Unlock()
+	if ctx.answerSurfacePlan == nil || !currentAnswerDimensions(ctx.AnalysisIR, ctx.answerSurfacePlan.RequestedAnswerDimensions) {
+		return nil
+	}
 	return cloneAnswerSurfacePlan(ctx.answerSurfacePlan)
 }
 
@@ -52,6 +82,9 @@ func (ctx *AgentContext) cachedAnswerSemanticView() *AnswerSemanticView {
 	}
 	ctx.answerSurfaceCacheMu.Lock()
 	defer ctx.answerSurfaceCacheMu.Unlock()
+	if ctx.answerSemanticView == nil || !currentAnswerDimensions(ctx.AnalysisIR, ctx.answerSemanticView.Presentation.RequestedDimensions) {
+		return nil
+	}
 	return cloneAnswerSemanticView(ctx.answerSemanticView)
 }
 
@@ -89,7 +122,8 @@ func (ctx *BusContext) cachedAnswerSurfacePlan() *AnswerSurfacePlan {
 	key := answerPlanCacheKeyForBus(ctx)
 	ctx.answerSurfaceCacheMu.Lock()
 	defer ctx.answerSurfaceCacheMu.Unlock()
-	if !ctx.answerSurfacePlanCached || ctx.answerSurfaceCacheKey != key {
+	if !ctx.answerSurfacePlanCached || ctx.answerSurfaceCacheKey != key ||
+		!currentAnswerDimensions(ctx.AnalysisIR, ctx.answerSurfacePlan.RequestedAnswerDimensions) {
 		return nil
 	}
 	return cloneAnswerSurfacePlan(ctx.answerSurfacePlan)
@@ -115,7 +149,8 @@ func (ctx *BusContext) cachedAnswerSemanticView() *AnswerSemanticView {
 	key := answerPlanCacheKeyForBus(ctx)
 	ctx.answerSurfaceCacheMu.Lock()
 	defer ctx.answerSurfaceCacheMu.Unlock()
-	if !ctx.answerSemanticViewCached || ctx.answerSurfaceCacheKey != key {
+	if !ctx.answerSemanticViewCached || ctx.answerSurfaceCacheKey != key ||
+		!currentAnswerDimensions(ctx.AnalysisIR, ctx.answerSemanticView.Presentation.RequestedDimensions) {
 		return nil
 	}
 	return cloneAnswerSemanticView(ctx.answerSemanticView)
@@ -195,6 +230,7 @@ func cloneAnswerSurfacePlan(in *AnswerSurfacePlan) *AnswerSurfacePlan {
 		return nil
 	}
 	out := *in
+	out.RequestedAnswerDimensions = cloneAnswerDimensions(in.RequestedAnswerDimensions)
 	if in.aggregateSourceClaims != nil {
 		context := *in.aggregateSourceClaims
 		context.items = append([]EvidenceItem(nil), context.items...)
@@ -271,6 +307,8 @@ func cloneAnswerSemanticView(in *AnswerSemanticView) *AnswerSemanticView {
 		return nil
 	}
 	out := *in
+	out.Presentation.RequestedDimensions = cloneAnswerDimensions(in.Presentation.RequestedDimensions)
+	out.Presentation.AllowedBlocks = slices.Clone(in.Presentation.AllowedBlocks)
 	out.FacetCoverage = cloneFacetCoverageContract(in.FacetCoverage)
 	out.RequiredBlocks = cloneBlockRequirements(in.RequiredBlocks)
 	out.OptionalBlocks = cloneBlockRequirements(in.OptionalBlocks)

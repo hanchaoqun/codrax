@@ -18017,10 +18017,24 @@ func groupCountBindingInstruction(dim types.RequestedAnswerDimension, zh bool) s
 	if dim.Role != types.RequestedAnswerDimensionCount || dim.RuntimeGroupMetric == nil {
 		return ""
 	}
-	if zh {
-		return fmt.Sprintf("  - 此项按第 %d 维逐组列出；完整同窗原生表只绑定那一维。无凭证时说明范围，不要改写为总数。\n", dim.RuntimeGroupMetric.RosterIndex)
+	// Spell out the requested population, not a claim that a particular
+	// column exists. Only GroupCountColumn can establish that for a bound
+	// table. A sibling distribution shares the observation, not the roster.
+	var cn, en string
+	switch dim.RuntimeGroupMetric.Metric {
+	case types.RuntimeIssueCount:
+		cn, en = "窗内全部发起（含未获配）", "all starts inside, including unmatched"
+	case types.RuntimePairedStartsInWindow:
+		cn, en = "窗内发起且获配（完成可在窗外）", "matched starts inside, even if completed later"
+	case types.RuntimeAcceptedPairCount:
+		cn, en = "与窗口相交的配对（含窗前发起）", "intersecting pairs, including earlier starts"
+	default:
+		return ""
 	}
-	return fmt.Sprintf("  - This count belongs to each row of dimension %d. Bind only that parent on the complete same-window native table. Without evidence state the limit, not a total.\n", dim.RuntimeGroupMetric.RosterIndex)
+	if zh {
+		return fmt.Sprintf("  - 逐组看%s。完整同窗分组表 view=members 只绑定第 %d 维；缺列说明范围，不用合计代替。\n", cn, dim.RuntimeGroupMetric.RosterIndex)
+	}
+	return fmt.Sprintf("  - Per group: %s. Bind only dimension %d on the complete same-window group table (view=members). Disclose missing columns; no total substitution.\n", en, dim.RuntimeGroupMetric.RosterIndex)
 }
 
 func requestedAnswerDimensionCoverageHint(ctx *types.AgentContext, missing []types.RequestedAnswerDimension, lang string) string {
