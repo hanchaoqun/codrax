@@ -31,6 +31,13 @@ func ioInFlightCoverageNote(stats *tracequery.IOInFlightStats, groups ...tracequ
 // Roster and distribution tables join these notes in their scope footer.
 // A subtotal may be the only surviving row of its layer after truncation.
 func ioInFlightCoverageNotes(stats *tracequery.IOInFlightStats, groups []tracequery.IOInFlightGroup, rollups []tracequery.IOInFlightOperationRollup) []string {
+	notes, _ := ioInFlightCoverageNotesAndFamily(stats, groups, rollups)
+	return notes
+}
+
+// Only a single diagnostic with both endpoint and pairing counts can
+// supply a family for display reuse. Unknown or mixed coverage stays local.
+func ioInFlightCoverageNotesAndFamily(stats *tracequery.IOInFlightStats, groups []tracequery.IOInFlightGroup, rollups []tracequery.IOInFlightOperationRollup) ([]string, string) {
 	var block, storage bool
 	include := func(layer string) {
 		switch layer {
@@ -49,6 +56,7 @@ func ioInFlightCoverageNotes(stats *tracequery.IOInFlightStats, groups []tracequ
 		include(g.Layer)
 	}
 	var notes []string
+	var shared string
 	for _, c := range stats.Coverage {
 		var family string
 		switch {
@@ -76,11 +84,15 @@ func ioInFlightCoverageNotes(stats *tracequery.IOInFlightStats, groups []tracequ
 		if ioInFlightHasEndpointWindow(stats) {
 			if note := ioFamilyWindowNote(c); note != "" {
 				notes = append(notes, family+note)
+				shared = c.Family
 			}
 		}
 		notes = append(notes, fmt.Sprintf("%s全族配对（%s，不限于单设备或窗内发起）：已配对 %d，未配对发起 %d、完成 %d，配对歧义 %d 组，抑制配对 %d 次，拒收 %d 行，来源未明 %d。采集完整性未知。",
 			family, status, c.AcceptedPairCount, c.UnpairedStartCount, c.UnpairedDoneCount,
 			c.AmbiguousCohortCount, c.PairingSuppressedCount, c.RejectedEndpointRows, c.UnresolvedSources))
 	}
-	return notes
+	if len(notes) != 2 {
+		shared = ""
+	}
+	return notes, shared
 }

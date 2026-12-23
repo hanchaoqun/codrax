@@ -10,6 +10,8 @@ type nativeMeasurementDataPlacement struct {
 	number      int
 	reference   bool
 	detailNotes []string
+	queryStart  int
+	queryCount  int
 }
 
 // Plan whole displayed bodies, not textual matches. Only an authenticated
@@ -60,5 +62,35 @@ func answerDocumentNativeDataReuse(doc *types.AnswerDocumentV2) map[int]nativeMe
 			out[duplicate] = nativeMeasurementDataPlacement{number: i + 1, reference: true}
 		}
 	}
+	if !doc.HideFrameIntakeReview && doc.VerifiedTraceComparison == nil && doc.VerifiedFrameJoint == nil {
+		shareAdjacentQueryNotes(doc.Blocks, out)
+	}
 	return out
+}
+
+// Each reference must resolve directly to the first complete table in a
+// contiguous same-role run, never to another reference or a supplement.
+// Omitted roles are visible too, but never promoted to principal.
+func shareAdjacentQueryNotes(blocks []types.AnswerBlock, out map[int]nativeMeasurementDataPlacement) {
+	var first *types.RuntimeMeasurementTable
+	for index, block := range blocks {
+		r := block.RuntimeMeasurement
+		_, placed := out[index]
+		if placed || block.Kind != types.BlockTable || (block.SurfaceRole != "" && block.SurfaceRole != types.SurfacePrincipal) ||
+			block.SystemGeneratedKind != types.AnswerSystemGeneratedBlockUnknown || block.RuntimeComparison != nil ||
+			r == nil || r.BoundTable == nil || r.BoundTable.SharedQueryNotes == nil ||
+			r.EventSelection != nil || !r.IsBound() ||
+			r.BoundTable.MemberSet != nil && !r.BoundTable.MemberSet.Complete {
+			first = nil
+			continue
+		}
+		table := r.BoundTable
+		if first != nil && blocks[index-1].SurfaceRole == block.SurfaceRole {
+			if start, count, ok := table.SharedQueryNoteRangeAfter(*first); ok {
+				out[index] = nativeMeasurementDataPlacement{queryStart: start, queryCount: count}
+				continue
+			}
+		}
+		first = table
+	}
 }

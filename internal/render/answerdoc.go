@@ -547,7 +547,7 @@ func renderAnswerDocV2BlockWithNativeData(b *strings.Builder, blk types.AnswerBl
 	case types.BlockDecision:
 		renderV2BlockDecision(b, blk, doc, lang)
 	case types.BlockTable:
-		if placement.number > 0 || placement.detailNotes != nil {
+		if placement.number > 0 || placement.detailNotes != nil || placement.queryCount > 0 {
 			renderV2RuntimeMeasurementData(b, blk, lang, placement)
 		} else {
 			renderV2BlockTable(b, blk, doc, lang)

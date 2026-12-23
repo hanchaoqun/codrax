@@ -50,10 +50,18 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 	if stats.LineStart > 0 || stats.LineEnd > 0 {
 		notes = append(notes, fmt.Sprintf("Query line range: %d–%d; line selection takes precedence over time parameters.", stats.LineStart, stats.LineEnd))
 	}
-	notes = append(notes, ioInFlightCoverageNotes(stats, []tracequery.IOInFlightGroup{group}, nil)...)
+	coverage, family := ioInFlightCoverageNotesAndFamily(stats, []tracequery.IOInFlightGroup{group}, nil)
 	table := func(view types.RuntimeMeasurementView, columns []string, rows [][]string, extra ...string) types.RuntimeMeasurementTable {
-		return types.RuntimeMeasurementTable{ObservationID: r.ID, View: view, Label: label,
-			Columns: columns, Rows: rows, Notes: append(append([]string(nil), notes...), extra...)}
+		t := types.RuntimeMeasurementTable{ObservationID: r.ID, View: view, Label: label,
+			Columns: columns, Rows: rows, Notes: append([]string(nil), notes...)}
+		if stats.OmittedGroups == 0 && (view != types.RuntimeMeasurementTimeline || group.OmittedSegments == 0) &&
+			(view != types.RuntimeMeasurementMembers || group.OmittedMembers == 0 && group.MemberWitnessUnavailableCount == 0) {
+			t.AppendIOPairingNotes(family, coverage)
+		} else {
+			t.Notes = append(t.Notes, coverage...)
+		}
+		t.Notes = append(t.Notes, extra...)
+		return t
 	}
 	summary := table(types.RuntimeMeasurementSummary, ioInFlightSummaryColumns(), [][]string{ioInFlightSummaryCells(group)},
 		"Concurrent-request peak and mean, busy time, request-time area and accepted complete-pair count use successfully paired requests. Starts inside query is a separate count of in-range issue events retained by source and identity checks: it can include unpaired or ambiguous issues, and excludes start endpoints outside the selected range.",
