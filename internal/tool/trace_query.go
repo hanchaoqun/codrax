@@ -5261,6 +5261,7 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 	// before long rank/resource detail can fall into the blob preview gap.
 	if result.WindowStats != nil {
 		b.WriteString(render.RenderFrameRunningAccount(result.WindowStats.FrameRunning, ""))
+		writeIOPairingDiagnostics(&b, result.WindowStats.IOInFlight, false)
 		writeTraceBusinessSpanSchedulerPreview(&b, result.WindowStats.TraceSpans, payloadRef)
 		if len(result.WindowStats.TopRunning)+len(result.WindowStats.RunnableTop)+len(result.WindowStats.SleepTop)+len(result.WindowStats.DStateTop)+len(result.WindowStats.IOWaitTop)+len(result.WindowStats.StateChurn)+len(result.WindowStats.StateDrilldownPlan) > 0 {
 			b.WriteString("- " + types.TraceSchedulerStateAccountingSummaryGuidance + "\n")

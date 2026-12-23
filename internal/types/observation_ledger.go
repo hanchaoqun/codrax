@@ -441,6 +441,11 @@ func observationRecordRankForRequest(record ObservationRecord, intent *AnswerInt
 	// merely orders already accepted typed observations.
 	if rm != nil && RuntimeObservationRecordMatchesRequestedFactFamily(record, rm.RuntimeQuestionProfile) {
 		rank -= 650
+		// Keep a requested family's measurement status ahead of otherwise
+		// equivalent leaves. A missing family cannot attach a row caveat.
+		if record.Unit == "status" && record.Role == AnswerAggregateRoleSupportingCoverage && runtimeObservationProducerIsDeterministicQuery(record.Producer) {
+			rank -= 10
+		}
 	}
 	if observationRecordMatchesUserRuntimeTarget(record, rm) {
 		rank -= 500

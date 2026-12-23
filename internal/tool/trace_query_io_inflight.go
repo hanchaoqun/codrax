@@ -76,6 +76,17 @@ func traceQueryIOInFlightBasis(stats *tracequery.IOInFlightStats) string {
 }
 
 func traceQueryIOInFlightCoverageSummary(stats *tracequery.IOInFlightStats, c tracequery.IOInFlightPairingCoverage) string {
+	label, measured := ioPairingCoverageLabel(c.Status)
+	if !measured {
+		if c.Status != tracequery.IOInFlightCoverageUnavailable {
+			return c.Family + " " + label
+		}
+		// Preserve diagnostics (including rejected endpoints), never
+		// synthesize measurements or a window-start margin from them.
+		return fmt.Sprintf("%s %s: %s；rejected=%d unresolved=%d; diagnostic_pairs=%d unpaired_start=%d unpaired_done=%d ambiguous_cohorts=%d pairing_suppressed=%d (starts, not cohorts); capture unknown",
+			c.Family, c.Status, label, c.RejectedEndpointRows, c.UnresolvedSources, c.AcceptedPairCount,
+			c.UnpairedStartCount, c.UnpairedDoneCount, c.AmbiguousCohortCount, c.PairingSuppressedCount)
+	}
 	if !ioInFlightHasEndpointWindow(stats) {
 		c.WindowStarts = nil
 	}
@@ -97,7 +108,7 @@ func traceQueryIOInFlightGroupCoverage(stats *tracequery.IOInFlightStats, group 
 			status = c.Status
 		}
 	}
-	return fmt.Sprintf("%s pairing=%s; groups=%d omitted_groups=%d omitted_segments=%d; capture unknown",
+	return fmt.Sprintf("%s pairing=%s; query_groups=%d query_omitted_groups=%d omitted_segments=%d; capture unknown",
 		family, status, stats.GroupCount, stats.OmittedGroups, group.OmittedSegments)
 }
 
@@ -142,6 +153,20 @@ func traceQueryIOInFlightWindowNotes(stats *tracequery.IOInFlightStats) []string
 	return []string{types.TraceNoteKeySelectedWindow + "=" + traceQueryDisplaySeconds(stats.Window.StartTs) + ".." + traceQueryDisplaySeconds(stats.Window.EndTs)}
 }
 
+// Unavailable families have no rows to carry their caveats. Put just those
+// diagnostics ahead of potentially large resource lists, once per query.
+func writeIOPairingDiagnostics(b *strings.Builder, stats *tracequery.IOInFlightStats, measured bool) {
+	if stats == nil {
+		return
+	}
+	for _, c := range stats.Coverage {
+		if _, ok := ioPairingCoverageLabel(c.Status); ok == measured {
+			fmt.Fprintf(b, "  - IO pairing coverage: %s; topology_complete=%t; reasons=%s\n",
+				traceQueryIOInFlightCoverageSummary(stats, c), c.TopologyComplete, sanitizeForBanner(strings.Join(c.Reasons, ",")))
+		}
+	}
+}
+
 func writeTraceIOInFlight(b *strings.Builder, stats *tracequery.IOInFlightStats) {
 	if stats == nil {
 		return
@@ -149,10 +174,7 @@ func writeTraceIOInFlight(b *strings.Builder, stats *tracequery.IOInFlightStats)
 	fmt.Fprintf(b, "- io_inflight %s; all_issuers; groups=%d omitted_groups=%d; window_unavailable=%s\n",
 		traceQueryIOInFlightBasis(stats), stats.GroupCount, stats.OmittedGroups, sanitizeForBanner(stats.WindowUnavailableReason))
 	b.WriteString("  - busy_ms = interval union, request_ms = sum over paired requests. Keep operation groups separate from their subtotal. " + types.IORequestStateBoundary + " " + ioEndpointTimeBoundary + "\n")
-	for _, c := range stats.Coverage {
-		fmt.Fprintf(b, "  - pairing coverage: %s; topology_complete=%t; reasons=%s\n",
-			traceQueryIOInFlightCoverageSummary(stats, c), c.TopologyComplete, sanitizeForBanner(strings.Join(c.Reasons, ",")))
-	}
+	writeIOPairingDiagnostics(b, stats, true)
 	if ioInFlightHasEndpointWindow(stats) {
 		for _, rollup := range stats.OperationRollups {
 			if summary := ioInFlightRollupSummary(stats, rollup); summary != "" {
@@ -224,7 +246,7 @@ func traceQueryTypedIOInFlightObservations(stats *tracequery.IOInFlightStats, re
 			Summary: traceQueryIOInFlightCoverageSummary(stats, c),
 			RichNotes: append(traceQueryTypedKVNotes([][2]string{
 				{types.TraceNoteKeyIOInFlightBasis, traceQueryIOInFlightBasis(stats)},
-				{types.TraceNoteKeyIOInFlightCoverage, fmt.Sprintf("topology_complete=%t; groups=%d omitted_groups=%d; capture completeness unknown", c.TopologyComplete, stats.GroupCount, stats.OmittedGroups)},
+				{types.TraceNoteKeyIOInFlightCoverage, fmt.Sprintf("topology_complete=%t; capture completeness unknown", c.TopologyComplete)},
 				{types.TraceNoteKeyIOInFlightScope, "family-wide pairing diagnostics, not per-device exclusions or proof of target blocking"},
 				{types.TraceNoteKeyIOInFlightReasons, strings.Join(c.Reasons, "; ")},
 			}), traceQueryIOInFlightWindowNotes(stats)...), ObservedAt: at, Confidence: 1,

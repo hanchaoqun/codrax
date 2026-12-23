@@ -254,6 +254,15 @@ func RuntimeObservationRecordMatchesRequestedFactFamily(record ObservationRecord
 	if profile == nil || !profile.CarriesBoundedFactFamilies() {
 		return false
 	}
+	// The in-flight account also carries end-to-end request residence.
+	// Keep its pairing limits with that finite request, without adding an
+	// issuer-wait fact or changing the answer's evidence contract.
+	if profile.RequestsFactFamily(RuntimeQuestionFactIOLatency) {
+		switch record.Predicate {
+		case "io_inflight", "io_inflight_coverage", RuntimeIOInFlightGroupsPredicate:
+			return true
+		}
+	}
 	for _, family := range RuntimeObservationRecordFactFamilies(record) {
 		if profile.RequestsFactFamily(family) {
 			return true

@@ -7,6 +7,22 @@ import (
 	"github.com/hanchaoqun/codrax/internal/tracequery"
 )
 
+// Coverage describes the pairing engine, not the number of groups in
+// the query. An unavailable family may have diagnostics but no table in
+// which to explain them. Qualify the counters before any preview cutoff.
+func ioPairingCoverageLabel(status string) (string, bool) {
+	switch status {
+	case tracequery.IOInFlightCoverageAvailable:
+		return "可用", true
+	case tracequery.IOInFlightCoveragePartial:
+		return "部分可用", true
+	case tracequery.IOInFlightCoverageUnavailable:
+		return "仅诊断，非实测", false
+	default:
+		return "配对可用性未知，不能确定排除数量", false
+	}
+}
+
 // Event counts cover the same family as the diagnostics, not a count of
 // unique IOs. Never derive this margin from displayed groups or exclusions.
 func ioFamilyWindowNote(c tracequery.IOInFlightPairingCoverage) string {
@@ -67,18 +83,13 @@ func ioInFlightCoverageNotesAndFamily(stats *tracequery.IOInFlightStats, groups 
 		default:
 			continue
 		}
-		var status string
-		switch c.Status {
-		case tracequery.IOInFlightCoverageAvailable:
-			status = "可用"
-		case tracequery.IOInFlightCoveragePartial:
-			status = "部分可用"
-		case tracequery.IOInFlightCoverageUnavailable:
-			status = "不可用，诊断计数不代表实测值"
-		default:
+		status, measured := ioPairingCoverageLabel(c.Status)
+		if c.Status == tracequery.IOInFlightCoverageUnavailable {
+			status = "不可用，" + status
+		} else if !measured {
 			// An absent status cannot distinguish missing counters from
 			// a real zero. Preserve the unknown, not default Go values.
-			notes = append(notes, family+"全族配对可用性未知，不能确定排除数量。")
+			notes = append(notes, family+"全族"+status+"。")
 			continue
 		}
 		if ioInFlightHasEndpointWindow(stats) {

@@ -282,6 +282,11 @@ func TestIOInFlightPublicEightGroupsKeepCompleteHandoffBudget(t *testing.T) {
 
 func ioInFlightPublicContext(t *testing.T, lang string, scope types.RuntimeQuestionScope, path string) (*types.AgentContext, types.ToolResult, *tracequery.IOInFlightStats) {
 	t.Helper()
+	return ioInFlightPublicWindow(t, lang, scope, path, 1, 1.01)
+}
+
+func ioInFlightPublicWindow(t *testing.T, lang string, scope types.RuntimeQuestionScope, path string, start, end float64) (*types.AgentContext, types.ToolResult, *tracequery.IOInFlightStats) {
+	t.Helper()
 	if path == "" {
 		var err error
 		path, err = filepath.Abs(filepath.Join("..", "..", "eval", "fixtures", "hmosperf_io_inflight", "events.systrace"))
@@ -289,7 +294,6 @@ func ioInFlightPublicContext(t *testing.T, lang string, scope types.RuntimeQuest
 			t.Fatal(err)
 		}
 	}
-	start, end := 1.0, 1.01
 	ctx := &types.AgentContext{
 		RepoRoot: t.TempDir(), WorkDir: t.TempDir(), Language: lang, AgentName: types.AgentFinalizer, Stage: types.StageFinalize,
 		Mutable: types.NewMutableState("Describe IO in-flight measurements, their scope and limits"),
@@ -297,7 +301,7 @@ func ioInFlightPublicContext(t *testing.T, lang string, scope types.RuntimeQuest
 			Language: lang, PerfTrace: &types.PerfBundle{},
 			RuntimeTargets:              []types.RuntimeTarget{{Kind: types.RuntimeTargetKindThread, PID: 40, Source: "user_request"}},
 			RuntimeQuestionProfile:      &types.RuntimeQuestionProfile{Scope: scope, FactFamilies: []types.RuntimeQuestionFactFamily{types.RuntimeQuestionFactResourcePressure}},
-			RuntimeArtifactScopeProfile: &types.RuntimeArtifactScopeProfile{RequestedScope: types.RuntimeArtifactScopeExplicitWindow, TimeStart: &start, TimeEnd: &end, SourceQuote: "1.000000..1.010000 seconds"},
+			RuntimeArtifactScopeProfile: &types.RuntimeArtifactScopeProfile{RequestedScope: types.RuntimeArtifactScopeExplicitWindow, TimeStart: &start, TimeEnd: &end, SourceQuote: fmt.Sprintf("%.6f..%.6f seconds", start, end)},
 		}},
 	}
 	params, _ := json.Marshal(map[string]any{"source": "path", "path": path, "view": "window_stats", "time_start": start, "time_end": end})

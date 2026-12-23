@@ -246,22 +246,25 @@ func traceObservationRecordIsResourcePressure(predicate, claimKey string) bool {
 	return false
 }
 
-func traceObservationCoverageRecordView(record ObservationRecord, dimension string) TraceObservationCoverageRecord {
+// FormatObservationValue keeps symbolic kinds separate from physical unit
+// suffixes. The record still carries its original Unit for typed consumers.
+func FormatObservationValue(record ObservationRecord) string {
 	value := strings.TrimSpace(record.Value)
-	// 终判⑧ (§29.96.2): the composite-score caliber TOKEN is not a printable
-	// unit suffix — never concatenate it onto the value string (the Unit
-	// field below still carries it for typed consumers).
-	if unit := strings.TrimSpace(record.Unit); value != "" && unit != "" && unit != TraceObservationUnitCompositeScore &&
+	if unit := strings.TrimSpace(record.Unit); value != "" && unit != "" && unit != TraceObservationUnitCompositeScore && unit != "status" &&
 		!strings.HasSuffix(strings.ToLower(value), strings.ToLower(unit)) {
 		value += unit
 	}
+	return value
+}
+
+func traceObservationCoverageRecordView(record ObservationRecord, dimension string) TraceObservationCoverageRecord {
 	return TraceObservationCoverageRecord{
 		ID:                     strings.TrimSpace(record.ID),
 		Dimension:              dimension,
 		Subject:                strings.TrimSpace(record.Subject),
 		Predicate:              strings.TrimSpace(record.Predicate),
 		Object:                 strings.TrimSpace(record.Object),
-		Value:                  value,
+		Value:                  FormatObservationValue(record),
 		Unit:                   strings.TrimSpace(record.Unit),
 		Summary:                strings.TrimSpace(record.Summary),
 		ValueContext:           CloneObservationValueContexts(record.ValueContext),
