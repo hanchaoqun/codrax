@@ -26,8 +26,13 @@ const packetTimingScope = "抓包点的时间差不能归因于链路、中间�
 const packetPublicationLimit = 64 << 10
 
 func traceQueryPacketInventorySchema(schema string) string {
+	schema = strings.Replace(schema, "__PACKET_PREVIEW_LIMIT__", packetPreviewLimit(), 1)
 	teaching, _ := json.Marshal(strings.Join([]string{tracequery.PacketDNSTeaching, tracequery.PacketTCPHandshakesTeaching, tracequery.PacketTCPOverlapsTeaching, tracequery.PacketTCPFirstByteTeaching, tracequery.PacketTCPThroughputTeaching, tracequery.PacketInventoryTeaching, tracequery.PacketFlowsTeaching}, " "))
 	return strings.Replace(schema, "The deterministic trace view to compute.", "The deterministic trace view to compute. "+string(teaching[1:len(teaching)-1]), 1)
+}
+
+func packetPreviewLimit() string {
+	return fmt.Sprintf("1..%d, default %d", pcapinput.MaxLimit, pcapinput.DefaultLimit)
 }
 
 func traceQueryPacketSelectionRepair(hint string) types.ToolResult {
@@ -67,12 +72,28 @@ func traceQueryPacketInventoryInput(raw json.RawMessage, p traceQueryParams) *ty
 			unsupported = append(unsupported, key)
 		}
 	}
-	sort.Strings(unsupported)
-	if len(unsupported) > 0 || p.Limit.Int() < 0 || p.Limit.Int() > pcapinput.MaxLimit {
-		r := traceQueryPacketSelectionRepair(fmt.Sprintf("%s accepts source/path and limit=1..%d (omitted/0 uses %d); only packet_flows also accepts packet_target_ip. Unsupported explicit fields: %v. Retry this same source without Trace coordinates.", tracequery.CanonicalViewName(p.View), pcapinput.MaxLimit, pcapinput.DefaultLimit, unsupported))
-		return &r
+	// The retry must not change the capture, view or a valid target merely
+	// because the requested preview width is invalid.
+	var fields, reasons []string
+	if limit := p.Limit.Int(); limit < 0 || limit > pcapinput.MaxLimit {
+		fields = append(fields, "limit")
+		reasons = append(reasons, fmt.Sprintf("limit=%d is out of range. Set the preview limit to %s (omit or use 0 for default). This does not change totals.", limit, packetPreviewLimit()))
 	}
-	return nil
+	if len(unsupported) > 0 {
+		sort.Strings(unsupported)
+		fields = append(fields, unsupported...)
+		reasons = append(reasons, fmt.Sprintf("Unsupported explicit fields: %v. Remove these fields.", unsupported))
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	retry := "Retry " + tracequery.CanonicalViewName(p.View) + " on the same source"
+	if p.PacketTargetIP != nil {
+		retry += "; keep packet_target_ip unchanged"
+	}
+	r := traceQueryPacketSelectionRepair(strings.Join(reasons, " ") + " " + retry + ".")
+	r.Repair.Fields = fields
+	return &r
 }
 
 func traceQuerySourceIsPCAP(path string) bool {

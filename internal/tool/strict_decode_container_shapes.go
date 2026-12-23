@@ -35,6 +35,7 @@ func appendStrictDecodeContainerShapes(res *types.ToolResult, retErr *error, err
 	}
 	const rosterLimit = 12
 	var rows []strictDecodeContainerShape
+	var examples []string
 	total, visited := 0, 0
 	limited := false
 	var walk func(any, reflect.Type, string, int)
@@ -61,6 +62,9 @@ func appendStrictDecodeContainerShapes(res *types.ToolResult, retErr *error, err
 		if actual != "" && actual != want && want != "" {
 			if len(rows) < rosterLimit {
 				rows = append(rows, strictDecodeContainerShape{path, strictDecodeShapeLabel(target), actual})
+				if example := strictDecodeScalarArrayExample(target); example != "" {
+					examples = appendUniqueStrings(examples, example)
+				}
 			}
 			total++
 			return // Do not fabricate child ownership inside a wrong carrier.
@@ -112,14 +116,45 @@ func appendStrictDecodeContainerShapes(res *types.ToolResult, retErr *error, err
 	if limited {
 		note += "; diagnostic traversal limit reached; this is not the complete mismatch roster"
 	}
-	note += "; re-emit the listed paths using their native JSON shapes and preserve all intended values, entries and answer facts; no wrapper conversion or content deletion was applied"
+	syntax := strictDecodeArraySyntax(examples...)
+	note += syntax + "; re-emit the listed paths using their native JSON shapes and preserve all intended values, entries and answer facts; no wrapper conversion or content deletion was applied"
 	res.Summary += note
 	if retErr != nil && *retErr != nil {
 		*retErr = fmt.Errorf("%w%s", *retErr, note)
 	}
 	if res.Repair == nil {
-		res.Repair = &types.ToolRepair{Code: "tool_param_container_shape", Fields: paths, Hint: "Use the exact indexed paths and native JSON shapes in the rejection. Preserve all intended values and entries; this feedback does not stage, repair or validate their meaning."}
+		res.Repair = &types.ToolRepair{Code: "tool_param_container_shape", Fields: paths, Hint: "Use the exact indexed paths and native JSON shapes in the rejection" + syntax + ". Preserve all intended values and entries; this feedback does not stage, repair or validate their meaning."}
 	}
+}
+
+// Syntax only, never an extraction from the rejected object. A fixed-length
+// array or a custom element decoder may not accept a singleton of this kind.
+func strictDecodeScalarArrayExample(t reflect.Type) string {
+	if t.Kind() != reflect.Slice || strictDecodeShapeOpaque(t.Elem()) {
+		return ""
+	}
+	item := t.Elem()
+	for item.Kind() == reflect.Pointer {
+		item = item.Elem()
+	}
+	switch item.Kind() {
+	case reflect.String:
+		return `strings ["text"]`
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "integers [1]"
+	case reflect.Float32, reflect.Float64:
+		return "numbers [1.5]"
+	case reflect.Bool:
+		return "booleans [true]"
+	}
+	return ""
+}
+
+func strictDecodeArraySyntax(examples ...string) string {
+	if len(examples) == 0 {
+		return ""
+	}
+	return "; syntax only (even one value; no item wrapper): " + strings.Join(examples, ", ")
 }
 
 var strictDecodeJSONUnmarshaler = reflect.TypeOf((*json.Unmarshaler)(nil)).Elem()

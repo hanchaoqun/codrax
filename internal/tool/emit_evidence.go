@@ -594,7 +594,7 @@ func (t *EmitEvidence) Execute(ctx *types.BusContext, params json.RawMessage) (r
 	var p emitEvidenceParams
 	if err := dec.Decode(&p); err != nil {
 		recordToolRuntimeTiming(&runtimeTimings, "schema_compat_decode", decodeStart, 0)
-		return failStrictDecode(t.Name(), now, err, emitEvidenceMisplacedHints, params)
+		return failStrictDecode(t.Name(), now, err, emitEvidenceMisplacedHints, params, &p)
 	}
 	recordToolRuntimeTiming(&runtimeTimings, "schema_compat_decode", decodeStart, len(p.Items))
 	if len(p.Items) == 0 {

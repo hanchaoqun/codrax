@@ -71,6 +71,9 @@ func planStringArrayRepair(err error, dst any) *types.ToolRepair {
 	case "$.verification_probes[].expected_stdout", "$.changes[].verification_probes[].expected_stdout":
 		advice = ". " + types.VerificationProbeExpectedStdoutTeaching
 	}
+	if mismatch.Value == "object" && mismatch.Type == t {
+		advice += strictDecodeArraySyntax(strictDecodeScalarArrayExample(t))
+	}
 	return &types.ToolRepair{
 		Code:   "plan_string_array_shape",
 		Fields: []string{path},
