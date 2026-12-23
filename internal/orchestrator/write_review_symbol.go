@@ -208,13 +208,47 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 	// missing path would fall outside the deduplicated planning preview.
 	if len(out) > reviewSeatLimit && len(pathRows) > 0 {
 		out = dedupTrimControllerStrings(out)
-		if i := slices.IndexFunc(out, func(row string) bool { return pathRows[row] }); i >= reviewSeatLimit {
-			row := out[i]
-			copy(out[reviewSeatLimit:i+1], out[reviewSeatLimit-1:i])
-			out[reviewSeatLimit-1] = row
-		}
+		reserveReviewPath(out, pathRows, plan, ledger)
 	}
 	return out
+}
+
+func reserveReviewPath(out []string, pathRows map[string]bool, plan *types.ChangePlan, ledger types.VerificationProofLedger) {
+	i := slices.IndexFunc(out, func(row string) bool { return pathRows[row] })
+	if i < reviewSeatLimit {
+		return
+	}
+	// Preserve a sole assertion route when reserving the execution seat.
+	// Match complete controller rows against the current ledger, not contract
+	// names or prose. Unknown rows keep the prior positional policy.
+	type route struct{ code, evidence string }
+	routes := map[string]route{}
+	for _, item := range repairItemsForLedger(plan, ledger) {
+		if item.Kind == "behavior_contract" && item.ContractRef != "" && item.EvidenceRef != "" &&
+			item.CoverageStatus == impactCoverageUnverified {
+			row := impactRepairSuccessCriteria([]impactRepairQueueItem{item})[0]
+			routes[row] = route{item.Code, item.EvidenceRef}
+		}
+	}
+	const last = reviewSeatLimit - 1
+	displace := last
+	if _, known := routes[out[last]]; known {
+		seen := map[route]bool{}
+		for j, row := range out[:reviewSeatLimit] {
+			if r, ok := routes[row]; ok {
+				if seen[r] {
+					displace = j
+				}
+				seen[r] = true
+			}
+		}
+	}
+	// Stable within both the preview and the deferred work. No obligation
+	// is removed from the ledger or the completed review.
+	deferred, path := out[displace], out[i]
+	copy(out[displace:last], out[displace+1:reviewSeatLimit])
+	copy(out[reviewSeatLimit+1:i+1], out[reviewSeatLimit:i])
+	out[last], out[reviewSeatLimit] = path, deferred
 }
 
 func reviewExecutionRefs(planID string, scope []string, ledger types.VerificationProofLedger) (missing, covered map[string]bool) {

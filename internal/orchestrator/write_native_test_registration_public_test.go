@@ -54,6 +54,11 @@ func newControllerRegistrationFixture(t *testing.T) controllerRegistrationFixtur
 
 func newControllerRegistrationFixtureForDelivery(t *testing.T, sliceID string) controllerRegistrationFixture {
 	t.Helper()
+	return newControllerRegistrationSource(t, sliceID, "def increment(value):\n    return value + 1\n")
+}
+
+func newControllerRegistrationSource(t *testing.T, sliceID, applied string) controllerRegistrationFixture {
+	t.Helper()
 	for _, executable := range []string{"git", "python3"} {
 		if _, err := exec.LookPath(executable); err != nil {
 			t.Skip(executable + " unavailable")
@@ -89,7 +94,7 @@ func newControllerRegistrationFixtureForDelivery(t *testing.T, sliceID string) c
 	ir := &types.WriteAnalysisIR{Request: types.WriteRequestModel{Task: types.WriteTask{Kind: types.WriteTaskBugfix, Scope: types.ScopePackage, Summary: "increment adds one"}, BehaviorContracts: []types.WriteBehaviorContract{{ID: "increment-result", Kind: types.WriteBehaviorObservable, Operator: types.WriteBehaviorOpEquals, Expected: "increment(4) == 5", Required: true}}}}
 	mu.SetWriteAnalysisIR(ir)
 	ctx := &types.BusContext{Mutable: mu, RepoRoot: root, MainRepoRoot: mainRoot, WorkDir: t.TempDir(), Mode: types.ModeApply, PipelineStage: types.StagePlan}
-	controllerRegistrationTool(t, ctx, (&tool.EmitChangePlan{}).Execute, map[string]any{"request": "correct increment", "summary": "Correct the source while retaining existing tests.", "changes": []map[string]any{{"path": "value.py", "kind": "modify", "new_content": "def increment(value):\n    return value + 1\n", "rationale": "return the next integer"}}})
+	controllerRegistrationTool(t, ctx, (&tool.EmitChangePlan{}).Execute, map[string]any{"request": "correct increment", "summary": "Correct the source while retaining existing tests.", "changes": []map[string]any{{"path": "value.py", "kind": "modify", "new_content": applied, "rationale": "return the next integer"}}})
 	source := mu.ChangePlan()
 	ctx.PipelineStage = types.StageApply
 	controllerRegistrationTool(t, ctx, (&tool.ApplyPatch{}).Execute, map[string]any{"path": "value.py", "kind": "modify"})

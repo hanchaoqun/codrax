@@ -4,7 +4,6 @@ import (
 	"context"
 	"os/exec"
 	"reflect"
-	"slices"
 	"sync/atomic"
 
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -84,9 +83,10 @@ func claimProbeReview(ctx *types.BusContext, source string) *probeReview {
 	return r
 }
 
-// Reuse only a unique successful Python process whose changed owners were
-// actually observed. A requested regression check travels as an indivisible
-// pair. No previous aggregate verdict, native test or assertion authority crosses.
+// Review only a unique successful Python process with target execution.
+// Leave its original (possibly partial) owner receipt intact. A requested
+// regression check travels as an indivisible pair. No previous aggregate
+// verdict, native test or assertion authority crosses.
 func (r *probeReview) execution(ctx *types.BusContext, plan *types.ChangePlan, probe types.VerificationProbe, source string, baselines map[string]types.ExecutedCommand) (verificationProbeRunResult, bool) {
 	var empty verificationProbeRunResult
 	if r == nil || ctx.Mode != types.ModeApply || ctx.PipelineStage != types.StageVerify || ctx.Context().Err() != nil ||
@@ -96,8 +96,7 @@ func (r *probeReview) execution(ctx *types.BusContext, plan *types.ChangePlan, p
 	}
 	targets, families := recognizedChangedSourcePaths(types.ChangePlanVerificationTargetPaths(plan, ctx.Mutable.WriteWorkflowRun()))
 	paths := verificationProbeChangedTargetPaths(probe, targets, families)
-	slices.Sort(paths)
-	if len(paths) == 0 || !slices.Equal(paths, types.ResolveVerificationProbeTargetExecution(plan, probe, r.report).Paths) {
+	if !types.VerificationProbeProcessMatchesTargets(plan, probe, r.report, paths) {
 		return empty, false
 	}
 	var rows []types.TestResult

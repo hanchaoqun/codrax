@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -107,7 +108,52 @@ func VerificationProbeTargetInvocationSHA256(receipt *VerificationProbeExecution
 // target_behavior. With no plan it validates report-local provenance only;
 // callers transferring proof to a plan must provide that plan.
 func ResolveVerificationProbeTargetExecution(plan *ChangePlan, probe VerificationProbe, report *ChangeReport) VerificationProbeTargetExecutionResolution {
-	out := VerificationProbeTargetExecutionResolution{Applies: VerificationProbeUsesExecutionOnlyWitness(probe.Language)}
+	return resolveProbeTargets(plan, probe, report).VerificationProbeTargetExecutionResolution
+}
+
+// An invocation may be worth reviewing without being a witness for the
+// entire file. Keep that distinction private to dispatch: neither stored
+// coverage, assertion resolution nor later plans can consume partial hits.
+type probeTargetResolution struct {
+	VerificationProbeTargetExecutionResolution
+	targetCount  int
+	functionHits []string
+}
+
+// VerificationProbeProcessMatchesTargets checks execution identity only.
+// The controller's live, one-hop review grant is independently required.
+func VerificationProbeProcessMatchesTargets(plan *ChangePlan, probe VerificationProbe, report *ChangeReport, paths []string) bool {
+	if plan == nil || len(paths) == 0 {
+		return false
+	}
+	r := resolveProbeTargets(plan, probe, report)
+	if len(paths) != r.targetCount {
+		return false
+	}
+	expected := slices.Clone(paths)
+	slices.Sort(expected)
+	if slices.Equal(expected, r.Paths) {
+		return true
+	}
+	// A file hit cannot stand in for a named, missing or ambiguous symbol.
+	// Partial review requires an exact path-only declaration and a changed
+	// function line observed in every declared file, not just module import.
+	if len(expected) != len(probe.ChangedSymbolRefs) || !slices.Equal(expected, r.functionHits) {
+		return false
+	}
+	refs := slices.Clone(probe.ChangedSymbolRefs)
+	slices.Sort(refs)
+	for i, path := range expected {
+		if refs[i] != "path:"+path {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveProbeTargets(plan *ChangePlan, probe VerificationProbe, report *ChangeReport) probeTargetResolution {
+	var out probeTargetResolution
+	out.Applies = VerificationProbeUsesExecutionOnlyWitness(probe.Language)
 	if !out.Applies {
 		return out
 	}
@@ -198,20 +244,24 @@ func ResolveVerificationProbeTargetExecution(plan *ChangePlan, probe Verificatio
 	if matched == nil {
 		return out
 	}
+	out.targetCount = len(matched.Targets)
 	paths := map[string]bool{}
 	for _, target := range matched.Targets {
 		path := target.Path
 		if paths[path] {
 			out.Paths = nil
+			out.functionHits = nil
 			return out
 		}
 		paths[path] = true
 		if !probeTargetRelativePath(path) || !target.MappingComplete || !probeTargetDigest(target.SourceSHA256) || len(target.Owners) == 0 {
 			continue
 		}
-		complete, allExecuted := true, true
-		changed, owners := map[int]bool{}, map[string]bool{}
-		for _, owner := range target.Owners {
+		complete, allExecuted, hit := true, true, false
+		// A nested function and its surrounding owner can span the same
+		// lines. Match the executing owner, not just the line number.
+		changed, owners := map[int]int{}, map[string]bool{}
+		for i, owner := range target.Owners {
 			if !probeTargetDigest(owner.CodeSHA256) || owners[owner.CodeSHA256] || owner.FirstLine <= 0 || owner.LastLine < owner.FirstLine || len(owner.ChangedLines) == 0 {
 				complete = false
 			}
@@ -222,10 +272,10 @@ func ResolveVerificationProbeTargetExecution(plan *ChangePlan, probe Verificatio
 				complete = false
 			}
 			for _, line := range owner.ChangedLines {
-				if line < owner.FirstLine || line > owner.LastLine || changed[line] {
+				if line < owner.FirstLine || line > owner.LastLine || changed[line] != 0 {
 					complete = false
 				}
-				changed[line] = true
+				changed[line] = i + 1
 			}
 			if len(owner.ExecutedLines) == 0 {
 				allExecuted = false
@@ -233,6 +283,9 @@ func ResolveVerificationProbeTargetExecution(plan *ChangePlan, probe Verificatio
 			for _, line := range owner.ExecutedLines {
 				if line < owner.FirstLine || line > owner.LastLine {
 					complete = false
+				}
+				if changed[line] == i+1 && (owner.Kind == "function" || owner.Kind == "async_function") {
+					hit = true
 				}
 			}
 		}
@@ -242,7 +295,11 @@ func ResolveVerificationProbeTargetExecution(plan *ChangePlan, probe Verificatio
 		if complete && allExecuted {
 			out.Paths = append(out.Paths, path)
 		}
+		if complete && hit {
+			out.functionHits = append(out.functionHits, path)
+		}
 	}
+	sort.Strings(out.functionHits)
 	sort.Strings(out.Paths)
 	if len(out.Paths) > 0 {
 		out.ReasonCode = "python_changed_owners_executed"
@@ -283,7 +340,7 @@ func probeTargetRelativePath(path string) bool {
 	return path != "" && !filepath.IsAbs(path) && filepath.ToSlash(filepath.Clean(path)) == path && path != "." && path != ".." && !strings.HasPrefix(path, "../")
 }
 
-func probeTargetMatchesAddedLines(effect *PatchEffectRecord, path string, got map[int]bool) bool {
+func probeTargetMatchesAddedLines(effect *PatchEffectRecord, path string, got map[int]int) bool {
 	var found *PatchEffectFile
 	for i := range effect.Files {
 		if effect.Files[i].Path == path {
@@ -326,7 +383,7 @@ func probeTargetMatchesAddedLines(effect *PatchEffectRecord, path string, got ma
 		return false
 	}
 	for line := range want {
-		if !got[line] {
+		if got[line] == 0 {
 			return false
 		}
 	}

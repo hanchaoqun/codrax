@@ -9100,7 +9100,10 @@ func verificationProofLedgerRepairQueueItems(plan *types.ChangePlan, report *typ
 	if plan == nil || report == nil {
 		return nil
 	}
-	ledger := types.BuildVerificationProofLedger(plan, report, nil)
+	return repairItemsForLedger(plan, types.BuildVerificationProofLedger(plan, report, nil))
+}
+
+func repairItemsForLedger(plan *types.ChangePlan, ledger types.VerificationProofLedger) []impactRepairQueueItem {
 	if ledger.State != types.VerificationProofLedgerLowConfidence &&
 		ledger.State != types.VerificationProofLedgerFailed {
 		return nil
