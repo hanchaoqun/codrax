@@ -29,6 +29,7 @@
 package worktree
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -218,6 +219,16 @@ var codraxRuntimeIgnoreEntries = []string{
 // the header) and only appends the missing ones plus the header.
 const codraxGitignoreHeader = "# codrax runtime artifacts (logs, memory, blob caches, worktrees, plans)"
 
+// IsCodraxRuntimeIgnoreAppend recognizes exactly the nonempty addition
+// EnsureCodraxGitignore would make. It does not prove who wrote the file.
+func IsCodraxRuntimeIgnoreAppend(before, after []byte) bool {
+	if len(after) <= len(before) || !bytes.HasPrefix(after, before) {
+		return false
+	}
+	suffix, _ := codraxRuntimeIgnoreAppend(string(before))
+	return string(after[len(before):]) == suffix
+}
+
 // EnsureCodraxGitignore makes sure repoRoot/.gitignore contains
 // every entry in codraxRuntimeIgnoreEntries. Creates the file if
 // it does not exist; appends with a labeled header block when it
@@ -253,6 +264,32 @@ func EnsureCodraxGitignore(repoRoot string) error {
 		return fmt.Errorf("EnsureCodraxGitignore: read: %w", err)
 	}
 
+	suffix, count := codraxRuntimeIgnoreAppend(existing)
+	if count == 0 {
+		return nil
+	}
+	if existing == "" {
+		// Fresh file — write atomically.
+		if err := os.WriteFile(gitignorePath, []byte(suffix), 0o644); err != nil {
+			return fmt.Errorf("EnsureCodraxGitignore: write: %w", err)
+		}
+		logging.Info("[worktree] created .gitignore with codrax runtime entries (%d) in %s", count, abs)
+		return nil
+	}
+	// Existing file — append without disturbing prior rules.
+	f, err := os.OpenFile(gitignorePath, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return fmt.Errorf("EnsureCodraxGitignore: open append: %w", err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(suffix); err != nil {
+		return fmt.Errorf("EnsureCodraxGitignore: append: %w", err)
+	}
+	logging.Info("[worktree] appended %d codrax runtime entries to %s/.gitignore", count, abs)
+	return nil
+}
+
+func codraxRuntimeIgnoreAppend(existing string) (string, int) {
 	have := make(map[string]bool, len(codraxRuntimeIgnoreEntries))
 	for _, line := range strings.Split(existing, "\n") {
 		line = strings.TrimSpace(line)
@@ -270,7 +307,7 @@ func EnsureCodraxGitignore(repoRoot string) error {
 		}
 	}
 	if len(missing) == 0 {
-		return nil
+		return "", 0
 	}
 
 	var buf strings.Builder
@@ -287,25 +324,7 @@ func EnsureCodraxGitignore(repoRoot string) error {
 		buf.WriteString("\n")
 	}
 
-	if existing == "" {
-		// Fresh file — write atomically.
-		if err := os.WriteFile(gitignorePath, []byte(buf.String()), 0o644); err != nil {
-			return fmt.Errorf("EnsureCodraxGitignore: write: %w", err)
-		}
-		logging.Info("[worktree] created .gitignore with codrax runtime entries (%d) in %s", len(missing), abs)
-		return nil
-	}
-	// Existing file — append without disturbing prior rules.
-	f, err := os.OpenFile(gitignorePath, os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return fmt.Errorf("EnsureCodraxGitignore: open append: %w", err)
-	}
-	defer f.Close()
-	if _, err := f.WriteString(buf.String()); err != nil {
-		return fmt.Errorf("EnsureCodraxGitignore: append: %w", err)
-	}
-	logging.Info("[worktree] appended %d codrax runtime entries to %s/.gitignore", len(missing), abs)
-	return nil
+	return buf.String(), len(missing)
 }
 
 // runGitCapture invokes git with cwd=dir and returns trimmed combined

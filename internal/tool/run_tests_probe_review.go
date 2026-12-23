@@ -27,6 +27,7 @@ type probeReview struct {
 	binding  *probeReviewBinding
 	reportID string
 	report   *types.ChangeReport
+	used     atomic.Bool
 }
 
 func WithProbeReviewSource(ctx context.Context) (context.Context, *ProbeReviewSource) {
@@ -70,17 +71,25 @@ func (s *ProbeReviewSource) Review(ctx context.Context, runID, batchID, reportID
 		reportID == "" || report == nil || b.report != verificationProbeExecutionDigest(report) {
 		return ctx
 	}
-	return context.WithValue(ctx, probeReviewKey{}, probeReview{b, reportID, report})
+	return context.WithValue(ctx, probeReviewKey{}, &probeReview{binding: b, reportID: reportID, report: report})
+}
+
+// Consume the grant once per dispatch, not once per probe or once per stage.
+func claimProbeReview(ctx *types.BusContext, source string) *probeReview {
+	r, _ := ctx.Context().Value(probeReviewKey{}).(*probeReview)
+	if r == nil || source != "pre_suite_verification_probe" || r.used.Swap(true) {
+		return nil
+	}
+	return r
 }
 
 // Reuse only a unique successful Python process whose changed owners were
-// actually observed. No previous verdict, native test, output, baseline or
-// assertion authority crosses into the new verification.
-func reviewedProbeExecution(ctx *types.BusContext, plan *types.ChangePlan, probe types.VerificationProbe, source string) (verificationProbeRunResult, bool) {
+// actually observed. A requested regression check travels as an indivisible
+// pair. No previous aggregate verdict, native test or assertion authority crosses.
+func (r *probeReview) execution(ctx *types.BusContext, plan *types.ChangePlan, probe types.VerificationProbe, source string, baselines map[string]types.ExecutedCommand) (verificationProbeRunResult, bool) {
 	var empty verificationProbeRunResult
-	r, ok := ctx.Context().Value(probeReviewKey{}).(probeReview)
-	if !ok || ctx.Mode != types.ModeApply || ctx.PipelineStage != types.StageVerify || ctx.Context().Err() != nil ||
-		source != "pre_suite_verification_probe" || probe.ExpectsBaselineFailure || probe.Language != "python" ||
+	if r == nil || ctx.Mode != types.ModeApply || ctx.PipelineStage != types.StageVerify || ctx.Context().Err() != nil ||
+		source != "pre_suite_verification_probe" || probe.Language != "python" ||
 		r.binding.scope != probeReviewScope(ctx, plan) || r.binding.report != verificationProbeExecutionDigest(r.report) {
 		return empty, false
 	}
@@ -115,6 +124,14 @@ func reviewedProbeExecution(ctx *types.BusContext, plan *types.ChangePlan, probe
 		if err != nil || executable != e.Executable || !ok || e.TargetExecution.SourceCommitSHA != d.AppliedCommitSHA ||
 			!CurrentVerificationDeliveryMatches(ctx, plan.ID, d) {
 			return empty, false
+		}
+		if probe.ExpectsBaselineFailure {
+			old, ok := r.pairedBaseline(ctx, plan, probe, e)
+			if !ok {
+				return empty, false
+			}
+			old.ReviewedProbeReportID = r.reportID
+			baselines[probe.ID] = old
 		}
 		cmd.ReviewedProbeReportID = r.reportID
 		return verificationProbeRunResult{

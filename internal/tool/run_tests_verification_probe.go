@@ -245,11 +245,13 @@ func runPlanVerificationProbes(ctx *types.BusContext, source string) (*verificat
 		diags        []types.VerificationDiagnostic
 		observations []types.VerificationProbeExecutionObservation
 	)
+	review := claimProbeReview(ctx, source)
+	reviewedBaselines := make(map[string]types.ExecutedCommand)
 	for _, probe := range probes {
 		res, mismatch := verificationProbeLanguageTargetMismatchResult(ctx, plan, probe, source)
 		if !mismatch {
 			var reviewed bool
-			res, reviewed = reviewedProbeExecution(ctx, plan, probe, source)
+			res, reviewed = review.execution(ctx, plan, probe, source, reviewedBaselines)
 			if !reviewed {
 				res = runSingleVerificationProbe(ctx, probe, source)
 			}
@@ -326,7 +328,7 @@ func runPlanVerificationProbes(ctx *types.BusContext, source string) (*verificat
 		}
 		diags = append(diags, observed...)
 	}
-	commands = append(commands, runExpectedFailureVerificationProbeBaselines(ctx, source)...)
+	commands = append(commands, runProbeBaselines(ctx, reviewedBaselines)...)
 	summary := ""
 	if !passed {
 		summary = strings.TrimSpace(strings.Join(outputs, "\n\n"))
@@ -940,7 +942,12 @@ func createVerificationProbeTempDir(repoRoot, language string) (string, error) {
 }
 
 func runPythonVerificationProbe(ctx *types.BusContext, probe types.VerificationProbe, id, wd, rel, source string) verificationProbeRunResult {
-	targetObservation := preparePythonTargetObservation(ctx, probe)
+	before := beginProbeTree(ctx, probe, source)
+	// A baseline runs on the old tree, not on the applied new-side lines.
+	var targetObservation *pythonTargetObservation
+	if source != verificationProbeBaselineSource {
+		targetObservation = preparePythonTargetObservation(ctx, probe)
+	}
 	defer targetObservation.cleanup()
 	timeout := time.Duration(probe.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
@@ -1102,6 +1109,7 @@ func runPythonVerificationProbe(ctx *types.BusContext, probe types.VerificationP
 		// Bind the isolated process stream before sealing the target observation.
 		executionReceipt.DisplayStdout = types.ProbeDisplayStdout(probe, actualStdout)
 	}
+	finishProbeTree(ctx, before, executionReceipt, source, probeStatus, exitCode, outcome, passed)
 	targetObservation.finish(executionReceipt)
 	return verificationProbeRunResult{
 		Report: &types.ChangeReport{

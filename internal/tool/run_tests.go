@@ -1868,6 +1868,10 @@ func shouldRunPreSuiteVerificationProbes(ctx *types.BusContext, dryRunProbe bool
 // unexpectedly passing baseline weakens proof but cannot turn a passing
 // post-change behavior check into a fabricated code failure.
 func runExpectedFailureVerificationProbeBaselines(ctx *types.BusContext, source string) []types.ExecutedCommand {
+	return runProbeBaselines(ctx, nil)
+}
+
+func runProbeBaselines(ctx *types.BusContext, reviewed map[string]types.ExecutedCommand) []types.ExecutedCommand {
 	if ctx == nil || ctx.Mutable == nil {
 		return nil
 	}
@@ -1889,6 +1893,10 @@ func runExpectedFailureVerificationProbeBaselines(ctx *types.BusContext, source 
 	var commands []types.ExecutedCommand
 	for _, probe := range types.ChangePlanVerificationProbes(plan) {
 		if !probe.ExpectsBaselineFailure {
+			continue
+		}
+		if command, ok := reviewed[probe.ID]; ok {
+			commands = append(commands, command)
 			continue
 		}
 		id := strings.TrimSpace(probe.ID)

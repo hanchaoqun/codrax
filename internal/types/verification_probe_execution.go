@@ -29,6 +29,20 @@ type VerificationProbeExecutionReceipt struct {
 	// DisplayStdout is the original complete stream, never a return-value
 	// witness. The target binding covers it; the stable rerun key does not.
 	DisplayStdout string `json:"display_stdout,omitempty"`
+	// ProcessTree binds a paired Python invocation to its actual checkout.
+	// RepositoryRoot intentionally names the common identity domain instead.
+	// This observation alone grants neither a rerun exemption nor a witness.
+	ProcessTree *ProbeProcessTree `json:"process_tree,omitempty"`
+}
+
+// ProbeProcessTree is recorded only across identical pre/post snapshots.
+// The optional overlay is the exact byte hash of the runtime ignore update.
+type ProbeProcessTree struct {
+	Root                string `json:"root"`
+	Commit              string `json:"commit"`
+	Tree                string `json:"tree"`
+	RuntimeIgnoreSHA256 string `json:"runtime_ignore_sha256,omitempty"`
+	AssertionFailed     bool   `json:"assertion_failed,omitempty"`
 }
 
 // ProbeDisplayStdout limits publication to a single already declared value.
