@@ -104,10 +104,24 @@ var writeSourceEmbeddedLocator = regexp.MustCompile(`:[0-9]+([[:space:]]*-[[:spa
 // A closed range with identical endpoints is explicit too; a citation list
 // or a second source coordinate is not, even when its first item matches.
 func ParseWriteSourceComparisonLine(ref string) (AnswerSourceLocationSurface, bool) {
+	raw, ok := singleWriteSourceSpan(ref)
+	if !ok {
+		return AnswerSourceLocationSurface{}, false
+	}
+	loc, ok := ParseAnswerSourceLocationSurface(raw)
+	if !ok || loc.LineStart != loc.LineEnd {
+		return AnswerSourceLocationSurface{}, false
+	}
+	return loc, true
+}
+
+// Check the whole coordinate before a display parser can collapse a list
+// or an unfinished range. Callers still validate the path and line bounds.
+func singleWriteSourceSpan(ref string) (string, bool) {
 	raw := strings.Trim(strings.TrimSpace(ref), "`'\" ")
 	at := strings.LastIndexByte(raw, ':')
 	if at < 1 || !writeSourceLineSpec.MatchString(strings.TrimSpace(raw[at+1:])) {
-		return AnswerSourceLocationSurface{}, false
+		return "", false
 	}
 	for file := raw[:at]; strings.Contains(file, ":"); {
 		span := writeSourceEmbeddedLocator.FindStringIndex(file)
@@ -115,15 +129,11 @@ func ParseWriteSourceComparisonLine(ref string) (AnswerSourceLocationSurface, bo
 			break
 		}
 		if HasCodeOrConfigPathSuffix(file[:span[0]]) {
-			return AnswerSourceLocationSurface{}, false
+			return "", false
 		}
 		file = file[span[1]:]
 	}
-	loc, ok := ParseAnswerSourceLocationSurface(raw)
-	if !ok || loc.LineStart != loc.LineEnd {
-		return AnswerSourceLocationSurface{}, false
-	}
-	return loc, true
+	return raw, true
 }
 
 const WriteBehaviorSourceOutlineTeaching = "A bare source outline (kind=file_layout with operator=satisfies or omitted) is planning context: set required=false. A source citation does not prove runtime behavior. For required runtime behavior, choose the matching runtime kind and an observable assertion; do not invent a required implementation spelling. For a required source-line check, use equals/not_equals/contains/not_contains with a concrete literal and one source location: evidence_ref names the exact file:line whose post-change text is compared to expected. Tests and callers explaining the requirement are supporting context, not that operand; do not substitute their lines or a list of locations. A pre-change reference is not proof of the new text. An explicitly required source value stays required and unverified if its line cannot be mapped unambiguously. If a source-layout outcome genuinely needs executed verification, describe its independently grounded comparator, transition observation, or typed placement instead of a bare satisfies outline."

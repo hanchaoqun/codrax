@@ -33,8 +33,9 @@ func (m *MutableState) RestrictToNativeAssertionRepair(id string, plan *ChangePl
 		plan.ID != g.Delivery.SourcePlanID || report.PlanID != plan.ID {
 		return
 	}
-	debt := nativeAssertionDebt(g.Contracts, BuildVerificationProofLedger(plan, report, nil), ChangePlanVerificationProbes(plan)...)
-	if len(debt) == 0 {
+	ledger := BuildVerificationProofLedger(plan, report, nil)
+	debt := nativeAssertionDebt(g.Contracts, ledger, ChangePlanVerificationProbes(plan)...)
+	if debt == nil {
 		return
 	}
 	index := NewNativeTestInvocationIndex(report)
@@ -60,12 +61,74 @@ func (m *MutableState) RestrictToNativeAssertionRepair(id string, plan *ChangePl
 	if len(matched) != len(debt) {
 		return
 	}
+	if len(debt) == 0 {
+		repairs = reviewedProbeAssertionRepairs(plan, report, ledger, receipts)
+		if len(repairs) == 0 {
+			return
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if current := m.nativeTestRegistrationAuthorization; current != nil && current.ID == id &&
 		current.contextDigest == m.nativeRegistrationContextDigestLocked() {
 		current.assertionRepairs = repairs
 	}
+}
+
+// A non-nil, empty native debt means every pending assertion was bound
+// to an executed probe, not that any test checked it. Limit registration
+// only when each ref independently cites a physical method that ran.
+// Never expand a misdeclared method's existing repair scope.
+func reviewedProbeAssertionRepairs(plan *ChangePlan, report *ChangeReport, ledger VerificationProofLedger, receipts map[int]*ExistingTestExecutionReceipt) []nativeAssertionRepair {
+	pending := map[string]bool{}
+	for _, row := range ledger.Obligations {
+		switch row.Status {
+		case VerificationProofLedgerItemCovered, VerificationProofLedgerItemAdvisory:
+			continue
+		}
+		switch row.ReasonCode {
+		case "behavior_contract_observation_missing", derivedBehaviorContractWitnessMissing,
+			VerificationProbeMissingRequiredContractReasonCode, "verification_probe_missing_soft_contract_ref",
+			"python_plain_probe_assertion_witness_missing":
+			pending[row.ContractRef] = true
+		default:
+			return nil
+		}
+	}
+	var repairs []nativeAssertionRepair
+	for _, c := range ChangePlanVerificationBehaviorContracts(plan) {
+		if !pending[c.ID] {
+			continue
+		}
+		ref, ok := singleWriteSourceSpan(c.EvidenceRef)
+		if !ok {
+			return nil
+		}
+		loc, ok := nativeMethodLocation(ref)
+		if !ok || !IsKnownWriteBehaviorContractKind(string(c.Kind)) || c.Comparator != nil || c.Transition != nil || c.Placement != nil {
+			return nil
+		}
+		matches := 0
+		for i, r := range receipts {
+			if r == nil || r.TestPath != loc.File || r.FailedAssertionCount != 0 {
+				continue
+			}
+			for _, digest := range r.AssertionDigests {
+				if r.methodRange(digest, report.ExecutedCommands[i].InvocationID).contains(r.TestPath, loc) {
+					matches++
+				}
+			}
+		}
+		if matches != 1 {
+			return nil
+		}
+		repairs = append(repairs, nativeAssertionRepair{loc.File, c.ID})
+		delete(pending, c.ID)
+	}
+	if len(pending) != 0 {
+		return nil
+	}
+	return repairs
 }
 
 func nativeAssertionDebt(contracts []WriteBehaviorContract, ledger VerificationProofLedger, executed ...VerificationProbe) map[string]bool {
