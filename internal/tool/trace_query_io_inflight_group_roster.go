@@ -54,7 +54,7 @@ func traceQueryIOInFlightGroupRoster(stats *tracequery.IOInFlightStats, ref type
 			"All issuing threads. Concurrency, interval union and area use accepted complete pairs; starts inside the query can also include ambiguous or unpaired requests. " + types.IORequestStateBoundary + ioDepthBoundary + ioInFlightCoverageNote(stats, stats.Groups...)},
 	}
 	table.Grouping = ioInFlightGrouping(len(rows), 3, false)
-	details, sharedBytes := ioInFlightRowMeasures(stats, false)
+	details, sharedBytes, _ := ioInFlightRowMeasures(stats, false)
 	table.AppendRowDetails("", details)
 	tables := []types.RuntimeMeasurementTable{table}
 	if events, ok := ioInFlightEndpointDistribution(r, stats); ok {

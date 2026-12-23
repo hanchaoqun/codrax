@@ -84,7 +84,7 @@ func traceQueryIOInFlightReceipt(r types.ObservationRecord, stats *tracequery.IO
 		summary.Notes = append(summary.Notes, note+ioEndpointTimeBoundary)
 	}
 	if peak := peakDurationTableNote(group.DepthDuration); peak != "" {
-		summary.Notes = append(summary.Notes, peak+ioAreaNote(group.Values, group.DepthDuration))
+		summary.Notes = append(summary.Notes, peak+ioAreaNote(group.Values, group.DepthDuration)+ioConnectedSpans(group.Values, group.DepthDuration))
 	}
 	if group.Values == nil {
 		if !ioInFlightHasEndpointWindow(stats) {

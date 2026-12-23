@@ -40,6 +40,9 @@ type investigationNativeReferenceContext struct {
 	ScopeDetailsOmitted bool   `json:"scope_details_omitted,omitempty"`
 	requireCitedRows    bool
 	publishedInRequest  bool
+	// Optional whole producer-authored cores, never guessed from prose.
+	// Kept in exactly the reference's row order, like RowDetails.
+	rowDetailCores []string
 	// Navigation is computed before reducing a table to its cited rows.
 	// This is neither a new selector nor a membership credential.
 	groupCitation string
@@ -148,6 +151,7 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 			if context.requireCitedRows {
 				annotations := table.RowAnnotations()
 				details := table.RowDetails()
+				cores := table.RowDetailCores()
 				hasNote := false
 				for _, pos := range ref.RowIndices {
 					if pos < 0 || pos >= len(table.Rows) {
@@ -167,6 +171,9 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 					}
 					if len(details) != 0 {
 						context.RowDetails = append(context.RowDetails, details[pos])
+					}
+					if len(cores) != 0 {
+						context.rowDetailCores = append(context.rowDetailCores, cores[pos])
 					}
 					if len(annotations) != 0 {
 						context.RowNotes = append(context.RowNotes, annotations[pos])

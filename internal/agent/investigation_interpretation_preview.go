@@ -294,9 +294,9 @@ func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeF
 					// Only the exact view already published in this request
 					// can supply its own header. Share columns first, then
 					// its display title; never drop a coordinate or row note.
-					for header := 0; header < 4; header++ {
+					for header := 0; header < 5; header++ {
 						prefix := referenceBases[i]
-						if header == 3 {
+						if header >= 3 {
 							if prefix = publishedBases[i]; prefix == "" {
 								break
 							}
@@ -307,6 +307,12 @@ func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeF
 									rows[j].Columns, rows[j].ColumnsInView = nil, true
 									if header == 2 {
 										rows[j].Label = ""
+									}
+									// After all full profiles, reuse only a separately
+									// bound supplement already shown in this request.
+									// Keep every row, annotation and original use limit.
+									if header == 4 && len(context[j].rowDetailCores) == len(rows[j].Rows) {
+										rows[j].RowDetails = context[j].rowDetailCores
 									}
 								}
 							}

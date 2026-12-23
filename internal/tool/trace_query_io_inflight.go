@@ -145,8 +145,14 @@ func ioSubtotalScope(stats *tracequery.IOInFlightStats, layer string) string {
 
 func traceQueryIOInFlightGroupCoverage(stats *tracequery.IOInFlightStats, group tracequery.IOInFlightGroup) string {
 	family, status := ioLayerPairing(stats, group.Layer)
-	return fmt.Sprintf("%s pairing=%s; query_groups=%d query_omitted_groups=%d omitted_segments=%d; capture unknown",
+	coverage := fmt.Sprintf("%s pairing=%s; query_groups=%d query_omitted_groups=%d omitted_segments=%d; capture unknown",
 		family, status, stats.GroupCount, stats.OmittedGroups, group.OmittedSegments)
+	// Keep continuity with coverage, leaving the summary's peak and
+	// denominator intact even in the compact six-note review.
+	if note := ioConnectedSpans(group.Values, group.DepthDuration); note != "" {
+		coverage += "; " + note
+	}
+	return coverage
 }
 
 func traceQueryIOInFlightTimeline(group tracequery.IOInFlightGroup) string {
@@ -215,6 +221,9 @@ func writeTraceIOInFlight(b *strings.Builder, stats *tracequery.IOInFlightStats)
 	for _, group := range stats.Groups {
 		fmt.Fprintf(b, "  - %s source=%s — %s; omitted_segments=%d\n",
 			traceQueryIOInFlightGroup(group), sanitizeForBanner(group.SourcePath), traceQueryIOInFlightSummary(stats, group), group.OmittedSegments)
+		if note := ioConnectedSpans(group.Values, group.DepthDuration); note != "" {
+			fmt.Fprintf(b, "    - %s\n", note)
+		}
 		if note := ioInFlightEndpointNote(stats, group); note != "" {
 			fmt.Fprintf(b, "    - %s\n", note)
 		}

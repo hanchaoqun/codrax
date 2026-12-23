@@ -200,12 +200,16 @@ func ioAreaNote(v *tracequery.IOInFlightValues, d *tracequery.IntervalDepthDurat
 // A subtotal has its own sweep. Keep the measured zero time and the two
 // different rulers together even when a preview cuts off the count margins.
 func ioSweepNote(v *tracequery.IOInFlightValues, d *tracequery.IntervalDepthDuration, standalone bool) string {
+	return ioSweepCore(v, d, standalone) + ioConnectedSpans(v, d)
+}
+
+func ioSweepCore(v *tracequery.IOInFlightValues, d *tracequery.IntervalDepthDuration, standalone bool) string {
 	if d == nil || !(d.WindowMs > 0 && d.ZeroContributionMs >= 0 && d.ZeroContributionMs <= d.WindowMs) || math.IsInf(d.WindowMs, 0) {
 		return ""
 	}
 	note := fmt.Sprintf("本组零贡献 %.12g ms。", d.ZeroContributionMs)
 	// The table already has separate union and mean columns.
-	if standalone && v != nil && v.BusyMs >= 0 && v.BusyMs <= d.WindowMs {
+	if standalone && v != nil && v.BusyMs >= 0 && (v.BusyMs <= d.WindowMs || ioCoverageBalances(v, d)) {
 		note += fmt.Sprintf("并集 %.12g ms。", v.BusyMs)
 	}
 	if area := ioAreaNote(v, d); area != "" {
@@ -217,15 +221,42 @@ func ioSweepNote(v *tracequery.IOInFlightValues, d *tracequery.IntervalDepthDura
 	return note + disjointPeakDuration(d)
 }
 
+// Busy and zero time are sums of separate differences; the window is a
+// single difference. Check consistency at display precision only. Never
+// infer a zero, merge a gap or change the underlying measurements here.
+func ioCoverageBalances(v *tracequery.IOInFlightValues, d *tracequery.IntervalDepthDuration) bool {
+	return v != nil && d != nil && d.WindowMs > 0 && !math.IsInf(d.WindowMs, 0) &&
+		v.BusyMs >= 0 && d.ZeroContributionMs >= 0 &&
+		math.Abs(v.BusyMs+d.ZeroContributionMs-d.WindowMs) <= d.WindowMs*1e-12
+}
+
+// Only the complete sweep can say how many times the group entered or
+// left the positive state. Never reconstruct it from preview segments.
+func ioConnectedSpans(v *tracequery.IOInFlightValues, d *tracequery.IntervalDepthDuration) string {
+	if !ioCoverageBalances(v, d) {
+		return ""
+	}
+	if d.PositiveSpans == 0 && d.ZeroSpans == 1 && v.BusyMs == 0 && d.LongestPositiveMs == 0 && d.PeakDepth == 0 {
+		return "在途并集0段；本组空档1段。"
+	}
+	if d.PositiveSpans < 1 || d.ZeroSpans < 0 ||
+		!(0 < d.LongestPositiveMs && d.LongestPositiveMs <= v.BusyMs) ||
+		(d.ZeroSpans == 0) != (d.ZeroContributionMs == 0) ||
+		d.PositiveSpans-d.ZeroSpans > 1 || d.ZeroSpans-d.PositiveSpans > 1 {
+		return ""
+	}
+	return fmt.Sprintf("在途并集分%d段，最长连续%.12g ms；本组空档%d段。", d.PositiveSpans, d.LongestPositiveMs, d.ZeroSpans)
+}
+
 func ioGroupAddress(layer, family, device, operation string) string {
 	return sanitizeForBanner(layer) + "/" + sanitizeForBanner(family) + " " + sanitizeForBanner(device) + " " + sanitizeForBanner(operation)
 }
 
 // Native notes use one-based display positions like the endpoint margins.
 // Include only rows in this view: a rollup has no position on the roster.
-func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups bool) (rows []string, sharedBytes []int) {
+func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups bool) (rows []string, sharedBytes, coreBytes []int) {
 	add := func(i int, address string, r *tracequery.IOInFlightResidenceRange, count int, account ioInFlightEndpointAccount, ok bool, values *tracequery.IOInFlightValues, depth *tracequery.IntervalDepthDuration, points *tracequery.IOInFlightSimultaneousEndpoints) {
-		note := ioSweepNote(values, depth, includeRollups && i >= len(stats.Groups))
+		note := ioSweepCore(values, depth, includeRollups && i >= len(stats.Groups))
 		// Share the unclipped-residence definition once across the table.
 		if span := ioResidenceRange(r, count); span != "" {
 			note += span + "。"
@@ -236,6 +267,15 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 		if note != "" || !includeRollups && ok {
 			note = fmt.Sprintf("%d.%s:%s", i+1, address, note)
 		}
+		if includeRollups && i >= len(stats.Groups) && ok {
+			note += ioResidenceOwners(stats, stats.OperationRollups[i-len(stats.Groups)])
+		}
+		// Only the distribution can present the partition in its own
+		// columns. The roster still requires the complete text below.
+		if includeRollups {
+			coreBytes = append(coreBytes, len(note))
+		}
+		note += ioConnectedSpans(values, depth)
 		if !includeRollups {
 			sharedBytes = append(sharedBytes, len(note))
 			if ok { // distribution rows already contain all four cells
@@ -252,12 +292,9 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 		for i, g := range stats.OperationRollups {
 			a, ok := ioInFlightEndpoints(g.EndpointWindowCounts, g.AcceptedPairCount, g.IssueCount, nil)
 			add(len(stats.Groups)+i, ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, "合并"), g.FullResidenceMs, g.AcceptedPairCount, a, ok && ioInFlightHasEndpointWindow(stats), g.Values, g.DepthDuration, g.SimultaneousEndpoints)
-			if ok {
-				rows[len(rows)-1] += ioResidenceOwners(stats, g)
-			}
 		}
 	}
-	return rows, sharedBytes
+	return rows, sharedBytes, coreBytes
 }
 
 // The matcher keeps seconds as float64. Even equal decimal intervals
@@ -428,7 +465,8 @@ func ioInFlightEndpointDistribution(r types.ObservationRecord, stats *tracequery
 	t.AppendRowNotes(rowNotes)
 	// Preserve the source/window prefix and the boundary-note suffix in
 	// limited model previews, just as for the original distribution.
-	details, _ := ioInFlightRowMeasures(stats, true)
+	details, _, cores := ioInFlightRowMeasures(stats, true)
+	t.RowDetailCoreBytes = cores
 	t.AppendRowDetails(fmt.Sprintf("完整配对后再限展示：单项操作共 %d 组，省略 %d 组；合并行省略 %d 组。合并行从该域的完整时间轴得出，不能再与明细相加。", stats.GroupCount, stats.OmittedGroups, stats.OmittedOperationRollups), details)
 	t.Notes = append(t.Notes,
 		ioCoverageWitness(stats, r.SourceRef.Path)+"窗内发起事件还可能未配对；配对内完成数不是所有完成事件数。"+ioDepthBoundary+

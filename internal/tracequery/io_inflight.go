@@ -400,7 +400,8 @@ func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOIn
 	points := &IOInFlightSimultaneousEndpoints{}
 	durations := IntervalDepthDuration{WindowMs: (window.EndTs - window.StartTs) * 1000}
 	depth := 0
-	var runs intervalPeakRuns
+	var runs, positive intervalPeakRuns
+	inGap := false
 	previous := window.StartTs
 	segments := []IOInFlightSegment{}
 	for _, ts := range times {
@@ -413,6 +414,12 @@ func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOIn
 			values.RequestMs += float64(depth) * ms
 			if depth > 0 {
 				values.BusyMs += ms
+				positive.open += ms
+				inGap = false
+			} else if !inGap {
+				positive.close()
+				durations.ZeroSpans++
+				inGap = true
 			}
 			if keepSegments {
 				if len(segments) > 0 && segments[len(segments)-1].Requests == depth {
@@ -436,6 +443,9 @@ func finishIOInFlightGroup(q Query, acc *ioInFlightGroupAccumulator, window IOIn
 		previous = ts
 	}
 	runs.publish(&durations, true)
+	positive.close()
+	durations.PositiveSpans = positive.count
+	durations.LongestPositiveMs = positive.bounds.Max
 	acc.group.SimultaneousEndpoints = points
 	values.PeakRequests = durations.PeakDepth
 	values.MeanRequests = values.RequestMs / durations.WindowMs

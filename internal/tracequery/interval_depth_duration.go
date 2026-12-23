@@ -15,6 +15,11 @@ type IntervalDepthDuration struct {
 	// Only published for repeated peaks. Range of whole connected runs,
 	// never an individual member's residence or an average per run.
 	PeakSpanMs *PeakSpanRange `json:"peak_span_ms,omitempty"`
+	// Optional full-sweep coverage. A depth change while still positive
+	// is not a break in coverage. No run count is inferred from duration.
+	PositiveSpans     int     `json:"positive_spans,omitempty"`
+	ZeroSpans         int     `json:"zero_spans,omitempty"`
+	LongestPositiveMs float64 `json:"longest_positive_ms,omitempty"`
 }
 
 type PeakSpanRange struct {

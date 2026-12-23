@@ -29,7 +29,7 @@ func (t *RuntimeMeasurementTable) AppendRowDetails(prefix string, rows []string)
 func (t RuntimeMeasurementTable) validRowDetails() bool {
 	offsets := t.RowDetailOffsets
 	if len(offsets) == 0 {
-		return t.RowDetailKey == "" && len(t.SharedRowDetailBytes) == 0
+		return t.RowDetailKey == "" && len(t.SharedRowDetailBytes) == 0 && len(t.RowDetailCoreBytes) == 0
 	}
 	if len(offsets) != len(t.Rows)+1 || len(t.RowDetailKey) != sha256.Size*2 {
 		return false
@@ -52,6 +52,17 @@ func (t RuntimeMeasurementTable) validRowDetails() bool {
 			}
 		}
 	}
+	if len(t.RowDetailCoreBytes) != 0 {
+		if len(t.RowDetailCoreBytes) != len(t.Rows) {
+			return false
+		}
+		for i, size := range t.RowDetailCoreBytes {
+			width := offsets[i+1] - offsets[i]
+			if size < 0 || size > width || size == 0 && width != 0 {
+				return false
+			}
+		}
+	}
 	return true
 }
 
@@ -59,6 +70,30 @@ func (t RuntimeMeasurementTable) validRowDetails() bool {
 // Do not search its text for labels or reconstruct it from another view.
 func (t RuntimeMeasurementTable) RowDetails() []string {
 	rows, _ := t.rowDetailSlot()
+	return rows
+}
+
+// RowDetailCores returns an all-row compact display only for the unchanged
+// native table and its original producer note. Never guess a text boundary.
+func (t RuntimeMeasurementTable) RowDetailCores() []string {
+	if len(t.RowDetailCoreBytes) == 0 || !t.HasNativeMeasurementFacts() {
+		return nil
+	}
+	rows, slot := t.rowDetailSlot()
+	if slot < 0 {
+		return nil
+	}
+	shorter := false
+	for i, size := range t.RowDetailCoreBytes {
+		shorter = shorter || size < len(rows[i])
+		rows[i] = rows[i][:size]
+		if !utf8.ValidString(rows[i]) {
+			return nil
+		}
+	}
+	if !shorter {
+		return nil
+	}
 	return rows
 }
 

@@ -41,6 +41,7 @@ func runtimeMeasurementDisplayBodyKey(source, predicate string, p types.RuntimeM
 		copy.SharedQueryNotes = nil
 		copy.RowNoteKeys = nil
 		copy.RowDetailOffsets, copy.RowDetailKey, copy.SharedRowDetailBytes = nil, "", nil
+		copy.RowDetailCoreBytes = nil
 	}
 	if copy.DisplayPopulation != nil {
 		if copy.DisplayPopulation.QueryScopeID != p.Source.QueryScopeID {
