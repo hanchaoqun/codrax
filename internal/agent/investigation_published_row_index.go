@@ -114,59 +114,90 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 			try(at, i, true)
 		}
 	}
-	// Repeating whole rows can price every cited unit out of the expanded
-	// preview, leaving only opinions that then prevent any addition. Only
-	// after both extensions failed, try the published group index from
-	// scratch. Preserve at least as many whole units, including their limits.
-	if header == "" && len(set.units) == n && len(ordinals) > 0 && !slices.ContainsFunc(ordinals, func(i int) bool {
-		return len(set.units[i].NativeRefs) > 0
-	}) {
-		original := p
-		ordinals, omitted = nil, p.totalBytes
-		for _, i := range set.additionalRowOrder(nil, bodyBudget) {
-			at, _ := slices.BinarySearch(ordinals, i)
-			try(at, i, true)
+	// A successful extension can still leave only isolated summaries.
+	// Compete once from scratch, never trading whole or addressed units
+	// for wider coverage. The caller validated freshness; binding above
+	// requires every cited view and its notes in the same dispatch.
+	if len(set.units) != n || p.sanitized || len(ordinals) == 0 || len(ordinals) == n {
+		return header, p
+	}
+	current := set.coverage(ordinals)
+	if current.grouped {
+		return header, p
+	}
+	original, incumbent := p, header
+	header, ordinals, omitted = "", nil, p.totalBytes
+	for _, i := range set.additionalRowOrder(nil, bodyBudget) {
+		at, _ := slices.BinarySearch(ordinals, i)
+		try(at, i, true)
+	}
+	candidate := set.coverage(ordinals)
+	if !candidate.improves(current) {
+		return incumbent, original
+	}
+	// Re-key scope labels to the new dictionary. As with the citation
+	// legend, spend only pooled navigation slack, never more prose.
+	spare := headerBudget - len(header) + bodyBudget - p.publishedBytes
+	labels := set.scopeLegend(ordinals, set.sources(ordinals), headerBudget+bodyBudget)
+	if labels != "" {
+		if investigationCitationLegend(contexts, ordinals, spare-len(labels)) == "" {
+			return incumbent, original
 		}
-		// encodeRows with group reuse requires at least one published
-		// grouped reference. A missing index or a shorter list cannot win.
-		if header == "" || len(ordinals) < len(original.shown) {
-			return "", original
-		}
+		header = investigationIndexHeading + labels + header[len(investigationIndexHeading):]
 	}
 	return header, p
 }
 
-func (set publishedInvestigationRows) additionalRowOrder(shown []int, budget int) []int {
-	type row struct {
-		investigationOfferedView
-		index int
-	}
-	grouped := false
-	seen := map[row]bool{}
-	collect := func(i int, dst map[row]bool) {
+type investigationPublishedRow struct {
+	investigationOfferedView
+	index int
+}
+
+type investigationRowCoverage struct {
+	rows      map[investigationPublishedRow]bool
+	whole     int
+	addressed int
+	grouped   bool
+}
+
+func (candidate investigationRowCoverage) improves(current investigationRowCoverage) bool {
+	return candidate.grouped && candidate.whole >= current.whole &&
+		candidate.addressed >= current.addressed && len(candidate.rows) > len(current.rows)
+}
+
+func (set publishedInvestigationRows) coverage(shown []int) investigationRowCoverage {
+	result := investigationRowCoverage{whole: len(shown), rows: make(map[investigationPublishedRow]bool)}
+	for _, i := range shown {
+		if len(set.units[i].NativeRefs) > 0 {
+			result.addressed++
+		}
 		for j, r := range set.units[i].NativeRefs {
 			c := set.contexts[i][j]
-			grouped = grouped || c.publishedInRequest && len(c.RowGroups) != 0
+			result.grouped = result.grouped || c.publishedInRequest && len(c.RowGroups) != 0
 			for _, index := range r.RowIndices {
-				key := row{investigationOfferedView{r.ObservationID, r.View}, index}
-				if !seen[key] {
-					dst[key] = true
-				}
+				result.rows[investigationPublishedRow{investigationOfferedView{r.ObservationID, r.View}, index}] = true
 			}
 		}
 	}
-	for _, i := range shown {
-		collect(i, seen)
-	}
+	return result
+}
+
+func (set publishedInvestigationRows) additionalRowOrder(shown []int, budget int) []int {
+	seen := set.coverage(shown)
+	grouped := seen.grouped
 	var order []int
 	coverage := make([]int, len(set.units))
 	for i, u := range set.units {
 		if _, present := slices.BinarySearch(shown, i); present || len(u.Text) > budget {
 			continue
 		}
-		more := map[row]bool{}
-		collect(i, more)
-		coverage[i] = len(more)
+		more := set.coverage([]int{i})
+		grouped = grouped || more.grouped
+		for key := range more.rows {
+			if !seen.rows[key] {
+				coverage[i]++
+			}
+		}
 		if len(u.NativeRefs) == 0 {
 			coverage[i] = -1 // addressed findings first, as above
 		}
@@ -183,8 +214,20 @@ func (set publishedInvestigationRows) encode(ordinals []int, headerBudget, bodyB
 	return set.encodeRows(ordinals, headerBudget, bodyBudget, false)
 }
 
-func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, bodyBudget int, reuseGroups bool) (string, string, bool) {
+func (set publishedInvestigationRows) sources(ordinals []int) []string {
 	var sources []string
+	for _, i := range ordinals {
+		for _, r := range set.units[i].NativeRefs {
+			if !slices.Contains(sources, r.ObservationID) {
+				sources = append(sources, r.ObservationID)
+			}
+		}
+	}
+	return sources
+}
+
+func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, bodyBudget int, reuseGroups bool) (string, string, bool) {
+	sources := set.sources(ordinals)
 	var units [][]any
 	var addresses [][][]any
 	var offered []types.InvestigationInterpretationUnit
@@ -195,10 +238,6 @@ func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, b
 		for j, r := range u.NativeRefs {
 			c := set.contexts[i][j]
 			index := slices.Index(sources, r.ObservationID)
-			if index < 0 {
-				index = len(sources)
-				sources = append(sources, r.ObservationID)
-			}
 			ref := []any{index, r.View, r.RowIndices}
 			if reuseGroups && len(c.RowGroups) > 0 {
 				// The exact table already supplies the group columns and

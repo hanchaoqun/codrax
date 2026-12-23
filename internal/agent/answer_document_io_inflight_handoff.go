@@ -77,8 +77,8 @@ func renderAnswerDocIOInFlightMeasurementsWithRows(ledger types.ObservationLedge
 	}
 	var b strings.Builder
 	b.WriteString("#### IO In-Flight Measurements\n\n")
-	b.WriteString("- Count all issuers per source, layer, endpoint family, device and operation. Of the window starts, only paired_starts_in_window were matched. Intersecting pairs can also start outside. Family counts describe endpoint records, not unique IOs; never allocate exclusions to a row. No interval for ambiguous or unfinished starts. Missing is not zero.\n")
-	b.WriteString("- Keep detail in native tables. Residence is start to finish. Sum only clipped time for area (request·ms); area / window = mean depth, not utilization. busy_ms is their union, not peak duration. Zero time is local, even for subtotals. Peak >1 shows overlap even if mean ≤1. Repeated peak duration is cumulative; never split it equally by assumption. " + types.IORequestStateBoundary + " Response impact requires independent dependency evidence. Use business terms.\n")
+	b.WriteString("- All issuers by source/layer/endpoint family/device/operation. Explain native rows in business terms, don't retell the census. paired_starts_in_window is the intersection of window starts and accepted pairs; pairs may start earlier. Don't count family events as unique IOs or allocate them to rows. Suppressed starts include those in ambiguous cohorts; never add the cohort count. No duration for ambiguous or unfinished starts.\n")
+	b.WriteString("- Keep gaps and peaks local, even in the lead. Residence is end − start. Clipped intervals: union = busy_ms, not peak duration; sum = area (request·ms); area/window = mean, not utilization. Peak >1 proves overlap even if mean ≤1. Don't divide cumulative peak time equally. " + types.IORequestStateBoundary + " Impact needs dependency evidence. Missing isn't zero.\n")
 	fmt.Fprintf(&b, "- rendered_source_rows=%d omitted_source_rows=%d; retain each row's separate pairing coverage and display omissions.\n", len(rows), omitted)
 	for _, r := range rows {
 		contextRows.write(&b, r, rm, lang, true)
