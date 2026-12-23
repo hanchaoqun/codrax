@@ -1012,10 +1012,14 @@ func runPythonVerificationProbe(ctx *types.BusContext, probe types.VerificationP
 	}
 	passed := supRes.Err == nil
 	reasonCode := ""
+	// Only the structured Python status can identify a regression pair.
+	// SystemExit, exceptions and missing stdout may also be tests_failed.
+	pairCandidate := false
 	if outcome == types.ExecutedCommandOutcomeExecuted && probeStatus.Outcome != "" {
 		switch probeStatus.Outcome {
 		case "passed":
 			passed = passed && probeStatus.ExitCode == 0
+			pairCandidate = passed && exitCode == 0 && source == "pre_suite_verification_probe"
 		case "assertion_failed":
 			passed = false
 			if assertionImportReason := pythonVerificationProbeAssertionImportReason(ctx, output); assertionImportReason != "" {
@@ -1024,6 +1028,7 @@ func runPythonVerificationProbe(ctx *types.BusContext, probe types.VerificationP
 				reasonCode = assertionImportReason
 			} else {
 				failureKind = types.FailureKindTestsFailed
+				pairCandidate = source == verificationProbeBaselineSource && probeStatus.ExitCode == 1 && exitCode == 1
 			}
 		case "system_exit":
 			passed = false
@@ -1109,7 +1114,9 @@ func runPythonVerificationProbe(ctx *types.BusContext, probe types.VerificationP
 		// Bind the isolated process stream before sealing the target observation.
 		executionReceipt.DisplayStdout = types.ProbeDisplayStdout(probe, actualStdout)
 	}
-	finishProbeTree(ctx, before, executionReceipt, source, probeStatus, exitCode, outcome, passed)
+	if pairCandidate && (passed || source == verificationProbeBaselineSource) {
+		finishProbeTree(ctx, before, executionReceipt, source == verificationProbeBaselineSource)
+	}
 	targetObservation.finish(executionReceipt)
 	return verificationProbeRunResult{
 		Report: &types.ChangeReport{

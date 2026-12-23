@@ -134,16 +134,8 @@ func beginProbeTree(ctx *types.BusContext, probe types.VerificationProbe, source
 	return probeTreeAt(ctx.Context(), ctx.RepoRoot, source == verificationProbeBaselineSource)
 }
 
-func finishProbeTree(ctx *types.BusContext, before *types.ProbeProcessTree, receipt *types.VerificationProbeExecutionReceipt, source string, status pythonVerificationProbeStatus, exit int, outcome string, passed bool) {
-	if before == nil || receipt == nil || outcome != types.ExecutedCommandOutcomeExecuted {
-		return
-	}
-	baseline := source == verificationProbeBaselineSource
-	if baseline {
-		if passed || status.Outcome != "assertion_failed" || status.ExitCode != 1 || exit != 1 {
-			return
-		}
-	} else if !passed || status.Outcome != "passed" || status.ExitCode != 0 || exit != 0 {
+func finishProbeTree(ctx *types.BusContext, before *types.ProbeProcessTree, receipt *types.VerificationProbeExecutionReceipt, baseline bool) {
+	if before == nil || receipt == nil {
 		return
 	}
 	after := probeTreeAt(ctx.Context(), ctx.RepoRoot, baseline)
