@@ -1359,6 +1359,7 @@ run_one() {
   local apply_scratch=""
   local plan=""
   local plan_written=0
+  local commandless_binding=""
   local apply_attempted=0
   local write_apply_result="$OUTDIR/run-$i.write-apply.json"
 
@@ -1405,7 +1406,14 @@ run_one() {
         apply_attempted=1
         run_commandless_apply_step "$i" "$out" "$logdir" "$scratch"
         rc=$?
-        plan="$(eval_find_latest_change_plan "$scratch/.codrax" "$OUTDIR" || true)"
+        commandless_binding="$OUTDIR/run-$i.commandless.json"
+        plan=""
+        if python3 -B "$ROOT/eval/write_commandless.py" "$OUTDIR" "$i" "$apply_scratch"; then
+          plan="$(eval_json_top_string_field "$commandless_binding" plan_path || true)"
+        else
+          echo "FAIL commandless_binding_failed" >"$verdict"
+          return
+        fi
         if [[ -n "$plan" && -f "$plan" ]]; then
           plan_written=1
         fi
@@ -1572,7 +1580,7 @@ run_one() {
       # against the pre-model seed. No timestamp ordering, arbitrary refs, or
       # live-worktree fallback can establish durable delivery. Missing proof
       # is always a verdict failure; scratch is diagnostic input only then.
-      apply_source="$(eval_materialize_write_apply_source "$plan" "$OUTDIR" "$apply_scratch" "$i" || true)"
+      apply_source="$(eval_materialize_write_apply_source "$plan" "$OUTDIR" "$apply_scratch" "$i" "$commandless_binding" || true)"
       if [[ -z "$apply_source" ]]; then
         apply_source="$apply_scratch"
         if [[ -f "$plan" ]]; then
@@ -1598,7 +1606,7 @@ run_one() {
       else
         cleaned="$(eval_collect_apply_source_text "$apply_source" || true)"
       fi
-      eval_write_apply_result_record "$write_apply_result" "$plan" "$OUTDIR" "$apply_scratch" "$plan_written" "$apply_attempted" "$ALLOW_UNVERIFIED_APPLY"
+      eval_write_apply_result_record "$write_apply_result" "$plan" "$OUTDIR" "$apply_scratch" "$plan_written" "$apply_attempted" "$ALLOW_UNVERIFIED_APPLY" "$commandless_binding"
       if [[ "$ALLOW_UNVERIFIED_APPLY" != "1" && $plan_written -eq 1 && $apply_attempted -eq 1 ]]; then
         local write_plan_id write_report_exists write_report_plan_id write_report_channel write_report_passed
         local write_final_exists write_final_plan_id write_final_run_status write_final_verdict write_final_reason_code
@@ -1701,7 +1709,7 @@ run_one() {
     else
       local plan_oracle="$plan"
       if [[ "$MODE" == "apply" ]]; then
-        if ! plan_oracle="$(eval_resolve_write_plan_oracle_source "$plan" "$OUTDIR" "$apply_scratch" "$apply_source" "$i")"; then
+        if ! plan_oracle="$(eval_resolve_write_plan_oracle_source "$plan" "$OUTDIR" "$apply_scratch" "$apply_source" "$i" "$commandless_binding")"; then
           local plan_oracle_reason
           plan_oracle_reason="$(eval_json_top_string_field "$OUTDIR/run-$i.plan-oracle.json" reason || true)"
           extra_reasons+=("plan_oracle_source_invalid:${plan_oracle_reason:-resolution_failed}")
@@ -2046,7 +2054,7 @@ PYEOF
               printf '%s\n' "$diff_hunk"
               echo '```'
             fi
-            commands="$(eval_print_write_report_commands "$plan_path" "$OUTDIR" "$summary_scratch" || true)"
+            commands="$(eval_print_write_report_commands "$plan_path" "$OUTDIR" "$summary_scratch" "$OUTDIR/run-$i.write-apply.json" || true)"
             if [[ -n "$commands" ]]; then
               echo
               echo "**Post-apply verify commands**"

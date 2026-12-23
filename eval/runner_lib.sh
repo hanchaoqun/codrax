@@ -1299,7 +1299,8 @@ eval_resolve_write_plan_oracle_source() {
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
   python3 "$script_dir/write_plan_oracle.py" \
     --plan "$plan_path" --outdir "$outdir" --scratch "$scratch" --apply-source "$apply_source" \
-    --receipt "$outdir/run-$run_id.plan-oracle.json" --snapshot "$outdir/run-$run_id.source-plans.json"
+    --receipt "$outdir/run-$run_id.plan-oracle.json" --snapshot "$outdir/run-$run_id.source-plans.json" \
+    ${6:+--binding "$6"}
 }
 
 eval_materialize_write_apply_source() {
@@ -1308,27 +1309,7 @@ eval_materialize_write_apply_source() {
   local script_dir
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
   python3 "$script_dir/write_delivery_materialize.py" materialize \
-    --plan "$1" --outdir "$2" --scratch "$3" --run-id "$4"
-}
-
-eval_find_latest_change_plan() {
-  # Finds the newest persisted ChangePlan JSON under one or more roots.
-  # Used by commandless write-mode evals where the product persists the plan
-  # internally instead of receiving --plan-out from the harness.
-  local roots=("$@")
-  local root file ts
-  for root in "${roots[@]}"; do
-    [[ -n "$root" && -d "$root" ]] || continue
-    find "$root" -type f -name '*.json' ! -name '*.report.json' ! -path '*/workflows/*' -print 2>/dev/null
-  done | while IFS= read -r file; do
-    [[ -f "$file" ]] || continue
-    if LC_ALL=C grep -aq '"changes"[[:space:]]*:' "$file" &&
-      LC_ALL=C grep -aq '"id"[[:space:]]*:' "$file" &&
-      LC_ALL=C grep -aq '"summary"[[:space:]]*:' "$file"; then
-      ts="$(stat -f %m "$file" 2>/dev/null || stat -c %Y "$file" 2>/dev/null || echo 0)"
-      printf '%s\t%s\n' "$ts" "$file"
-    fi
-  done | LC_ALL=C sort -n | tail -1 | cut -f2-
+    --plan "$1" --outdir "$2" --scratch "$3" --run-id "$4" ${5:+--binding "$5"}
 }
 
 eval_collect_apply_source_text() {
@@ -1477,7 +1458,11 @@ eval_print_write_report_commands() {
   fi
   plan_id="$(eval_json_top_string_field "$plan_path" id || true)"
   worktree="$(eval_json_top_string_field "$plan_path" worktree_path || true)"
-  report_path="$(eval_find_write_report_path "$plan_path" "$outdir" "$scratch" "$worktree" "$plan_id" || true)"
+  if [[ -n "${4:-}" ]]; then
+    report_path="$(eval_json_top_string_field "$4" report_path || true)"
+  else
+    report_path="$(eval_find_write_report_path "$plan_path" "$outdir" "$scratch" "$worktree" "$plan_id" || true)"
+  fi
   if [[ -z "$report_path" || ! -f "$report_path" ]]; then
     return 1
   fi
@@ -1528,14 +1513,19 @@ eval_write_apply_result_record() {
   if [[ -n "$worktree" && -d "$worktree" ]]; then
     worktree_exists=true
   fi
-  report_path="$(eval_find_write_report_path "$plan_path" "$outdir" "$scratch" "$worktree" "$plan_id" || true)"
+  if [[ -n "${8:-}" ]]; then
+    report_path="$(eval_json_top_string_field "$8" report_path || true)"
+    final_path="$(eval_json_top_string_field "$8" final_path || true)"
+  else
+    report_path="$(eval_find_write_report_path "$plan_path" "$outdir" "$scratch" "$worktree" "$plan_id" || true)"
+    final_path="$(eval_find_write_final_report_path "$plan_path" "$outdir" "$scratch" "$worktree" "$plan_id" || true)"
+  fi
   if [[ -n "$report_path" && -f "$report_path" ]]; then
     report_exists=true
     report_plan_id="$(eval_json_top_string_field "$report_path" plan_id || true)"
     report_channel="$(eval_json_top_string_field "$report_path" channel || true)"
     report_passed="$(eval_json_top_bool_field "$report_path" passed || true)"
   fi
-  final_path="$(eval_find_write_final_report_path "$plan_path" "$outdir" "$scratch" "$worktree" "$plan_id" || true)"
   if [[ -n "$final_path" && -f "$final_path" ]]; then
     final_exists=true
     final_plan_id="$(eval_json_nested_string_field "$final_path" plan id || true)"
