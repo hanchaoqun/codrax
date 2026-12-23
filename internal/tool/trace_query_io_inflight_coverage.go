@@ -23,8 +23,8 @@ func ioPairingCoverageLabel(status string) (string, bool) {
 	}
 }
 
-// Event counts cover the same family as the diagnostics, not a count of
-// unique IOs. Never derive this margin from displayed groups or exclusions.
+// Starts count events, while intersecting pairs count requests. Neither
+// margin is recoverable from displayed groups or diagnostic exclusions.
 func ioFamilyWindowNote(c tracequery.IOInFlightPairingCoverage) string {
 	s := c.WindowStarts
 	if s == nil || s.PairedStartsInWindow < 0 || s.PairedStartsInWindow > s.IssueCount ||
@@ -32,7 +32,7 @@ func ioFamilyWindowNote(c tracequery.IOInFlightPairingCoverage) string {
 		(c.Status != tracequery.IOInFlightCoverageAvailable && c.Status != tracequery.IOInFlightCoveragePartial) {
 		return ""
 	}
-	return fmt.Sprintf("全族窗内发起事件 %d，其中获配 %d；相交配对 %d（含窗外发起 %d）。按端点计，非去重请求数；仅触边或零时长不贡献在途时间。", s.IssueCount, s.PairedStartsInWindow, c.AcceptedPairCount, c.AcceptedPairCount-s.PairedStartsInWindow)
+	return fmt.Sprintf("全族窗内发起事件 %d，其中获配 %d；相交配对 %d（含窗外发起 %d）。发起按事件计，相交按配对请求计；仅触边或零时长不贡献在途时间。", s.IssueCount, s.PairedStartsInWindow, c.AcceptedPairCount, c.AcceptedPairCount-s.PairedStartsInWindow)
 }
 
 // Groups select which query-wide diagnostics to disclose, never how to

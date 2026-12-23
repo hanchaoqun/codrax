@@ -97,9 +97,9 @@ func traceQueryIOInFlightCoverageSummary(stats *tracequery.IOInFlightStats, c tr
 		c.AmbiguousCohortCount, c.PairingSuppressedCount, c.UnpairedDoneCount, c.RejectedEndpointRows, c.UnresolvedSources)
 }
 
-func traceQueryIOInFlightGroupCoverage(stats *tracequery.IOInFlightStats, group tracequery.IOInFlightGroup) string {
+func ioLayerPairing(stats *tracequery.IOInFlightStats, layer string) (string, string) {
 	family := "storage"
-	if group.Layer == "block" {
+	if layer == "block" {
 		family = "block"
 	}
 	status := "unknown"
@@ -108,6 +108,43 @@ func traceQueryIOInFlightGroupCoverage(stats *tracequery.IOInFlightStats, group 
 			status = c.Status
 		}
 	}
+	return family, status
+}
+
+// The requested PID is not an issuer filter. Keep the same population and
+// endpoint convention on a standalone distribution and a clipped preview.
+func ioInFlightQueryScope(stats *tracequery.IOInFlightStats) string {
+	issuers := "发起范围未知"
+	if stats.IssuerScope == tracequery.IOInFlightIssuerScopeAll {
+		issuers = "全部发起线程"
+	}
+	return fmt.Sprintf("%s，查询窗 [%s, %s) 秒", issuers, traceQueryDisplaySeconds(stats.Window.StartTs), traceQueryDisplaySeconds(stats.Window.EndTs))
+}
+
+// The subtotal can precede the family diagnostics. Carry availability,
+// never an allocation of family counts to a single device.
+func ioSubtotalScope(stats *tracequery.IOInFlightStats, layer string) string {
+	if !ioInFlightHasEndpointWindow(stats) {
+		return ""
+	}
+	family, status := ioLayerPairing(stats, layer)
+	label, measured := ioPairingCoverageLabel(status)
+	name := "存储层"
+	if family == "block" {
+		name = "块层"
+	}
+	if !measured {
+		if status == tracequery.IOInFlightCoverageUnavailable {
+			label = "不可用，仅诊断"
+		} else {
+			label = "状态未知"
+		}
+	}
+	return ioInFlightQueryScope(stats) + "；" + name + "配对" + label + "；不能推断设备忙闲。"
+}
+
+func traceQueryIOInFlightGroupCoverage(stats *tracequery.IOInFlightStats, group tracequery.IOInFlightGroup) string {
+	family, status := ioLayerPairing(stats, group.Layer)
 	return fmt.Sprintf("%s pairing=%s; query_groups=%d query_omitted_groups=%d omitted_segments=%d; capture unknown",
 		family, status, stats.GroupCount, stats.OmittedGroups, group.OmittedSegments)
 }

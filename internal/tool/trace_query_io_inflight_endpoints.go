@@ -260,6 +260,22 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 	return rows, sharedBytes
 }
 
+// The matcher keeps seconds as float64. Even equal decimal intervals
+// can give different binary differences. Each endpoint of an intersecting
+// pair lies within one full residence of the window. Budget one ULP for
+// each endpoint, the subtraction and the ms conversion, for both contenders.
+// This only withholds an uncertain label. Never change the values or tie
+// distinct readings by rounding the displayed numbers.
+func ioResidenceComparisonError(w *tracequery.IOInFlightWindow, maxMs float64) float64 {
+	up := func(v float64) float64 { return math.Nextafter(v, math.Inf(1)) }
+	span := up(maxMs / 1000)
+	coord := up(max(math.Abs(w.StartTs), math.Abs(w.EndTs)) + span)
+	if math.IsInf(coord, 1) {
+		return math.Inf(1)
+	}
+	return 2 * ((2*(up(coord)-coord)+(up(span)-span))*1000 + (up(maxMs) - maxMs))
+}
+
 // The subtotal comes from the complete pre-limit population. Only attach
 // owners when its own domain is still fully represented. Exact unrounded
 // values (including ties) come from the same sweep, never display text.
@@ -272,6 +288,8 @@ func ioResidenceOwners(stats *tracequery.IOInFlightStats, roll tracequery.IOInFl
 	}
 	seen := make(map[string]bool)
 	remaining := roll.AcceptedPairCount
+	margin := ioResidenceComparisonError(stats.Window, bounds.Max)
+	uncertainMin, uncertainMax := false, false
 	var shortest, longest, labels []string
 	for i, g := range stats.Groups {
 		if g.SourcePath != roll.SourcePath || g.Layer != roll.Layer || g.EndpointFamily != roll.EndpointFamily || g.Dev != roll.Dev {
@@ -289,6 +307,8 @@ func ioResidenceOwners(stats *tracequery.IOInFlightStats, roll tracequery.IOInFl
 			return ""
 		}
 		remaining -= g.AcceptedPairCount
+		uncertainMin = uncertainMin || r.Min != bounds.Min && r.Min-bounds.Min <= margin
+		uncertainMax = uncertainMax || r.Max != bounds.Max && bounds.Max-r.Max <= margin
 		if r.Min == bounds.Min || r.Max == bounds.Max {
 			labels = append(labels, fmt.Sprintf("%d=%s", i+1, sanitizeForBanner(g.Operation)))
 		}
@@ -302,8 +322,14 @@ func ioResidenceOwners(stats *tracequery.IOInFlightStats, roll tracequery.IOInFl
 	if remaining != 0 || len(seen) != roll.OperationCount || len(shortest) == 0 || len(longest) == 0 {
 		return ""
 	}
-	note := "单笔完整驻留最短见明细第" + strings.Join(shortest, "、") + "行，最长见明细第" + strings.Join(longest, "、") + "行"
-	if names := strings.Join(labels, "、"); len(names) <= 96 {
+	owner := func(rows []string, uncertain bool) string {
+		if uncertain {
+			return "归属受时间精度限制"
+		}
+		return "见明细第" + strings.Join(rows, "、") + "行"
+	}
+	note := "单笔完整驻留最短" + owner(shortest, uncertainMin) + "，最长" + owner(longest, uncertainMax)
+	if names := strings.Join(labels, "、"); !uncertainMin && !uncertainMax && len(names) <= 96 {
 		note += "（" + names + "）"
 	}
 	return note + "。"
@@ -337,7 +363,7 @@ func ioInFlightRollupSummary(stats *tracequery.IOInFlightStats, g tracequery.IOI
 		return ""
 	}
 	v := ioInFlightValueCells(g.Values)
-	return fmt.Sprintf("%s（仅该设备、该端点类型的 %d 种操作小计）：", ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, "合并"), g.OperationCount) +
+	return ioSubtotalScope(stats, g.Layer) + fmt.Sprintf("%s（仅该设备、该端点类型的 %d 种操作小计）：", ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, "合并"), g.OperationCount) +
 		ioSweepNote(g.Values, g.DepthDuration, true) + ioResidenceOwners(stats, g) +
 		fmt.Sprintf("峰值 %s 请求，平均 %s 请求。", v[0], v[1]) + a.simultaneousNote(stats, g.SimultaneousEndpoints) + a.balanceNote() +
 		fmt.Sprintf("窗内发起 %d，其中获配 %d；相交配对 %d，配对中窗内完成 %d。", g.IssueCount, a.pairedStarts(), g.AcceptedPairCount, a.pairedCompletions()) +
@@ -397,7 +423,7 @@ func ioInFlightEndpointDistribution(r types.ObservationRecord, stats *tracequery
 			return t, false
 		}
 	}
-	t.Notes = []string{fmt.Sprintf("查询窗 [%s, %s) 秒，按原始发起、完成时点分别分类；恰在右端的完成事件不在窗内，即使请求区间完全落在窗内。", traceQueryDisplaySeconds(stats.Window.StartTs), traceQueryDisplaySeconds(stats.Window.EndTs)), "来源：" + r.SourceRef.Path}
+	t.Notes = []string{ioInFlightQueryScope(stats) + "，按原始发起、完成时点分别分类；恰在右端的完成事件不在窗内，即使请求区间完全落在窗内。", "来源：" + r.SourceRef.Path}
 	t.Grouping = ioInFlightGrouping(len(stats.Groups), 4, len(stats.OperationRollups) > 0)
 	t.AppendRowNotes(rowNotes)
 	// Preserve the source/window prefix and the boundary-note suffix in
