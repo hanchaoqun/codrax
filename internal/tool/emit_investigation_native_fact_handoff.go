@@ -75,9 +75,16 @@ func completionNativeFactHandoffSelection(ctx *types.BusContext, p *completionNa
 	if len(unitIssues) > 0 {
 		// Preserve shape-error precedence (including repeated or negative
 		// indices) but locate malformed addresses with the same row binder.
-		if len(p.InterpretationUnits) <= types.MaxInvestigationInterpretationUnits && ctx != nil && ctx.Mutable != nil {
+		if len(h.RuntimeMeasurements) > 0 && len(p.InterpretationUnits) <= types.MaxInvestigationInterpretationUnits && ctx != nil && ctx.Mutable != nil {
 			if view := types.BuildAnswerSemanticViewForBusContext(ctx); view != nil {
 				rows, _ = types.SealInvestigationNativeRowReferencesWithRepairs(h, view.RuntimeMeasurementContract)
+			}
+		}
+		if len(rows.Entries) == 0 {
+			// Compact or implicit selections have not bound a source yet.
+			rows = types.InvestigationNativeRowShapeRepairs(p.InterpretationUnits)
+			if len(rows.Entries) > 0 {
+				return nil, managedDeliveryNativeHandoffError{required: required, compact: compact, violations: unitIssues, rows: rows}
 			}
 		}
 		return fail(unitIssues...)

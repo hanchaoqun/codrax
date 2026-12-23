@@ -11,7 +11,7 @@ import (
 
 // This applies equally to legacy reason, structured interpretation, prose
 // and diagrams. It describes a producer's rows, never a model input field.
-const investigationGroupScopeTeaching = "Per finding cite every compared row (source/window/view; zero-based originals, not preview). A group summary covers only its group. Before detail_rows use detail_by; cite subtotals separately (ONLY subtotal_by). subtotal_matches joins on ALL subtotal keys, not addition. Peaks, ranges and gaps stay local. IO depth counts requests at an instant, not union time. Explain differences; don't copy rows into aggregate_facts or prose."
+const investigationGroupScopeTeaching = "Per finding cite every compared row once (same table: one list of original zero-based indices). A group summary covers only its group. Before detail_rows use detail_by; subtotals use ONLY subtotal_by. subtotal_matches joins on ALL subtotal keys, not addition. Peaks, ranges and gaps stay local. IO depth counts requests at an instant, not union time. Explain differences; don't copy rows into aggregate_facts or prose."
 
 // Count distinct producer row addresses within this reference only.
 // A subtotal neither supplies its operands nor follows from their presence.

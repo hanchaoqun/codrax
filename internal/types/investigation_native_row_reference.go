@@ -13,7 +13,9 @@ const (
 	MaxInvestigationNativeRowIndices    = 32
 )
 
-const InvestigationNativeRowReferenceTeaching = "For each operand cite its metric, phase and group via native_refs: selected observation_id/view and original zero-based row_indices. Split findings by measure; totals do not cite breakdowns. Use the table's source, range, units and notes. Select the right view rather than swapping evidence to repair a link. Keep reasoning in text, not copies of native facts. Addresses do not verify explanations, arithmetic, causes or diagrams. Legacy support_refs remain unverified locators."
+var InvestigationNativeRowBudgetTeaching = fmt.Sprintf("Per unit: up to %d distinct observation_id/view pairs. Combine compared groups in one row_indices array per pair (1–%d unique original zero-based indices). Split independent findings across units, never truncate support.", MaxInvestigationNativeRowReferences, MaxInvestigationNativeRowIndices)
+
+var InvestigationNativeRowReferenceTeaching = InvestigationNativeRowBudgetTeaching + " Cite each operand's metric, phase and group in its selected view; totals do not cite breakdowns. Respect the source, range, units and notes. Never swap evidence to repair a link. Addresses do not verify explanations, arithmetic, causes or diagrams."
 
 // A row address has no model-authored measurement, source alias or scope label.
 // It resolves only inside one exact current producer table and its query.
@@ -77,6 +79,34 @@ type InvestigationNativeRowIssue struct {
 	RowPosition    *int                   `json:"row_position,omitempty"`
 	SubmittedCount *int                   `json:"submitted_count,omitempty"`
 	MaxIndices     int                    `json:"max_indices,omitempty"`
+	MaxRefs        int                    `json:"max_refs,omitempty"`
+}
+
+// IndexEdits returns an ordered, complete list of individually replaceable
+// indices. A table selection conflict or an omitted issue needs a full retry.
+// Both retained JSON-pointer edits and the compact picker use this boundary.
+func (r InvestigationNativeRowRepairs) IndexEdits(units []InvestigationInterpretationUnit) []InvestigationNativeRowIssue {
+	if r.Omitted != 0 {
+		return nil
+	}
+	for i, issue := range r.Entries {
+		u, j := issue.UnitIndex, issue.RefIndex
+		if issue.Code != "row_out_of_range" || issue.RowPosition == nil || issue.RowCount == nil || u < 0 || u >= len(units) || j < 0 || j >= len(units[u].NativeRefs) {
+			return nil
+		}
+		ref := units[u].NativeRefs[j]
+		pos, n := *issue.RowPosition, *issue.RowCount
+		if ref.View != issue.View || n <= 0 || pos < 0 || pos >= len(ref.RowIndices) || ref.RowIndices[pos] < n {
+			return nil
+		}
+		if i > 0 {
+			prev := r.Entries[i-1]
+			if u < prev.UnitIndex || u == prev.UnitIndex && (j < prev.RefIndex || j == prev.RefIndex && pos <= *prev.RowPosition) {
+				return nil
+			}
+		}
+	}
+	return r.Entries
 }
 
 func (r *InvestigationNativeRowRepairs) add(issue InvestigationNativeRowIssue) {
@@ -86,6 +116,35 @@ func (r *InvestigationNativeRowRepairs) add(issue InvestigationNativeRowIssue) {
 		return
 	}
 	r.Entries = append(r.Entries, issue)
+}
+
+func (r *InvestigationNativeRowRepairs) tooManyRefs(unit, n int) {
+	r.add(InvestigationNativeRowIssue{
+		UnitIndex: unit, RefIndex: MaxInvestigationNativeRowReferences, Code: "too_many_refs",
+		SubmittedCount: &n, MaxRefs: MaxInvestigationNativeRowReferences,
+	})
+}
+
+// InvestigationNativeRowShapeRepairs needs no selection. In particular, an
+// invalid unit cannot grant a table by implicitly selecting one of its rows.
+// Report positions and limits only, never source, view, or patch authority.
+func InvestigationNativeRowShapeRepairs(units []InvestigationInterpretationUnit) InvestigationNativeRowRepairs {
+	var repairs InvestigationNativeRowRepairs
+	if len(units) > MaxInvestigationInterpretationUnits {
+		return repairs
+	}
+	for i, unit := range units {
+		if n := len(unit.NativeRefs); n > MaxInvestigationNativeRowReferences {
+			repairs.tooManyRefs(i, n)
+			continue
+		}
+		for j, ref := range unit.NativeRefs {
+			for _, issue := range ref.rowIssues(InvestigationNativeRowIssue{UnitIndex: i, RefIndex: j}) {
+				repairs.add(issue)
+			}
+		}
+	}
+	return repairs
 }
 
 func investigationNativeRowBindings(h *InvestigationNativeFactHandoff, c *RuntimeMeasurementContract, repairs *InvestigationNativeRowRepairs) (map[string]string, bool) {
@@ -121,8 +180,12 @@ func investigationNativeRowBindings(h *InvestigationNativeFactHandoff, c *Runtim
 	for i, unit := range h.InterpretationUnits {
 		if !unit.Valid() {
 			valid = false
-			if repairs == nil || len(unit.NativeRefs) > MaxInvestigationNativeRowReferences {
+			if repairs == nil {
 				return nil, false
+			}
+			if n := len(unit.NativeRefs); n > MaxInvestigationNativeRowReferences {
+				repairs.tooManyRefs(i, n)
+				continue
 			}
 		}
 		seen := map[pair]bool{}

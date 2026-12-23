@@ -175,16 +175,27 @@ func (e managedDeliveryNativeHandoffError) hint() string {
 		rows, _ := json.Marshal(e.rows)
 		b.WriteString("Native row repairs (zero-based interpretation_units / native_refs / row_indices positions): ")
 		b.Write(rows)
+		b.WriteString(". " + types.InvestigationNativeRowBudgetTeaching)
 		if slices.ContainsFunc(e.rows.Entries, func(i types.InvestigationNativeRowIssue) bool { return i.MaxIndices > 0 }) {
-			b.WriteString(". Use 1..max_indices rows per reference, not the table length. Cite only relevant operands; split independent findings, never truncate a claim's support")
+			b.WriteString(" Use 1..max_indices rows per reference, not the table length.")
 		}
 		if len(e.reviewPositions) != 0 {
 			positions, _ := json.Marshal(e.reviewPositions)
-			b.WriteString(". Selection full: review runtime_measurements positions ")
+			b.WriteString(" Selection full: review runtime_measurements positions ")
 			b.Write(positions)
-			b.WriteString(" (zero-based, no explicit row or display reference). Retain any needed evidence")
+			b.WriteString(" (zero-based, no explicit row or display reference). Retain any needed evidence.")
 		}
-		b.WriteString(". Keep correct references. Cite a pair at most once per unit, with unique rows in [0,row_count) of that exact view. For not_selected, reconcile with runtime_measurements (1–16 applicable pairs); for source_not_current, recheck the source. Advice only, not evidence or validation of the interpretation.")
+		b.WriteString(" Keep correct references.")
+		if slices.ContainsFunc(e.rows.Entries, func(i types.InvestigationNativeRowIssue) bool { return i.RowCount != nil }) {
+			b.WriteString(" Use [0,row_count) of that exact view.")
+		}
+		if slices.ContainsFunc(e.rows.Entries, func(i types.InvestigationNativeRowIssue) bool { return i.Code == "not_selected" }) {
+			b.WriteString(" For not_selected, reconcile with runtime_measurements (1–16 applicable pairs).")
+		}
+		if slices.ContainsFunc(e.rows.Entries, func(i types.InvestigationNativeRowIssue) bool { return i.Code == "source_not_current" }) {
+			b.WriteString(" For source_not_current, recheck the source.")
+		}
+		b.WriteString(" Advice only, not evidence or validation of the interpretation.")
 		return b.String()
 	}
 	teaching := optionalNativeFactHandoffTeaching

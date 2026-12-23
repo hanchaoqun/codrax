@@ -10,61 +10,74 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+// A slot names one rejected index, not an entire group of operands.
+// Slots are emitted in (unit, ref, position) order by the row binder.
+type explorerNativeRowSlot struct {
+	unit, ref, position int
+	table               string
+}
+
 type explorerNativeRowRepair struct {
 	units  []types.InvestigationInterpretationUnit
-	slots  []types.InvalidInvestigationNativeRow
+	slots  []explorerNativeRowSlot
 	tables map[string]types.RuntimeMeasurementTable
 }
 
 func prepareExplorerNativeRowRepair(p *explorerMeasurementPatch, name string, repair *types.ToolRepair, receipts []types.AnswerRuntimeMeasurementReceipt, contract *types.RuntimeMeasurementContract) *explorerMeasurementPatch {
 	r := &explorerNativeRowRepair{tables: map[string]types.RuntimeMeasurementTable{}}
-	if json.Unmarshal([]byte(repair.Metadata["invalid_native_rows"]), &r.slots) != nil || len(r.slots) == 0 ||
+	var report types.InvestigationNativeRowRepairs
+	if json.Unmarshal([]byte(repair.Metadata["native_row_repairs"]), &report) != nil ||
 		json.Unmarshal([]byte(repair.Metadata["current_interpretation_units"]), &r.units) != nil {
 		return nil
 	}
-	var roster []map[string]any
-	var alternatives []any
-	for _, receipt := range receipts {
-		if !types.BindRuntimeMeasurementReceipt(&receipt, contract) || !receipt.IsBound() {
-			continue
-		}
-		table := *receipt.BoundTable
-		if _, current := table.NativeSourceTitleBasis(); !current || len(table.Rows) == 0 {
-			continue
-		}
-		id := fmt.Sprintf("r%d", len(roster)+1)
-		r.tables[id] = table
-		roster = append(roster, map[string]any{"ref": id, "label": table.Label, "columns": table.Columns, "example_rows": table.Rows[:min(2, len(table.Rows))], "row_count": len(table.Rows)})
-		alternatives = append(alternatives, map[string]any{
-			"type": "object", "properties": map[string]any{
-				"ref": map[string]any{"const": id}, "row": map[string]any{"type": "integer", "minimum": 0, "maximum": len(table.Rows) - 1},
-			}, "required": []string{"ref", "row"}, "additionalProperties": false,
-		})
-	}
-	if len(alternatives) == 0 {
-		return nil
-	}
-	alternatives = append(alternatives, map[string]any{
-		"type": "object", "properties": map[string]any{"ref": map[string]any{"const": "no_match"}},
-		"required": []string{"ref"}, "additionalProperties": false,
-	})
+	// Selection errors, stale sources and duplicate views need a complete
+	// retry: replacing a row cannot change which tables the draft selected.
 	properties := map[string]any{}
 	var required []string
 	var targets []map[string]any
-	for i, slot := range r.slots {
-		unit := r.units[slot.Unit]
-		bad := unit.NativeRefs[slot.Ref]
+	issues := report.IndexEdits(r.units)
+	if len(issues) == 0 {
+		return nil
+	}
+	for i, issue := range issues {
+		u, j := issue.UnitIndex, issue.RefIndex
+		ref := r.units[u].NativeRefs[j]
+		pos, n := *issue.RowPosition, *issue.RowCount
+		k := slices.IndexFunc(receipts, func(x types.AnswerRuntimeMeasurementReceipt) bool {
+			return x.ObservationID == ref.ObservationID && x.View == ref.View
+		})
+		if k < 0 {
+			return nil
+		}
+		id := fmt.Sprintf("r%d", k+1)
+		if _, found := r.tables[id]; !found {
+			receipt := receipts[k]
+			if !types.BindRuntimeMeasurementReceipt(&receipt, contract) || !receipt.IsBound() {
+				return nil
+			}
+			if _, current := receipt.BoundTable.NativeSourceTitleBasis(); !current {
+				return nil
+			}
+			r.tables[id] = *receipt.BoundTable
+		}
+		if len(r.tables[id].Rows) != n {
+			return nil
+		}
+		r.slots = append(r.slots, explorerNativeRowSlot{u, j, pos, id})
 		key := fmt.Sprintf("s%d", i+1)
-		properties[key] = map[string]any{"oneOf": alternatives}
 		required = append(required, key)
-		targets = append(targets, map[string]any{"slot": key, "finding": unit.Text, "rejected_ref": bad})
+		properties[key] = map[string]any{"oneOf": []any{
+			map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"const": id}, "row": map[string]any{"type": "integer", "minimum": 0, "maximum": n - 1}}, "required": []string{"ref", "row"}, "additionalProperties": false},
+			map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"const": "no_match"}}, "required": []string{"ref"}, "additionalProperties": false},
+		}}
+		targets = append(targets, map[string]any{"slot": key, "ref": id, "unit": u, "observation_id": ref.ObservationID, "view": ref.View, "row_count": n, "row_indices": ref.RowIndices, "replace_position": pos})
 	}
 	params, _ := json.Marshal(map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false})
-	candidates, _ := json.Marshal(roster)
 	invalid, _ := json.Marshal(targets)
 	p.rowRepair = r
-	p.schema = llm.ToolSchema{Name: name, Description: "Replace only rejected row addresses with exact current evidence.", Parameters: params}
-	p.message = llm.Message{Role: "user", Content: "Select a current table and its original zero-based row for each rejected address. Use only evidence that supports the saved finding; never use a wakeup as evidence of a blocking mechanism. Choose no_match if no listed evidence supports that address. Existing findings, boundaries and every unaffected reference stay unchanged.\nRejected addresses: " + string(invalid) + "\nCurrent tables: " + string(candidates)}
+	p.keepHistory = true
+	p.schema = llm.ToolSchema{Name: name, Description: "Replace only rejected indices in their original tables.", Parameters: params}
+	p.message = llm.Message{Role: "user", Content: "For each slot replace only the zero-based position named in row_indices. Use the original table and a distinct row supporting that finding, not a related event or a different view. Use no_match if unsupported. Other indices and findings stay unchanged.\n" + string(invalid)}
 	return p
 }
 
@@ -76,29 +89,34 @@ func (r *explorerNativeRowRepair) expand(p *explorerMeasurementPatch, raw json.R
 	if json.Unmarshal(raw, &values) != nil || len(values) != len(r.slots) {
 		return raw
 	}
+	// Multiple model calls can propose edits to the same rejected draft.
+	// Each proposal gets a deep copy, including its operand and boundary arrays.
+	units := (&types.InvestigationNativeFactHandoff{InterpretationUnits: r.units}).Clone().InterpretationUnits
 	for i := len(r.slots) - 1; i >= 0; i-- {
 		slot := r.slots[i]
 		edit := values[fmt.Sprintf("s%d", i+1)]
-		unit := &r.units[slot.Unit]
+		unit := &units[slot.unit]
+		ref := &unit.NativeRefs[slot.ref]
 		if edit.Ref == "no_match" && edit.Row == nil {
-			unit.NativeRefs = append(unit.NativeRefs[:slot.Ref], unit.NativeRefs[slot.Ref+1:]...)
+			ref.RowIndices = slices.Delete(ref.RowIndices, slot.position, slot.position+1)
+			if len(ref.RowIndices) == 0 {
+				unit.NativeRefs = slices.Delete(unit.NativeRefs, slot.ref, slot.ref+1)
+			}
 			const limit = "One requested evidence row had no verified current match."
 			if !slices.Contains(unit.Boundaries, limit) {
 				unit.Boundaries = append(unit.Boundaries, limit)
 			}
 			continue
 		}
-		table, known := r.tables[edit.Ref]
-		if !known || edit.Row == nil || *edit.Row < 0 || *edit.Row >= len(table.Rows) {
+		if edit.Ref != slot.table || edit.Row == nil || *edit.Row < 0 || *edit.Row >= len(r.tables[slot.table].Rows) {
 			return raw
 		}
-		unit.NativeRefs[slot.Ref] = types.InvestigationNativeRowReference{
-			ObservationID: table.ObservationID, View: table.View, RowIndices: []int{*edit.Row},
-		}
+		ref.RowIndices[slot.position] = *edit.Row
 	}
 	handoff := maps.Clone(p.handoff)
-	handoff["interpretation_units"], _ = json.Marshal(r.units)
-	p.draft["native_fact_handoff"], _ = json.Marshal(handoff)
-	out, _ := json.Marshal(p.draft)
+	draft := maps.Clone(p.draft)
+	handoff["interpretation_units"], _ = json.Marshal(units)
+	draft["native_fact_handoff"], _ = json.Marshal(handoff)
+	out, _ := json.Marshal(draft)
 	return out
 }

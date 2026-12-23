@@ -2724,9 +2724,9 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		repair := managedDeliveryNativeHandoffRepair(nativeFactHandoffErr)
 		if failure, ok := nativeFactHandoffErr.(managedDeliveryNativeHandoffError); ok && len(failure.choices) > 0 {
 			var fields []string
-			if len(failure.rowUnits) > 0 && len(failure.rows.InvalidRows) != 0 {
-				for _, row := range failure.rows.InvalidRows {
-					fields = append(fields, fmt.Sprintf("/native_fact_handoff/interpretation_units/%d/native_refs/%d", row.Unit, row.Ref))
+			if len(failure.rowUnits) > 0 {
+				for _, row := range failure.rows.IndexEdits(failure.rowUnits) {
+					fields = append(fields, fmt.Sprintf("/native_fact_handoff/interpretation_units/%d/native_refs/%d/row_indices/%d", row.UnitIndex, row.RefIndex, *row.RowPosition))
 				}
 			} else {
 				for _, issue := range failure.violations {
