@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"reflect"
 	"slices"
 
 	"github.com/hanchaoqun/codrax/internal/tool"
@@ -170,22 +169,19 @@ func (o *Orchestrator) reviewExecutedAllTargets(plan *types.ChangePlan, report *
 	if original == nil || !original.Passed || !o.selectedReviewReport(*batch, owner.ID, "passed", original) {
 		return false
 	}
-	for _, probe := range types.ChangePlanVerificationProbes(plan) {
-		if !types.VerificationProbeUsesExecutionOnlyWitness(probe.Language) || probe.ExpectsBaselineFailure ||
+	// The planner can emit empty optional lists that disappear on disk.
+	// Pair the full effective declarations first, then resolve each receipt
+	// against its own plan, without relaxing the execution resolver.
+	live, durable := types.ChangePlanVerificationProbes(plan), types.ChangePlanVerificationProbes(owner)
+	if !sameReviewProbes(live, durable) {
+		return false
+	}
+	for i, probe := range live {
+		if !types.VerificationProbeUsesExecutionOnlyWitness(probe.Language) ||
 			len(types.ResolveVerificationProbeTargetExecution(plan, probe, report).Paths) == 0 ||
-			len(types.ResolveVerificationProbeTargetExecution(owner, probe, original).Paths) == 0 {
+			len(types.ResolveVerificationProbeTargetExecution(owner, durable[i], original).Paths) == 0 ||
+			!tool.ProbeReviewMatchesSource(o.busCtx, owner, durable[i], original, report, attempt.ReportID) {
 			return false
-		}
-		for _, cmd := range report.ExecutedCommands {
-			e := cmd.ProbeExecution
-			if e == nil || e.TargetExecution == nil || e.TargetExecution.ProbeID != probe.ID {
-				continue
-			}
-			if cmd.ReviewedProbeReportID != attempt.ReportID || !slices.ContainsFunc(original.ExecutedCommands, func(c types.ExecutedCommand) bool {
-				return c.ReviewedProbeReportID == "" && reflect.DeepEqual(c.ProbeExecution, e)
-			}) {
-				return false
-			}
 		}
 	}
 	for _, path := range targets {

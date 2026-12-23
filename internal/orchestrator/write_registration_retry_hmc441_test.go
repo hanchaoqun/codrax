@@ -65,7 +65,7 @@ func TestHMC441RegistrationSibling(t *testing.T) {
 
 func TestHMC441RegistrationRedispatch(t *testing.T) {
 	installTransientBackoffCapture(t)
-	for _, scenario := range []string{"empty", "transient", "missing-owner", "stale", "failed", "dirty"} {
+	for _, scenario := range []string{"empty", "transient", "missing-owner", "stale", "failed", "dirty", "silent-wire", "paired-wire"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := issuedRegistrationRoute441(t, scenario)
 			o, mu := f.o, f.o.busCtx.Mutable
@@ -73,7 +73,7 @@ func TestHMC441RegistrationRedispatch(t *testing.T) {
 			if batch == nil {
 				t.Fatal("missing controller-issued proof batch")
 			}
-			expected := scenario == "empty" || scenario == "transient"
+			expected := scenario == "empty" || scenario == "transient" || scenario == "silent-wire" || scenario == "paired-wire"
 			last := ""
 			o.transientRetryBudget = 1
 			o.controllerWriteStageFn = func(stage types.PipelineStage, steps *int) (*agent.StageOutput, error) {

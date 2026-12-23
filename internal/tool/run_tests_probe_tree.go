@@ -68,7 +68,7 @@ func probeTreeAt(parent context.Context, root string, baseline bool) *types.Prob
 	return snapshot
 }
 
-func (r *probeReview) pairedBaseline(ctx *types.BusContext, plan *types.ChangePlan, probe types.VerificationProbe, current *types.VerificationProbeExecutionReceipt) (types.ExecutedCommand, bool) {
+func pairedBaseline(ctx *types.BusContext, plan *types.ChangePlan, probe types.VerificationProbe, current *types.VerificationProbeExecutionReceipt, original *types.ChangeReport) (types.ExecutedCommand, bool) {
 	var old types.ExecutedCommand
 	if current.ProcessTree == nil || current.ProcessTree.AssertionFailed || probe.ID == "" || current.DefinitionSHA256 != verificationProbeExecutionDigest(probe) {
 		return old, false
@@ -82,7 +82,7 @@ func (r *probeReview) pairedBaseline(ctx *types.BusContext, plan *types.ChangePl
 	if count != 1 {
 		return old, false
 	}
-	for _, cmd := range r.report.ExecutedCommands {
+	for _, cmd := range original.ExecutedCommands {
 		e := cmd.ProbeExecution
 		if e == nil || e == current || e.DefinitionSHA256 != current.DefinitionSHA256 {
 			continue

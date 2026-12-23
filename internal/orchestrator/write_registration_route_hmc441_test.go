@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 
@@ -8,6 +9,55 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 	"github.com/hanchaoqun/codrax/internal/writeflow"
 )
+
+func checkReviewedProbe449(t *testing.T, f controllerRegistrationFixture, source, review *types.ChangeReport) {
+	t.Helper()
+	owner := f.o.loadDurablePlanArtifact(f.source.ID)
+	if !sameReviewDeclarations(owner, f.source) || len(owner.VerificationProbes) != 1 {
+		t.Fatal("source lost its probe on persistence")
+	}
+	probe := f.source.VerificationProbes[0]
+	if len(probe.ExpectedStdout) != 0 || owner.VerificationProbes[0].ExpectedStdout != nil ||
+		len(types.ResolveVerificationProbeTargetExecution(owner, owner.VerificationProbes[0], source).Paths) != 1 ||
+		types.BehaviorContractRefHasVerificationWitness(f.source, review, "caller") {
+		t.Fatal("expected a silent, execution-only probe")
+	}
+	id := f.o.busCtx.Mutable.WriteWorkflowRun().Batches[0].VerifyRef
+	want := 1
+	if probe.ExpectsBaselineFailure {
+		want++
+	}
+	rows := map[string]types.ExecutedCommand{}
+	for _, row := range source.ExecutedCommands {
+		if e := row.ProbeExecution; e != nil {
+			if e.ExecutionID == "" || rows[e.ExecutionID].ProbeExecution != nil || row.ReviewedProbeReportID != "" {
+				t.Fatal("invalid original execution")
+			}
+			rows[e.ExecutionID] = row
+		}
+	}
+	if len(rows) != want || !isExactReportRef(id) {
+		t.Fatal("missing selected source executions")
+	}
+	for _, row := range review.ExecutedCommands {
+		if e := row.ProbeExecution; e != nil {
+			if row.ReviewedProbeReportID != id || types.VerificationCommandNonExecutionDisplay(row) == "" {
+				t.Fatal("expected review, not another invocation")
+			}
+			row.ReviewedProbeReportID = ""
+			// Only the original still has process-local monotonic clock state.
+			before, err1 := json.Marshal(rows[e.ExecutionID])
+			after, err2 := json.Marshal(row)
+			if err1 != nil || err2 != nil || !bytes.Equal(before, after) {
+				t.Fatal("review changed original execution")
+			}
+			delete(rows, e.ExecutionID)
+		}
+	}
+	if len(rows) != 0 {
+		t.Fatal("review dropped execution")
+	}
+}
 
 // A real source verification and review have both exercised the owner. A
 // misdeclared native method and an unrelated caller assertion remain open.
@@ -40,6 +90,23 @@ func issuedRegistrationRoute441(t *testing.T, scenario string) controllerRegistr
 		p.VerificationProbes[0].ContractRefs = nil
 	}
 	f.ir.Request.BehaviorContracts = p.BehaviorContracts
+	checkReview := scenario == "silent-wire" || scenario == "paired-wire" || scenario == "paired"
+	if checkReview {
+		p.VerificationProbes[0].ExpectsBaselineFailure = scenario != "silent-wire"
+		if scenario != "paired" {
+			// Use the public planner's actual declaration against the original
+			// source tree. A handwritten silent probe omits its empty slice.
+			pre := &types.BusContext{RepoRoot: ctx.MainRepoRoot, MainRepoRoot: ctx.MainRepoRoot, WorkDir: t.TempDir(), Mode: types.ModeApply, PipelineStage: types.StagePlan, Mutable: types.NewMutableState("correct increment")}
+			pre.Mutable.SetWriteAnalysisIR(f.ir)
+			controllerRegistrationTool(t, pre, (&tool.EmitChangePlan{}).Execute, map[string]any{
+				"request": "correct increment", "summary": "Return the next integer.",
+				"changes":                   []map[string]any{{"path": "value.py", "kind": "modify", "new_content": "def increment(value):\n    return value + 1\n", "rationale": "fix result"}},
+				"verification_probes":       p.VerificationProbes,
+				"project_test_observations": p.ProjectTestObservations,
+			})
+			p.VerificationProbes = pre.Mutable.ChangePlan().VerificationProbes
+		}
+	}
 	mu := ctx.Mutable
 	mu.SetWriteAnalysisIR(f.ir)
 	mu.SetChangePlan(p)
@@ -61,6 +128,9 @@ func issuedRegistrationRoute441(t *testing.T, scenario string) controllerRegistr
 	}
 	mu.ResetChangeReport()
 	review := runReview404(t, o)
+	if checkReview {
+		checkReviewedProbe449(t, f, source, review)
+	}
 	if got := types.ResolveVerificationProbeTargetExecution(p, p.VerificationProbes[0], review).Paths; (len(got) == 0) != (scenario == "missing-owner") {
 		t.Fatalf("unexpected owner execution: %v", got)
 	}
@@ -101,20 +171,24 @@ func registrationRoute441(t *testing.T, scenario string) controllerRegistrationF
 }
 
 func TestHMC441RegistrationRoutes(t *testing.T) {
-	for _, scenario := range []string{"assertions", "missing-owner", "stale", "unbound"} {
+	for _, scenario := range []string{"assertions", "missing-owner", "stale", "unbound", "silent-wire", "paired-wire", "paired"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := registrationRoute441(t, scenario)
 			ctx := f.o.busCtx
+			restricted := scenario == "assertions" || scenario == "silent-wire" || scenario == "paired-wire" || scenario == "paired"
+			if ctx.Mutable.NativeAssertionRepairOnly() != restricted {
+				t.Errorf("expected assertion-only repair=%v", restricted)
+			}
 			probe := types.VerificationProbe{ID: "new", Language: "python", Code: "from value import increment\nassert increment(4) == 5", ChangedSymbolRefs: []string{"path:value.py"}, ContractRefs: []string{"caller"}}
 			params, _ := json.Marshal(map[string]any{"request": "verify", "summary": "Check applied behavior", "changes": []any{}, "verification_probes": []types.VerificationProbe{probe}})
 			for _, emit := range []func(*types.BusContext, json.RawMessage) (types.ToolResult, error){(&tool.EmitChangePlan{}).Execute, (&tool.EmitPlanSkeleton{}).Execute} {
 				r, err := emit(ctx, params)
-				if err != nil || r.Success != (scenario != "assertions") {
+				if err != nil || r.Success == restricted {
 					t.Errorf("%s wrong admission: %v %s", r.ToolName, err, r.Summary)
 				}
 				ctx.Mutable.ResetChangePlan()
 			}
-			if scenario != "assertions" {
+			if !restricted {
 				return
 			}
 			raw, _ := json.Marshal(map[string]any{"dry_run": true, "verification_probe": probe})

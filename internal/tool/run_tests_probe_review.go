@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"os/exec"
+	"reflect"
 	"slices"
 	"sync/atomic"
 
@@ -126,7 +127,7 @@ func (r *probeReview) execution(ctx *types.BusContext, plan *types.ChangePlan, p
 			return empty, false
 		}
 		if probe.ExpectsBaselineFailure {
-			old, ok := r.pairedBaseline(ctx, plan, probe, e)
+			old, ok := pairedBaseline(ctx, plan, probe, e, r.report)
 			if !ok {
 				return empty, false
 			}
@@ -141,6 +142,63 @@ func (r *probeReview) execution(ctx *types.BusContext, plan *types.ChangePlan, p
 		}, true
 	}
 	return empty, false
+}
+
+// ProbeReviewMatchesSource is a consistency check, not a replay grant.
+// The controller has selected both attempts and resolved target execution
+// against each plan. A baseline has no changed-target receipt: join both
+// processes by definition and recheck both physical trees before narrowing
+// the remaining work to native assertions.
+func ProbeReviewMatchesSource(ctx *types.BusContext, plan *types.ChangePlan, probe types.VerificationProbe, original, review *types.ChangeReport, sourceID string) bool {
+	if ctx == nil || plan == nil || probe.Language != "python" || probe.ID == "" || sourceID == "" ||
+		original == nil || review == nil || original.PlanID != plan.ID || review.PlanID != plan.ID {
+		return false
+	}
+	definition := verificationProbeExecutionDigest(probe)
+	type executions struct{ current, baseline types.ExecutedCommand }
+	selectRows := func(report *types.ChangeReport, ref string) (executions, bool) {
+		var out executions
+		for _, cmd := range report.ExecutedCommands {
+			e := cmd.ProbeExecution
+			if e == nil {
+				continue
+			}
+			if e.DefinitionSHA256 != definition {
+				if e.TargetExecution != nil && e.TargetExecution.ProbeID == probe.ID {
+					return out, false
+				}
+				continue
+			}
+			if cmd.ReviewedProbeReportID != ref || cmd.Runner != "verification_probe" || cmd.Framework != probe.Language {
+				return out, false
+			}
+			cmd.ReviewedProbeReportID = ""
+			switch cmd.Source {
+			case "pre_suite_verification_probe":
+				if out.current.ProbeExecution != nil || e.TargetExecution == nil || e.TargetExecution.ProbeID != probe.ID {
+					return out, false
+				}
+				out.current = cmd
+			case verificationProbeBaselineSource:
+				if out.baseline.ProbeExecution != nil || e.TargetExecution != nil {
+					return out, false
+				}
+				out.baseline = cmd
+			default:
+				return out, false
+			}
+		}
+		return out, out.current.ProbeExecution != nil && (out.baseline.ProbeExecution != nil) == probe.ExpectsBaselineFailure
+	}
+	first, ok := selectRows(original, "")
+	reviewed, matched := selectRows(review, sourceID)
+	if !ok || !matched || !reflect.DeepEqual(first, reviewed) {
+		return false
+	}
+	if probe.ExpectsBaselineFailure {
+		_, ok = pairedBaseline(ctx, plan, probe, first.current.ProbeExecution, original)
+	}
+	return ok
 }
 
 func reviewedProbeSummary(cmd types.ExecutedCommand) string {
