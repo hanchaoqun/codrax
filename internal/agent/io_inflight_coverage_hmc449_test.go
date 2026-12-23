@@ -48,6 +48,20 @@ func TestHMC449FamilyWithoutRows(t *testing.T) {
 	before := string(hmc218CausalProjection(t, ctx))
 	ledger := answerDocObservationLedger(ctx)
 	prompt := (&answerDocumentEvaluator{}).BuildInitialInstruction(ctx, nil)
+	view := types.BuildAnswerSemanticViewForAgentContext(ctx)
+	sel, _ := hmc364RefsFor(t, ctx, types.RuntimeIOInFlightGroupsPredicate, types.RuntimeMeasurementDistribution)
+	if len(sel) != 1 || !types.BindRuntimeMeasurementReceipt(&sel[0], view.RuntimeMeasurementContract) {
+		t.Fatal("missing original endpoint distribution")
+	}
+	for surface, text := range map[string]string{
+		"query":  result.Summary,
+		"table":  strings.Join(sel[0].BoundTable.Notes, " "),
+		"prompt": prompt,
+	} {
+		if !strings.Contains(text, "单笔完整驻留最短见明细第1行，最长见明细第2行（1=WCHS、2=FS）") {
+			t.Errorf("%s: WCHS and FS full residence extrema lost their rows", surface)
+		}
+	}
 	review := types.ProjectObservationPromptRecords(ledger.Records, &ctx.AnalysisIR.RequestModel, nil, types.SemanticReviewObservationPromptProjectionOptions(types.ObservationPromptRecordLimit))
 	for _, r := range ledger.Records {
 		if r.Predicate != "io_inflight_coverage" || r.Subject != "storage" {

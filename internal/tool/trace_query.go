@@ -5296,6 +5296,10 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 	writeTraceSleepInventoryPreview(&b, traceQueryTargetWindowStatesAccount(result), payloadRef)
 	writeTraceBinderWaitInventoryPreview(&b, traceQueryTargetWindowStatesAccount(result), payloadRef)
 	writeTraceIntervalDepthDurationHead(&b, result.WindowStats)
+	var ioRollupOverflow string
+	if result.WindowStats != nil {
+		ioRollupOverflow = writeIOResidencePreview(&b, result.WindowStats.IOInFlight)
+	}
 	for _, suppression := range result.LifecycleSuppressions {
 		fmt.Fprintf(&b, "lifecycle_suppression conflict_tid=%d signal=%s boundary_line=%d boundary_ts=%.6f scope=%s affects_target=%t affected_lanes=%s preserved_lanes=%s frame_ownership_status=%s candidate_selectors=%s suggested_queries=%s\n",
 			suppression.ConflictTID, sanitizeForBanner(suppression.Signal), suppression.BoundaryLine, suppression.BoundaryTs,
@@ -6006,6 +6010,7 @@ func traceQuerySummary(result tracequery.Result, p traceQueryParams, sourceLabel
 		for _, storage := range result.WindowStats.StorageLatencyByLayer {
 			writeTraceStorageLatency(&b, storage)
 		}
+		b.WriteString(ioRollupOverflow)
 		writeTraceIOInFlight(&b, result.WindowStats.IOInFlight)
 		writeTraceIOActivity(&b, result.WindowStats.IOActivity)
 		writeTraceSchedulerConcurrency(&b, result.WindowStats.SchedulerConcurrency)

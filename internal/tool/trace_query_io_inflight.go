@@ -173,15 +173,8 @@ func writeTraceIOInFlight(b *strings.Builder, stats *tracequery.IOInFlightStats)
 	}
 	fmt.Fprintf(b, "- io_inflight %s; all_issuers; groups=%d omitted_groups=%d; window_unavailable=%s\n",
 		traceQueryIOInFlightBasis(stats), stats.GroupCount, stats.OmittedGroups, sanitizeForBanner(stats.WindowUnavailableReason))
-	b.WriteString("  - busy_ms = interval union, request_ms = sum over paired requests. Keep operation groups separate from their subtotal. " + types.IORequestStateBoundary + " " + ioEndpointTimeBoundary + "\n")
+	b.WriteString("  - Clip each pair to the window before union (busy_ms) or sum (request_ms). Count each pair once in the four cells. Keep operation groups separate from their subtotal. " + types.IORequestStateBoundary + " " + ioEndpointTimeBoundary + "\n")
 	writeIOPairingDiagnostics(b, stats, true)
-	if ioInFlightHasEndpointWindow(stats) {
-		for _, rollup := range stats.OperationRollups {
-			if summary := ioInFlightRollupSummary(stats, rollup); summary != "" {
-				fmt.Fprintf(b, "  - source=%s — %s\n", sanitizeForBanner(rollup.SourcePath), summary)
-			}
-		}
-	}
 	for _, group := range stats.Groups {
 		fmt.Fprintf(b, "  - %s source=%s — %s; omitted_segments=%d\n",
 			traceQueryIOInFlightGroup(group), sanitizeForBanner(group.SourcePath), traceQueryIOInFlightSummary(stats, group), group.OmittedSegments)

@@ -129,8 +129,12 @@ func ioInFlightEndpointColumns() []string {
 	return []string{"两端均在窗内", "仅发起在窗内", "仅完成在窗内", "两端均在窗外"}
 }
 
+func ioResidenceValid(r *tracequery.IOInFlightResidenceRange, count int) bool {
+	return r != nil && count > 0 && 0 <= r.Min && r.Min <= r.Max && !math.IsInf(r.Max, 0)
+}
+
 func ioResidenceRange(r *tracequery.IOInFlightResidenceRange, count int) string {
-	if r == nil || count <= 0 || !(0 <= r.Min && r.Min <= r.Max) || math.IsInf(r.Max, 0) {
+	if !ioResidenceValid(r, count) {
 		return ""
 	}
 	return fmt.Sprintf("完整驻留 %.12g–%.12g ms", r.Min, r.Max)
@@ -145,7 +149,7 @@ func ioResidenceNote(r *tracequery.IOInFlightResidenceRange, count int) string {
 
 const ioEndpointTimeBoundary = "窗内深度段只用裁后端点。两端均在窗外时，跨全窗计满，仅触边计零。正时长配对按窗内实际发起与完成判同刻，同刻不证先后。"
 
-const ioDepthBoundary = ioEndpointTimeBoundary + "完整驻留未裁窗。面积逐笔累计，并集只计一次。零贡献仅指本组没有已配对请求在途。未证明 RQ 与 BIO 逐笔对应或彼此独立，不能断言同一物理 IO，不跨层合计。峰值不代表设备排队深度；不能据此判断设备排队与否、忙闲或线程等待。"
+const ioDepthBoundary = ioEndpointTimeBoundary + "四格每笔配对只计一次。完整驻留未裁窗；先裁窗再算面积（逐笔累计）和并集（重叠只计一次）。零贡献仅指本组没有已配对请求在途。未证明 RQ 与 BIO 逐笔对应或彼此独立，不能断言同一物理 IO，不跨层合计。峰值不代表设备排队深度；不能据此判断设备排队与否、忙闲或线程等待。"
 
 // Every retained full-window sweep is a witness, not just the first.
 // Both views share the original detail positions (at most eight), so even
@@ -248,9 +252,83 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 		for i, g := range stats.OperationRollups {
 			a, ok := ioInFlightEndpoints(g.EndpointWindowCounts, g.AcceptedPairCount, g.IssueCount, nil)
 			add(len(stats.Groups)+i, ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, "合并"), g.FullResidenceMs, g.AcceptedPairCount, a, ok && ioInFlightHasEndpointWindow(stats), g.Values, g.DepthDuration, g.SimultaneousEndpoints)
+			if ok {
+				rows[len(rows)-1] += ioResidenceOwners(stats, g)
+			}
 		}
 	}
 	return rows, sharedBytes
+}
+
+// The subtotal comes from the complete pre-limit population. Only attach
+// owners when its own domain is still fully represented. Exact unrounded
+// values (including ties) come from the same sweep, never display text.
+func ioResidenceOwners(stats *tracequery.IOInFlightStats, roll tracequery.IOInFlightOperationRollup) string {
+	bounds := roll.FullResidenceMs
+	if !ioInFlightHasEndpointWindow(stats) || roll.OperationCount < 2 || roll.SourcePath == "" ||
+		roll.Dev == "" || roll.Dev == "unknown" || roll.EndpointFamily == "" || roll.Layer == "" ||
+		!ioResidenceValid(bounds, roll.AcceptedPairCount) {
+		return ""
+	}
+	seen := make(map[string]bool)
+	remaining := roll.AcceptedPairCount
+	var shortest, longest, labels []string
+	for i, g := range stats.Groups {
+		if g.SourcePath != roll.SourcePath || g.Layer != roll.Layer || g.EndpointFamily != roll.EndpointFamily || g.Dev != roll.Dev {
+			continue
+		}
+		if g.Operation == "" || g.Operation == "unknown" || seen[g.Operation] || g.AcceptedPairCount > remaining {
+			return ""
+		}
+		seen[g.Operation] = true
+		if g.AcceptedPairCount == 0 {
+			continue
+		}
+		r := g.FullResidenceMs
+		if !ioResidenceValid(r, g.AcceptedPairCount) || r.Min < bounds.Min || r.Max > bounds.Max {
+			return ""
+		}
+		remaining -= g.AcceptedPairCount
+		if r.Min == bounds.Min || r.Max == bounds.Max {
+			labels = append(labels, fmt.Sprintf("%d=%s", i+1, sanitizeForBanner(g.Operation)))
+		}
+		if r.Min == bounds.Min {
+			shortest = append(shortest, strconv.Itoa(i+1))
+		}
+		if r.Max == bounds.Max {
+			longest = append(longest, strconv.Itoa(i+1))
+		}
+	}
+	if remaining != 0 || len(seen) != roll.OperationCount || len(shortest) == 0 || len(longest) == 0 {
+		return ""
+	}
+	note := "单笔完整驻留最短见明细第" + strings.Join(shortest, "、") + "行，最长见明细第" + strings.Join(longest, "、") + "行"
+	if names := strings.Join(labels, "、"); len(names) <= 96 {
+		note += "（" + names + "）"
+	}
+	return note + "。"
+}
+
+// Keep a subtotal and its supporting row addresses atomic across the blob
+// preview boundary. Overflow stays with the full IO section, never repeated.
+func writeIOResidencePreview(b *strings.Builder, stats *tracequery.IOInFlightStats) string {
+	if !ioInFlightHasEndpointWindow(stats) {
+		return ""
+	}
+	const budget = 1280
+	start := b.Len()
+	var overflow strings.Builder
+	for _, roll := range stats.OperationRollups {
+		if summary := ioInFlightRollupSummary(stats, roll); summary != "" {
+			line := fmt.Sprintf("  - source=%s — %s\n", sanitizeForBanner(roll.SourcePath), summary)
+			if overflow.Len() == 0 && b.Len()-start+len(line) <= budget {
+				b.WriteString(line)
+			} else {
+				overflow.WriteString(line)
+			}
+		}
+	}
+	return overflow.String()
 }
 
 func ioInFlightRollupSummary(stats *tracequery.IOInFlightStats, g tracequery.IOInFlightOperationRollup) string {
@@ -260,7 +338,7 @@ func ioInFlightRollupSummary(stats *tracequery.IOInFlightStats, g tracequery.IOI
 	}
 	v := ioInFlightValueCells(g.Values)
 	return fmt.Sprintf("%s（仅该设备、该端点类型的 %d 种操作小计）：", ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, "合并"), g.OperationCount) +
-		ioSweepNote(g.Values, g.DepthDuration, true) +
+		ioSweepNote(g.Values, g.DepthDuration, true) + ioResidenceOwners(stats, g) +
 		fmt.Sprintf("峰值 %s 请求，平均 %s 请求。", v[0], v[1]) + a.simultaneousNote(stats, g.SimultaneousEndpoints) + a.balanceNote() +
 		fmt.Sprintf("窗内发起 %d，其中获配 %d；相交配对 %d，配对中窗内完成 %d。", g.IssueCount, a.pairedStarts(), g.AcceptedPairCount, a.pairedCompletions()) +
 		a.partitionNote() + ioResidenceNote(g.FullResidenceMs, g.AcceptedPairCount) + "不能据此判断设备排队。"
