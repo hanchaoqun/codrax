@@ -596,7 +596,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 							"properties": map[string]any{
 								"subject": map[string]any{
 									"type":        "string",
-									"description": "Grounded working or contrasting reference surface for this contract, such as a nearby API call, command, or expression named by the request or light repo inspection.",
+									"description": "Reference observable and its input or conditions, distinct from the main subject.",
 								},
 								"operator": map[string]any{
 									"type": "string",
@@ -604,19 +604,19 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 								},
 								"expected": map[string]any{
 									"type":        "string",
-									"description": "The comparator's operand; use the same expected-value rule as the main contract.",
+									"description": "For equals, give the reference result, not a constant used to calculate it. For satisfies, describe the rule.",
 								},
 								"relation": map[string]any{
 									"type":        "string",
 									"enum":        []string{"same_as", "consistent_with", "contrasts_with", "regression_baseline"},
-									"description": "How the fixed subject should relate to the comparator. same_as means the fixed subject should match the comparator's observable behavior; contrasts_with means the comparator is intentionally different evidence.",
+									"description": "same_as requires evidence for equal observations under the stated conditions. The same rule can yield different results for different inputs. Use contrasts_with for intentional differences.",
 								},
 								"evidence_ref": map[string]any{
 									"type":        "string",
-									"description": "Optional source such as issue text, runtime log, or file:line evidence supporting the comparator.",
+									"description": "Cite the reference's own source here (e.g. file:line); keep the main subject's evidence_ref on the contract.",
 								},
 							},
-							"description": "Optional typed baseline/comparator when the issue or light repo inspection gives both a failing subject and a known working/contrasting reference. Do not infer from keywords; use only grounded evidence.",
+							"description": "Optional comparison or baseline. State the grounded relation explicitly; omit comparator if no comparison is established.",
 						},
 						"evidence_ref": map[string]any{
 							"type":        "string",
