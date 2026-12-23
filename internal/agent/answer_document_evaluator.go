@@ -7248,7 +7248,7 @@ func answerDocRuntimeFactAuthorityRowWithIdentity(record types.ObservationRecord
 	if object := strings.TrimSpace(record.Object); object != "" {
 		parts = append(parts, fmt.Sprintf("object=`%s`", object))
 	}
-	if value := types.FormatObservationValue(record); value != "" {
+	if value := types.FormatObservationAuthorityValue(record); value != "" {
 		parts = append(parts, fmt.Sprintf("value=`%s`", value))
 	}
 	intervalLabel := "interval"

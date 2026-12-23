@@ -246,8 +246,19 @@ func traceObservationRecordIsResourcePressure(predicate, claimKey string) bool {
 	return false
 }
 
-// FormatObservationValue keeps symbolic kinds separate from physical unit
-// suffixes. The record still carries its original Unit for typed consumers.
+// FormatObservationAuthorityValue preserves the producer's calibrated token
+// (including composite_score) for consumers without a separate Unit field.
+// A status is already a complete symbolic value, not a quantity.
+func FormatObservationAuthorityValue(record ObservationRecord) string {
+	value, unit := strings.TrimSpace(record.Value), strings.TrimSpace(record.Unit)
+	if value == "" || unit == "status" {
+		return value
+	}
+	return value + unit
+}
+
+// FormatObservationValue is the reader projection. The adjacent Unit field
+// retains the original kind, so a score need not repeat its internal label.
 func FormatObservationValue(record ObservationRecord) string {
 	value := strings.TrimSpace(record.Value)
 	if unit := strings.TrimSpace(record.Unit); value != "" && unit != "" && unit != TraceObservationUnitCompositeScore && unit != "status" &&
