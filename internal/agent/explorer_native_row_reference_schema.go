@@ -94,6 +94,7 @@ func projectExplorerNativeRowReferenceSchema(ctx *types.AgentContext, fields map
 				continue
 			}
 			if context, current := investigationNativeTableContext(*receipt.BoundTable); current {
+				context.singleGroup = view.RuntimeMeasurementContract.NativeGroupParent(*receipt.BoundTable)
 				rows = append(rows, explorerNativeRowChoice{table: receipt.BoundTable, scope: context})
 				if context.Grouping != nil && groupTeaching == "" {
 					groupTeaching = receipt.BoundTable.GroupInterpretationTeaching()

@@ -147,13 +147,14 @@ const ioEndpointTimeBoundary = "窗内深度段只用裁后端点。两端均在
 
 const ioDepthBoundary = ioEndpointTimeBoundary + "完整驻留未裁窗。面积逐笔累计，并集只计一次。零贡献仅指本组没有已配对请求在途。未证明 RQ 与 BIO 逐笔对应或彼此独立，不能断言同一物理 IO，不跨层合计。峰值不代表设备排队深度；不能据此判断设备排队与否、忙闲或线程等待。"
 
-// One full detail sweep is sufficient to disprove a common gap. Never
-// reconstruct a union from per-row totals, rounded cells or peak spans.
-// Both native views preserve these leading row positions.
+// Every retained full-window sweep is a witness, not just the first.
+// Both views share the original detail positions (at most eight), so even
+// when labels are long we can cite all matches without listing subtotals.
 func ioCoverageWitness(s *tracequery.IOInFlightStats, path string) string {
 	if path == "" || !ioInFlightHasEndpointWindow(s) {
 		return ""
 	}
+	var positions, labels []string
 	for i, g := range s.Groups {
 		d, v := g.DepthDuration, g.Values
 		if g.SourcePath != path || g.AcceptedPairCount <= 0 || d == nil || v == nil ||
@@ -163,10 +164,22 @@ func ioCoverageWitness(s *tracequery.IOInFlightStats, path string) string {
 			continue
 		}
 		if _, ok := ioInFlightGroupEndpoints(s, g); ok {
-			return fmt.Sprintf("第 %d 行 %s 的配对在途区间覆盖全窗，其他组的空档不是全局空档。", i+1, ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, g.Operation))
+			positions = append(positions, strconv.Itoa(i+1))
+			labels = append(labels, fmt.Sprintf("第 %d 行 %s", i+1, ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, g.Operation)))
 		}
 	}
-	return ""
+	if len(positions) == 0 {
+		return ""
+	}
+	const labelBudgetBytes = 96
+	rows := strings.Join(labels, "、") + " "
+	if len(rows) > labelBudgetBytes {
+		rows = "第 " + strings.Join(positions, "、") + " 行"
+	}
+	if s.OmittedGroups > 0 {
+		rows = "仅看保留的明细，" + rows
+	}
+	return rows + "的配对在途区间覆盖全窗，其他组的空档不是全局空档。"
 }
 
 // Explain the measured ratio, not a synthetic request or a device state.

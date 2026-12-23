@@ -40,6 +40,10 @@ type investigationNativeReferenceContext struct {
 	ScopeDetailsOmitted bool   `json:"scope_details_omitted,omitempty"`
 	requireCitedRows    bool
 	publishedInRequest  bool
+	// Navigation is computed before reducing a table to its cited rows.
+	// This is neither a new selector nor a membership credential.
+	groupCitation string
+	singleGroup   map[string]string
 }
 
 func investigationNativeTableContext(table types.RuntimeMeasurementTable) (investigationNativeReferenceContext, bool) {
@@ -138,6 +142,8 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 			context.Grouping = nil
 			if table.MemberSet != nil {
 				context.ParentGroup = maps.Clone(table.MemberSet.ParentGroup)
+			} else {
+				context.singleGroup = contract.NativeGroupParent(table)
 			}
 			if context.requireCitedRows {
 				annotations := table.RowAnnotations()
@@ -170,6 +176,7 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 				if !hasNote {
 					context.RowNotes = nil
 				}
+				context.groupCitation = investigationGroupCitation(table, ref.RowIndices)
 			}
 			contexts = append(contexts, context)
 		}
