@@ -12,12 +12,22 @@ import (
 )
 
 // Keep the emitter's strict failure and any higher-priority repair intact.
-func withPlanDecodeRepair(res types.ToolResult, retErr error, dst any, err error, reminder string) (types.ToolResult, error) {
+func withPlanDecodeRepair(res types.ToolResult, retErr error, raw []byte, dst any, err error, reminder string) (types.ToolResult, error) {
 	if res.Repair == nil {
-		if repair := planStringArrayRepair(err, dst); repair != nil {
-			res.Repair = repair
-			res.Summary += ". " + repair.Hint
-			retErr = fmt.Errorf("%w. %s", retErr, repair.Hint)
+		repair := planStringArrayRepair(err, dst)
+		var mismatch *json.UnmarshalTypeError
+		if repair != nil || (errors.As(err, &mismatch) && (mismatch.Value == "object" || mismatch.Value == "array")) {
+			note, paths, syntax := strictDecodeShapeDiagnostics(raw, dst, true)
+			if repair == nil && len(paths) > 0 {
+				repair = &types.ToolRepair{Code: "tool_param_container_shape", Hint: "Use the listed native JSON shapes and preserve all intended entries"}
+			}
+			if repair != nil {
+				repair.Fields = appendUniqueStrings(repair.Fields, paths...)
+				repair.Hint += syntax
+				res.Repair = repair
+				res.Summary += ". " + repair.Hint + note
+				retErr = fmt.Errorf("%w. %s%s", retErr, repair.Hint, note)
+			}
 		}
 	}
 	res.Summary += ". " + reminder
@@ -70,9 +80,6 @@ func planStringArrayRepair(err error, dst any) *types.ToolRepair {
 	switch path {
 	case "$.verification_probes[].expected_stdout", "$.changes[].verification_probes[].expected_stdout":
 		advice = ". " + types.VerificationProbeExpectedStdoutTeaching
-	}
-	if mismatch.Value == "object" && mismatch.Type == t {
-		advice += strictDecodeArraySyntax(strictDecodeScalarArrayExample(t))
 	}
 	return &types.ToolRepair{
 		Code:   "plan_string_array_shape",

@@ -368,7 +368,7 @@ func (t *EmitChangePlan) Execute(ctx *types.BusContext, params json.RawMessage) 
 	var p emitChangePlanParams
 	if err := dec.Decode(&p); err != nil {
 		res, decodeErr := failStrictDecodeWithErrorMessage(t.Name(), time.Now(), err, nil, params, t.Name()+" rejected: ", "")
-		return withPlanDecodeRepair(res, decodeErr, &p, err, emitChangePlanSchemaReminder)
+		return withPlanDecodeRepair(res, decodeErr, params, &p, err, emitChangePlanSchemaReminder)
 	}
 	p.VerificationProbes = append(p.VerificationProbes, changeLocalVerificationProbes(p.Changes)...)
 

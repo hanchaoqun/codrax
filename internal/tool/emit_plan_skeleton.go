@@ -198,7 +198,7 @@ func (t *EmitPlanSkeleton) Execute(ctx *types.BusContext, params json.RawMessage
 	var p emitPlanSkeletonParams
 	if err := dec.Decode(&p); err != nil {
 		res, decodeErr := failStrictDecodeWithErrorMessage(t.Name(), time.Now(), err, nil, params, t.Name()+" rejected: ", "")
-		return withPlanDecodeRepair(res, decodeErr, &p, err, emitPlanSkeletonSchemaReminder)
+		return withPlanDecodeRepair(res, decodeErr, params, &p, err, emitPlanSkeletonSchemaReminder)
 	}
 
 	if strings.TrimSpace(p.Summary) == "" {
