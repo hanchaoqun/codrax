@@ -9436,7 +9436,7 @@ func verificationProofProbePlanningFollowupDecisionWithCapability(
 	id := nextRepairBatchID(run, active.ID, "proof-probe-plan")
 	next := &writeflow.WriteBatchPlan{
 		ID:                   id,
-		Goal:                 "Obtain fresh executable verification evidence for the remaining typed proof obligations against the already-applied worktree, using the verification plan shapes authorized for this dispatch; keep changes empty unless a later typed verification failure proves a production repair is needed.",
+		Goal:                 "Address the remaining proof obligations on the already-applied worktree. Distinguish missing target execution from missing assertions and use only the verification routes authorized for this dispatch; keep changes empty unless a later typed verification failure proves a production repair is needed.",
 		Purpose:              "verification_proof_followup",
 		Status:               writeflow.BatchNeedsExploration,
 		NeedsCodeExploration: true,

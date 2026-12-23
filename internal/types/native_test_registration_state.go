@@ -19,6 +19,7 @@ type NativeTestRegistrationAuthorization struct {
 	identitySnapshot                   string                     // bounded historical display only; never serialized
 	identityChoices                    []NativeTestIdentityChoice // dispatch-local selectors, not evidence
 	assertionRepairs                   []nativeAssertionRepair    // nonempty only on a proven assertion-only retry
+	reviewHints                        []reviewedAssertionHint    // presentation only; never an execution or registration grant
 }
 
 type nativeTestRegistrationExecution struct{ digest, root, contextDigest string }
@@ -34,6 +35,7 @@ func cloneNativeRegistrationAuthorization(in *NativeTestRegistrationAuthorizatio
 	out.TargetPaths = append([]string(nil), in.TargetPaths...)
 	out.identityChoices = append([]NativeTestIdentityChoice(nil), in.identityChoices...)
 	out.assertionRepairs = append([]nativeAssertionRepair(nil), in.assertionRepairs...)
+	out.reviewHints = append([]reviewedAssertionHint(nil), in.reviewHints...)
 	return &out
 }
 

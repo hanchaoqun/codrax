@@ -34,9 +34,28 @@ func (m *MutableState) RestrictToNativeAssertionRepair(id string, plan *ChangePl
 		return
 	}
 	ledger := BuildVerificationProofLedger(plan, report, nil)
+	// Keep reviewed execution visible even when some contracts are not
+	// bound to a probe or an existing method. This never narrows the grant.
+	repairs := g.reviewedRepairs(plan, report, ledger)
+	var hints []reviewedAssertionHint
+	if len(repairs) == 0 {
+		hints = reviewedAssertionHints(g.Contracts, plan, report, ledger)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if current := m.nativeTestRegistrationAuthorization; current != nil && current.ID == id &&
+		current.contextDigest == m.nativeRegistrationContextDigestLocked() {
+		if len(repairs) > 0 {
+			current.assertionRepairs = repairs
+		}
+		current.reviewHints = hints
+	}
+}
+
+func (g *NativeTestRegistrationAuthorization) reviewedRepairs(plan *ChangePlan, report *ChangeReport, ledger VerificationProofLedger) []nativeAssertionRepair {
 	debt := nativeAssertionDebt(g.Contracts, ledger, ChangePlanVerificationProbes(plan)...)
 	if debt == nil {
-		return
+		return nil
 	}
 	index := NewNativeTestInvocationIndex(report)
 	receipts := g.historicalMethodReceipts(report, index)
@@ -52,27 +71,19 @@ func (m *MutableState) RestrictToNativeAssertionRepair(id string, plan *ChangePl
 			if !slices.ContainsFunc(report.ExistingTestExecutions, func(r ExistingTestExecutionReceipt) bool {
 				return r.TestPath == obs.TestPath && receipts[r.CommandIndex] != nil && r.FailedAssertionCount == 0
 			}) {
-				return
+				return nil
 			}
 			repairs = append(repairs, nativeAssertionRepair{obs.TestPath, ref})
 			matched[ref] = true
 		}
 	}
 	if len(matched) != len(debt) {
-		return
+		return nil
 	}
 	if len(debt) == 0 {
-		repairs = reviewedProbeAssertionRepairs(plan, report, ledger, receipts)
-		if len(repairs) == 0 {
-			return
-		}
+		return reviewedProbeAssertionRepairs(plan, report, ledger, receipts)
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if current := m.nativeTestRegistrationAuthorization; current != nil && current.ID == id &&
-		current.contextDigest == m.nativeRegistrationContextDigestLocked() {
-		current.assertionRepairs = repairs
-	}
+	return repairs
 }
 
 // A non-nil, empty native debt means every pending assertion was bound
@@ -131,15 +142,22 @@ func reviewedProbeAssertionRepairs(plan *ChangePlan, report *ChangeReport, ledge
 	return repairs
 }
 
-func nativeAssertionDebt(contracts []WriteBehaviorContract, ledger VerificationProofLedger, executed ...VerificationProbe) map[string]bool {
+func reviewedAssertionLedger(ledger VerificationProofLedger) bool {
 	if ledger.State != VerificationProofLedgerLowConfidence || ledger.Cumulative ||
 		len(ledger.Obligations) >= verificationProofLedgerMaxItems || len(ledger.Capabilities) >= verificationProofLedgerMaxItems {
-		return nil
+		return false
 	}
 	for _, c := range ledger.Capabilities {
 		if c.Status != VerificationProofLedgerItemCovered && c.Status != VerificationProofLedgerItemAdvisory {
-			return nil
+			return false
 		}
+	}
+	return true
+}
+
+func nativeAssertionDebt(contracts []WriteBehaviorContract, ledger VerificationProofLedger, executed ...VerificationProbe) map[string]bool {
+	if !reviewedAssertionLedger(ledger) {
+		return nil
 	}
 	required := RequiredWriteBehaviorContractIDs(contracts, true)
 	for _, c := range contracts {
