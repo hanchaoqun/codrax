@@ -60,7 +60,7 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 // requirement. A single observation can expose different counting units.
 func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (limit string, citeRows bool) {
 	const packetScope = " Query retention is not answer coverage. Unreported data may exist in the capture."
-	const packetTiming = " Capture gaps cannot locate delay on a link, intermediary, client, server, app or thread."
+	const packetTiming = " Record time differences neither imply missing packets nor locate delay on a link, intermediary, client, server, app or thread."
 	switch u {
 	case runtimeMeasurementReferenceInventory:
 		switch view {
@@ -106,7 +106,7 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 			return "Parenthesized byte offsets are positions, not lengths. A peer point before initiator data has no elapsed time; missing is not zero." + limit + packetTiming + packetScope, true
 		}
 	case runtimeMeasurementReferenceTCPOverlaps:
-		const boundary = " Sequence overlap does not prove equal content, retransmission or loss."
+		const boundary = " Repeated positions do not establish sequence holes, equal content, retransmission or loss."
 		switch view {
 		case RuntimeMeasurementSummary:
 			return "Candidates are a subset of overlapping packets. Keep packet and byte counts separate; cite members for examples." + boundary + packetScope, true
