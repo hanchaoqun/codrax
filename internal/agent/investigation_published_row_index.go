@@ -63,7 +63,7 @@ func bindPublishedInvestigationRows(h *types.InvestigationNativeFactHandoff, con
 	return set
 }
 
-// Keep every finding the expanded preview delivered. Try adding whole
+// First keep every finding the expanded preview delivered. Try adding whole
 // findings in the same priority order (addressed first), always emitting
 // original ordinals. Count absent expanded units, not compression savings.
 func extendInvestigationPreview(p investigationInterpretationPreview, h *types.InvestigationNativeFactHandoff, contexts map[int][]investigationNativeReferenceContext, facts boundedInvestigationFactSources, twins map[string]string, published investigationViewPublications, headerBudget, bodyBudget int) (string, investigationInterpretationPreview) {
@@ -112,6 +112,25 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 		for _, i := range set.additionalRowOrder(ordinals, bodyBudget) {
 			at, _ := slices.BinarySearch(ordinals, i)
 			try(at, i, true)
+		}
+	}
+	// Repeating whole rows can price every cited unit out of the expanded
+	// preview, leaving only opinions that then prevent any addition. Only
+	// after both extensions failed, try the published group index from
+	// scratch. Preserve at least as many whole units, including their limits.
+	if header == "" && len(set.units) == n && len(ordinals) > 0 && !slices.ContainsFunc(ordinals, func(i int) bool {
+		return len(set.units[i].NativeRefs) > 0
+	}) {
+		original := p
+		ordinals, omitted = nil, p.totalBytes
+		for _, i := range set.additionalRowOrder(nil, bodyBudget) {
+			at, _ := slices.BinarySearch(ordinals, i)
+			try(at, i, true)
+		}
+		// encodeRows with group reuse requires at least one published
+		// grouped reference. A missing index or a shorter list cannot win.
+		if header == "" || len(ordinals) < len(original.shown) {
+			return "", original
 		}
 	}
 	return header, p
