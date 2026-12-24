@@ -1933,6 +1933,14 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 	var runtimeArtifactScopeWarnings []string
 	if inputBoundFramePair {
 		logging.Info("[emit_analysis] bound input trace frame pair baseline=%s current=%s", boundPair.Baseline, boundPair.Current)
+	} else {
+		runtimeArtifactScopeProfile, runtimeArtifactScopeErr, runtimeArtifactScopeWarnings = parseRuntimeArtifactScopeProfile(raw, runtimeArtifactCarrier, p.RuntimeArtifactScopeProfile)
+	}
+	// Literal frame declarations identify the TIDs even when the capture
+	// paths came through the ordinary comparison validator.
+	pairedFrameTargets := inputBoundFramePair || runtimeArtifactScopeProfile != nil && runtimeArtifactScopeProfile.Comparison != nil &&
+		boundPair.Baseline.HasWindow() && boundPair.Current.HasWindow()
+	if pairedFrameTargets {
 		for i := range p.RuntimeTargets {
 			target := &p.RuntimeTargets[i]
 			if target.PID == nil || target.Kind != string(types.RuntimeTargetKindThread) || target.Source != "user_explicit" {
@@ -1948,8 +1956,6 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 				}
 			}
 		}
-	} else {
-		runtimeArtifactScopeProfile, runtimeArtifactScopeErr, runtimeArtifactScopeWarnings = parseRuntimeArtifactScopeProfile(raw, runtimeArtifactCarrier, p.RuntimeArtifactScopeProfile)
 	}
 	runtimeArtifactWorkProfile, runtimeArtifactWorkErr := parseRuntimeArtifactWorkProfile(raw, p.RuntimeArtifactWorkProfile)
 	runtimeTargets, runtimeTargetWarnings, runtimeTargetErr := parseRuntimeTargets(p.RuntimeTargets)
@@ -1970,7 +1976,7 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 		// acted on independently. The other runtime profiles remain independent
 		// and are still censused below.
 		targetProfileParam := p.RuntimeTargetProfile
-		if inputBoundFramePair {
+		if pairedFrameTargets {
 			targetProfileParam = bindTraceFramePairTargetQuote(raw, boundPair, targetProfileParam, runtimeTargets)
 			if targetProfileParam != p.RuntimeTargetProfile {
 				logging.Debug("[emit_analysis] repaired paired frame target source_quote from the two input declarations")
@@ -2025,7 +2031,10 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 	// The validator owns the field addresses. A target declaration and its
 	// roster, or a scope and its answer dimensions, must be editable together.
 	var frameRepair *types.ToolRepair
-	if !ctx.Mode.IsWrite() && (inputBoundFramePair || verifiedFrameBound || nativeFrameSelection != nil ||
+	if !ctx.Mode.IsWrite() && len(runtimeProfileErrors) == 1 && runtimeArtifactScopeErr != "" && questionConsistencyErr == "" &&
+		p.RuntimeArtifactScopeProfile != nil && p.RuntimeArtifactScopeProfile.Comparison != nil {
+		frameRepair = &types.ToolRepair{Code: EmitAnalysisComparisonScope, Fields: []string{"runtime_artifact_scope_profile"}}
+	} else if !ctx.Mode.IsWrite() && (inputBoundFramePair || verifiedFrameBound || nativeFrameSelection != nil ||
 		questionParam != nil && questionParam.FrameCausalityRequested != nil && *questionParam.FrameCausalityRequested) &&
 		runtimeArtifactWorkErr == "" && runtimeThreadLookupErr == "" {
 		var fields []string
@@ -2768,6 +2777,7 @@ func (t *EmitAnalysis) Execute(ctx *types.BusContext, params json.RawMessage) (t
 
 const EmitAnalysisMissingDecisions = "emit_analysis_missing_decisions"
 const EmitAnalysisFrameDecisions = "emit_analysis_frame_decisions"
+const EmitAnalysisComparisonScope = "emit_analysis_comparison_scope"
 
 // Inspect only presence of the required decisions, never their values or
 // request prose. Publish every missing address in one repair.

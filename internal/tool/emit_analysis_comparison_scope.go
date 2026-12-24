@@ -13,7 +13,9 @@ const runtimeComparisonWindowSourceRepair = "use a short literal current-user in
 
 func runtimeArtifactComparisonSchema() map[string]any {
 	side := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"path", "source_quote"}, "dependentRequired": map[string]any{"time_start": []string{"time_end"}, "time_end": []string{"time_start"}}, "properties": map[string]any{
-		"path": map[string]any{"type": "string"}, "time_start": map[string]any{"type": "number", "minimum": 0}, "time_end": map[string]any{"type": "number", "minimum": 0}, "source_quote": map[string]any{"type": "string"},
+		"path":       map[string]any{"type": "string", "description": "This side's exact original path in the current request."},
+		"time_start": map[string]any{"type": "number", "minimum": 0}, "time_end": map[string]any{"type": "number", "minimum": 0},
+		"source_quote": map[string]any{"type": "string", "description": "Copy path verbatim as source_quote. Only if the user explicitly requested a time interval for this side, quote one continuous span with its path and interval and set both endpoints. Never include the other path or infer times from frame IDs."},
 	}}
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"baseline", "current"}, "properties": map[string]any{"baseline": side, "current": side}, "description": "Independent source-owned baseline/current inputs. Each member carries its original path, local source_quote and optional paired time_start/time_end. Follow the containing runtime_artifact_scope_profile range and source-identity rules."}
 }
@@ -74,8 +76,35 @@ func parseRuntimeArtifactComparisonScope(raw string, p *emitRuntimeArtifactScope
 		if issue := runtimeWindowSourceQuoteIssue(raw, side.SourceQuote, field); issue != "" {
 			return fail(issue)
 		}
-		if !runtimeComparisonQuoteHasPath(side.SourceQuote, side.Path) || runtimeComparisonQuoteHasPath(side.SourceQuote, sides[1-i].Path) {
-			return fail(fmt.Sprintf("side %d needs one local verbatim quote containing its own exact original path, not the other side's path; include its literal interval only when specified", i+1))
+		other := strings.TrimSpace(sides[1-i].Path)
+		if runtimeComparisonQuoteHasPath(side.SourceQuote, other) {
+			return fail(field + ".source_quote includes the other side's path. Quote only this side's exact original path and its own explicitly requested interval, if any")
+		}
+		if !runtimeComparisonQuoteHasPath(side.SourceQuote, side.Path) {
+			repaired := ""
+			// A path on the preceding line and the quoted frame interval
+			// form one verbatim span. Keep the interval for validation below.
+			before, _, _ := strings.Cut(raw, side.SourceQuote)
+			prefix := strings.TrimRight(before, " \t\r\n")
+			line := prefix[strings.LastIndexByte(prefix, '\n')+1:]
+			if strings.Contains(before[len(prefix):], "\n") && strings.HasSuffix(line, side.Path) &&
+				runtimeComparisonQuoteHasPath(line, side.Path) && !runtimeComparisonQuoteHasPath(line, other) {
+				repaired = raw[len(prefix)-len(side.Path) : len(before)+len(side.SourceQuote)]
+			} else if !shared && !side.HasExplicitWindow() && p.RequestedScope == string(types.RuntimeArtifactScopeUnspecified) {
+				// Without endpoints, a literal label on a single-source line
+				// can be replaced by the exact path from that line.
+				for line := range strings.SplitSeq(raw, "\n") {
+					if strings.Contains(line, side.SourceQuote) && runtimeComparisonQuoteHasPath(line, side.Path) && !runtimeComparisonQuoteHasPath(line, other) {
+						repaired = side.Path
+						break
+					}
+				}
+			}
+			if repaired == "" {
+				return fail(field + ".source_quote must contain its own exact original path. Copy path verbatim unless this side has a user-specified interval, then quote both together")
+			}
+			side.SourceQuote = repaired
+			warnings = append(warnings, field+".source_quote repaired from the exact original path in the current request")
 		}
 		if !side.HasExplicitWindow() {
 			continue

@@ -12,11 +12,12 @@ import (
 )
 
 type analyzerDecisionPatch struct {
-	draft     map[string]json.RawMessage
-	fields    []string
-	message   llm.Message
-	correct   bool
-	removable []string
+	draft      map[string]json.RawMessage
+	fields     []string
+	message    llm.Message
+	correct    bool
+	comparison bool
+	removable  []string
 }
 
 func newAnalyzerDecisionPatch(ctx *types.AgentContext, call llm.ToolCall, result types.ToolResult) *analyzerDecisionPatch {
@@ -24,13 +25,18 @@ func newAnalyzerDecisionPatch(ctx *types.AgentContext, call llm.ToolCall, result
 		result.Repair == nil || len(result.Repair.Fields) == 0 {
 		return nil
 	}
-	correct := result.Repair.Code == tool.EmitAnalysisFrameDecisions
+	comparison := result.Repair.Code == tool.EmitAnalysisComparisonScope
+	correct := comparison || result.Repair.Code == tool.EmitAnalysisFrameDecisions
 	if !correct && result.Repair.Code != tool.EmitAnalysisMissingDecisions {
 		return nil
 	}
-	patch := &analyzerDecisionPatch{fields: result.Repair.Fields, correct: correct}
+	patch := &analyzerDecisionPatch{fields: result.Repair.Fields, correct: correct, comparison: comparison}
 	if json.Unmarshal(call.Params, &patch.draft) != nil || patch.draft == nil {
 		return nil
+	}
+	if comparison {
+		patch.message = llm.Message{Role: "user", Content: "Return only the complete runtime_artifact_scope_profile with comparison.baseline and comparison.current. Keep each original path and role. Set each source_quote to its own path unless its own explicit interval must also be quoted. Frame IDs are not intervals.\n" + result.Summary + "\nRejected scope: " + string(patch.draft["runtime_artifact_scope_profile"]) + "\nCurrent request:\n" + types.StripConversationPrefix(ctx.Objective)}
+		return patch
 	}
 	if correct {
 		// Keep all unrelated decisions local. The role and classifier tuple
@@ -84,7 +90,16 @@ func (p *analyzerDecisionPatch) project(schemas []llm.ToolSchema) (llm.ToolSchem
 		}
 		root := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
 		description := "Supply only the missing analyzer decisions."
-		if p.correct {
+		if p.comparison {
+			description = "Correct only the comparison scope. Keep both sources."
+			root["required"] = p.fields
+			var scope map[string]json.RawMessage
+			if json.Unmarshal(properties["runtime_artifact_scope_profile"], &scope) != nil {
+				return llm.ToolSchema{}, false
+			}
+			scope["required"] = json.RawMessage(`["requested_scope","confidence","comparison"]`)
+			properties["runtime_artifact_scope_profile"], _ = json.Marshal(scope)
+		} else if p.correct {
 			description = "Return only the changed frame fields. Do not repeat the full analysis."
 			root["minProperties"] = 1
 			if len(p.removable) > 0 {
@@ -101,7 +116,18 @@ func (p *analyzerDecisionPatch) project(schemas []llm.ToolSchema) (llm.ToolSchem
 
 func (p *analyzerDecisionPatch) expand(raw json.RawMessage) json.RawMessage {
 	var patch map[string]json.RawMessage
-	if json.Unmarshal(raw, &patch) != nil || len(patch) == 0 || !p.correct && len(patch) != len(p.fields) {
+	err := json.Unmarshal(raw, &patch)
+	if p.comparison {
+		// Keep the rejected draft if the reply would drop the pair or
+		// change another decision. Revalidate all actual edits as usual.
+		var scope struct {
+			Comparison *json.RawMessage `json:"comparison"`
+		}
+		if err != nil || len(patch) != 1 || json.Unmarshal(patch["runtime_artifact_scope_profile"], &scope) != nil || scope.Comparison == nil {
+			out, _ := json.Marshal(p.draft)
+			return out
+		}
+	} else if err != nil || len(patch) == 0 || !p.correct && len(patch) != len(p.fields) {
 		return json.RawMessage("{}")
 	}
 	draft := maps.Clone(p.draft)

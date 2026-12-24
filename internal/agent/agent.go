@@ -3657,8 +3657,13 @@ func (b *BaseAgent) execute(ctx *types.AgentContext, sk *skill.Config, firstFina
 		}
 
 		currentToolResults := allToolResults[toolResultsStart:]
-		if b.name == types.AgentAnalyzer && analyzerPatch == nil && len(currentToolResults) == 1 && len(resp.ToolCalls) == 1 {
-			pendingAnalyzerPatch = newAnalyzerDecisionPatch(ctx, resp.ToolCalls[0], currentToolResults[0])
+		if b.name == types.AgentAnalyzer && len(currentToolResults) == 1 && len(resp.ToolCalls) == 1 {
+			result := currentToolResults[0]
+			// The call now contains the merged draft. A remaining comparison
+			// error should not bring back the full prescan and tool history.
+			if analyzerPatch == nil || result.Repair != nil && result.Repair.Code == tool.EmitAnalysisComparisonScope {
+				pendingAnalyzerPatch = newAnalyzerDecisionPatch(ctx, resp.ToolCalls[0], result)
+			}
 		}
 		if b.name == types.AgentExplorer && measurementPatch != nil && measurementPatch.retainedFields &&
 			len(currentToolResults) == 1 && len(resp.ToolCalls) == 1 {
