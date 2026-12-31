@@ -15,7 +15,7 @@ const (
 
 var InvestigationNativeRowBudgetTeaching = fmt.Sprintf("Per unit: up to %d distinct observation_id/view pairs. Combine compared groups in one row_indices array per pair (1–%d unique original zero-based indices). Split independent findings across units, never truncate support.", MaxInvestigationNativeRowReferences, MaxInvestigationNativeRowIndices)
 
-var InvestigationNativeRowReferenceTeaching = InvestigationNativeRowBudgetTeaching + " Cite each operand's metric, phase and group in its selected view; totals do not cite breakdowns. Respect the source, range, units and notes. Never swap evidence to repair a link. Keep verified row_indices in native_refs when correcting a selector; support_refs strings cannot cite rows. Addresses do not verify explanations, arithmetic, causes or diagrams."
+var InvestigationNativeRowReferenceTeaching = InvestigationNativeRowBudgetTeaching + " In each unit cite each operand's metric, phase and group in its own view; totals do not cite breakdowns or extend local cutoffs. Respect source, range, units and notes. Never swap evidence to repair a link. Keep verified row_indices in native_refs when correcting a selector; support_refs strings cannot cite rows. Addresses do not verify explanations, arithmetic, causes or diagrams."
 
 // A row address has no model-authored measurement, source alias or scope label.
 // It resolves only inside one exact current producer table and its query.

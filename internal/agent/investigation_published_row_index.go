@@ -2,7 +2,9 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/types"
 )
@@ -86,7 +88,13 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 		omitted -= p.unitBytes[i]
 	}
 	var header string
-	try := func(reuseGroups bool, add ...int) {
+	type indexMode int
+	const (
+		standard indexMode = iota
+		reuseGroups
+		citedSubsets
+	)
+	try := func(mode indexMode, add ...int) {
 		if len(facts) == 0 && len(plan.partitions) > 0 {
 			var linked []int
 			for _, i := range add {
@@ -108,7 +116,13 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 		if len(next) < n {
 			notice = "\n" + investigationOmissionNotice("declared units", n, next, remaining)
 		}
-		lead, body, ok := set.encodeRows(next, min(headerBudget, overhead-len(notice)), bodyBudget, reuseGroups)
+		if mode == citedSubsets {
+			// Publication of the whole table licenses a lookup, not a
+			// table-wide claim. Charge the scope warning and omission list
+			// to the existing header/disclosure allowance, never to prose.
+			notice += set.subsetNotice(next)
+		}
+		lead, body, ok := set.encodeRows(next, min(headerBudget, overhead-len(notice)), bodyBudget, mode == reuseGroups)
 		if ok {
 			header, ordinals = lead, next
 			omitted = remaining
@@ -119,9 +133,12 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 	// Every proposal includes the denominator and keeps all earlier
 	// findings. No subset can stand in for the whole.
 	for _, group := range plan.proposals {
-		try(false, group...)
+		try(standard, group...)
 	}
 	if len(facts) == 0 {
+		for _, group := range plan.sparse {
+			try(citedSubsets, group...)
+		}
 		return header, p
 	}
 	for _, addressed := range []bool{true, false} {
@@ -129,7 +146,7 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 			if addressed != (len(unit.NativeRefs) > 0) || len(unit.Text) > bodyBudget {
 				continue
 			}
-			try(false, i)
+			try(standard, i)
 		}
 	}
 	// Only extend the successful selection. Favor new published rows over
@@ -137,7 +154,7 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 	// Stable ties and final output both follow original source order.
 	if len(set.units) == n && len(ordinals) < n {
 		for _, i := range set.additionalRowOrder(ordinals, bodyBudget) {
-			try(true, i)
+			try(reuseGroups, i)
 		}
 	}
 	// A successful extension can still leave only isolated summaries.
@@ -154,7 +171,7 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 	original, incumbent := p, header
 	header, ordinals, omitted = "", nil, p.totalBytes
 	for _, i := range set.additionalRowOrder(nil, bodyBudget) {
-		try(true, i)
+		try(reuseGroups, i)
 	}
 	candidate := set.coverage(ordinals)
 	if !candidate.improves(current) {
@@ -173,6 +190,23 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 	return header, p
 }
 
+// Keep separate rulers for co-cited rows. A second view's complete
+// population (or its later endpoint) says nothing about the first one's.
+func (set publishedInvestigationRows) subsetNotice(shown []int) string {
+	var rows strings.Builder
+	var missing []int
+	for i, unit := range set.units {
+		if _, found := slices.BinarySearch(shown, i); !found {
+			missing = append(missing, i)
+			continue
+		}
+		for j, ref := range unit.NativeRefs {
+			fmt.Fprintf(&rows, " %d.%d=%d/%d", i, j, len(ref.RowIndices), set.contexts[i][j].retainedRowCount)
+		}
+	}
+	return fmt.Sprintf("Cited/retained rows by unit.ref:%s; omitted indices %v. Check each operand in its own view. Other views cannot extend local scope.\n", rows.String(), missing)
+}
+
 type investigationPublishedRow struct {
 	investigationOfferedView
 	index int
@@ -181,6 +215,7 @@ type investigationPublishedRow struct {
 type investigationCitationPlan struct {
 	partitions [][]int // exact disjoint covers, even if the view wasn't published
 	proposals  [][]int // requires complete publication
+	sparse     [][]int // distinct citations within a published view, not a partition
 }
 
 func (plan investigationCitationPlan) group(i int) []int {
@@ -211,6 +246,7 @@ func (set publishedInvestigationRows) rowCitationPlan() investigationCitationPla
 		rows        map[int]bool
 		units       []int
 		invalid     bool
+		overlap     bool
 		unpublished bool
 		source      string
 		whole       []int
@@ -248,6 +284,7 @@ func (set publishedInvestigationRows) rowCitationPlan() investigationCitationPla
 				p.parts = append(p.parts, detail{i, len(ref.RowIndices)})
 			}
 			for _, r := range ref.RowIndices {
+				p.overlap = p.overlap || p.rows[r]
 				if r < 0 || r >= p.size || p.size > types.MaxInvestigationNativeRowIndices && p.rows[r] {
 					p.invalid = true
 				}
@@ -255,9 +292,29 @@ func (set publishedInvestigationRows) rowCitationPlan() investigationCitationPla
 			}
 		}
 	}
+	fragmented := func(primary *citationSet, i int) bool {
+		for j, ref := range set.units[i].NativeRefs {
+			other := byView[investigationOfferedView{ref.ObservationID, ref.View}]
+			if len(set.contexts[i][j].RowGroups) > 0 || other.invalid || other.unpublished ||
+				(other != primary && len(ref.RowIndices) != other.size) {
+				return true
+			}
+		}
+		return false
+	}
 	var result, fallback [][]int
 	for _, p := range order {
-		if p.invalid || len(p.units) < 2 || len(p.rows) != p.size {
+		if p.invalid || len(p.units) < 2 {
+			continue
+		}
+		// A bounded raw query may cite only exceptions. Keep all distinct
+		// citations to this view together, including their other operands.
+		// Never promote a fragment of another table/partition via this one.
+		if len(p.rows) != p.size {
+			if !p.unpublished && !p.overlap && p.size <= types.MaxInvestigationNativeRowIndices &&
+				!slices.ContainsFunc(p.units, func(i int) bool { return fragmented(p, i) }) {
+				plan.sparse = append(plan.sparse, p.units)
+			}
 			continue
 		}
 		if p.size > types.MaxInvestigationNativeRowIndices {

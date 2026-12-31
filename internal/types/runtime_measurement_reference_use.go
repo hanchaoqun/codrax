@@ -61,12 +61,12 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (limit string, citeRows bool) {
 	const packetScope = " Retention is per view. Answers may show fewer rows."
 	const packetRange = " Only explicit full-scan ranges cover omitted rows."
-	const packetTiming = " Record time differences neither imply missing packets nor locate delay at capture point, link, intermediary, client, server, app or thread. No basis for fixed delay or added app RTT."
+	const packetTiming = " Even repeated gaps cannot establish loss, fixed delay or added app RTT, or locate delay at capture point, link, intermediary, client, server, app or thread."
 	switch u {
 	case runtimeMeasurementReferenceInventory:
 		switch view {
 		case RuntimeMeasurementSummary:
-			return "Whole capture totals only. Cite distribution rows for category counts, not this total or the preview." + packetScope, true
+			return "Whole capture totals cannot extend group lifetimes. Cite each operand from its own view: distribution for category counts, not totals or preview." + packetScope, true
 		case RuntimeMeasurementDistribution:
 			return "Each dimension partitions the whole capture. Sum within one dimension only; never add protocol, decode and direction totals together." + packetScope, true
 		case RuntimeMeasurementMembers:
@@ -99,7 +99,7 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 			return "Three disjoint contributions per window. Use actual observed duration; missing rates are not zero." + scope + packetScope, true
 		}
 	case runtimeMeasurementReferenceTCPFirstByte:
-		const limit = " Compare only rows with both intervals. First reverse data and offset zero can tie on different packets. TCP payload does not prove app request, response or timeout."
+		const limit = " Stop each opening at close (inclusive), else capture end. Compare only rows with both intervals; different packets can tie. Payload, missing data and capture span do not prove app request, response or timeout."
 		switch view {
 		case RuntimeMeasurementSummary:
 			return "All eligible openings. Count anchored points only; cite members for exceptions." + packetRange + limit + packetTiming + packetScope, true
