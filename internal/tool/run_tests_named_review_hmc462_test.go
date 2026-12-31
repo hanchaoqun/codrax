@@ -13,11 +13,18 @@ import (
 
 // A module import and a named hit are not coverage of the second owner.
 func TestHMC462NamedPartialReviewPublic(t *testing.T) {
+	for _, body := range []string{"return 1 + value", "previous = value; return previous + 1"} {
+		t.Run(body, func(t *testing.T) { verifyNamedPartialReview(t, body) })
+	}
+}
+
+func verifyNamedPartialReview(t *testing.T, body string) {
+	t.Helper()
 	ctx, owner, follow := existingTestDeliveryPublicFixture(t)
 	ctx.WorkDir = t.TempDir()
 	root := ctx.RepoRoot
 	const target = "widget.py"
-	const source = "def increment(value):\n    return 1 + value\ndef previous(value):\n    return value - 1\n"
+	source := "def increment(value):\n    " + body + "\ndef previous(value):\n    return value - 1\n"
 	if err := os.WriteFile(filepath.Join(root, target), []byte(source), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +55,10 @@ func TestHMC462NamedSourceInventory(t *testing.T) {
 		want              bool
 	}{
 		{"unique", "", "", true},
+		{"local", "def worker(): compute=2; return compute\n", "", true},
+		{"class-member", "class Service:\n    def compute(self): return 0\n", "", true},
+		{"global", "def worker():\n    global compute\n    compute=2\n", "", false},
+		{"comprehension", "values = [compute for compute in ()]\n", "", true},
 		{"same-name", "def compute(v): return v\n", "", false},
 		{"conditional", "if False:\n    def compute(v): return v\n", "", false},
 		{"import", "from math import floor as compute\n", "", false},

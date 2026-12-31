@@ -148,9 +148,11 @@ try:
             owners = []
             unsupported = []
 
-            def visit(node, depth=0):
-                # Count competing bindings even on unchanged lines. Be
-                # conservative about shadowing, imports and destructuring.
+            def visit(node, depth=0, module_scope=True):
+                # Competing module bindings can also be on unchanged lines.
+                # Local variables, class attributes and comprehension targets
+                # are not module bindings. Explicit global access from a
+                # nested scope is conservative; it can rebind a module name.
                 binding = getattr(node, "name", None)
                 if isinstance(node, _cx_ast.alias):
                     binding = node.asname or node.name.split(".")[0]
@@ -158,8 +160,11 @@ try:
                     binding = node.id
                 elif not binding:
                     binding = getattr(node, "rest", None)
-                if isinstance(binding, str) and binding:
+                if module_scope and isinstance(binding, str) and binding:
                     self.bindings[binding] = self.bindings.get(binding, 0) + 1
+                if not module_scope and isinstance(node, _cx_ast.Global):
+                    for name in node.names:
+                        self.bindings[name] = self.bindings.get(name, 0) + 1
                 if isinstance(node, (_cx_ast.FunctionDef, _cx_ast.AsyncFunctionDef, _cx_ast.ClassDef)):
                     end = getattr(node, "end_lineno", None)
                     if not end:
@@ -169,8 +174,14 @@ try:
                     owners.append((node, depth, kind, first, end))
                 if isinstance(node, (_cx_ast.Lambda, _cx_ast.ListComp, _cx_ast.SetComp, _cx_ast.DictComp, _cx_ast.GeneratorExp)):
                     unsupported.append((node.lineno, getattr(node, "end_lineno", node.lineno)))
+                scoped = isinstance(node, (_cx_ast.FunctionDef, _cx_ast.AsyncFunctionDef, _cx_ast.ClassDef))
                 for child in _cx_ast.iter_child_nodes(node):
-                    visit(child, depth + 1)
+                    # Defaults, decorators and bases execute in the outer
+                    # scope; the body does not.
+                    local = ((scoped and isinstance(child, _cx_ast.stmt)) or
+                             (isinstance(node, _cx_ast.Lambda) and child is node.body) or
+                             (isinstance(node, _cx_ast.comprehension) and child is node.target))
+                    visit(child, depth + 1, module_scope and not local)
 
             visit(tree)
             selected = {}
