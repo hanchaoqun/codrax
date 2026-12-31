@@ -4,7 +4,6 @@ import (
 	"context"
 	"os/exec"
 	"reflect"
-	"strings"
 	"sync/atomic"
 
 	"github.com/hanchaoqun/codrax/internal/types"
@@ -159,29 +158,7 @@ func (r *probeReview) inheritedProbe(ctx *types.BusContext, plan *types.ChangePl
 	if !issued || source != r.binding.batch || !valid || !ok || !now.Equal(old) {
 		return none, false
 	}
-	for _, p := range plan.VerificationProbes {
-		if strings.TrimSpace(p.ID) == probe.ID {
-			return none, false
-		}
-	}
-	// Compare the wire definition (empty optional slices disappear on disk),
-	// but resolve target evidence against the original declaration itself.
-	unique := func(list []types.VerificationProbe) (types.VerificationProbe, bool) {
-		var found types.VerificationProbe
-		for _, p := range list {
-			if strings.TrimSpace(p.ID) == probe.ID {
-				if found.ID != "" || verificationProbeExecutionDigest(p) != verificationProbeExecutionDigest(probe) {
-					return none, false
-				}
-				found = p
-			}
-		}
-		return found, found.ID != ""
-	}
-	if _, ok := unique(plan.CumulativeVerificationScope.VerificationProbes); !ok {
-		return none, false
-	}
-	return unique(r.owner.VerificationProbes)
+	return types.InheritedVerificationProbe(plan, r.owner, probe)
 }
 
 // Review only a unique successful Python process with target execution.

@@ -90,7 +90,7 @@ func exactReviewFunctionRan(f types.PatchReviewFinding, file *repomap.FileInfo, 
 	return executedReviewFunction(f, file, target) != nil
 }
 
-func executedReviewFunction(f types.PatchReviewFinding, file *repomap.FileInfo, target *types.VerificationProbeTargetExecutionTarget) *repomap.Symbol {
+func declaredReviewFunction(f types.PatchReviewFinding, file *repomap.FileInfo) *repomap.Symbol {
 	var match *repomap.Symbol
 	for i := range file.Symbols {
 		sym := &file.Symbols[i]
@@ -103,6 +103,14 @@ func executedReviewFunction(f types.PatchReviewFinding, file *repomap.FileInfo, 
 		match = sym
 	}
 	if match == nil || f.EvidenceRef != fmt.Sprintf("%s:%d", f.Path, match.Line) {
+		return nil
+	}
+	return match
+}
+
+func executedReviewFunction(f types.PatchReviewFinding, file *repomap.FileInfo, target *types.VerificationProbeTargetExecutionTarget) *repomap.Symbol {
+	match := declaredReviewFunction(f, file)
+	if match == nil {
 		return nil
 	}
 	var fn *types.VerificationProbeTargetExecutionOwner

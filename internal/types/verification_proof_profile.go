@@ -149,6 +149,9 @@ type VerificationProofLedgerItem struct {
 type VerificationProofArtifact struct {
 	Plan   *ChangePlan
 	Report *ChangeReport
+	// ExecutedAliases is a transient, workflow-checked symbol → path
+	// projection. Never rewrite the selected report before verifying its ID.
+	ExecutedAliases map[string]string `json:"-"`
 }
 
 func BuildVerificationProofProfile(plan *ChangePlan, report *ChangeReport) VerificationProofProfile {
@@ -426,6 +429,8 @@ func BuildVerificationProofLedger(primaryPlan *ChangePlan, primaryReport *Change
 }
 
 func BuildVerificationProofLedgerWithCallers(primaryPlan *ChangePlan, primaryReport *ChangeReport, artifacts []VerificationProofArtifact, history VerificationCallerHistory) VerificationProofLedger {
+	// Compare the exact original, before any read-only confidence projection.
+	selected := verificationProofUniqueArtifacts(primaryPlan, primaryReport, artifacts)
 	primaryReport = EffectiveVerificationProbeReport(primaryPlan, primaryReport)
 	artifacts = effectiveVerificationProofArtifacts(artifacts)
 	profile := BuildCumulativeVerificationProofProfile(primaryPlan, primaryReport, artifacts)
@@ -474,6 +479,7 @@ func BuildVerificationProofLedgerWithCallers(primaryPlan *ChangePlan, primaryRep
 	out.resolveHistoricalVerificationFailures(primaryPlan, primaryReport, unique)
 	out.resolveSuccessfulRunnerMissingEscalations(primaryReport)
 	out.resolveCumulativeChangedPathObligations(primaryPlan, primaryReport)
+	out.resolveNamedExecutions(selected)
 	// Probe disposition depends on the final exact obligation state. Resolve
 	// controller-bound cumulative paths first; otherwise a retained path can
 	// block advisory disposition and then close too late in this same pass.
@@ -1464,7 +1470,7 @@ func resolveVerificationProofLedgerObligations(in []VerificationProofLedgerItem)
 		if item.Kind == "behavior_contract" && item.ContractRef != "" {
 			coveredContracts[item.ContractRef] = true
 		}
-		if item.Kind == "changed_symbol" && item.Symbol != "" {
+		if item.Kind == "changed_symbol" && item.Symbol != "" && item.ReasonCode != namedExecution {
 			coveredSymbols[item.Symbol] = true
 		}
 	}

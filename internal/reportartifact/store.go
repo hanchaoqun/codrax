@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/immutablefile"
+	"github.com/hanchaoqun/codrax/internal/reportartifact/identity"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -33,28 +34,6 @@ func digest(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func safeStem(planID string) string {
-	var b strings.Builder
-	for _, c := range []byte(planID) {
-		if b.Len() == 120 {
-			break
-		}
-		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' {
-			b.WriteByte(c)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	if b.Len() == 0 {
-		return "report"
-	}
-	return b.String()
-}
-
-func exactID(planID, payloadSHA string) string {
-	return safeStem(planID) + "." + payloadSHA + ".report.json"
-}
-
 // IsExactID recognizes only the generated, bounded leaf shape. Actual reads
 // additionally validate complete bytes and exact producer PlanID.
 func IsExactID(id string) bool {
@@ -62,7 +41,7 @@ func IsExactID(id string) bool {
 		return false
 	}
 	parts := strings.Split(strings.TrimSuffix(id, ".report.json"), ".")
-	if len(parts) != 2 || len(parts[0]) == 0 || len(parts[0]) > 120 || safeStem(parts[0]) != parts[0] {
+	if len(parts) != 2 || len(parts[0]) == 0 || len(parts[0]) > 120 || identity.Stem(parts[0]) != parts[0] {
 		return false
 	}
 	decoded, err := hex.DecodeString(parts[1])
@@ -89,11 +68,10 @@ func PublishSnapshot(root string, report *types.ChangeReport) (*Receipt, error) 
 		return nil, fmt.Errorf("freeze report: %w", err)
 	}
 	snapshot.EnsureVerificationStatus()
-	wire, err := json.MarshalIndent(&snapshot, "", "  ")
+	id, wire, err := identity.Snapshot(snapshot.PlanID, &snapshot)
 	if err != nil {
 		return nil, fmt.Errorf("serialize report: %w", err)
 	}
-	id := exactID(snapshot.PlanID, digest(wire))
 	if _, err := immutablefile.Publish(root, id, wire); err != nil {
 		return nil, fmt.Errorf("publish report original: %w", err)
 	}
@@ -149,7 +127,7 @@ func LoadExact(root, id, expectedPlanID string) (*Receipt, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load exact report: %w", err)
 	}
-	if exactID(expectedPlanID, digest(wire)) != id {
+	if identity.ID(expectedPlanID, wire) != id {
 		return nil, fmt.Errorf("load exact report: content address or plan mismatch")
 	}
 	report, err := decode(wire, expectedPlanID)

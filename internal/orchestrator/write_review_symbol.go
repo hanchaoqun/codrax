@@ -365,6 +365,25 @@ func reviewSourceEntry(owner *types.ChangePlan, path string) (repomap.FileEntry,
 	return repomap.FileEntry{AbsPath: full, RelPath: path, Language: repomap.LangPython, Size: info.Size()}, true
 }
 
+// Repomap supplies a cache prefix, not the full digest in the execution
+// receipt. Read from the same validated delivery for both proof scopes.
+func reviewSourceDigest(owner *types.ChangePlan, path, prefix string) string {
+	entry, ok := reviewSourceEntry(owner, path)
+	if !ok {
+		return ""
+	}
+	body, err := os.ReadFile(entry.AbsPath)
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(body)
+	sha := hex.EncodeToString(digest[:])
+	if !strings.HasPrefix(sha, prefix) {
+		return ""
+	}
+	return sha
+}
+
 func reviewExecutedTarget(owner *types.ChangePlan, report *types.ChangeReport, ref, path, probeID, hash string) *types.VerificationProbeTargetExecutionTarget {
 	delivery, ok := types.ResolveVerificationDelivery(owner)
 	if !ok || delivery.AppliedCommitSHA == "" {
@@ -385,18 +404,8 @@ func reviewExecutedTarget(owner *types.ChangePlan, report *types.ChangeReport, r
 		!slices.Contains(types.ResolveVerificationProbeTargetExecution(owner, probe, report).Paths, path) {
 		return nil
 	}
-	// Repomap's hash is a cache prefix; require the full execution digest too.
-	entry, ok := reviewSourceEntry(owner, path)
-	if !ok {
-		return nil
-	}
-	body, err := os.ReadFile(entry.AbsPath)
-	if err != nil {
-		return nil
-	}
-	digest := sha256.Sum256(body)
-	sha := hex.EncodeToString(digest[:])
-	if !strings.HasPrefix(sha, hash) {
+	sha := reviewSourceDigest(owner, path, hash)
+	if sha == "" {
 		return nil
 	}
 	for _, cmd := range report.ExecutedCommands {

@@ -233,7 +233,7 @@ func TestB1678ProofLedgerCrossPlanDiagnosticIdentity(t *testing.T) {
 				ReasonCode: "project_test_symbol_observed", ChangedSymbolRefs: []string{"Date.Apply"},
 				WitnessKind: WriteBehaviorWitnessProjectTest, Detail: "native symbol observation",
 			})
-			before := b1678DiagnosticJSON(t, []VerificationProofArtifact{{oldPlan, oldReport}, {newPlan, newReport}})
+			before := b1678DiagnosticJSON(t, []VerificationProofArtifact{{Plan: oldPlan, Report: oldReport}, {Plan: newPlan, Report: newReport}})
 			oldLedger := BuildVerificationProofLedger(oldPlan, oldReport, nil)
 			newLedger := BuildVerificationProofLedger(newPlan, newReport, nil)
 			oldContract := b1678DiagnosticItem(t, oldLedger, "change_plan_behavior_contract", contract.ID)
@@ -292,7 +292,7 @@ func TestB1678ProofLedgerCrossPlanDiagnosticIdentity(t *testing.T) {
 			if again := BuildVerificationProofLedger(newPlan, newReport, artifacts); !reflect.DeepEqual(ledger, again) {
 				t.Errorf("repeated cross-plan build changed ledger: %+v", again)
 			}
-			if string(before) != string(b1678DiagnosticJSON(t, []VerificationProofArtifact{{oldPlan, oldReport}, {newPlan, newReport}})) {
+			if string(before) != string(b1678DiagnosticJSON(t, []VerificationProofArtifact{{Plan: oldPlan, Report: oldReport}, {Plan: newPlan, Report: newReport}})) {
 				t.Fatal("cumulative proof projection mutated original plan/report artifacts")
 			}
 		})

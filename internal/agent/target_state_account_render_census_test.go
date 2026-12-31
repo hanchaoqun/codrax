@@ -782,6 +782,7 @@ var targetStateCensusTargets = []targetStateCensusTarget{
 var targetStateCensusRealPaths = []string{
 	"internal/types", "internal/tracefence", "internal/canonpath", "internal/logging", "internal/mermaidcompat", "internal/threadidentity",
 	"internal/filegeneration", "internal/attachment", "internal/tracecatalog", "internal/loginput",
+	"internal/reportartifact/identity",
 }
 
 type targetStateCensusSession struct {

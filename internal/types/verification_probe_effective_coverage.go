@@ -343,6 +343,24 @@ func pythonReportProbes(plan *ChangePlan, report *ChangeReport) map[string]Verif
 func effectiveVerificationProofArtifacts(artifacts []VerificationProofArtifact) []VerificationProofArtifact {
 	out := append([]VerificationProofArtifact(nil), artifacts...)
 	for i := range out {
+		if aliases := out[i].ExecutedAliases; len(aliases) > 0 && out[i].Report != nil {
+			// The old probe still missed the target. Count the path/name pair
+			// once in its missing set, not as two different executions. Keep the
+			// path debt for the normal exact receipt reconciliation.
+			history := *out[i].Report
+			history.VerificationConfidence = slices.Clone(history.VerificationConfidence)
+			for i, rec := range history.VerificationConfidence {
+				if rec.Source != "verification_probe" || rec.Status != "missing" || rec.Category != "probe_changed_symbol" || rec.ReasonCode != "verification_probe_target_execution_unobserved" {
+					continue
+				}
+				history.VerificationConfidence[i].ChangedSymbolRefs = slices.DeleteFunc(slices.Clone(rec.ChangedSymbolRefs), func(ref string) bool {
+					path, ok := aliases[ref]
+					return ok && slices.Contains(rec.ChangedSymbolRefs, "path:"+path)
+				})
+			}
+			out[i].Report = &history
+			out[i].ExecutedAliases = nil
+		}
 		out[i].Report = EffectiveVerificationProbeReport(out[i].Plan, out[i].Report)
 	}
 	return out

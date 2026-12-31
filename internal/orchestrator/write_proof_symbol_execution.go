@@ -76,10 +76,7 @@ func (o *Orchestrator) projectProbeSymbolExecution(run *types.WriteWorkflowRun, 
 		if _, seen := files[f.Path]; !seen {
 			files[f.Path], targets[f.Path] = reviewExecutionFile(plan, report, f.Path)
 		}
-		if targets[f.Path] == nil {
-			continue
-		}
-		fn := executedReviewFunction(f, files[f.Path], targets[f.Path])
+		fn := reviewProofFunction(plan, report, f, files[f.Path], targets[f.Path])
 		if fn == nil {
 			continue
 		}
@@ -96,23 +93,27 @@ func (o *Orchestrator) projectProbeSymbolExecution(run *types.WriteWorkflowRun, 
 	projected := *owner
 	projected.ImpactAnalysis, projected.PatchReview = &a, &r
 	source.Plan = &projected
-	if len(aliases) > 0 {
-		// The old probe still missed the target. Count the path/name pair
-		// once in its missing set, not as two different executions. Keep the
-		// path debt for the normal exact receipt reconciliation.
-		history := *source.Report
-		history.VerificationConfidence = slices.Clone(history.VerificationConfidence)
-		for i, rec := range history.VerificationConfidence {
-			if rec.Source != "verification_probe" || rec.Status != "missing" || rec.Category != "probe_changed_symbol" || rec.ReasonCode != "verification_probe_target_execution_unobserved" {
-				continue
-			}
-			history.VerificationConfidence[i].ChangedSymbolRefs = slices.DeleteFunc(slices.Clone(rec.ChangedSymbolRefs), func(ref string) bool {
-				path, ok := aliases[ref]
-				return ok && slices.Contains(rec.ChangedSymbolRefs, "path:"+path)
-			})
-		}
-		source.Report = &history
+	source.ExecutedAliases = aliases
+}
+
+func reviewProofFunction(plan *types.ChangePlan, report *types.ChangeReport, f types.PatchReviewFinding, file *repomap.FileInfo, whole *types.VerificationProbeTargetExecutionTarget) *repomap.Symbol {
+	if file == nil {
+		return nil
 	}
+	if whole != nil {
+		return executedReviewFunction(f, file, whole)
+	}
+	// Two independent probes may have exercised disjoint functions. Recheck
+	// the exact declaration and current bytes, never synthesize a file hit.
+	fn := declaredReviewFunction(f, file)
+	if fn == nil || fn.Kind != "function" || file.RelPath != f.Path || file.Hash == "" {
+		return nil
+	}
+	hash := reviewSourceDigest(plan, f.Path, file.Hash)
+	if hash == "" || !types.NamedProbeFunctionExecuted(plan, report, f.Path, hash, fn.Name, fn.Line, fn.EndLine) {
+		return nil
+	}
+	return fn
 }
 
 // A bare declaration has no source address. Transfer it only as a unique
