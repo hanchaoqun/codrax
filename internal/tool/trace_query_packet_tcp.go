@@ -37,6 +37,7 @@ func (u packetDurationUnit) packetTCPOverlapsPublication(r types.ObservationReco
 	}
 	members.Notes = append(notes, fmt.Sprintf("包号从 1 开始，按当前包号排序。首见包及间隔仅对应本包最低重叠序号位置。SYN 栏为 — 的不列为候选；查询保留候选 %d/%d 个。", retained, p.CandidatePackets))
 	out.Tables = append(out.Tables, members)
+	u.addRanges(out, p.TimeUnit, "当前包", packetIntervalColumn{"两包间隔", p.IntervalRange()})
 	return out
 }
 
@@ -72,5 +73,10 @@ func (u packetDurationUnit) packetTCPHandshakesPublication(r types.ObservationRe
 		})
 	}
 	out.Tables = append(out.Tables, members)
+	first, second, total := p.IntervalRanges()
+	u.addRanges(out, p.TimeUnit, "SYN",
+		packetIntervalColumn{"SYN → SYN-ACK", first},
+		packetIntervalColumn{"SYN-ACK → ACK", second},
+		packetIntervalColumn{"SYN → ACK 总计", total})
 	return out
 }

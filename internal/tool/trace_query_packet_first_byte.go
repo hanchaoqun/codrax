@@ -17,7 +17,7 @@ func packetTCPFirstBytePublication(r types.ObservationRecord, p pcapinput.TCPFir
 // for distinct IDs we need every later-start witness, not a sample.
 func packetFirstByteCoverage(p pcapinput.TCPFirstByteResult) string {
 	same := p.WithReverseStart - p.StartSeenLater
-	counts := fmt.Sprintf("全件可用开局 %d 组：两项间隔均有值 %d 组（同包 %d、异包 %d），仅首见间隔有值 %d 组，两项均缺 %d 组（其中未见发起首数据包 %d 组）。",
+	counts := fmt.Sprintf("全件可用开局 %d 组：两项间隔均有值 %d 组（同包 %d、异包 %d），仅首见间隔有值 %d 组（起点间隔缺测），两项均缺 %d 组（其中未见发起首数据包 %d 组）。",
 		p.EligibleOpenings, p.WithReverseStart, same, p.StartSeenLater, p.WithFirstReverse-p.WithReverseStart,
 		p.EligibleOpenings-p.WithFirstReverse, p.EligibleOpenings-p.WithInitiatorData)
 	if p.WithReverseStart == 0 {
@@ -42,7 +42,7 @@ func packetFirstByteCoverage(p pcapinput.TCPFirstByteResult) string {
 
 func (u packetDurationUnit) packetTCPFirstBytePublication(r types.ObservationRecord, p pcapinput.TCPFirstByteResult) types.RuntimeMeasurementPublication {
 	notes := []string{"来源：" + r.SourceRef.Path,
-		"按唯一建连观察至关闭包（含）或采集结束。从发起首数据包起分别计至随后首个反向数据包和偏移 0 的反向流起点。起点若在发起前已见，不计起点间隔。未见不代表超时；等时不等于同包。" + packetFirstByteCoverage(p),
+		"按唯一建连观察至关闭包（含）或采集结束。数据指 TCP 载荷，不证明应用请求或响应。从发起首数据包起分别计至随后首个反向数据包和偏移 0 的反向流起点。起点若在发起前已见，不计起点间隔。未见不代表超时；等时不等于同包。" + packetFirstByteCoverage(p),
 		packetRetentionScope, packetTimingScope}
 	summary := types.RuntimeMeasurementTable{
 		ObservationID: r.ID, View: types.RuntimeMeasurementSummary, DefaultPresentation: true, Label: "TCP 建连后的数据首见统计",
@@ -71,6 +71,8 @@ func (u packetDurationUnit) packetTCPFirstBytePublication(r types.ObservationRec
 		})
 	}
 	out.Tables = append(out.Tables, members)
+	first, start := p.IntervalRanges()
+	u.addRanges(out, p.TimeUnit, "SYN", packetIntervalColumn{"首见间隔", first}, packetIntervalColumn{"起点间隔", start})
 	return out
 }
 

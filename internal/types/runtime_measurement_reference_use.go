@@ -59,7 +59,8 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 // The producer owns both the interpretation limit and the row-address
 // requirement. A single observation can expose different counting units.
 func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (limit string, citeRows bool) {
-	const packetScope = " Retained rows may omit records; answers may show fewer."
+	const packetScope = " Retention is per view. Answers may show fewer rows."
+	const packetRange = " Only explicit full-scan ranges cover omitted rows."
 	const packetTiming = " Record time differences neither imply missing packets nor locate delay at capture point, link, intermediary, client, server, app or thread. No basis for fixed delay or added app RTT."
 	switch u {
 	case runtimeMeasurementReferenceInventory:
@@ -85,7 +86,7 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 	case runtimeMeasurementReferenceTCPHandshakes:
 		switch view {
 		case RuntimeMeasurementSummary:
-			return "Whole-capture count of eligible SYN → SYN-ACK → ACK triples, not all connections or failed attempts. No unmatched-flow census. Cite member rows for intervals." + packetTiming + packetScope, true
+			return "Eligible SYN → SYN-ACK → ACK triples only. No unmatched-flow or failure census. Cite members for individual intervals." + packetRange + packetTiming + packetScope, true
 		case RuntimeMeasurementMembers:
 			return "Retained in SYN packet order. Only SYN → third ACK spans all three packets." + packetTiming + packetScope, true
 		}
@@ -98,10 +99,10 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 			return "Three disjoint contributions per window. Use actual observed duration; missing rates are not zero." + scope + packetScope, true
 		}
 	case runtimeMeasurementReferenceTCPFirstByte:
-		const limit = " Compare only rows with both intervals. First reverse data and offset zero can tie on different packets. No proof of app response or timeout."
+		const limit = " Compare only rows with both intervals. First reverse data and offset zero can tie on different packets. TCP payload does not prove app request, response or timeout."
 		switch view {
 		case RuntimeMeasurementSummary:
-			return "All eligible openings. Count anchored points only; cite members for exceptions." + limit + packetTiming + packetScope, true
+			return "All eligible openings. Count anchored points only; cite members for exceptions." + packetRange + limit + packetTiming + packetScope, true
 		case RuntimeMeasurementMembers:
 			return "Offsets are positions, not lengths. No interval before initiator data. Missing is not zero." + limit + packetTiming + packetScope, true
 		}
@@ -109,7 +110,7 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 		const boundary = " Repeated positions do not establish sequence holes, equal content, retransmission or loss. Capture visibility neither proves nor rules out peer receipt."
 		switch view {
 		case RuntimeMeasurementSummary:
-			return "Candidates are a subset of overlapping packets. Keep packet and byte counts separate; cite members for examples." + boundary + packetScope, true
+			return "Candidates are a subset of overlapping packets. Keep packet and byte counts separate; cite members for examples." + packetRange + boundary + packetTiming + packetScope, true
 		case RuntimeMeasurementMembers:
 			return "Only rows with a SYN witness are candidates. Prior packet and elapsed time refer to the lowest repeated position, not the entire payload." + boundary + packetTiming + packetScope, true
 		}

@@ -36,6 +36,9 @@ type TCPHandshakesResult struct {
 	OmittedTriples        uint64         `json:"omitted_triples"`
 	OrderedTripletsSHA256 string         `json:"ordered_triplets_sha256"`
 	Members               []TCPHandshake `json:"members"`
+	synToReply            IntervalRange
+	replyToAck            IntervalRange
+	total                 IntervalRange
 	sourcePath            string
 	sourceIdentity        filegeneration.Identity
 	payloadHash           [sha256.Size]byte
@@ -216,6 +219,9 @@ func StreamTCPHandshakes(ctx context.Context, path string, limit int) (TCPHandsh
 		if err := ctx.Err(); err != nil {
 			return TCPHandshakesResult{}, err
 		}
+		out.synToReply.observe(i, m.SYNRecord, m.SYNToSYNACK)
+		out.replyToAck.observe(i, m.SYNRecord, m.SYNACKToThirdACK)
+		out.total.observe(i, m.SYNRecord, m.SYNToThirdACK)
 		if i != 0 {
 			h.Write([]byte{','})
 		}

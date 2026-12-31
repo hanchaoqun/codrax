@@ -53,6 +53,8 @@ type TCPFirstByteResult struct {
 	Omitted           uint64         `json:"omitted_openings"`
 	OrderedSHA256     string         `json:"ordered_openings_sha256"`
 	Members           []TCPFirstByte `json:"members"`
+	firstReverse      IntervalRange
+	streamStart       IntervalRange
 	sourcePath        string
 	sourceIdentity    filegeneration.Identity
 	payloadHash       [sha256.Size]byte
@@ -162,6 +164,14 @@ func (witnesses firstDataCollector) result(ctx context.Context, path string, lim
 		out.Members = append(out.Members, row)
 	}
 	sort.Slice(out.Members, func(i, j int) bool { return out.Members[i].SYNRecord < out.Members[j].SYNRecord })
+	for i, m := range out.Members {
+		if first := m.FirstReverse; first != nil && first.FromInitiator != nil {
+			out.firstReverse.observe(i, m.SYNRecord, *first.FromInitiator)
+		}
+		if start := m.ReverseStreamStart; start != nil && start.FromInitiator != nil {
+			out.streamStart.observe(i, m.SYNRecord, *start.FromInitiator)
+		}
+	}
 	out.EligibleOpenings = uint64(len(out.Members))
 	var err error
 	out.Members, out.OrderedSHA256, err = tcpDataRoster(out.Members, limit)

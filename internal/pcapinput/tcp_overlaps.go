@@ -43,6 +43,7 @@ type TCPOverlapsResult struct {
 	Omitted          uint64       `json:"omitted_overlaps"`
 	OrderedSHA256    string       `json:"ordered_overlaps_sha256"`
 	Members          []TCPOverlap `json:"members"`
+	elapsed          IntervalRange
 	sourcePath       string
 	sourceIdentity   filegeneration.Identity
 	payloadHash      [sha256.Size]byte
@@ -201,6 +202,9 @@ func StreamTCPOverlaps(ctx context.Context, path string, limit int) (TCPOverlaps
 		}
 	}
 	sort.Slice(out.Members, func(i, j int) bool { return out.Members[i].Record < out.Members[j].Record })
+	for i, m := range out.Members {
+		out.elapsed.observe(i, m.Record, m.Elapsed)
+	}
 	out.OverlapPackets = uint64(len(out.Members))
 	out.Members, out.OrderedSHA256, err = tcpDataRoster(out.Members, limit)
 	if err != nil {

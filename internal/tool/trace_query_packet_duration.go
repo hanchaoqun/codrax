@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
+	"github.com/hanchaoqun/codrax/internal/pcapinput"
 	"github.com/hanchaoqun/codrax/internal/tracequery"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
@@ -35,6 +37,34 @@ func (u packetDurationUnit) label() string {
 		return "µs"
 	}
 	return string(u)
+}
+
+type packetIntervalColumn struct {
+	name string
+	span pcapinput.IntervalRange
+}
+
+// Bind the ranges to summary[0]. Each witness has a physical packet number,
+// but only the retained prefix has addressable member rows.
+func (u packetDurationUnit) addRanges(p types.RuntimeMeasurementPublication, sourceUnit, record string, cols ...packetIntervalColumn) {
+	retained := len(p.Tables[1].Rows)
+	witness := func(w pcapinput.IntervalWitness) string {
+		row := "未保留明细"
+		if w.Index >= 0 && w.Index < retained {
+			row = fmt.Sprintf("明细行 %d", w.Index)
+		}
+		return fmt.Sprintf("%s %s（%s %d，%s）", u.elapsed(w.Ticks, sourceUnit == "nanoseconds"), u.label(), record, w.Record, row)
+	}
+	var ranges []string
+	for _, c := range cols {
+		if c.span.Count == 0 {
+			continue
+		}
+		ranges = append(ranges, fmt.Sprintf("%s（%d 组）：最小 %s，最大 %s", c.name, c.span.Count, witness(c.span.Min), witness(c.span.Max)))
+	}
+	if len(ranges) != 0 {
+		addPacketGroupNotes(p, 0, 1, []string{"全件各列按有值组独立统计，并列取首条，明细行号从 0 开始。" + strings.Join(ranges, "；") + "。"})
+	}
 }
 
 // Format directly from original ticks without float rounding or integer

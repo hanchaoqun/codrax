@@ -21,7 +21,7 @@ import (
 
 // A complete file scan bounds the population, not the two later projections.
 // Keep this before member rows: even a fully retained query may clip in chat.
-const packetRetentionScope = "完整扫描按本视图条件统计。工具预览和答文可能只列出部分查询保留明细；视图未返回不代表原始抓包缺失。"
+const packetRetentionScope = "各视图独立统计，查询保留数只对应本视图明细。工具预览和答文可能只列出部分明细；未展示不代表原始抓包缺失。"
 const packetTimingScope = "包间时差只说明何时看到包，不能归因于采集点自身、链路、中间设备、客户端或服务端。重复出现也不证明固定延迟，不代表应用耗时或线程等待，不能叠加到应用往返时间。"
 const packetPublicationLimit = 64 << 10
 
@@ -344,7 +344,7 @@ func packetInventoryPublication(r types.ObservationRecord, p tracewire.PacketInv
 	distribution.Notes = append(distribution.Notes, "协议、解码状态、记录方向各自分完全部记录；同一维度各项可相加，不同维度的计数不能相加。协议分布不是连接数或并发深度。")
 	out := types.RuntimeMeasurementPublication{Version: 1, ObservationID: r.ID, Source: r.SourceRef, Tables: []types.RuntimeMeasurementTable{summary, members, distribution}}
 	if p.Status == "complete" && p.TruncatedPackets <= p.PacketCount {
-		split := fmt.Sprintf("全件记录：采集截断 %d 条，未截断 %d 条。采集截断指 captured 小于 original，与解码前缀受限、查询省略无关。", p.TruncatedPackets, p.PacketCount-p.TruncatedPackets)
+		split := fmt.Sprintf("全件清点：查询保留 %d/%d 条，省略 %d 条。采集截断 %d 条，未截断 %d 条。采集截断指 captured 小于 original，与解码前缀受限、查询省略无关。", len(p.Members), p.PacketCount, p.OmittedPackets, p.TruncatedPackets, p.PacketCount-p.TruncatedPackets)
 		if addPacketGroupNotes(out, 0, 1, []string{split}) {
 			fmt.Fprintln(preview, split)
 		}
