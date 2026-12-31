@@ -55,15 +55,26 @@ func (u packetDurationUnit) addRanges(p types.RuntimeMeasurementPublication, sou
 		}
 		return fmt.Sprintf("%s %s（%s %d，%s）", u.elapsed(w.Ticks, sourceUnit == "nanoseconds"), u.label(), record, w.Record, row)
 	}
-	var ranges []string
+	var ranges, withSpread []string
 	for _, c := range cols {
 		if c.span.Count == 0 {
 			continue
 		}
-		ranges = append(ranges, fmt.Sprintf("%s（%d 组）：最小 %s，最大 %s", c.name, c.span.Count, witness(c.span.Min), witness(c.span.Max)))
+		line := fmt.Sprintf("%s（%d 组）：最小 %s，最大 %s", c.name, c.span.Count, witness(c.span.Min), witness(c.span.Max))
+		ranges = append(ranges, line)
+		// A repeated or rounded value is not a constant latency. Difference
+		// the full-scan witnesses before unit conversion, never preview rows.
+		if c.span.Count > 1 && c.span.Max.Ticks >= c.span.Min.Ticks {
+			line += fmt.Sprintf("，极差 %s %s", u.elapsed(c.span.Max.Ticks-c.span.Min.Ticks, sourceUnit == "nanoseconds"), u.label())
+		}
+		withSpread = append(withSpread, line)
 	}
-	if len(ranges) != 0 {
-		addPacketGroupNotes(p, 0, 1, []string{"全件各列按有值组独立统计，并列取首条，明细行号从 0 开始。" + strings.Join(ranges, "；") + "。"})
+	// Never lose a native min/max witness just to explain its spread.
+	bind := func(lines []string) bool {
+		return addPacketGroupNotes(p, 0, 1, []string{"全件各列按有值组独立统计，并列取首条，明细行号从 0 开始。" + strings.Join(lines, "；") + "。"})
+	}
+	if len(ranges) != 0 && !bind(withSpread) {
+		bind(ranges)
 	}
 }
 

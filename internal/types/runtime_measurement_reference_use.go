@@ -4,6 +4,14 @@ package types
 // large one. This limit survives even when no explanation units are shown.
 const IORequestStateBoundary = "Request observations neither confirm nor rule out device queueing, saturation, idle time or thread waits."
 
+// The same limits travel with query selection and the selected native
+// rows. A complete file traversal is not an end-to-end visibility claim.
+const (
+	PacketVisibilityBoundary = "Scanning every record does not prove complete capture. Undecoded does not mean absent."
+	PacketCutoffBoundary     = "Stop each opening at close (inclusive), else capture end. This cutoff cannot explain missing data."
+	PacketTimingBoundary     = "Report the observed range, not fixed or immediate timing."
+)
+
 // An interpretation boundary is producer teaching, not new evidence or a
 // hard check on model prose. The current source/row binder owns when it can
 // accompany a reference. Unknown producer semantics keep the legacy path.
@@ -59,9 +67,9 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 // The producer owns both the interpretation limit and the row-address
 // requirement. A single observation can expose different counting units.
 func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (limit string, citeRows bool) {
-	const packetScope = " Scanned, decoded, retained per query and shown can differ."
+	const packetScope = " Scanned, decoded, retained per query and shown can differ. " + PacketVisibilityBoundary
 	const packetRange = " Only explicit full-scan ranges cover omitted rows."
-	const packetTiming = " Record time differences neither imply missing packets nor locate delay at capture point, link, intermediary, client, server, app or thread. Even repeated gaps cannot establish loss, fixed delay or added app RTT."
+	const packetTiming = " " + PacketTimingBoundary + " Record time differences neither imply missing packets nor locate delay at capture point, link, intermediary, client, server, app or thread. Repeats cannot establish loss, fixed delay or added app RTT."
 	switch u {
 	case runtimeMeasurementReferenceInventory:
 		switch view {
@@ -100,7 +108,7 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 			return "Three disjoint contributions per window. Use actual observed duration; missing rates are not zero." + scope + packetScope, true
 		}
 	case runtimeMeasurementReferenceTCPFirstByte:
-		const limit = " Cite this query's summary for exclusions and initiator data counts. Stop each opening at close (inclusive), else capture end. Compare only rows with both intervals; different packets can tie. Payload, missing data and capture span do not prove app request, response or timeout."
+		const limit = " Cite this summary for exclusions and initiator data counts. " + PacketCutoffBoundary + " Compare only rows with both intervals; different packets can tie. ACKs, payload, missing data and capture span do not prove app request, response or timeout."
 		switch view {
 		case RuntimeMeasurementSummary:
 			return "All eligible openings. Count anchored points only; cite members for exceptions." + packetRange + limit + packetTiming + packetScope, true
