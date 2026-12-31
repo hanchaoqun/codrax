@@ -47,6 +47,9 @@ func TestHMC249CatalogPlanSchemaMirrorsOrdinaryQueryFields(t *testing.T) {
 	// A new field or top-level combinator needs explicit plan-scope review.
 	known := strings.Fields("archive_member sampling_depth sampling_root comparison source path view thread pid target_scope time_start time_end line_start line_end event_types event_names trace_mark_actions pattern patterns event_field_filters span_name business_span_ref interaction_direction recipe_name max_depth max_branches max_chain_nodes via_thread min_duration_ms include_window_stats limit bucket_ms core_topology trace_flavor platform catalog_query_ref")
 	known = append(known, "packet_target_ip") // Reusable exact address, not a capture-local path.
+	// A presentation choice can be replayed on each candidate. It changes
+	// neither the selected capture nor the population of a timing query.
+	known = append(known, "packet_duration_unit")
 	actual := make([]string, 0, len(properties))
 	for key := range properties {
 		actual = append(actual, key)
@@ -99,6 +102,7 @@ func TestHMC249CatalogPlanPublicSchemaRejectsInvalidAndLocalRoutes(t *testing.T)
 		"wrong_pid":     `{"view":"resource_stack","pid":[]}`,
 		"wrong_scope":   `{"view":"resource_stack","target_scope":"all_processes"}`,
 		"wrong_depth":   `{"view":"wakeup_chain","max_depth":10000}`,
+		"wrong_unit":    `{"view":"packet_tcp_overlaps","packet_duration_unit":"seconds"}`,
 		"local_path":    `{"view":"resource_stack","path":"one.data"}`,
 		"local_source":  `{"view":"resource_stack","source":"attached_trace"}`,
 		"local_ref":     `{"view":"resource_stack","business_span_ref":"old"}`,
@@ -124,6 +128,7 @@ func TestHMC249CatalogPlanPublicSchemaRejectsInvalidAndLocalRoutes(t *testing.T)
 		})
 	}
 	for _, plan := range []string{
+		`{"view":"packet_tcp_overlaps","packet_duration_unit":"us","limit":64}`,
 		`{"view":"resource_stack","pid":101,"time_start":10,"time_end":10.05}`,
 		`{"view":"event_search","pid":101,"patterns":["AllocEvent","FreeEvent"],"event_names":["native_hook"],"limit":5}`,
 		`{"view":"wakeup_chain","pid":101,"max_depth":2,"include_window_stats":false,"target_scope":"thread"}`,

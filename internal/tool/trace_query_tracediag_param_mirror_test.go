@@ -63,6 +63,10 @@ var traceQueryToolOnlyParams = map[string]bool{
 	// Preparation-time ZIP selection belongs to the normal named-input tool;
 	// standalone tracediag continues to consume its already-selected --trace.
 	"archive_member": true,
+	// Unlike packet_target_ip this is a table-only display choice. The
+	// standalone packet renderer reports raw elapsed ticks and time_unit
+	// from the payload; a Step must not silently accept a display override.
+	"packet_duration_unit": true,
 	// Sampling display navigation is tool-local; tracediag retains its full
 	// deterministic default projection without an interactive expand token.
 	"sampling_depth": true,
@@ -168,6 +172,29 @@ func TestTraceQueryEventSearchParamsMirroredInTraceDiagStep(t *testing.T) {
 	}
 	if violations := traceQueryTraceDiagMirrorViolations(props, tags, traceQueryTraceDiagStepMirror, traceQueryToolOnlyParams); len(violations) > 0 {
 		t.Fatalf("trace_query ↔ tracediag Step parameter-face drift:\n  %s", strings.Join(violations, "\n  "))
+	}
+}
+
+func TestTraceQueryPacketDurationRemainsTableOnly(t *testing.T) {
+	const key = "packet_duration_unit"
+	for _, version := range []string{"1", "2"} {
+		plain := "version: " + version + "\nsteps:\n  - label: overlap\n    view: packet_tcp_overlaps\n"
+		if _, err := tracediag.ParseScript([]byte(plain)); err != nil {
+			t.Fatalf("v%s cannot replay native packet timing: %v", version, err)
+		}
+		if _, err := tracediag.ParseScript([]byte(plain + "    " + key + ": us\n")); err == nil || !strings.Contains(err.Error(), key) {
+			t.Fatalf("v%s must reject the table-only display override: %v", version, err)
+		}
+	}
+	withoutUnit := make(map[string]bool, len(traceQueryToolOnlyParams))
+	for name, local := range traceQueryToolOnlyParams {
+		if name != key {
+			withoutUnit[name] = local
+		}
+	}
+	violations := traceQueryTraceDiagMirrorViolations(traceQuerySchemaProperties(t), traceDiagStepYAMLTags(), traceQueryTraceDiagStepMirror, withoutUnit)
+	if len(violations) != 1 || !strings.Contains(violations[0], "unrecognized tool property "+key) {
+		t.Fatalf("missing display-unit decision must redden the census: %v", violations)
 	}
 }
 
