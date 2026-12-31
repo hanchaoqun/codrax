@@ -143,10 +143,13 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 	// Join only the offered selector after each lane's independent binding.
 	// The resulting labels are navigation, not row evidence or display intent.
 	groupRoles := map[investigationOfferedView]string{}
+	var groupHandoff *types.InvestigationNativeFactHandoff
 	var rosterOrder []investigationOfferedView
 	groupReuse := map[investigationOfferedView]string{}
 	if grouped && ctx.Mutable != nil {
-		if selected, ok := types.BindInvestigationNativeFactHandoff(ctx.Mutable.AcceptedInvestigationNativeFactHandoff(), view.RuntimeMeasurementContract); ok {
+		h := ctx.Mutable.AcceptedInvestigationNativeFactHandoff()
+		if selected, ok := types.BindInvestigationNativeFactHandoff(h, view.RuntimeMeasurementContract); ok {
+			groupHandoff = h
 			for _, r := range selected {
 				if r.BoundTable.Grouping != nil {
 					id, kind := view.RuntimeMeasurementContract.OfferedSelector(r.ObservationID, r.View)
@@ -439,6 +442,8 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 			measurementPreviews[key] = runtimeMeasurementPublishedPreview{table, count, complete}
 		}
 	}
+	// Navigation only, after the primary tables and all annotation budgets.
+	writeInvestigationSubtotalSources(&b, publication, measurementNotes, groupHandoff, view.RuntimeMeasurementContract)
 	// An omitted selector or a budgeted content alias must never lose the
 	// roster echo. Only the inline path above has already supplied it.
 	for _, k := range rosterOrder {

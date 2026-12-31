@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,7 +12,74 @@ import (
 
 // This applies equally to legacy reason, structured interpretation, prose
 // and diagrams. It describes a producer's rows, never a model input field.
-const investigationGroupScopeTeaching = "Cite each compared row once (one zero-based list per table). Before detail_rows use detail_by; subtotals use ONLY subtotal_by. Cite a subtotal's own row number (key in subtotal_matches), not its detail list. Peaks, ranges and gaps stay local. IO depth counts requests at an instant, not union time. Explain differences; don't copy rows into aggregate_facts or prose."
+const investigationGroupScopeTeaching = "Before detail_rows use detail_by; subtotals use ONLY subtotal_by. Cite a subtotal's own row number (zero-based key in subtotal_matches), not its detail list. Explain differences; don't copy rows into aggregate_facts or prose. Peaks, ranges and gaps stay local. IO depth counts requests at an instant, not union time. An endpoint rule is not evidence of an event exactly at the boundary; device state needs separate evidence."
+
+// This describes the accepted investigation, not the text that happened
+// to fit in the interpretation preview. Listing a view for inspection or
+// referencing every component does not cite a producer's subtotal.
+type investigationSubtotalSource struct {
+	Cited      []int  `json:"cited_by_units"`
+	DetailOnly []int  `json:"detail_only_units"`
+	Note       string `json:"note_ref,omitempty"`
+}
+
+func writeInvestigationSubtotalSources(b *strings.Builder, p *answerDocNativePresentationReceipt, notes runtimeMeasurementNoteNavigation, h *types.InvestigationNativeFactHandoff, c *types.RuntimeMeasurementContract) {
+	if p == nil || h == nil || h.InterpretationRole != types.InvestigationIndependentAnalysis ||
+		!types.InvestigationNativeRowReferencesCurrent(h, c) {
+		return
+	}
+	seen := map[investigationOfferedView]bool{}
+	prefix := "- Subtotal rows → original investigation unit indices (zero-based, including omitted units). Detail-only citations do not support totals. For combined findings use the named native row and its limits once, not a reconstruction.\n"
+	for _, receipt := range h.RuntimeMeasurements {
+		r, bound := c.OfferedReceipt(receipt)
+		key := investigationOfferedView{r.ObservationID, r.View}
+		if !bound || seen[key] {
+			continue
+		}
+		seen[key] = true
+		t := *r.BoundTable
+		if t.Grouping == nil || len(t.Grouping.SubtotalBy) == 0 || !p.measurementViews[nativeFactHandoffViewKey(t)] {
+			continue
+		}
+		matches := investigationSubtotalMatches(t, len(t.Rows))
+		if len(matches) == 0 {
+			continue
+		}
+		// Only the offered table's typed twins may share an address.
+		// Neither identical cells nor equal query windows suffice.
+		cited := map[int][]int{}
+		for i, u := range h.InterpretationUnits {
+			for _, ref := range u.NativeRefs {
+				id, view := c.OfferedSelector(ref.ObservationID, ref.View)
+				if id == t.ObservationID && view == t.View {
+					cited[i] = append(cited[i], ref.RowIndices...)
+				}
+			}
+		}
+		annotations := t.RowAnnotations()
+		links := make(map[int]investigationSubtotalSource, len(matches))
+		for row, details := range matches {
+			link := investigationSubtotalSource{Cited: []int{}, DetailOnly: []int{}}
+			if row < len(annotations) && annotations[row] != "" {
+				link.Note = notes[annotations[row]]
+			}
+			for i := range h.InterpretationUnits {
+				if slices.Contains(cited[i], row) {
+					link.Cited = append(link.Cited, i)
+				} else if slices.ContainsFunc(cited[i], func(d int) bool { return slices.Contains(details, d) }) {
+					link.DetailOnly = append(link.DetailOnly, i)
+				}
+			}
+			links[row] = link
+		}
+		raw, _ := json.Marshal(links)
+		line := fmt.Sprintf("- subtotal_sources observation_id=%q view=%q %s\n", t.ObservationID, t.View, raw)
+		if len(prefix)+len(line) <= nativePresentationNavigationByteLimit-p.navigationBytes {
+			p.writePresentationNavigation(b, prefix+line)
+			prefix = ""
+		}
+	}
+}
 
 // Count distinct producer row addresses within this reference only.
 // A subtotal neither supplies its operands nor follows from their presence.
