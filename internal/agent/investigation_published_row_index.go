@@ -108,8 +108,8 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 			p.partial = len(next) < n
 		}
 	}
-	// Charge a table-wide citation and its parts together, retaining
-	// every already visible unit. No subset can stand in for the whole.
+	// Every proposal includes the denominator and keeps all earlier
+	// findings. No subset can stand in for the whole.
 	for _, group := range set.completeRowCitations() {
 		try(false, group...)
 	}
@@ -174,18 +174,24 @@ type investigationPublishedRow struct {
 // Oversized tables still need a disjoint partition. Never manufacture a
 // denominator from the largest citation or merge overlapping references.
 func (set publishedInvestigationRows) completeRowCitations() [][]int {
+	type detail struct{ unit, width int }
 	type citationSet struct {
-		size          int
-		rows          map[int]bool
-		units         []int
-		invalid       bool
-		whole, subset bool
+		size    int
+		rows    map[int]bool
+		units   []int
+		invalid bool
+		whole   []int
+		parts   []detail
 	}
 	byView := map[investigationOfferedView]*citationSet{}
+	partitioned := make([]bool, len(set.units))
 	var order []*citationSet
 	for i, unit := range set.units {
 		for j, ref := range unit.NativeRefs {
 			c := set.contexts[i][j]
+			if c.retainedRowCount > types.MaxInvestigationNativeRowIndices {
+				partitioned[i] = true
+			}
 			key := investigationOfferedView{ref.ObservationID, ref.View}
 			p := byView[key]
 			if p == nil {
@@ -199,8 +205,11 @@ func (set publishedInvestigationRows) completeRowCitations() [][]int {
 			}
 			p.units = append(p.units, i)
 			// Unit.Valid already checked uniqueness within each reference.
-			p.whole = p.whole || len(ref.RowIndices) == p.size
-			p.subset = p.subset || len(ref.RowIndices) < p.size
+			if len(ref.RowIndices) == p.size {
+				p.whole = append(p.whole, i)
+			} else {
+				p.parts = append(p.parts, detail{i, len(ref.RowIndices)})
+			}
 			for _, r := range ref.RowIndices {
 				if r < 0 || r >= p.size || p.size > types.MaxInvestigationNativeRowIndices && p.rows[r] {
 					p.invalid = true
@@ -209,16 +218,31 @@ func (set publishedInvestigationRows) completeRowCitations() [][]int {
 			}
 		}
 	}
-	var result [][]int
+	var result, fallback [][]int
 	for _, p := range order {
 		if p.invalid || len(p.units) < 2 || len(p.rows) != p.size {
 			continue
 		}
-		if p.size > types.MaxInvestigationNativeRowIndices || p.whole && p.subset {
+		if p.size > types.MaxInvestigationNativeRowIndices {
 			result = append(result, p.units)
+			continue
+		}
+		if len(p.whole) == 0 || len(p.parts) == 0 {
+			continue
+		}
+		result = append(result, p.units)
+		// Try every complete group first. If details compete for space,
+		// keep all table-wide findings and prefer more distinct cited rows
+		// in this view (source order for ties). Never import one fragment
+		// of an oversized table through a second, smaller view.
+		if len(p.parts) > 1 && !slices.ContainsFunc(p.units, func(i int) bool { return partitioned[i] }) {
+			slices.SortStableFunc(p.parts, func(a, b detail) int { return b.width - a.width })
+			for _, part := range p.parts {
+				fallback = append(fallback, slices.Concat(p.whole, []int{part.unit}))
+			}
 		}
 	}
-	return result
+	return append(result, fallback...)
 }
 
 type investigationRowCoverage struct {
