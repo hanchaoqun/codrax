@@ -80,12 +80,20 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 	overhead := headerBudget + len(investigationOmissionNotice("declared units", n, p.shown, p.totalBytes-p.publishedBytes))
 	ordinals := slices.Clone(p.shown)
 	slices.Sort(ordinals)
+	plan := set.rowCitationPlan()
 	omitted := p.totalBytes
 	for _, i := range ordinals {
 		omitted -= p.unitBytes[i]
 	}
 	var header string
 	try := func(reuseGroups bool, add ...int) {
+		if len(facts) == 0 && len(plan.partitions) > 0 {
+			var linked []int
+			for _, i := range add {
+				linked = append(linked, plan.group(i)...)
+			}
+			add = linked
+		}
 		next, remaining := slices.Clone(ordinals), omitted
 		for _, i := range add {
 			if at, present := slices.BinarySearch(next, i); !present {
@@ -110,7 +118,7 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 	}
 	// Every proposal includes the denominator and keeps all earlier
 	// findings. No subset can stand in for the whole.
-	for _, group := range set.completeRowCitations() {
+	for _, group := range plan.proposals {
 		try(false, group...)
 	}
 	if len(facts) == 0 {
@@ -170,23 +178,51 @@ type investigationPublishedRow struct {
 	index int
 }
 
+type investigationCitationPlan struct {
+	partitions [][]int // exact disjoint covers, even if the view wasn't published
+	proposals  [][]int // requires complete publication
+}
+
+func (plan investigationCitationPlan) group(i int) []int {
+	indices := []int{i}
+	for n := 0; n < len(indices); n++ {
+		for _, partition := range plan.partitions {
+			if !slices.Contains(partition, indices[n]) {
+				continue
+			}
+			for _, member := range partition {
+				if !slices.Contains(indices, member) {
+					indices = append(indices, member)
+				}
+			}
+		}
+	}
+	return indices
+}
+
 // A small table can be cited whole with separate findings about subsets.
 // Oversized tables still need a disjoint partition. Never manufacture a
 // denominator from the largest citation or merge overlapping references.
-func (set publishedInvestigationRows) completeRowCitations() [][]int {
+func (set publishedInvestigationRows) rowCitationPlan() investigationCitationPlan {
+	var plan investigationCitationPlan
 	type detail struct{ unit, width int }
 	type citationSet struct {
-		size    int
-		rows    map[int]bool
-		units   []int
-		invalid bool
-		whole   []int
-		parts   []detail
+		size        int
+		rows        map[int]bool
+		units       []int
+		invalid     bool
+		unpublished bool
+		source      string
+		whole       []int
+		parts       []detail
 	}
 	byView := map[investigationOfferedView]*citationSet{}
 	partitioned := make([]bool, len(set.units))
 	var order []*citationSet
 	for i, unit := range set.units {
+		if len(unit.NativeRefs) != len(set.contexts[i]) {
+			return investigationCitationPlan{}
+		}
 		for j, ref := range unit.NativeRefs {
 			c := set.contexts[i][j]
 			if c.retainedRowCount > types.MaxInvestigationNativeRowIndices {
@@ -195,11 +231,12 @@ func (set publishedInvestigationRows) completeRowCitations() [][]int {
 			key := investigationOfferedView{ref.ObservationID, ref.View}
 			p := byView[key]
 			if p == nil {
-				p = &citationSet{size: c.retainedRowCount, rows: make(map[int]bool)}
+				p = &citationSet{source: ref.ObservationID, size: c.retainedRowCount, rows: make(map[int]bool)}
 				byView[key] = p
 				order = append(order, p)
 			}
-			if !c.publishedInRequest || c.retainedRowCount != p.size {
+			p.unpublished = p.unpublished || !c.publishedInRequest
+			if c.retainedRowCount != p.size {
 				p.invalid = true
 				continue
 			}
@@ -224,10 +261,22 @@ func (set publishedInvestigationRows) completeRowCitations() [][]int {
 			continue
 		}
 		if p.size > types.MaxInvestigationNativeRowIndices {
+			plan.partitions = append(plan.partitions, p.units)
+			if p.unpublished {
+				continue
+			}
 			result = append(result, p.units)
+			// Large raw rosters can displace their own expanded summary.
+			// After the complete parts, try each whole summary in order.
+			summary := byView[investigationOfferedView{p.source, types.RuntimeMeasurementSummary}]
+			if summary != nil && !summary.invalid && !summary.unpublished {
+				for _, i := range summary.whole {
+					fallback = append(fallback, slices.Concat(p.units, []int{i}))
+				}
+			}
 			continue
 		}
-		if len(p.whole) == 0 || len(p.parts) == 0 {
+		if p.unpublished || len(p.whole) == 0 || len(p.parts) == 0 {
 			continue
 		}
 		result = append(result, p.units)
@@ -242,7 +291,8 @@ func (set publishedInvestigationRows) completeRowCitations() [][]int {
 			}
 		}
 	}
-	return append(result, fallback...)
+	plan.proposals = append(result, fallback...)
+	return plan
 }
 
 type investigationRowCoverage struct {

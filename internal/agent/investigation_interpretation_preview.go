@@ -253,23 +253,49 @@ func previewInvestigationFactNarrativeWithRowSpace(h *types.InvestigationNativeF
 			other = append(other, i)
 		}
 	}
-	for _, i := range append(exact, other...) {
-		part := parts[i]
-		if bases[i] != "" {
-			part = bases[i]
+	// A short last partition must not win simply because an earlier,
+	// mandatory annotation grew. Reserve complete disjoint raw rosters
+	// atomically, with their original row metadata and narrative limits.
+	var plan investigationCitationPlan
+	if unitMode && nativeReferencesCurrent && factSources != nil && len(factSources) == 0 {
+		set := publishedInvestigationRows{contexts: contexts}
+		for _, unit := range h.InterpretationUnits {
+			set.units = append(set.units, investigationUnitWithOfferedSelectors(unit, twins))
 		}
-		// Charge only the mandatory row and its limit against otherwise unused
-		// space. No credit for model text, optional detail or omitted units.
-		rowBytes := min(rowSpace, requiredRowBytes[i])
-		if eligible[i] && len(part)-rowBytes <= budget-baseBytes {
-			rowSpace -= rowBytes
-			baseBytes += len(part) - rowBytes
-			shown = append(shown, i)
+		plan = set.rowCitationPlan()
+	}
+	for _, i := range append(exact, other...) {
+		if len(plan.partitions) != 0 && slices.Contains(shown, i) {
+			continue
+		}
+		group := plan.group(i)
+		space, cost, valid := rowSpace, 0, true
+		for _, j := range group {
+			if !eligible[j] {
+				valid = false
+				break
+			}
+			part := parts[j]
+			if bases[j] != "" {
+				part = bases[j]
+			}
+			// Unused row space covers only mandatory row navigation,
+			// never text, optional detail or an omitted finding.
+			credit := min(space, requiredRowBytes[j])
+			space -= credit
+			cost += len(part) - credit
+		}
+		if valid && cost <= budget-baseBytes {
+			rowSpace, baseBytes = space, baseBytes+cost
+			shown = append(shown, group...)
 		}
 	}
 	// Reserve whole eligible units with their current source-owned limits
 	// first. Optional navigation cannot crowd out a finding or its limits.
 	// Then spend only the remaining budget on whole full/compact descriptors.
+	if len(plan.partitions) > 0 {
+		slices.Sort(shown)
+	}
 	extra := budget - baseBytes
 	for _, i := range shown {
 		part := parts[i]

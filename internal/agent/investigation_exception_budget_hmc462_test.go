@@ -188,3 +188,41 @@ func TestHMC462ExceptionsKeepWholeAndVisible(t *testing.T) {
 		})
 	}
 }
+
+func TestHMC462LinkedPartitionsUseOneBudget(t *testing.T) {
+	h := &types.InvestigationNativeFactHandoff{InterpretationRole: types.InvestigationIndependentAnalysis}
+	for _, s := range []string{"first", "bridge", "last"} {
+		h.InterpretationUnits = append(h.InterpretationUnits, types.InvestigationInterpretationUnit{Text: s, Boundaries: []string{"retain " + s}})
+	}
+	contexts := map[int][]investigationNativeReferenceContext{}
+	const n = types.MaxInvestigationNativeRowIndices + 1
+	cite := func(i int, id string, from, to int) {
+		var rows []int
+		for j := from; j < to; j++ {
+			rows = append(rows, j)
+		}
+		u := &h.InterpretationUnits[i]
+		index := len(u.NativeRefs)
+		u.NativeRefs = append(u.NativeRefs, types.InvestigationNativeRowReference{ObservationID: id, View: types.RuntimeMeasurementMembers, RowIndices: rows})
+		contexts[i] = append(contexts[i], investigationNativeReferenceContext{
+			ReferenceIndex: &index, Label: "per record", Columns: []string{"value"}, Rows: make([][]string, len(rows)), retainedRowCount: n, requireCitedRows: true, UseLimit: "local only", OriginalSource: strings.Repeat("source", 2000),
+		})
+	}
+	cite(0, "a", 0, n-1)
+	cite(1, "a", n-1, n)
+	cite(1, "b", 0, 1)
+	cite(2, "b", 1, n)
+	render := func(limit int) investigationInterpretationPreview {
+		return previewInvestigationFactNarrative(h, limit, func(s string) string { return s }, true, contexts, boundedInvestigationFactSources{})
+	}
+	full := render(9000)
+	if !slices.Equal(full.shown, []int{0, 1, 2}) || full.publishedBytes == 0 {
+		t.Fatalf("missing partition: %v", full.shown)
+	}
+	if exact := render(full.publishedBytes); !slices.Equal(exact.shown, full.shown) || exact.publishedBytes != full.publishedBytes {
+		t.Fatal("exact fit dropped rows")
+	}
+	if short := render(full.publishedBytes - 1); len(short.shown) != 0 || !short.partial {
+		t.Fatalf("orphaned a cross-table segment: %v", short.shown)
+	}
+}
