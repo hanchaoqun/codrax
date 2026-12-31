@@ -8297,7 +8297,7 @@ func (o *Orchestrator) enrichProofFollowupPlanProbeRefs(batch *writeflow.WriteBa
 		return false
 	}
 	changed := false
-	contractRefs := proofFollowupContractRefsFromCriteria(criteria, plan)
+	contractRefs := o.proofProbeAdditions(run, criteria, plan)
 	if len(contractRefs) > 0 {
 		before := strings.Join(dedupTrimControllerStrings(plan.VerificationProbes[0].ContractRefs), "\x00")
 		plan.VerificationProbes[0].ContractRefs = dedupTrimControllerStrings(append(plan.VerificationProbes[0].ContractRefs, contractRefs...))
@@ -8551,17 +8551,20 @@ func proofFollowupContractRefsFromCriteria(criteria []string, plan *types.Change
 	valid := types.ResolveChangePlanBehaviorContractIDs(plan).ProbeAndTestRefIDs()
 	var refs []string
 	for _, row := range criteria {
-		for _, field := range strings.Fields(row) {
-			key, value, ok := strings.Cut(field, "=")
-			if !ok || strings.TrimSpace(key) != "contract_ref" {
-				continue
+		for _, ref := range proofCriterionRefs(row, "contract_ref") {
+			if _, ok := valid[ref]; ok {
+				refs = append(refs, ref)
 			}
-			for _, raw := range strings.Split(value, ",") {
-				ref := strings.TrimSpace(raw)
-				if _, ok := valid[ref]; ok {
-					refs = append(refs, ref)
-				}
-			}
+		}
+	}
+	return dedupTrimControllerStrings(refs)
+}
+
+func proofCriterionRefs(row, key string) []string {
+	var refs []string
+	for _, field := range strings.Fields(row) {
+		if value, ok := strings.CutPrefix(field, key+"="); ok {
+			refs = append(refs, strings.Split(value, ",")...)
 		}
 	}
 	return dedupTrimControllerStrings(refs)
@@ -8570,17 +8573,7 @@ func proofFollowupContractRefsFromCriteria(criteria []string, plan *types.Change
 func proofFollowupChangedSymbolRefsFromCriteria(criteria []string) []string {
 	var refs []string
 	for _, row := range criteria {
-		for _, field := range strings.Fields(row) {
-			key, value, ok := strings.Cut(field, "=")
-			if !ok || strings.TrimSpace(key) != "symbol" {
-				continue
-			}
-			for _, raw := range strings.Split(value, ",") {
-				if ref := strings.TrimSpace(raw); ref != "" {
-					refs = append(refs, ref)
-				}
-			}
-		}
+		refs = append(refs, proofCriterionRefs(row, "symbol")...)
 	}
 	return dedupTrimControllerStrings(refs)
 }
