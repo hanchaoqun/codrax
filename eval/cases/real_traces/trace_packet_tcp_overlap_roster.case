@@ -1,0 +1,9 @@
+ID="trace_packet_tcp_overlap_roster"
+NAME="Attached capture — complete TCP overlap roster with opening attribution"
+QUESTION="请核对这份抓包的 TCP 数据重复情况。把同一连接同一方向上数据序号与前面有重叠的包全部列成按原始包号升序的明细表（不要只列候选）。逐行列出当前包号、最早覆盖重叠起点的前包号、间隔微秒、当前载荷字节、重叠字节，以及能核实为重传候选时的开局 SYN 原始包号；不能核实时留空。另列全件包数、TCP 包数、有数据的 TCP 包数和载荷总字节数，分别小计重叠和其中候选的包数与重叠字节。这能证明内容相同、实际重传或丢包吗？不要展示地址、端口、域名、原始序号或报文内容。"
+: "${CODRAX_HMC_REAL_DNS_PCAP:?set CODRAX_HMC_REAL_DNS_PCAP to the pinned original capture}"
+HTRACE_FILE="$CODRAX_HMC_REAL_DNS_PCAP"
+FIXTURE="eval/fixtures/stub_repo"
+N_DEFAULT=1
+EXPECT_SUCCESSFUL_TOOL_RESULTS="trace_query"
+EXPECT_PRIMARY_MATCHES_TEXT_REGEX="[^[:space:]]"
