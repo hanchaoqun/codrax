@@ -81,6 +81,8 @@ try:
             self.stopping = False
             self.events = 0
             self.observed = {}
+            self.callers = {}
+            self.probe_code = None
             self.code_cache = {}
             self.filename_cache = {}
             self.source_paths = set()
@@ -171,10 +173,39 @@ try:
                 if digest not in selected:
                     selected[digest] = {"code_sha256": digest, "kind": kind, "first_line": first, "last_line": last, "changed_lines": [], "executed_lines": []}
                     self.observed[digest] = set()
+                    if kind == "function" and depth == 1 and item.get("callers"):
+                        self.prepare_caller(item, node, tree, code, digest, selected[digest])
                 selected[digest]["changed_lines"].append(line)
             target["owners"] = sorted(selected.values(), key=lambda x: (x["first_line"], x["code_sha256"]))
             target["mapping_complete"] = bool(target["owners"])
             return target
+
+        def prepare_caller(self, item, node, tree, code, digest, owner):
+            # Only ordinary, uniquely defined module functions with fixed
+            # parameters. No evaluation of request text or serialization of
+            # arbitrary locals/return objects.
+            if (node.decorator_list or node.args.vararg or node.args.kwarg or
+                    node.args.kwonlyargs or code.co_flags & 0x20 or
+                    sum(getattr(n, "name", None) == node.name for n in tree.body) != 1):
+                return
+            for selected in item["callers"]:
+                if selected["symbol"] == node.name and len(selected["arguments"]) == code.co_argcount:
+                    receipt = {"target": selected["target"], "count": 0}
+                    owner["caller"] = receipt
+                    self.callers[digest] = (receipt, selected["arguments"])
+
+        def observe_caller(self, digest, frame, event, arg):
+            receipt, inputs = self.callers[digest]
+            if event == "call":
+                receipt["count"] += 1
+                receipt.pop("value", None)
+                if receipt["count"] == 1 and frame.f_back and frame.f_back.f_code is self.probe_code:
+                    names = frame.f_code.co_varnames[:len(inputs)]
+                    values = frame.f_locals
+                    receipt["matched"] = all(type(values.get(k)) is int and values[k] == v for k, v in zip(names, inputs))
+            elif event == "return" and receipt["count"] == 1 and receipt.get("matched"):
+                if type(arg) is int and -(1 << 63) <= arg < (1 << 63):
+                    receipt["value"] = arg
 
         def audit(self, event, args):
             if self.stopping:
@@ -201,7 +232,7 @@ try:
             if _cx_thread.get_ident() != self.thread_id:
                 self.failed = "unsupported_thread_execution"
                 return self.trace_hook
-            if event != "line":
+            if event != "line" and (not self.callers or event not in ("call", "return")):
                 return self.trace_hook
             code = frame.f_code
             # Filename is a cheap rejection only. Authority requires the full
@@ -227,7 +258,10 @@ try:
                     self.failed = "runtime_code_unknown"
                     return self.trace_hook
             digest = self.code_cache[identity][1]
-            if digest in self.observed:
+            if event != "line":
+                if digest in self.callers:
+                    self.observe_caller(digest, frame, event, arg)
+            elif digest in self.observed:
                 lines = self.observed[digest]
                 if len(lines) >= 8192:
                     self.failed = "runtime_line_limit"

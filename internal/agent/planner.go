@@ -429,6 +429,9 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 		b.WriteString("- constraints:\n")
 		for _, c := range ir.Request.Constraints {
 			line := c.Kind
+			if c.Kind == "observe_call" {
+				line = "Caller observation (not an assertion): use a separate authorized Python probe, directly import and call once at top level; store and print the returned value, never re-evaluate. Existing tests and independent commands are separate. Target"
+			}
 			if c.Target != "" {
 				line += " on " + c.Target
 			}

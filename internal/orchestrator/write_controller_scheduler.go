@@ -9642,6 +9642,11 @@ func normalizeImpactRepairQueueItem(item impactRepairQueueItem) impactRepairQueu
 
 func impactRepairQueueItemDedupeKey(item impactRepairQueueItem) string {
 	item = normalizeImpactRepairQueueItem(item)
+	if item.Kind == "caller_observation" {
+		// Multiple calls can target different functions in the same file.
+		// Never reinterpret a call signature as a changed_symbol_ref.
+		return item.ID
+	}
 	key := strings.Join([]string{
 		item.Kind,
 		item.Path,
@@ -9671,6 +9676,8 @@ func impactRepairCoverageNeedsWork(status string) bool {
 func impactRepairQueueItemRequiresFollowup(item impactRepairQueueItem) bool {
 	item = normalizeImpactRepairQueueItem(item)
 	switch item.Kind {
+	case "caller_observation":
+		return item.Source == "verification_proof_ledger" && item.Code == "caller_observation_missing"
 	case "changed_symbol", "behavior_contract", "rendered_text_placement_contract":
 		return true
 	case "dependent", "dependency", "test_surface":
@@ -9730,6 +9737,8 @@ func impactRepairKindFromPatchReviewCode(code string) string {
 
 func impactRepairPriority(kind string) int {
 	switch strings.TrimSpace(kind) {
+	case "caller_observation":
+		return 12
 	case "behavior_contract":
 		return 10
 	case "rendered_text_placement_contract":
@@ -11159,6 +11168,9 @@ func (o *Orchestrator) publishWriteWorkflowCompletionResult(run types.WriteWorkf
 		result = strings.TrimSpace(fallback)
 	}
 	if terminal := renderWriteWorkflowTerminalStatus(run, o.busCtx.Language); terminal != "" {
+		if observed := types.RenderCallerObservations(o.busCtx.Mutable.ChangePlan(), o.busCtx.Mutable.ChangeReport(), isLangZh(o.busCtx.Language)); observed != "" {
+			result = strings.TrimRight(result, "\n") + "\n\n" + observed
+		}
 		if observed := types.RenderIndependentCommandResult(o.busCtx.Mutable.ChangePlan(), o.busCtx.Mutable.ChangeReport(), isLangZh(o.busCtx.Language)); observed != "" {
 			result = strings.TrimRight(result, "\n") + "\n\n" + observed
 		}

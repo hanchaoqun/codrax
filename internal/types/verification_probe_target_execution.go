@@ -42,12 +42,22 @@ type VerificationProbeTargetExecutionTarget struct {
 }
 
 type VerificationProbeTargetExecutionOwner struct {
-	CodeSHA256    string `json:"code_sha256"`
-	Kind          string `json:"kind"`
-	FirstLine     int    `json:"first_line"`
-	LastLine      int    `json:"last_line"`
-	ChangedLines  []int  `json:"changed_lines,omitempty"`
-	ExecutedLines []int  `json:"executed_lines,omitempty"`
+	Caller        *VerificationCallerReceipt `json:"caller,omitempty"`
+	CodeSHA256    string                     `json:"code_sha256"`
+	Kind          string                     `json:"kind"`
+	FirstLine     int                        `json:"first_line"`
+	LastLine      int                        `json:"last_line"`
+	ChangedLines  []int                      `json:"changed_lines,omitempty"`
+	ExecutedLines []int                      `json:"executed_lines,omitempty"`
+}
+
+// VerificationCallerReceipt is an observation, not an expected result or
+// assertion. Unknown and zero are deliberately distinct.
+type VerificationCallerReceipt struct {
+	Target  string `json:"target"`
+	Count   int    `json:"count"`
+	Matched bool   `json:"matched,omitempty"`
+	Value   *int64 `json:"value,omitempty"`
 }
 
 type VerificationProbeTargetExecutionResolution struct {
@@ -81,6 +91,9 @@ func VerificationProbeTargetManifestSHA256(receipt *VerificationProbeTargetExecu
 		manifest.Targets[i].Owners = append([]VerificationProbeTargetExecutionOwner(nil), receipt.Targets[i].Owners...)
 		for j := range manifest.Targets[i].Owners {
 			manifest.Targets[i].Owners[j].ExecutedLines = nil
+			if c := manifest.Targets[i].Owners[j].Caller; c != nil {
+				manifest.Targets[i].Owners[j].Caller = &VerificationCallerReceipt{Target: c.Target}
+			}
 		}
 	}
 	data, _ := json.Marshal(manifest)
@@ -118,6 +131,8 @@ type probeTargetResolution struct {
 	VerificationProbeTargetExecutionResolution
 	targetCount  int
 	functionHits []string
+	executionID  string
+	calls        []VerificationCallerReceipt
 }
 
 // VerificationProbeProcessMatchesTargets checks execution identity only.
@@ -240,6 +255,7 @@ func resolveProbeTargets(plan *ChangePlan, probe VerificationProbe, report *Chan
 			}
 		}
 		matched = receipt
+		out.executionID = outer.ExecutionID
 	}
 	if matched == nil {
 		return out
@@ -251,6 +267,7 @@ func resolveProbeTargets(plan *ChangePlan, probe VerificationProbe, report *Chan
 		if paths[path] {
 			out.Paths = nil
 			out.functionHits = nil
+			out.calls = nil
 			return out
 		}
 		paths[path] = true
@@ -258,6 +275,7 @@ func resolveProbeTargets(plan *ChangePlan, probe VerificationProbe, report *Chan
 			continue
 		}
 		complete, allExecuted, hit := true, true, false
+		var calls []VerificationCallerReceipt
 		// A nested function and its surrounding owner can span the same
 		// lines. Match the executing owner, not just the line number.
 		changed, owners := map[int]int{}, map[string]bool{}
@@ -280,13 +298,22 @@ func resolveProbeTargets(plan *ChangePlan, probe VerificationProbe, report *Chan
 			if len(owner.ExecutedLines) == 0 {
 				allExecuted = false
 			}
+			ownerHit := false
 			for _, line := range owner.ExecutedLines {
 				if line < owner.FirstLine || line > owner.LastLine {
 					complete = false
 				}
 				if changed[line] == i+1 && (owner.Kind == "function" || owner.Kind == "async_function") {
 					hit = true
+					ownerHit = true
 				}
+			}
+			if c := owner.Caller; c != nil && c.Count != 0 && owner.Kind == "function" && strings.HasPrefix(c.Target, path+"::") {
+				call := *c
+				if !ownerHit {
+					call.Value = nil
+				}
+				calls = append(calls, call)
 			}
 		}
 		if plan != nil && !probeTargetMatchesAddedLines(delivery.PatchEffect, path, changed) {
@@ -297,6 +324,9 @@ func resolveProbeTargets(plan *ChangePlan, probe VerificationProbe, report *Chan
 		}
 		if complete && hit {
 			out.functionHits = append(out.functionHits, path)
+		}
+		if complete {
+			out.calls = append(out.calls, calls...)
 		}
 	}
 	sort.Strings(out.functionHits)

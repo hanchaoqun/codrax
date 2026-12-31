@@ -22,10 +22,11 @@ import (
 const pythonTargetSourceLimit = 2 << 20
 
 type pythonTargetManifestFile struct {
-	Path            string `json:"path"`
-	SourceSHA256    string `json:"source_sha256"`
-	AddedLines      []int  `json:"added_lines"`
-	MappingComplete bool   `json:"mapping_complete"`
+	Callers         []types.CallerObservation `json:"callers,omitempty"`
+	Path            string                    `json:"path"`
+	SourceSHA256    string                    `json:"source_sha256"`
+	AddedLines      []int                     `json:"added_lines"`
+	MappingComplete bool                      `json:"mapping_complete"`
 }
 
 type pythonTargetObservation struct {
@@ -72,6 +73,10 @@ func preparePythonTargetObservation(ctx *types.BusContext, probe types.Verificat
 	}
 	out.receipt.SourceCommitSHA = commit
 	paths := append([]string(nil), plan.TargetPaths...)
+	var callers []types.CallerObservation
+	if plan.WriteAnalysisIR != nil {
+		callers, _ = types.RequestedCallerObservations(plan.WriteAnalysisIR.Request)
+	}
 	sort.Strings(paths)
 	seen := map[string]bool{}
 	for _, path := range paths {
@@ -94,6 +99,11 @@ func preparePythonTargetObservation(ctx *types.BusContext, probe types.Verificat
 			return out
 		}
 		item := pythonTargetManifestFile{Path: path, SourceSHA256: pythonTargetSHA(data)}
+		for _, caller := range callers {
+			if caller.Path == path {
+				item.Callers = append(item.Callers, caller)
+			}
+		}
 		var selected *types.PatchEffectFile
 		for i := range effect.Files {
 			if effect.Files[i].Path == path {

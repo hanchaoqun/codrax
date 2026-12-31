@@ -433,11 +433,7 @@ func (t *EmitChangePlan) Execute(ctx *types.BusContext, params json.RawMessage) 
 				Timestamp: time.Now(),
 			}, nil
 		}
-		summary := "emit_change_plan rejected: changes[] cannot be empty — at least one FileChange is required. " + emitChangePlanSchemaReminder
-		if _, ok := activeProofFollowupWorkflowBatch(ctx.Mutable.WriteWorkflowRun()); ok {
-			summary = "emit_change_plan rejected: this proof-follow-up batch has no source edit to apply; use verification_probes[] for the probe-only lane, or project_test_observations[] when the controller separately authorizes read-only existing-test registration. " + emitChangePlanSchemaReminder
-		}
-		return rejectPlanToolResult(t.Name(), summary, planRepairPackFromReason(t.Name(), "changes_empty", summary, []string{"$.changes"}, nil)), nil
+		return rejectEmptyPlanChanges(ctx, t.Name(), len(probes) != 0), nil
 	}
 
 	// Convert wire-format emitChangePlanChange → canonical
@@ -617,12 +613,62 @@ func noChangeRequiredReplanSentinel(ctx *types.BusContext, p emitChangePlanParam
 	}
 }
 
-func proofFollowupProbeOnlyPlanSentinel(ctx *types.BusContext, p emitChangePlanParams, probes []types.VerificationProbe) *types.ChangePlan {
-	if ctx == nil || ctx.Mutable == nil || !ctx.Mode.IsWrite() || ctx.PipelineStage != types.StagePlan || len(probes) == 0 {
+func probeOnlyPlanningBatch(ctx *types.BusContext) *types.WriteWorkflowBatch {
+	if ctx == nil || ctx.Mutable == nil || !ctx.Mode.IsWrite() || ctx.PipelineStage != types.StagePlan || nativeAssertionRepairOnly(ctx) {
 		return nil
 	}
 	// A restriction on writing is not itself permission to mint a probe.
-	batch := writeflow.CurrentProofPlanningBatch(ctx.Mutable.WriteWorkflowRun(), false)
+	return writeflow.CurrentProofPlanningBatch(ctx.Mutable.WriteWorkflowRun(), false)
+}
+
+// A retry can supply missing JSON, never a scheduler receipt. The compact
+// planner retry consumes RetryInstruction, not the free-form tool summary.
+func rejectEmptyPlanChanges(ctx *types.BusContext, name string, submittedProbes bool) types.ToolResult {
+	reason, message := "changes_empty", "changes[] cannot be empty without an authorized verification step."
+	if submittedProbes {
+		reason = "probe_only_not_authorized"
+		message = "changes[] cannot be empty here: the controller has not authorized probe-only verification for this batch."
+	}
+	pack := planRepairPackFromReason(name, reason, message, []string{"$.changes"}, nil)
+	pack.RetryInstruction = sourceFreePlanRepairInstruction(ctx)
+	if pack.RetryInstruction == "" {
+		if submittedProbes {
+			pack.RetryInstruction = "A probe-only plan needs a controller-issued proof follow-up, not a file edit. "
+		} else {
+			pack.RetryInstruction = "Submit a real edit only if the requested change is still needed. "
+		}
+		pack.RetryInstruction += "Do not add placeholder edits. Leave missing proof unverified for controller review."
+	}
+	return rejectPlanToolResult(name, name+" rejected: "+message+" "+pack.RetryInstruction, pack)
+}
+
+func sourceFreePlanRepairInstruction(ctx *types.BusContext) string {
+	const registration = "Read the entire current test file and submit changes: [] with only project_test_observations[] for assertions it directly checks."
+	run := ctx.Mutable.WriteWorkflowRun()
+	grant := ctx.Mutable.NativeTestRegistrationAuthorization()
+	register := grant != nil && ctx.Mode.IsWrite() && ctx.PipelineStage == types.StagePlan &&
+		grant.RepositoryRoot == ctx.RepoRoot
+	if probeOnlyPlanningBatch(ctx) != nil {
+		hint := "Emit changes: [] with verification_probes[] that exercise the already-applied worktree."
+		if register {
+			hint += " Alternatively, for existing native assertions: " + registration
+		}
+		return hint
+	}
+	if register {
+		return registration
+	}
+	if _, protected := activeProofFollowupWorkflowBatch(run); protected || nativeAssertionRepairOnly(ctx) {
+		return "No current follow-up authorization permits a source-free retry. Leave missing proof unverified."
+	}
+	return ""
+}
+
+func proofFollowupProbeOnlyPlanSentinel(ctx *types.BusContext, p emitChangePlanParams, probes []types.VerificationProbe) *types.ChangePlan {
+	if len(probes) == 0 {
+		return nil
+	}
+	batch := probeOnlyPlanningBatch(ctx)
 	if batch == nil {
 		return nil
 	}

@@ -457,8 +457,8 @@ func validatePureProofFollowupChanges(ctx *types.BusContext, changes []types.Fil
 	}
 	paths = sortedUniqueNonEmpty(paths)
 	return fmt.Sprintf(
-		"typed verification proof follow-up has no active verification-failure handoff for batch %q; refusing file changes for %s. Emit changes: [] with verification_probes[] that exercise the already-applied worktree. A pure proof batch cannot create or edit production, test, fixture, documentation, or other auxiliary evidence; a later typed probe failure for this batch may authorize a separate repair.",
-		strings.TrimSpace(batch.ID), strings.Join(paths, ", ")), paths
+		"typed verification proof follow-up has no active verification-failure handoff for batch %q; refusing file changes for %s. %s A pure proof batch cannot create or edit production, test, fixture, documentation, or other auxiliary evidence; a later typed probe failure for this batch may authorize a separate repair.",
+		strings.TrimSpace(batch.ID), strings.Join(paths, ", "), sourceFreePlanRepairInstruction(ctx)), paths
 }
 
 // validateVerificationProbeTargetLanguageCompatibility prevents an inline
@@ -3359,7 +3359,7 @@ func enrichStructuredEditReplanDiagnostic(ctx *types.BusContext, msg string) str
 		return msg + ". In a verify-failure replan, a no-op edit means the applied worktree may already contain the intended code. Run a typed planner probe with run_tests(dry_run=true, verification_probe={...}) against the scoped failure. A successful process alone does not authorize changes: []; use no_change_required only when the current shared typed qualification confirms the required target and contract evidence. If it fails, re-read the current bytes and emit a real non-no-op edit. If the available verifier cannot supply the needed evidence, retain that limitation and use the existing recovery/block path rather than repeating the same unsupported check."
 	}
 	if _, ok := activeProofFollowupWorkflowBatch(ctx.Mutable.WriteWorkflowRun()); ok && hasNoOp {
-		return msg + ". In a proof-follow-up batch, a no-op edit means the already-applied worktree may already satisfy the proof target. Emit changes: [] with verification_probes[] that import or execute the current code and bind the typed proof criteria; do not add comments, whitespace, or full-file rewrites merely to satisfy changes[]."
+		return msg + ". In a proof-follow-up batch, do not add comments, whitespace, or full-file rewrites merely to satisfy changes[]. " + sourceFreePlanRepairInstruction(ctx)
 	}
 	if !hasNoOp && !(hasOldTextMismatch && structuredEditReplanProbePassed(ctx)) {
 		return msg

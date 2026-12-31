@@ -340,6 +340,10 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 		PitfallsApplied: dedupAndTrim(p.ApplicablePitfalls),
 	}
 
+	// A legacy payload echo has no authority to request a new observation.
+	if _, err := types.RequestedCallerObservations(types.WriteRequestModel{RawRequest: currentObjective, Constraints: constraints}); err != nil {
+		return errResult(t.Name(), "emit_write_analysis rejected: "+err.Error()), nil
+	}
 	// §40.46: a NEW analyzer IR is the only lane that reinstates retired
 	// behavior-contract ids — the request itself changed, so the run's
 	// retirement ledger starts over.
@@ -486,7 +490,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 						"note":   map[string]any{"type": "string", "description": "Short quote of the user's wording, when applicable."},
 					},
 				},
-				"description": "User constraints and command citations. " + writeCommandOriginTeaching,
+				"description": "User constraints and command citations. " + writeCommandOriginTeaching + " " + types.WriteCallerObservationTeaching,
 			},
 			"command_invocations": writeRequestedInvocationsSchema(),
 			"expected_outcomes": map[string]any{

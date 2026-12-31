@@ -460,6 +460,10 @@ func BuildVerificationProofLedger(primaryPlan *ChangePlan, primaryReport *Change
 	for _, artifact := range unique {
 		out.addRequiredBehaviorContractLedgerItems(artifact.Plan, artifact.Report)
 	}
+	// The ordinary ledger takes the latest report per plan. A call count
+	// must instead see distinct processes across same-plan attempts.
+	out.Obligations = append(out.Obligations, callerObservationItems(primaryPlan, append(
+		[]VerificationProofArtifact{{Plan: primaryPlan, Report: primaryReport}}, artifacts...))...)
 	out.resolveHistoricalVerificationFailures(primaryPlan, primaryReport, unique)
 	out.resolveSuccessfulRunnerMissingEscalations(primaryReport)
 	out.resolveCumulativeChangedPathObligations(primaryPlan, primaryReport)

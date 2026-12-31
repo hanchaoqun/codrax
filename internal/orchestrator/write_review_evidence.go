@@ -102,6 +102,21 @@ func sameReviewDeclarations(owner, plan *types.ChangePlan) bool {
 
 func (o *Orchestrator) cumulativeReviewWork(run *types.WriteWorkflowRun, view *types.ChangePlan, report *types.ChangeReport, items []impactRepairQueueItem) []impactRepairQueueItem {
 	source := o.busCtx.Mutable.ChangePlan()
+	// A synthetic cumulative diff has neither the original request nor the
+	// authority to replay calls. Carry only still-missing observations from
+	// the durable owner of this exact applied tree and selected report.
+	if source != nil && source.WriteAnalysisIR != nil {
+		if selected, _ := types.RequestedCallerObservations(source.WriteAnalysisIR.Request); len(selected) != 0 {
+			owner := o.reviewSourceOwner(run, source, report, "passed")
+			if owner != nil && owner.ID == source.ID && reflect.DeepEqual(owner.WriteAnalysisIR, source.WriteAnalysisIR) {
+				for _, item := range verificationProofLedgerRepairQueueItems(owner, report) {
+					if item.Kind == "caller_observation" && impactRepairQueueItemRequiresFollowup(item) && slices.Contains(view.TargetPaths, item.Path) {
+						items = append(items, item)
+					}
+				}
+			}
+		}
+	}
 	if len(types.ChangePlanVerificationProjectTestObservations(source)) == 0 {
 		return o.reconcileCumulativeCommandRows(run, view, report, items)
 	}

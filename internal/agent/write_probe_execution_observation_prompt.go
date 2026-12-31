@@ -39,6 +39,9 @@ func buildWriteProbeExecutionObservationSection(ctx *types.AgentContext, consume
 			return ""
 		}
 		body := types.RenderVerificationProbeExecutionObservations(types.CurrentReportProbeExecutionObservations(report), false)
+		if observed := types.RenderCallerObservations(ctx.Mutable.ChangePlan(), report, false); observed != "" {
+			body = strings.TrimSpace(body + "\n\n" + observed)
+		}
 		var independent string
 		if consumer == types.WriteConsumerController {
 			independent = types.RenderIndependentCommandEvidence(ctx.Mutable.ChangePlan(), report, writeControllerContractGeneration(ctx).Contracts)

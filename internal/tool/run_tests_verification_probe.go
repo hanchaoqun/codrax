@@ -100,7 +100,9 @@ def write_result(outcome, exception="", exit_code=0, probe_top_level=False, miss
 try:
     source = base64.b64decode(encoded.encode("ascii")).decode("utf-8")
     ns = {"__name__": "__main__", "__file__": "<codrax_verification_probe>"}
-    exec(compile(source, "<codrax_verification_probe>", "exec"), ns, ns)
+    probe_code = compile(source, "<codrax_verification_probe>", "exec")
+    _codrax_target_observer.probe_code = probe_code
+    exec(probe_code, ns, ns)
 except AssertionError as exc:
     traceback.print_exc()
     write_result("assertion_failed", exc.__class__.__name__, 1)

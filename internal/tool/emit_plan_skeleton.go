@@ -259,11 +259,7 @@ func (t *EmitPlanSkeleton) Execute(ctx *types.BusContext, params json.RawMessage
 				Timestamp: time.Now(),
 			}, nil
 		}
-		summary := "emit_plan_skeleton rejected: changes[] cannot be empty — at least one FileChange metadata entry is required. " + emitPlanSkeletonSchemaReminder
-		if _, ok := activeProofFollowupWorkflowBatch(ctx.Mutable.WriteWorkflowRun()); ok {
-			summary = "emit_plan_skeleton rejected: this proof-follow-up batch has no source edit to apply; use verification_probes[] for the probe-only lane, or project_test_observations[] when the controller separately authorizes read-only existing-test registration. " + emitPlanSkeletonSchemaReminder
-		}
-		return rejectPlanToolResult(t.Name(), summary, planRepairPackFromReason(t.Name(), "changes_empty", summary, []string{"$.changes"}, nil)), nil
+		return rejectEmptyPlanChanges(ctx, t.Name(), len(probes) != 0), nil
 	}
 
 	// Convert to canonical FileChange shape with empty content
