@@ -61,7 +61,7 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (limit string, citeRows bool) {
 	const packetScope = " Retention is per view. Answers may show fewer rows."
 	const packetRange = " Only explicit full-scan ranges cover omitted rows."
-	const packetTiming = " Even repeated gaps cannot establish loss, fixed delay or added app RTT, or locate delay at capture point, link, intermediary, client, server, app or thread."
+	const packetTiming = " Record time differences neither imply missing packets nor locate delay at capture point, link, intermediary, client, server, app or thread. Even repeated gaps cannot establish loss, fixed delay or added app RTT."
 	switch u {
 	case runtimeMeasurementReferenceInventory:
 		switch view {
