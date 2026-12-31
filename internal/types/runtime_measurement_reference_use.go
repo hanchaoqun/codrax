@@ -59,14 +59,14 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 // The producer owns both the interpretation limit and the row-address
 // requirement. A single observation can expose different counting units.
 func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (limit string, citeRows bool) {
-	const packetScope = " Retention is per view. Answers may show fewer rows."
+	const packetScope = " Scanned, decoded, retained per query and shown can differ."
 	const packetRange = " Only explicit full-scan ranges cover omitted rows."
 	const packetTiming = " Record time differences neither imply missing packets nor locate delay at capture point, link, intermediary, client, server, app or thread. Even repeated gaps cannot establish loss, fixed delay or added app RTT."
 	switch u {
 	case runtimeMeasurementReferenceInventory:
 		switch view {
 		case RuntimeMeasurementSummary:
-			return "Whole capture totals cannot extend group lifetimes. Cite each operand from its own view: distribution for category counts, not totals or preview." + packetScope, true
+			return "Totals cannot extend group lifetimes. Cite each operand: distribution for protocol, decode or direction counts; summary for truncation." + packetScope, true
 		case RuntimeMeasurementDistribution:
 			return "Each dimension partitions the whole capture. Sum within one dimension only; never add protocol, decode and direction totals together." + packetScope, true
 		case RuntimeMeasurementMembers:
@@ -84,11 +84,12 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 	case runtimeMeasurementReferenceDNS:
 		return "Percentiles use all uniquely timed pairs, not the preview. No observed reply does not prove timeout or loss." + packetTiming + packetScope, true
 	case runtimeMeasurementReferenceTCPHandshakes:
+		const triples = " Handshakes, not initiator data. Cite packet_tcp_first_byte summary for post-open counts."
 		switch view {
 		case RuntimeMeasurementSummary:
-			return "Eligible SYN → SYN-ACK → ACK triples only. No unmatched-flow or failure census. Cite members for individual intervals." + packetRange + packetTiming + packetScope, true
+			return "Eligible SYN → SYN-ACK → ACK triples only. No unmatched-flow or failure census. Cite members for individual intervals." + triples + packetRange + packetTiming + packetScope, true
 		case RuntimeMeasurementMembers:
-			return "Retained in SYN packet order. Only SYN → third ACK spans all three packets." + packetTiming + packetScope, true
+			return "Retained in SYN packet order. Only SYN → third ACK spans all three packets." + triples + packetTiming + packetScope, true
 		}
 	case runtimeMeasurementReferenceTCPThroughput:
 		const scope = " First-seen bytes are not deliveries. Repeats cannot prove or exclude peer receipt. No link capacity or app throughput." + packetTiming
@@ -99,7 +100,7 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 			return "Three disjoint contributions per window. Use actual observed duration; missing rates are not zero." + scope + packetScope, true
 		}
 	case runtimeMeasurementReferenceTCPFirstByte:
-		const limit = " Stop each opening at close (inclusive), else capture end. Compare only rows with both intervals; different packets can tie. Payload, missing data and capture span do not prove app request, response or timeout."
+		const limit = " Cite this query's summary for exclusions and initiator data counts. Stop each opening at close (inclusive), else capture end. Compare only rows with both intervals; different packets can tie. Payload, missing data and capture span do not prove app request, response or timeout."
 		switch view {
 		case RuntimeMeasurementSummary:
 			return "All eligible openings. Count anchored points only; cite members for exceptions." + packetRange + limit + packetTiming + packetScope, true

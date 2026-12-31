@@ -21,7 +21,7 @@ import (
 
 // A complete file scan bounds the population, not the two later projections.
 // Keep this before member rows: even a fully retained query may clip in chat.
-const packetRetentionScope = "各视图独立统计，查询保留数只对应本视图明细。工具预览和答文可能只列出部分明细；未展示不代表原始抓包缺失。"
+const packetRetentionScope = "完整扫描不等于完整解码。查询保留及省略只计本次查询的明细，工具预览和答文可再缩减；未展示不代表原始抓包缺失。"
 const packetTimingScope = "包间时差只说明何时看到包，不能归因于采集点自身、链路、中间设备、客户端或服务端。重复出现也不证明固定延迟，不代表应用耗时或线程等待，不能叠加到应用往返时间。"
 const packetPublicationLimit = 64 << 10
 
@@ -316,6 +316,35 @@ func packetUint32(p *uint32) string {
 	return strconv.FormatUint(uint64(*p), 10)
 }
 
+// Decode is a partition of the scan, not of the retained rows. Only the
+// decoder's explicit status can place a record in a layer; protocol, frame
+// size and equal totals in other views are not interchangeable witnesses.
+func packetDecodeCoverage(p tracewire.PacketInventoryResult) string {
+	if p.Status != "complete" || p.PacketCount == 0 {
+		return ""
+	}
+	remaining := p.PacketCount
+	var transport, network, other uint64
+	for _, s := range p.DecodeStatuses {
+		if s.Count > remaining {
+			return ""
+		}
+		remaining -= s.Count
+		switch s.Label {
+		case "transport_header_decoded":
+			transport += s.Count
+		case "network_protocol_only":
+			network += s.Count
+		default:
+			other += s.Count
+		}
+	}
+	if remaining != 0 {
+		return ""
+	}
+	return fmt.Sprintf("全件按解码状态：解至传输层头 %d 条，仅识别网络协议 %d 条，其他解码状态 %d 条。不代表解出应用内容。", transport, network, other)
+}
+
 func packetInventoryPublication(r types.ObservationRecord, p tracewire.PacketInventoryResult, preview io.Writer) types.RuntimeMeasurementPublication {
 	notes := []string{"来源：" + p.SourcePath, fmt.Sprintf("完整文件扫描得到%d条包记录；查询保留明细%d条，省略%d条。完整记录扫描不证明抓包未丢包或业务网络活动完整。", p.PacketCount, len(p.Members), p.OmittedPackets), "时间为PCAP原生epoch秒，精度=" + p.Header.Resolution + "；不映射到Trace调度时间窗。时间范围是记录观察范围，不是用户查询窗或响应耗时。", "captured为记录中保留的帧字节，original为记录报告的原始帧字节；不相加，不等于传输层payload、应用字节、硬件带宽或线程等待。", "协议按已观察头字段解码；未知/截断保留，分片不猜端口；方向仅Linux cooked记录类型证明，Ethernet方向未知。每条ordinal/byte_offset独立，重复字节不去重。接口索引不是进程或线程身份。"}
 	notes = append(notes, packetRetentionScope, fmt.Sprintf("每条记录最多解码前%d字节；解码前缀受限与原始抓包截断分别记录，不把未读取的payload解释为零或完整协议内容。", pcapinput.PacketPrefixBytes))
@@ -345,16 +374,34 @@ func packetInventoryPublication(r types.ObservationRecord, p tracewire.PacketInv
 	out := types.RuntimeMeasurementPublication{Version: 1, ObservationID: r.ID, Source: r.SourceRef, Tables: []types.RuntimeMeasurementTable{summary, members, distribution}}
 	if p.Status == "complete" && p.TruncatedPackets <= p.PacketCount {
 		split := fmt.Sprintf("全件清点：查询保留 %d/%d 条，省略 %d 条。采集截断 %d 条，未截断 %d 条。采集截断指 captured 小于 original，与解码前缀受限、查询省略无关。", len(p.Members), p.PacketCount, p.OmittedPackets, p.TruncatedPackets, p.PacketCount-p.TruncatedPackets)
+		if len(p.DecodeStatuses) != 0 {
+			split += "解码状态见分类表，不能从记录总数或未截断数推算。"
+		}
 		if addPacketGroupNotes(out, 0, 1, []string{split}) {
 			fmt.Fprintln(preview, split)
+		}
+	}
+	if split := packetDecodeCoverage(p); split != "" {
+		classification := &out.Tables[2]
+		classification.Notes = append(distribution.Notes, split)
+		if fitsPacketPublication(out) {
+			fmt.Fprintln(preview, split)
+		} else {
+			classification.Notes = distribution.Notes
 		}
 	}
 	return out
 }
 
-// Bind one keyed note per complete group of consecutive producer rows.
 // Reserve the longer payload path for the pending preview ref. Optional
 // annotations must never displace original rows or weaken the final bound.
+func fitsPacketPublication(p types.RuntimeMeasurementPublication) bool {
+	p.Source.RawRef = p.Source.PayloadRef
+	b, err := json.Marshal(p)
+	return err == nil && len(b) <= packetPublicationLimit
+}
+
+// Bind one keyed note per complete group of consecutive producer rows.
 func addPacketGroupNotes(p types.RuntimeMeasurementPublication, index, groupSize int, notes []string) bool {
 	t := &p.Tables[index]
 	if groupSize < 1 || len(notes) == 0 || len(notes)*groupSize != len(t.Rows) || len(t.RowNoteIndices) != 0 {
@@ -369,8 +416,7 @@ func addPacketGroupNotes(p types.RuntimeMeasurementPublication, index, groupSize
 			t.RowNoteIndices = append(t.RowNoteIndices, slot)
 		}
 	}
-	p.Source.RawRef = p.Source.PayloadRef
-	if b, err := json.Marshal(p); err != nil || len(b) > packetPublicationLimit {
+	if !fitsPacketPublication(p) {
 		*t = plain
 		return false
 	}

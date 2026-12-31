@@ -42,7 +42,7 @@ func packetFirstByteCoverage(p pcapinput.TCPFirstByteResult) string {
 
 func (u packetDurationUnit) packetTCPFirstBytePublication(r types.ObservationRecord, p pcapinput.TCPFirstByteResult) types.RuntimeMeasurementPublication {
 	notes := []string{"来源：" + r.SourceRef.Path,
-		"按唯一建连观察至关闭包（含）或采集结束。数据指 TCP 载荷，不证明应用请求或响应。从发起首数据包起分别计至随后首个反向数据包和偏移 0 的反向流起点。起点若在发起前已见，不计起点间隔。未见不代表超时；等时不等于同包。" + packetFirstByteCoverage(p),
+		"按唯一建连观察至关闭包（含）或采集结束。排除、可用开局及发起方数据组数以首见汇总为准，不能用握手数替代。数据指 TCP 载荷，不证明应用请求或响应。从发起首数据包起分别计至随后首个反向数据包和偏移 0 的反向流起点。起点若在发起前已见，不计起点间隔。未见不代表超时；等时不等于同包。" + packetFirstByteCoverage(p),
 		packetRetentionScope, packetTimingScope}
 	summary := types.RuntimeMeasurementTable{
 		ObservationID: r.ID, View: types.RuntimeMeasurementSummary, DefaultPresentation: true, Label: "TCP 建连后的数据首见统计",

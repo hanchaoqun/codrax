@@ -95,7 +95,7 @@ func capabilityMetricDescriptors() []MetricCapability {
 		}, r("", nil, "", "Classic PCAP 2.4, stable read-only generation and complete framing; source/path, optional packet_target_ip and preview limit. Group memory budget and malformed tails return partial and no complete native receipt. Explicit source/epoch/interface/VLAN/IP/protocol/endpoint identity prevents cross-domain merging."), PacketFlowsTeaching),
 		m(ViewPacketInventory, "Classic PCAP packet-record census and native epoch-clock observations.", []CapabilityOutput{
 			o("packet_inventory", "packet_count truncated_packets out_of_order_packets", "count", "entire scanned file record population when status=complete; partial is only a valid-record prefix, not a completed census"),
-			o("packet_inventory", "omitted_packets", "count", "member-preview omissions only; limit never changes the scanned aggregate population"),
+			o("packet_inventory", "omitted_packets", "count", "query omissions only; limit never changes the scanned aggregate population. Tool preview and answer may show fewer records"),
 			o("packet_inventory", "source_bytes captured_bytes original_bytes", "bytes", "separate file size, captured frame-byte sum and source-reported original frame-byte sum; never add these quantities or treat them as application bytes"),
 			o("packet_inventory.header", "snaplen_bytes", "bytes", "capture header maximum retained packet length; not a measured packet size or bandwidth"),
 			o("packet_inventory.header", "link_type link_type_word", "identifier", "decoded link type and original header word; neither is a scheduler or hardware identity"),
@@ -104,7 +104,7 @@ func capabilityMetricDescriptors() []MetricCapability {
 			o("packet_inventory.min_timestamp", "epoch_seconds", "epoch seconds", "earliest observed native record time across the scanned population, not a requested query window"),
 			o("packet_inventory.max_timestamp", "epoch_seconds", "epoch seconds", "latest observed native record time across the scanned population, not capture duration or response latency"),
 			o("packet_inventory.protocols", "count", "count", "complete population per decoded protocol when status=complete; unknown remains an explicit class"),
-			o("packet_inventory.decode_statuses", "count", "count", "same packet population grouped independently by decoding status; do not add across classification dimensions"),
+			o("packet_inventory.decode_statuses", "count", "count", "same packet population grouped independently by decoding status; do not add across classification dimensions. A complete scan does not imply all transport headers decoded"),
 			o("packet_inventory.directions", "count", "count", "same packet population grouped independently by explicit Linux cooked packet type or unknown direction"),
 			o("packet_inventory.members", "ordinal", "identifier", "bounded source-record preview; ordinal plus file offset identifies a record, not a thread or flow"),
 			o("packet_inventory.members", "file_offset captured_bytes original_bytes", "bytes", "source-record byte coordinate and independent frame lengths; preview values do not replace complete aggregate counts"),

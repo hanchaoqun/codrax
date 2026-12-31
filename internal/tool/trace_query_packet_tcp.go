@@ -48,7 +48,7 @@ func packetTCPHandshakesPublication(r types.ObservationRecord, p pcapinput.TCPHa
 }
 
 func (u packetDurationUnit) packetTCPHandshakesPublication(r types.ObservationRecord, p pcapinput.TCPHandshakesResult) types.RuntimeMeasurementPublication {
-	const scope = "按采集接口和双向端点核对序号与确认号，仅统计同一流内唯一发起、连续匹配的 SYN、反向 SYN-ACK 和第三包 ACK。组数不代表服务端数量；不能按包号把中间包归入同一流。未入选不代表连接失败；本视图不统计未配对流的数量或占比。"
+	const scope = "按采集接口和双向端点核对序号与确认号，仅统计同一流内唯一发起、连续匹配的 SYN、反向 SYN-ACK 和第三包 ACK。握手组数不能代替发起方数据组数，也不代表服务端数量；不能按包号把中间包归入同一流。未入选不代表连接失败；本视图不统计未配对流的数量或占比。"
 	notes := []string{"来源：" + r.SourceRef.Path, scope, packetRetentionScope, packetTimingScope}
 	summary := types.RuntimeMeasurementTable{
 		ObservationID: r.ID, View: types.RuntimeMeasurementSummary, DefaultPresentation: true,
