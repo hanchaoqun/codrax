@@ -68,7 +68,9 @@ func bindPublishedInvestigationRows(h *types.InvestigationNativeFactHandoff, con
 // original ordinals. Count absent expanded units, not compression savings.
 func extendInvestigationPreview(p investigationInterpretationPreview, h *types.InvestigationNativeFactHandoff, contexts map[int][]investigationNativeReferenceContext, facts boundedInvestigationFactSources, twins map[string]string, published investigationViewPublications, headerBudget, bodyBudget int) (string, investigationInterpretationPreview) {
 	n := len(h.InterpretationUnits)
-	if n < 2 || len(p.unitBytes) != n || len(facts) == 0 || h.InterpretationRole != types.InvestigationIndependentAnalysis {
+	// nil is outside bounded-fact scope. A non-nil empty set may still
+	// have current raw rows, but cannot authorize general fact compaction.
+	if n < 2 || len(p.unitBytes) != n || facts == nil || p.sanitized || h.InterpretationRole != types.InvestigationIndependentAnalysis {
 		return "", p
 	}
 	set := bindPublishedInvestigationRows(h, contexts, facts, twins, published)
@@ -82,27 +84,43 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 		omitted -= p.unitBytes[i]
 	}
 	var header string
-	try := func(at, i int, reuseGroups bool) {
-		next := slices.Insert(slices.Clone(ordinals), at, i)
+	try := func(reuseGroups bool, add ...int) {
+		next, remaining := slices.Clone(ordinals), omitted
+		for _, i := range add {
+			if at, present := slices.BinarySearch(next, i); !present {
+				next = slices.Insert(next, at, i)
+				remaining -= p.unitBytes[i]
+			}
+		}
+		if len(next) == len(ordinals) {
+			return
+		}
 		var notice string
 		if len(next) < n {
-			notice = "\n" + investigationOmissionNotice("declared units", n, next, omitted-p.unitBytes[i])
+			notice = "\n" + investigationOmissionNotice("declared units", n, next, remaining)
 		}
 		lead, body, ok := set.encodeRows(next, min(headerBudget, overhead-len(notice)), bodyBudget, reuseGroups)
 		if ok {
 			header, ordinals = lead, next
-			omitted -= p.unitBytes[i]
+			omitted = remaining
 			p.shown, p.text, p.publishedBytes, p.contextOmittedUnits = ordinals, body+notice, len(body), 0
 			p.partial = len(next) < n
 		}
 	}
+	// Charge the complete partition together, retaining every already
+	// visible unit. An individual segment is not an all-rows citation.
+	for _, partition := range set.completeRowPartitions() {
+		try(false, partition...)
+	}
+	if len(facts) == 0 {
+		return header, p
+	}
 	for _, addressed := range []bool{true, false} {
 		for i, unit := range set.units {
-			at, already := slices.BinarySearch(ordinals, i)
-			if already || addressed != (len(unit.NativeRefs) > 0) || len(unit.Text) > bodyBudget {
+			if addressed != (len(unit.NativeRefs) > 0) || len(unit.Text) > bodyBudget {
 				continue
 			}
-			try(at, i, false)
+			try(false, i)
 		}
 	}
 	// Only extend the successful selection. Favor new published rows over
@@ -110,8 +128,7 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 	// Stable ties and final output both follow original source order.
 	if len(set.units) == n && len(ordinals) < n {
 		for _, i := range set.additionalRowOrder(ordinals, bodyBudget) {
-			at, _ := slices.BinarySearch(ordinals, i)
-			try(at, i, true)
+			try(true, i)
 		}
 	}
 	// A successful extension can still leave only isolated summaries.
@@ -128,8 +145,7 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 	original, incumbent := p, header
 	header, ordinals, omitted = "", nil, p.totalBytes
 	for _, i := range set.additionalRowOrder(nil, bodyBudget) {
-		at, _ := slices.BinarySearch(ordinals, i)
-		try(at, i, true)
+		try(true, i)
 	}
 	candidate := set.coverage(ordinals)
 	if !candidate.improves(current) {
@@ -151,6 +167,50 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 type investigationPublishedRow struct {
 	investigationOfferedView
 	index int
+}
+
+// Reuse the already supplied table only for a disjoint cover of its
+// retained rows. Never infer the denominator from the largest citation.
+// Preserve source order for ties and leave each unit's row order intact.
+func (set publishedInvestigationRows) completeRowPartitions() [][]int {
+	type partition struct {
+		size    int
+		rows    map[int]bool
+		units   []int
+		invalid bool
+	}
+	byView := map[investigationOfferedView]*partition{}
+	var order []*partition
+	for i, unit := range set.units {
+		for j, ref := range unit.NativeRefs {
+			c := set.contexts[i][j]
+			key := investigationOfferedView{ref.ObservationID, ref.View}
+			p := byView[key]
+			if p == nil {
+				p = &partition{size: c.retainedRowCount, rows: make(map[int]bool)}
+				byView[key] = p
+				order = append(order, p)
+			}
+			if !c.publishedInRequest || c.retainedRowCount != p.size || p.size <= types.MaxInvestigationNativeRowIndices {
+				p.invalid = true
+				continue
+			}
+			p.units = append(p.units, i)
+			for _, r := range ref.RowIndices {
+				if r < 0 || r >= p.size || p.rows[r] {
+					p.invalid = true
+				}
+				p.rows[r] = true
+			}
+		}
+	}
+	var result [][]int
+	for _, p := range order {
+		if !p.invalid && len(p.units) >= 2 && len(p.rows) == p.size {
+			result = append(result, p.units)
+		}
+	}
+	return result
 }
 
 type investigationRowCoverage struct {

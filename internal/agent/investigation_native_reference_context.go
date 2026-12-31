@@ -40,6 +40,7 @@ type investigationNativeReferenceContext struct {
 	ScopeDetailsOmitted bool   `json:"scope_details_omitted,omitempty"`
 	requireCitedRows    bool
 	publishedInRequest  bool
+	retainedRowCount    int // producer's table before projecting the cited subset
 	// Optional whole producer-authored cores, never guessed from prose.
 	// Kept in exactly the reference's row order, like RowDetails.
 	rowDetailCores []string
@@ -140,6 +141,7 @@ func investigationNativeReferenceContexts(h *types.InvestigationNativeFactHandof
 			}
 			index := j
 			context.ReferenceIndex = &index
+			context.retainedRowCount = len(table.Rows)
 			// A citation can reorder or omit rows. Only its original indices
 			// determine the row roles; never apply the table split to a subset.
 			context.Grouping = nil

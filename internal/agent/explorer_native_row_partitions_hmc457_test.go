@@ -97,7 +97,8 @@ func TestHMC457WholeRowPartitionsOnlyWithSpareBudget(t *testing.T) {
 	}
 }
 
-func TestHMC457RealPacketRowPartitions(t *testing.T) {
+func packetRowPartitionContext(t *testing.T, queries ...string) (*types.AgentContext, []types.ToolResult) {
+	t.Helper()
 	path := os.Getenv("CODRAX_HMC_REAL_DNS_PCAP")
 	if path == "" {
 		t.Skip("requires reference PCAP")
@@ -114,11 +115,7 @@ func TestHMC457RealPacketRowPartitions(t *testing.T) {
 	// Replay all three selectors from the failing turn. A schema hint must
 	// follow the selected view, not every table under the same source.
 	var results []types.ToolResult
-	for _, query := range []string{
-		`{"view":"packet_inventory","source":"attached_trace","limit":10}`,
-		`{"view":"packet_tcp_overlaps","source":"attached_trace","limit":64}`,
-		`{"view":"packet_tcp_handshakes","source":"attached_trace","limit":20}`,
-	} {
+	for _, query := range queries {
 		r, err := reg.Execute(bus, "trace_query", json.RawMessage(query))
 		if err != nil || !r.Success || len(r.Observations) != 1 {
 			t.Fatal(err, r.Summary)
@@ -127,6 +124,16 @@ func TestHMC457RealPacketRowPartitions(t *testing.T) {
 		results = append(results, r)
 	}
 	ctx.Mutable.SetTurnAArtifacts(types.TurnAArtifacts{ToolResults: results})
+	return ctx, results
+}
+
+func TestHMC457RealPacketRowPartitions(t *testing.T) {
+	ctx, results := packetRowPartitionContext(t,
+		`{"view":"packet_inventory","source":"attached_trace","limit":10}`,
+		`{"view":"packet_tcp_overlaps","source":"attached_trace","limit":64}`,
+		`{"view":"packet_tcp_handshakes","source":"attached_trace","limit":20}`,
+	)
+	bus := types.ToolBusContext(ctx, types.AgentExplorer)
 	id := results[1].Observations[0].ID
 	lists := hmc457Partitions(t, captureExplorerNativeReferenceItems(t, ctx.ShallowClone()), id, 35, true)
 	ref := func(rows []int) types.InvestigationNativeRowReference {
