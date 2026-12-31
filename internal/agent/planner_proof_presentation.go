@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hanchaoqun/codrax/internal/tool"
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
@@ -12,6 +13,7 @@ import (
 type plannerProofPresentation struct {
 	batch *types.WriteWorkflowBatch
 	grant *types.NativeTestRegistrationAuthorization
+	spent map[string]bool
 }
 
 // nil preserves ordinary implementation planning. For an already-applied
@@ -34,7 +36,7 @@ func plannerMissingCallerTargets(ctx *types.AgentContext) map[string]bool {
 	missing := map[string]bool{}
 	if !proof.grant.AssertionRepairOnly() {
 		for _, row := range proof.batch.SuccessCriteria {
-			if target, ok := types.ParseProofCallerCriterion(row); ok {
+			if target, ok := types.ParseProofCallerCriterion(row); ok && !proof.spent[target] {
 				missing[target] = true
 			}
 		}
@@ -68,7 +70,14 @@ func currentPlannerProofPresentation(ctx *types.AgentContext, run *types.WriteWo
 	if batch == nil {
 		return nil
 	}
-	return &plannerProofPresentation{batch: batch, grant: plannerNativeRegistrationFor(ctx, run)}
+	v := &plannerProofPresentation{batch: batch, grant: plannerNativeRegistrationFor(ctx, run)}
+	for _, c := range tool.SpentProofCallers(types.ToolBusContext(ctx, ctx.AgentName)) {
+		if v.spent == nil {
+			v.spent = make(map[string]bool)
+		}
+		v.spent[c.Target] = true
+	}
+	return v
 }
 
 func (v *plannerProofPresentation) ownsCriterion(row string) bool {
@@ -100,6 +109,11 @@ func (v *plannerProofPresentation) reviewedAssertionsVisible() bool {
 // or probe-only row keeps its original wording. No task or answer prose is
 // read, and this projection is never consumed by a validation gate.
 func (v *plannerProofPresentation) criterion(row string) string {
+	if v != nil && len(v.spent) > 0 {
+		if target, ok := types.ParseProofCallerCriterion(row); ok && v.spent[target] {
+			return "Call already observed for " + target + ". Do not replay. Check assertion evidence separately."
+		}
+	}
 	if v == nil || v.grant == nil {
 		return row
 	}

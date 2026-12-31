@@ -102,6 +102,23 @@ func ProofFollowupSource(run *types.WriteWorkflowRun, batch types.WriteWorkflowB
 	return requestedFrom(run, batch, proofRequested)
 }
 
+// AddressedProofSource requires a controller-issued target at every hop.
+// Legacy receipts remain useful for accounting but cannot bind an execution
+// restriction to a particular new draft. Use the same conflict and ownership
+// rules as proof review, including the optional verify-only parent.
+func AddressedProofSource(run *types.WriteWorkflowRun, batch types.WriteWorkflowBatch) (string, bool) {
+	if run == nil || !isControllerProofPurpose(batch.Purpose) {
+		return "", false
+	}
+	view := types.WriteWorkflowRun{Batches: run.Batches}
+	for _, e := range run.ProgressLedger {
+		if strings.TrimSpace(e.FollowupBatchID) != "" {
+			view.ProgressLedger = append(view.ProgressLedger, e)
+		}
+	}
+	return ProofFollowupSource(&view, batch)
+}
+
 // Keep the historical, conservative write restriction even when a receipt
 // is incomplete or addressed elsewhere. This predicate can only lock fields.
 func FollowupMetadataProtected(run *types.WriteWorkflowRun, batch types.WriteWorkflowBatch) bool {

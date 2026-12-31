@@ -155,20 +155,20 @@ func tallyCallerProcesses(d VerificationDeliverySnapshot, a VerificationProofArt
 	}
 }
 
-// A requested observation is independent of assertion quality. Only a
-// current delivery's actual process may discharge it, not a prediction,
-// registered test, printed constant, or a receipt from a different edit.
-func callerObservationItems(plan *ChangePlan, artifacts []VerificationProofArtifact, history VerificationCallerHistory) []VerificationProofLedgerItem {
+// One physical invocation inventory feeds both the proof ledger and the
+// deny-only caller budget. Missing attempts withhold proof, but do not
+// refund a known call from an independent, nonconflicting receipt.
+func callerInventory(plan *ChangePlan, artifacts []VerificationProofArtifact, history VerificationCallerHistory) ([]CallerObservation, map[string]*callerTally) {
 	if plan == nil || plan.WriteAnalysisIR == nil {
-		return nil
+		return nil, nil
 	}
 	selected, err := RequestedCallerObservations(plan.WriteAnalysisIR.Request)
 	if err != nil || len(selected) == 0 {
-		return nil
+		return nil, nil
 	}
 	delivery, ok := ResolveVerificationDelivery(plan)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	calls := map[string]*callerTally{}
 	for _, s := range selected {
@@ -184,7 +184,7 @@ func callerObservationItems(plan *ChangePlan, artifacts []VerificationProofArtif
 		tallyCallerProcesses(delivery, a, false, calls)
 	}
 	tallyAdditionalCalls(delivery, calls, history.Planner, "")
-	var rows []VerificationProofLedgerItem
+	var eligible []CallerObservation
 	for _, s := range selected {
 		// Never expand a slice's authorized paths from free-form constraints.
 		included := false
@@ -196,6 +196,24 @@ func callerObservationItems(plan *ChangePlan, artifacts []VerificationProofArtif
 		if !included {
 			continue
 		}
+		eligible = append(eligible, s)
+		t := calls[s.Target]
+		for id, binding := range t.expected {
+			if p, found := t.processes[id]; !found || p.binding != binding {
+				t.conflict = true
+			}
+		}
+	}
+	return eligible, calls
+}
+
+// A requested observation is independent of assertion quality. Only a
+// current delivery's actual process may discharge it, not a prediction,
+// registered test, printed constant, or a receipt from a different edit.
+func callerObservationItems(plan *ChangePlan, artifacts []VerificationProofArtifact, history VerificationCallerHistory) []VerificationProofLedgerItem {
+	selected, calls := callerInventory(plan, artifacts, history)
+	var rows []VerificationProofLedgerItem
+	for _, s := range selected {
 		row := VerificationProofLedgerItem{
 			ID: "caller:" + s.Target, Kind: "caller_observation", Source: "verification_probe",
 			PlanID: plan.ID, Path: s.Path, Status: VerificationProofLedgerItemMissing,
@@ -203,11 +221,6 @@ func callerObservationItems(plan *ChangePlan, artifacts []VerificationProofArtif
 			Detail:     "Directly import and call once in a Python probe; report the observed return. Do not invent an expected value.",
 		}
 		t := calls[s.Target]
-		for id, binding := range t.expected {
-			if p, found := t.processes[id]; !found || p.binding != binding {
-				t.conflict = true
-			}
-		}
 		switch {
 		case history.Incomplete || t.conflict || t.missingCount:
 			row.Status, row.ReasonCode, row.Detail = VerificationProofLedgerItemUnverified, "caller_history_incomplete", "Incomplete or conflicting execution receipts; do not repeat automatically."
@@ -232,6 +245,20 @@ func callerObservationItems(plan *ChangePlan, artifacts []VerificationProofArtif
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// SpentCallerObservations is a restriction only. Reuse the ledger's physical
+// process tally across all channels, not a probe ID or an assertion result.
+// An unknown count is not a positive measurement.
+func SpentCallerObservations(plan *ChangePlan, history VerificationCallerHistory) []CallerObservation {
+	selected, calls := callerInventory(plan, nil, history)
+	var spent []CallerObservation
+	for _, c := range selected {
+		if t := calls[c.Target]; !t.conflict && t.count > 0 {
+			spent = append(spent, c)
+		}
+	}
+	return spent
 }
 
 func RenderCallerObservations(plan *ChangePlan, report *ChangeReport, zh bool) string {

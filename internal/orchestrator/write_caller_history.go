@@ -33,6 +33,33 @@ func (o *Orchestrator) controllerCallerHistory(mu *types.MutableState) *types.Ve
 	return &history
 }
 
+// A proof batch may change plan IDs, but it cannot purchase a new direct
+// call. Resolve the producer through the controller's addressed request,
+// not the draft being proposed, a verification-only parent, or a name.
+func (o *Orchestrator) withProofCallerBudget(ctx context.Context, run *types.WriteWorkflowRun) context.Context {
+	active, ok := activeWorkflowBatch(run)
+	if !ok {
+		return ctx
+	}
+	id, issued := writeflow.AddressedProofSource(run, active)
+	if !issued {
+		return ctx
+	}
+	owner := activeWorkflowBatchForUpdate(run, id)
+	if owner == nil || owner.Status != types.WriteWorkflowBatchComplete || owner.PlanID == "" {
+		return ctx
+	}
+	source := o.loadDurablePlanArtifact(owner.PlanID)
+	d, valid := verificationSourcePlanDelivery(source)
+	if !valid || !d.Valid() || source.ID != owner.PlanID || source.WorktreePath != o.busCtx.RepoRoot || source.WriteAnalysisIR == nil {
+		return ctx
+	}
+	if selected, _ := types.RequestedCallerObservations(source.WriteAnalysisIR.Request); len(selected) == 0 {
+		return ctx
+	}
+	return tool.WithProofCallerBudget(ctx, run.RunID, active.ID, source, o.callerHistory(run, source))
+}
+
 // A follow-up may review the original producer's live grant once, never a
 // cache reconstructed from a persisted report. The intervening review is
 // not itself the owner, and a new verification must not inherit via a retry.

@@ -237,6 +237,9 @@ func (t *EmitPlanSkeleton) Execute(ctx *types.BusContext, params json.RawMessage
 				return rejectPlanToolResult(t.Name(), "emit_plan_skeleton rejected: "+rej, planRepairPackFromReason(t.Name(), reason, rej, fields, nil)), nil
 			}
 			enrichVerificationProbeRefs(ctx.RepoRoot, plan)
+			if rej := rejectSpentCaller(ctx, t.Name(), plan.VerificationProbes); rej != nil {
+				return *rej, nil
+			}
 			if rej := validateSourceFreeProofProbeTargetLanguageCompatibility(plan.TargetPaths, plan.VerificationProbes); rej != "" {
 				pack := planRepairPackFromReason(t.Name(), "verification_probe_target_language_mismatch", rej, []string{"$.verification_probes[].language"}, plan.TargetPaths)
 				return rejectPlanToolResult(t.Name(), "emit_plan_skeleton rejected: "+rej, pack), nil

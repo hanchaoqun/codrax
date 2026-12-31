@@ -435,6 +435,7 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 		surfaceCopy.Candidates = append([]types.TestSurfaceCandidate(nil), surface.Candidates...)
 		report.TestSurface = &surfaceCopy
 		report.ExecutedCommands = append([]types.ExecutedCommand(nil), executedCmds...)
+		retainCallerBudgetGap(report)
 		report.ExistingTestExecutions = append([]types.ExistingTestExecutionReceipt(nil), existingTestExecutions...)
 		// Native method citations use the full current-execution receipt
 		// join while building confidence, before the usual final channel stamp.

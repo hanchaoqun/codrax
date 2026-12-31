@@ -1314,6 +1314,9 @@ func (o *Orchestrator) runControllerPlanBatch(batch *writeflow.WriteBatchPlan, s
 		return fmt.Errorf("write controller plan batch missing context")
 	}
 	mu := o.busCtx.Mutable
+	previous := o.busCtx.Ctx
+	defer func() { o.busCtx.Ctx = previous }()
+	o.busCtx.Ctx = o.withProofCallerBudget(o.busCtx.Context(), mu.WriteWorkflowRun())
 	mu.SetPlannerCallerSource(mu.ChangePlan())
 	defer mu.SetPlannerCallerSource(nil)
 	resultScope := newControllerPlanResultScope(o.busCtx.Mutable, batch)
@@ -3706,6 +3709,7 @@ func (o *Orchestrator) runControllerVerifyBatch(stepsUsed *int) error {
 	previous := o.busCtx.Ctx
 	defer func() { o.busCtx.Ctx = previous }()
 	o.busCtx.Ctx = o.verificationReviewContext(o.busCtx.Context(), o.busCtx.Mutable.WriteWorkflowRun(), o.busCtx.Mutable.ChangePlan(), prior)
+	o.busCtx.Ctx = o.withProofCallerBudget(o.busCtx.Context(), o.busCtx.Mutable.WriteWorkflowRun())
 	_, err := o.runControllerWriteStage(types.StageVerify, stepsUsed)
 	if err != nil {
 		o.probeReviewSource = nil

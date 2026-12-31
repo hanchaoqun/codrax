@@ -249,6 +249,7 @@ func runPlanVerificationProbes(ctx *types.BusContext, source string) (*verificat
 	)
 	review := claimProbeReview(ctx, source)
 	reviewedBaselines := make(map[string]types.ExecutedCommand)
+	blocked := 0
 	for _, probe := range probes {
 		res, mismatch := verificationProbeLanguageTargetMismatchResult(ctx, plan, probe, source)
 		if !mismatch {
@@ -259,6 +260,9 @@ func runPlanVerificationProbes(ctx *types.BusContext, source string) (*verificat
 			}
 		}
 		retainVerificationProbeExecutionOutput(ctx, plan.ID, probe, &res)
+		if res.Report.FailureReasonCode == callerBudgetConsumed {
+			blocked++
+		}
 		observations = types.MergeVerificationProbeExecutionObservations(observations, res.ExecutionObservations)
 		results = append(results, res.Report.TestResults...)
 		diags = append(diags, res.Report.VerificationDiagnostics...)
@@ -314,6 +318,11 @@ func runPlanVerificationProbes(ctx *types.BusContext, source string) (*verificat
 				break
 			}
 		}
+	}
+	if blocked > 0 && blocked == countFailed(results) && failureKind == types.FailureKindTestsFailed {
+		// No comparator ran for a blocked probe. Preserve real failures,
+		// but don't invent an assertion failure on a no-suite worktree.
+		failureKind, failureReasonCode = types.FailureKindVerificationIncomplete, callerBudgetConsumed
 	}
 	if !passed && failureKind == types.FailureKindTestsFailed {
 		observed := modelProbeComparatorDiagnostics(results, source)
@@ -553,6 +562,15 @@ func runSingleVerificationProbe(ctx *types.BusContext, probe types.VerificationP
 	}
 	switch lang {
 	case "python":
+		if source != verificationProbeBaselineSource {
+			if detail := spentCallerConflict(ctx, probe); detail != "" {
+				blocked := verificationProbeConfigError(id, lang, rel, source, detail)
+				blocked.Commands[0].ReasonCode = callerBudgetConsumed
+				blocked.Report.FailureKind = types.FailureKindVerificationIncomplete
+				blocked.Report.FailureReasonCode = callerBudgetConsumed
+				return blocked
+			}
+		}
 		return runPythonVerificationProbe(ctx, probe, id, wd, rel, source)
 	case "javascript":
 		return runJavaScriptVerificationProbe(ctx, probe, id, wd, rel, source)
