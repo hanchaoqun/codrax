@@ -43,6 +43,35 @@ func answerDocEventSelectorTeaching(rowsListed bool) string {
 	return text + "- This request lists no event row IDs, so event_selection takes no row_ids: omit row_ids to select every retained row, or use group_by to count the retained rows by a field. Never invent row IDs or reconstruct unseen values. Each scope_ref resolves an exact note below and applies only to the table referencing it; shared text never merges sources, windows or populations.\n"
 }
 
+// Disambiguate competing column layouts next to the selector, without
+// collapsing measurements, inferring equal populations, or asking for an
+// automatic table. Only a current, independently bound inspection can mark
+// its own rows. Neither query order nor a shared title selects a winner.
+func differingInvestigationColumns(choices []types.RuntimeMeasurementTable, inspected map[investigationOfferedView]bool) map[investigationOfferedView]bool {
+	var marked map[investigationOfferedView]bool
+	for _, t := range choices {
+		k := investigationOfferedView{t.ObservationID, t.View}
+		if !inspected[k] {
+			continue
+		}
+		for _, other := range choices {
+			if t.View != other.View || t.Label != other.Label || slices.Equal(t.Columns, other.Columns) {
+				continue
+			}
+			basis, current := t.NativeSourceTitleBasis()
+			peer, ok := other.NativeSourceTitleBasis()
+			if current && ok && basis.QuerySourceVersion != "" && basis == peer {
+				if marked == nil {
+					marked = make(map[investigationOfferedView]bool)
+				}
+				marked[k] = true
+				break
+			}
+		}
+	}
+	return marked
+}
+
 func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publications ...*answerDocNativePresentationReceipt) (forms answerDocMeasurementChoiceForms) {
 	teachingAt := -1
 	defer func() {
@@ -146,16 +175,23 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 	var groupHandoff *types.InvestigationNativeFactHandoff
 	var rosterOrder []investigationOfferedView
 	groupReuse := map[investigationOfferedView]string{}
-	if grouped && ctx.Mutable != nil {
+	var investigated map[investigationOfferedView]bool
+	if ctx.Mutable != nil && (grouped || len(choices) > 1) {
 		h := ctx.Mutable.AcceptedInvestigationNativeFactHandoff()
 		if selected, ok := types.BindInvestigationNativeFactHandoff(h, view.RuntimeMeasurementContract); ok {
-			groupHandoff = h
+			inspected := make(map[investigationOfferedView]bool, len(selected))
+			if grouped {
+				groupHandoff = h
+			}
 			for _, r := range selected {
-				if r.BoundTable.Grouping != nil {
-					id, kind := view.RuntimeMeasurementContract.OfferedSelector(r.ObservationID, r.View)
-					groupRoles[investigationOfferedView{id, kind}] = "inspection"
+				id, kind := view.RuntimeMeasurementContract.OfferedSelector(r.ObservationID, r.View)
+				k := investigationOfferedView{id, kind}
+				inspected[k] = true
+				if grouped && r.BoundTable.Grouping != nil {
+					groupRoles[k] = "inspection"
 				}
 			}
+			investigated = differingInvestigationColumns(choices, inspected)
 		}
 	}
 	if selected := investigationRosterSelections(ctx, view); len(selected) != 0 {
@@ -260,6 +296,9 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 		table := choices[i]
 		writtenNotes := map[string]bool{}
 		sourceTitle := sourcePresentations.selectorWithIdentity(&b, table, ctx.AnswerRequestIdentity)
+		if investigated[investigationOfferedView{table.ObservationID, table.View}] {
+			sourceTitle += "; investigation_choice: use these columns and units for its cited rows"
+		}
 		if automatic[table.ObservationID+"\x00"+string(table.View)] {
 			sourceTitle += "; final_display=automatic"
 		}
