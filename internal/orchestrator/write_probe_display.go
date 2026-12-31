@@ -33,17 +33,8 @@ func (o *Orchestrator) terminalProbeOutput(run *types.WriteWorkflowRun, zh bool)
 	if !changePlanIsReadOnlyProof(plan) && len(plan.VerificationProbes) == 0 {
 		return ""
 	}
-	owner := o.reviewBatchSourceOwner(run, batch, plan, report, status)
+	owner, initial := o.terminalSourceReport(run, batch, plan, report, status)
 	if owner == nil {
-		return ""
-	}
-	orig := workflowReportOwningBatch(run, owner.ID)
-	attempt, ok := selectedWorkflowReportAttempt(run, owner.ID)
-	if !ok || orig == nil || orig.Status != types.WriteWorkflowBatchComplete || attempt.Kind != "verify" || !isExactReportRef(attempt.ReportID) {
-		return ""
-	}
-	initial, _ := o.loadWorkflowAttemptReport(attempt)
-	if !passedSymbolReport(owner, initial) || !o.selectedReviewReport(*orig, owner.ID, "passed", initial) {
 		return ""
 	}
 	lines := probeOutputLines(owner, initial, zh)
@@ -58,6 +49,25 @@ func (o *Orchestrator) terminalProbeOutput(run *types.WriteWorkflowRun, zh bool)
 		heading = "探针实际输出（仅为输出记录，不证明函数返回值，也不是独立命令结果）"
 	}
 	return heading + "\n\n    " + strings.Join(lines, "\n    ")
+}
+
+// A read-only follow-up may disclose neither inherited observations nor
+// inherited requirements from a stale source selection.
+func (o *Orchestrator) terminalSourceReport(run *types.WriteWorkflowRun, batch types.WriteWorkflowBatch, plan *types.ChangePlan, report *types.ChangeReport, status string) (*types.ChangePlan, *types.ChangeReport) {
+	owner := o.reviewBatchSourceOwner(run, batch, plan, report, status)
+	if owner == nil {
+		return nil, nil
+	}
+	orig := workflowReportOwningBatch(run, owner.ID)
+	attempt, ok := selectedWorkflowReportAttempt(run, owner.ID)
+	if !ok || orig == nil || orig.Status != types.WriteWorkflowBatchComplete || attempt.Kind != "verify" || !isExactReportRef(attempt.ReportID) {
+		return nil, nil
+	}
+	initial, _ := o.loadWorkflowAttemptReport(attempt)
+	if !passedSymbolReport(owner, initial) || !o.selectedReviewReport(*orig, owner.ID, "passed", initial) {
+		return nil, nil
+	}
+	return owner, initial
 }
 
 // An execution row proves only what this process printed, never which

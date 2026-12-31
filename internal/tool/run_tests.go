@@ -502,7 +502,8 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 				report.Channel = types.ChangeReportChannelPostApplyVerify
 			}
 			report = types.EffectiveExistingTestExecutionReport(authorityPlan, report)
-			if report.IndependentExecution != nil {
+			observeFunctionRelations(ctx, authorityPlan, report)
+			if report.IndependentExecution != nil || len(report.FunctionRelations) != 0 {
 				report.VerificationConfidence = types.EffectiveVerificationConfidence(authorityPlan, report)
 			}
 		}
@@ -1134,7 +1135,9 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 		//     PerJobUserTimeLimit) so a CPU burner can't ignore the
 		//     wall-clock timeout on multi-core hosts
 		caps := verifyResourceCaps()
-		wrappedCmd := wrapShellCommandWithCaps(cmdStr, caps)
+		invocationID := newNativeTestInvocationID()
+		callerObserver, executionCommand := observeUnittestCalls(ctx, plan, existingTestRun, cmdStr, invocationID)
+		wrappedCmd := wrapShellCommandWithCaps(executionCommand, caps)
 		// Pre-exec diagnostic: surface the resolved subprocess command
 		// + cwd so the operator can reproduce the failing run manually.
 		// Without this the only "what was actually executed" record was
@@ -1148,10 +1151,12 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 		cmd := NewShellCommandContext(execCtx, wrappedCmd)
 		cmd.Dir = runnerRoot
 		cmd.Env = runnerExecutionEnv(runner, ctx.RepoRoot, runnerRoot, ctx.MainRepoRoot)
+		if callerObserver != nil {
+			cmd.Env = append(cmd.Env, callerObserver.environment())
+		}
 		var buf bytes.Buffer
 		cmd.Stdout = &buf
 		cmd.Stderr = &buf
-		invocationID := newNativeTestInvocationID()
 		execStart := time.Now()
 		supRes := SupervisedRun(execCtx, cmd, caps)
 		execDuration := time.Since(execStart)
@@ -1169,6 +1174,7 @@ func (t *RunTests) Execute(ctx *types.BusContext, params json.RawMessage) (types
 		combinedOutputs = append(combinedOutputs, renderRunnerOutputSection(plan, output))
 		executedCmds = append(executedCmds, types.ExecutedCommand{
 			InvocationID: invocationID,
+			CallerCounts: finishUnittestCalls(callerObserver, invocationID),
 			Runner:       runner,
 			Framework:    plan.Framework,
 			WorkingDir:   runnerPlanRel(ctx.RepoRoot, plan),

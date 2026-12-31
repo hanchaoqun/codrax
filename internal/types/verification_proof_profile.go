@@ -121,23 +121,24 @@ type VerificationProofLedger struct {
 }
 
 type VerificationProofLedgerItem struct {
-	ObservedCalls int                               `json:"observed_calls,omitempty"`
-	ID            string                            `json:"id,omitempty"`
-	Kind          string                            `json:"kind,omitempty"`
-	Status        VerificationProofLedgerItemStatus `json:"status,omitempty"`
-	Source        string                            `json:"source,omitempty"`
-	PlanID        string                            `json:"plan_id,omitempty"`
-	ReportPlanID  string                            `json:"report_plan_id,omitempty"`
-	Category      string                            `json:"category,omitempty"`
-	Severity      string                            `json:"severity,omitempty"`
-	ReasonCode    string                            `json:"reason_code,omitempty"`
-	Path          string                            `json:"path,omitempty"`
-	RelatedPath   string                            `json:"related_path,omitempty"`
-	Symbol        string                            `json:"symbol,omitempty"`
-	ContractRef   string                            `json:"contract_ref,omitempty"`
-	EvidenceRef   string                            `json:"evidence_ref,omitempty"`
-	Capability    VerificationCapability            `json:"capability,omitempty"`
-	Detail        string                            `json:"detail,omitempty"`
+	ObservedCallsLowerBound int                               `json:"observed_calls_lower_bound,omitempty"`
+	ObservedCalls           int                               `json:"observed_calls,omitempty"`
+	ID                      string                            `json:"id,omitempty"`
+	Kind                    string                            `json:"kind,omitempty"`
+	Status                  VerificationProofLedgerItemStatus `json:"status,omitempty"`
+	Source                  string                            `json:"source,omitempty"`
+	PlanID                  string                            `json:"plan_id,omitempty"`
+	ReportPlanID            string                            `json:"report_plan_id,omitempty"`
+	Category                string                            `json:"category,omitempty"`
+	Severity                string                            `json:"severity,omitempty"`
+	ReasonCode              string                            `json:"reason_code,omitempty"`
+	Path                    string                            `json:"path,omitempty"`
+	RelatedPath             string                            `json:"related_path,omitempty"`
+	Symbol                  string                            `json:"symbol,omitempty"`
+	ContractRef             string                            `json:"contract_ref,omitempty"`
+	EvidenceRef             string                            `json:"evidence_ref,omitempty"`
+	Capability              VerificationCapability            `json:"capability,omitempty"`
+	Detail                  string                            `json:"detail,omitempty"`
 }
 
 // VerificationProofArtifact is one typed plan/report pair that may contribute
@@ -1191,7 +1192,11 @@ func (ledger *VerificationProofLedger) addRequiredBehaviorContractLedgerItems(pl
 	contracts := ChangePlanVerificationBehaviorContracts(plan)
 	ids := RequiredWriteBehaviorContractIDs(contracts, true)
 	independent := map[string]bool{}
+	relations := map[string]WriteBehaviorContract{}
 	for _, c := range contracts {
+		if c.IndependentFunctions != nil {
+			relations[strings.TrimSpace(c.ID)] = c
+		}
 		if c.CommandObservation != nil {
 			independent[strings.TrimSpace(c.ID)] = true
 		}
@@ -1214,6 +1219,12 @@ func (ledger *VerificationProofLedger) addRequiredBehaviorContractLedgerItems(pl
 	for _, id := range ordered {
 		reason, detail := "behavior_contract_observation_missing", "required behavior contract has no typed observation carrying this exact contract_ref"
 		status := VerificationProofLedgerItemMissing
+		if c, structural := relations[id]; structural {
+			reason, detail = relationUnobserved, "A full source check on this revision has not established independent definitions. Execution samples cannot substitute."
+			if verifiedFunctionRelation(plan, report, c) {
+				status, reason, detail = VerificationProofLedgerItemCovered, "independent_functions_observed", "Independent definitions were verified on this revision, not their runtime results."
+			}
+		}
 		if independent[id] {
 			reason, detail = independentCommandNotObserved, "required independent command channel has no execution receipt for the requested invocation on the applied revision"
 			if rec, ok := observed[id]; ok {
@@ -1281,7 +1292,7 @@ func missingCumulativeRequiredWriteBehaviorContractObservationIDs(artifacts []Ve
 		// Exact refs and argv may be identical across different applied
 		// revisions. A different report cannot attest this execution.
 		for _, c := range ChangePlanVerificationBehaviorContracts(artifact.Plan) {
-			if c.CommandObservation == nil || !IsHardRequiredWriteBehaviorContract(c) {
+			if (c.CommandObservation == nil && c.IndependentFunctions == nil) || !IsHardRequiredWriteBehaviorContract(c) {
 				continue
 			}
 			if _, ok := CoveredWriteBehaviorContractIDs([]WriteBehaviorContract{c}, local)[strings.TrimSpace(c.ID)]; !ok {
@@ -1443,7 +1454,7 @@ func resolveVerificationProofLedgerObligations(in []VerificationProofLedgerItem)
 	unresolvedDerivedContracts := map[string]bool{}
 	for _, item := range in {
 		if item.Kind == "behavior_contract" && ((item.Status == VerificationProofLedgerItemUnverified && item.ReasonCode == derivedBehaviorContractWitnessMissing) ||
-			(item.Status == VerificationProofLedgerItemMissing && (item.ReasonCode == independentCommandNotObserved || item.ReasonCode == "independent_command_assertion_unverified"))) {
+			(item.Status == VerificationProofLedgerItemMissing && (item.ReasonCode == independentCommandNotObserved || item.ReasonCode == relationUnobserved || item.ReasonCode == "independent_command_assertion_unverified"))) {
 			unresolvedDerivedContracts[item.PlanID+"\x00"+item.ContractRef] = true
 		}
 		if item.Status != VerificationProofLedgerItemCovered {

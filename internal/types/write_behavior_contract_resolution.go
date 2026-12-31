@@ -66,7 +66,7 @@ func (r WriteBehaviorContractResolution) ActiveIDs() map[string]struct{} {
 func (r WriteBehaviorContractResolution) ProbeAndTestRefIDs() map[string]struct{} {
 	ids := r.ActiveIDs()
 	for _, c := range r.Contracts {
-		if c.CommandObservation != nil {
+		if c.CommandObservation != nil || c.IndependentFunctions != nil {
 			delete(ids, strings.TrimSpace(c.ID))
 		}
 	}

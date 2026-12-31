@@ -724,6 +724,9 @@ type MutableState struct {
 	// real verify results. Append-only inside a Run; reset at Run
 	// boundary alongside the iteration ledger.
 	planStageProbeReports []*ChangeReport
+	// Only for counting calls during a planner dispatch after ChangePlan
+	// was cleared. Not an active plan or an authority to verify/apply.
+	plannerCallerSource *ChangePlan
 
 	// verifyFailureHandoff carries the latest failed post-apply
 	// verification to the next planning round as typed evidence. It
@@ -5356,6 +5359,23 @@ func (m *MutableState) AppendPlanStageProbeReport(r *ChangeReport) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.planStageProbeReports = append(m.planStageProbeReports, r)
+	if m.writeWorkflowRun != nil && m.plannerCallerSource != nil && r.Channel == ChangeReportChannelPlannerProbe {
+		for _, cmd := range r.ExecutedCommands {
+			if cmd.Source != "planner_probe_verification_probe" || cmd.Framework != "python" || cmd.Runner != "verification_probe" {
+				continue
+			}
+			var id string
+			var obs *VerificationProbeTargetExecutionReceipt
+			if e := cmd.ProbeExecution; e != nil {
+				id = e.ExecutionID
+				if e.TargetExecution != nil && e.TargetExecution.InvocationBindingSHA256 == VerificationProbeTargetInvocationSHA256(e) {
+					obs = e.TargetExecution
+				}
+			}
+			counts := CallerProcessCounts(m.plannerCallerSource, id, obs)
+			m.writeWorkflowRun.PlannerCallerCounts = append(m.writeWorkflowRun.PlannerCallerCounts, counts...)
+		}
+	}
 }
 
 // PlanStageProbeReports returns a copy of the per-Run probe slice

@@ -13,6 +13,7 @@ import (
 type VerificationCallerHistory struct {
 	Attempts   []VerificationProofArtifact
 	Selected   []VerificationProofArtifact
+	Planner    []CallerProcessCount
 	Incomplete bool
 }
 
@@ -23,10 +24,11 @@ type callerProcess struct {
 }
 
 type callerTally struct {
-	processes map[string]callerProcess
-	expected  map[string]string
-	count     int
-	conflict  bool
+	missingCount bool
+	processes    map[string]callerProcess
+	expected     map[string]string
+	count        int
+	conflict     bool
 }
 
 func (t *callerTally) record(c VerificationCallerReceipt, id, binding string, proved bool) {
@@ -50,6 +52,20 @@ func (t *callerTally) record(c VerificationCallerReceipt, id, binding string, pr
 	t.processes[id] = callerProcess{c, binding, proved}
 }
 
+// Runner fallbacks can start a fresh process on the same delivery. They
+// count against uniqueness but are not a positive caller witness. The
+// main-snapshot baseline and planner use different accounting channels.
+func currentCallerProbe(cmd ExecutedCommand) bool {
+	if cmd.Runner != "verification_probe" || cmd.Framework != "python" || cmd.ProbeExecution == nil {
+		return false
+	}
+	switch cmd.Source {
+	case "pre_suite_verification_probe", "no_tests_verification_probe", "runner_missing_verification_probe", "parser_error_verification_probe":
+		return true
+	}
+	return false
+}
+
 // Count each physical invocation separately, even for a failed probe or a
 // repeated definition in a single report. Only the full unmodified report
 // can resolve a successful probe. Reviewed copies are not new processes.
@@ -62,8 +78,11 @@ func tallyCallerProcesses(d VerificationDeliverySnapshot, a VerificationProofArt
 	// including a zero. A timeout or lost hook is not evidence of no calls.
 	// An inherited review may refer back to a process in the source report.
 	for _, cmd := range a.Report.ExecutedCommands {
+		if cmd.Runner == "python" && cmd.InvocationID != "" {
+			tallyAdditionalCalls(d, calls, cmd.CallerCounts, cmd.InvocationID)
+		}
 		e := cmd.ProbeExecution
-		if cmd.Source != "pre_suite_verification_probe" || cmd.Runner != "verification_probe" || cmd.Framework != "python" || e == nil {
+		if !currentCallerProbe(cmd) {
 			continue
 		}
 		binding := VerificationProbeTargetInvocationSHA256(e)
@@ -84,7 +103,7 @@ func tallyCallerProcesses(d VerificationDeliverySnapshot, a VerificationProofArt
 		}
 		for _, cmd := range a.Report.ExecutedCommands {
 			e := cmd.ProbeExecution
-			if cmd.Source != "pre_suite_verification_probe" || e == nil || e.TargetExecution == nil || e.TargetExecution.ProbeID != p.ID {
+			if !currentCallerProbe(cmd) || e.TargetExecution == nil || e.TargetExecution.ProbeID != p.ID {
 				continue
 			}
 			one := *a.Report
@@ -92,7 +111,8 @@ func tallyCallerProcesses(d VerificationDeliverySnapshot, a VerificationProofArt
 			observed := inspectProbeTargets(a.Plan, p, &one, true)
 			for _, c := range observed.calls {
 				if t := calls[c.Target]; t != nil {
-					t.record(c, observed.executionID, e.TargetExecution.InvocationBindingSHA256, success.executionID == observed.executionID)
+					proved := cmd.Source == "pre_suite_verification_probe" && success.executionID == observed.executionID
+					t.record(c, observed.executionID, e.TargetExecution.InvocationBindingSHA256, proved)
 				}
 			}
 		}
@@ -127,6 +147,7 @@ func callerObservationItems(plan *ChangePlan, artifacts []VerificationProofArtif
 	for _, a := range history.Attempts {
 		tallyCallerProcesses(delivery, a, false, calls)
 	}
+	tallyAdditionalCalls(delivery, calls, history.Planner, "")
 	var rows []VerificationProofLedgerItem
 	for _, s := range selected {
 		// Never expand a slice's authorized paths from free-form constraints.
@@ -152,8 +173,12 @@ func callerObservationItems(plan *ChangePlan, artifacts []VerificationProofArtif
 			}
 		}
 		switch {
-		case history.Incomplete || t.conflict:
+		case history.Incomplete || t.conflict || t.missingCount:
 			row.Status, row.ReasonCode, row.Detail = VerificationProofLedgerItemUnverified, "caller_history_incomplete", "Incomplete or conflicting execution receipts; do not repeat automatically."
+			if t.missingCount && !history.Incomplete && !t.conflict && t.count > 0 {
+				row.ObservedCallsLowerBound = t.count
+				row.Detail = fmt.Sprintf("At least %d call(s) observed; some processes lack counts. Do not repeat automatically.", t.count)
+			}
 		case t.count > 0:
 			row.ObservedCalls = t.count
 			row.Status, row.ReasonCode, row.Detail = VerificationProofLedgerItemUnverified, "caller_observation_ambiguous", fmt.Sprintf("%d function call(s) observed; exactly one successful direct call with the requested input and return was not established. Do not repeat automatically.", t.count)
@@ -189,7 +214,12 @@ func renderCallerObservations(plan *ChangePlan, report *ChangeReport, history Ve
 			if zh {
 				label = "调用次数无法核实"
 			}
-			if row.ObservedCalls > 0 {
+			if n := row.ObservedCallsLowerBound; n > 0 {
+				label = fmt.Sprintf("Observed at least %d function call(s); total call count could not be verified", n)
+				if zh {
+					label = fmt.Sprintf("至少观测到函数调用 %d 次，总次数无法核实", n)
+				}
+			} else if row.ObservedCalls > 0 {
 				label = fmt.Sprintf("Observed %d function call(s); single direct call not verified", row.ObservedCalls)
 				if zh {
 					label = fmt.Sprintf("观测到函数调用 %d 次，不满足单次实测证明要求", row.ObservedCalls)

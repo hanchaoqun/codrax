@@ -16,12 +16,13 @@ const WritePlacementRefsTeaching = "Use placement_refs[] only for active hard-re
 // emit_write_analysis; downstream validators only check IDs/enums/coverage
 // relationships and never infer contract semantics from prose.
 type WriteBehaviorContract struct {
-	ID       string                    `json:"id"`
-	Kind     WriteBehaviorContractKind `json:"kind"`
-	Polarity WriteBehaviorPolarity     `json:"polarity,omitempty"`
-	Subject  string                    `json:"subject,omitempty"`
-	Operator WriteBehaviorOperator     `json:"operator,omitempty"`
-	Expected string                    `json:"expected,omitempty"`
+	ID                   string                    `json:"id"`
+	Kind                 WriteBehaviorContractKind `json:"kind"`
+	Polarity             WriteBehaviorPolarity     `json:"polarity,omitempty"`
+	Subject              string                    `json:"subject,omitempty"`
+	Operator             WriteBehaviorOperator     `json:"operator,omitempty"`
+	Expected             string                    `json:"expected,omitempty"`
+	IndependentFunctions *WriteFunctionPair        `json:"independent_functions,omitempty"`
 	// CommandObservation is an analyzer-owned specification, never permission
 	// to execute or proof that either output channel has been observed.
 	CommandObservation *WriteCommandObservation    `json:"command_observation,omitempty"`
@@ -700,7 +701,7 @@ func IsHardRequiredWriteBehaviorContract(c WriteBehaviorContract) bool {
 	if IsExpectedOutcomeFallbackWriteBehaviorContract(c) {
 		return false
 	}
-	if c.Placement != nil || c.CommandObservation != nil {
+	if c.Placement != nil || c.CommandObservation != nil || c.IndependentFunctions != nil {
 		return true
 	}
 	switch c.Operator {

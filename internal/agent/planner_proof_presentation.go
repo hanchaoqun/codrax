@@ -114,6 +114,8 @@ func (v *plannerProofPresentation) criterion(row string) string {
 			fields[required] = "fresh_verification_evidence_required=true"
 			if contract.CommandObservation != nil {
 				fields[required] = "independent_command_receipt_required=true"
+			} else if contract.IndependentFunctions != nil {
+				fields[required] = "automatic_source_check_only=true"
 			} else if v.grant.AssertionRepairOnly() && !slices.Contains(v.grant.AssertionRepairRefs(), id) {
 				fields[required] = "outside_registration_scope=true"
 			} else if !v.grant.AssertionRepairOnly() {

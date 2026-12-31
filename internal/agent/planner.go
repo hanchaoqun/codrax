@@ -477,6 +477,9 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 			if c.CommandObservation != nil {
 				fmt.Fprintf(&b, " %s", c.CommandObservation.Framing())
 			}
+			if c.IndependentFunctions != nil {
+				fmt.Fprintf(&b, " %s", c.IndependentFunctions.Framing())
+			}
 			if c.Placement != nil {
 				if c.Placement.Surface != "" {
 					fmt.Fprintf(&b, " placement_surface=%s", c.Placement.Surface)
@@ -511,7 +514,7 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 			// assigning them to ordinary assertion or probe contract_refs.
 			var independent, planningOnly []string
 			for _, contract := range generation.Contracts {
-				if contract.CommandObservation != nil && types.IsHardRequiredWriteBehaviorContract(contract) {
+				if (contract.CommandObservation != nil || contract.IndependentFunctions != nil) && types.IsHardRequiredWriteBehaviorContract(contract) {
 					independent = append(independent, contract.ID)
 					delete(requiredIDs, contract.ID)
 				} else if types.IsPlanningOnlyWriteBehaviorContract(contract) {

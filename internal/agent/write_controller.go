@@ -221,7 +221,9 @@ func renderWriteControllerTaskSection(ctx *types.AgentContext) string {
 		b.WriteString("- behavior_contracts:\n")
 		for _, c := range behaviorContracts {
 			fmt.Fprintf(&b, "  - id=%s kind=%s operator=%s", c.ID, c.Kind, c.Operator)
-			if c.CommandObservation != nil && c.Operator == types.WriteBehaviorOpSatisfies && c.Expected == "" && c.Comparator == nil && c.Placement == nil && c.Transition == nil {
+			if c.IndependentFunctions != nil {
+				fmt.Fprintf(&b, " %s", c.IndependentFunctions.Framing())
+			} else if c.CommandObservation != nil && c.Operator == types.WriteBehaviorOpSatisfies && c.Expected == "" && c.Comparator == nil && c.Placement == nil && c.Transition == nil {
 				b.WriteString(" report_only=true")
 			} else {
 				fmt.Fprintf(&b, " expected=%s", c.ExpectedForDisplay())

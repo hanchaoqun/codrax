@@ -50,7 +50,7 @@ func proofPlanningAssertionWitnessUnavailable(plan *types.ChangePlan, ledger typ
 		}
 		switch obligation.Kind {
 		case "behavior_contract":
-			if nativeRefs[ref] || types.WriteBehaviorWitnessSatisfies(contract.Kind, types.WriteBehaviorWitnessSourceText) {
+			if contract.IndependentFunctions == nil && (nativeRefs[ref] || types.WriteBehaviorWitnessSatisfies(contract.Kind, types.WriteBehaviorWitnessSourceText)) {
 				return false
 			}
 		case "rendered_text_placement_contract":

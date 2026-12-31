@@ -280,6 +280,10 @@ func cloneWriteAnalysisIRForQualityRepair(ir *types.WriteAnalysisIR) *types.Writ
 	repaired.Request.BehaviorContracts = slices.Clone(ir.Request.BehaviorContracts)
 	if len(ir.Request.BehaviorContracts) > 0 {
 		for i, contract := range ir.Request.BehaviorContracts {
+			if contract.IndependentFunctions != nil {
+				pair := *contract.IndependentFunctions
+				repaired.Request.BehaviorContracts[i].IndependentFunctions = &pair
+			}
 			if contract.CommandObservation != nil {
 				command := *contract.CommandObservation
 				command.Argv = slices.Clone(command.Argv)

@@ -766,7 +766,7 @@ func PlanFingerprint(plan *ChangePlan) string {
 	// Preserve legacy fingerprints without independent commands. The process
 	// spec, channel ownership and exact comparator are reviewed together.
 	for _, contract := range ChangePlanVerificationBehaviorContracts(plan) {
-		if contract.CommandObservation != nil {
+		if contract.CommandObservation != nil || contract.IndependentFunctions != nil {
 			payload.CommandBindings = append(payload.CommandBindings, contract)
 		}
 	}
@@ -958,6 +958,7 @@ type StructuredEdit struct {
 // finalize stage reads this file and renders a user-visible
 // AnswerDocument describing the change and its test outcome.
 type ChangeReport struct {
+	FunctionRelations    []FunctionRelationReceipt    `json:"function_relations,omitempty"`
 	IndependentExecution *IndependentExecutionReceipt `json:"independent_execution,omitempty"`
 
 	// Read-only cumulative projection: a current native registration cannot
@@ -1399,6 +1400,7 @@ type ChangedPathVerificationCoverage struct {
 type VerificationConfidenceRecord struct {
 	// Recomputed only from a matching command receipt, never from report JSON.
 	independentContractDigest string
+	structuralContractDigest  string
 
 	Source            string   `json:"source,omitempty"`
 	Category          string   `json:"category,omitempty"`

@@ -234,7 +234,7 @@ func reviewBehaviorRef(item impactRepairQueueItem, scope []string) string {
 			if item.ContractRef == item.EvidenceRef {
 				return item.ContractRef
 			}
-		case "independent_command_execution_not_observed", "independent_command_assertion_unverified", "behavior_contract_observation_missing":
+		case "independent_command_execution_not_observed", "independent_command_assertion_unverified", "behavior_contract_observation_missing", "function_relation_unverified":
 			if item.EvidenceRef == "" || item.EvidenceRef == "change_plan_behavior_contract" {
 				return item.ContractRef
 			}
@@ -339,7 +339,7 @@ func proofCriterionNeedsAuthor(row string, plan *types.ChangePlan, report *types
 	}
 	for _, contract := range types.ChangePlanVerificationBehaviorContracts(plan) {
 		if contract.ID == c.Ref {
-			return contract.CommandObservation == nil && !types.BehaviorContractRefHasVerificationWitness(plan, report, c.Ref)
+			return contract.CommandObservation == nil && contract.IndependentFunctions == nil && !types.BehaviorContractRefHasVerificationWitness(plan, report, c.Ref)
 		}
 	}
 	return true

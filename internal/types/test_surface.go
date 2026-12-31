@@ -103,6 +103,9 @@ type ExecutedCommand struct {
 	// It joins this command to its leaf results without interpreting names.
 	InvocationID string `json:"invocation_id,omitempty"`
 
+	// Count-only observations do not grant any assertion or probe coverage.
+	CallerCounts []CallerProcessCount `json:"caller_counts,omitempty"`
+
 	Runner     string `json:"runner"`
 	Framework  string `json:"framework,omitempty"`
 	WorkingDir string `json:"working_dir,omitempty"`

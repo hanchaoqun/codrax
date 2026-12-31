@@ -37,15 +37,30 @@ type pythonTargetObservation struct {
 	receipt       types.VerificationProbeTargetExecutionReceipt
 	delivery      verificationDeliveryBinding
 	ctx           *types.BusContext
+	countOnly     bool
+	physicalRoot  string
 }
 
 // preparePythonTargetObservation uses only the resolved applied new-side line
 // table. A path hint or old/hunk context is not a fallback execution target.
 func preparePythonTargetObservation(ctx *types.BusContext, probe types.VerificationProbe) *pythonTargetObservation {
+	return preparePythonObservation(ctx, probe, false)
+}
+
+func preparePythonObservation(ctx *types.BusContext, probe types.VerificationProbe, countOnly bool) *pythonTargetObservation {
 	if ctx == nil || ctx.Mutable == nil {
 		return nil
 	}
 	plan := ctx.Mutable.ChangePlan()
+	// A planner has no change-plan authority. Bind its count-only observer
+	// to the retained source without installing that source on the real bus.
+	if prior := ctx.Mutable.PlannerCallerSource(); ctx.PipelineStage == types.StagePlan && prior != nil {
+		countOnly = true
+		plan = prior
+		mu := types.NewMutableState("")
+		mu.SetChangePlan(plan)
+		ctx = &types.BusContext{Ctx: ctx.Context(), RepoRoot: ctx.RepoRoot, MainRepoRoot: ctx.MainRepoRoot, Mutable: mu}
+	}
 	if plan == nil {
 		return nil
 	}
@@ -62,11 +77,15 @@ func preparePythonTargetObservation(ctx *types.BusContext, probe types.Verificat
 		return out
 	}
 	out.delivery = delivery
+	if countOnly {
+		out.countOnly = true
+		out.physicalRoot = repositoryReadPhysicalIdentity(root)
+	}
 	out.receipt.SourcePlanID = delivery.snapshot.SourcePlanID
 	out.receipt.PatchEffectID, out.receipt.DiffFingerprint, out.receipt.HeadRef = effect.RecordID, effect.DiffFingerprint, effect.HeadRef
 	prepareCtx, cancel := context.WithTimeout(ctx.Context(), 5*time.Second)
 	defer cancel()
-	commit, err := delivery.currentCommit(ctx, delivery.snapshot.SourcePlanID != plan.ID)
+	commit, err := out.currentCommit()
 	if err != nil {
 		out.receipt.ReasonCode = "applied_source_unavailable"
 		return out
@@ -126,6 +145,22 @@ func preparePythonTargetObservation(ctx *types.BusContext, probe types.Verificat
 	out.OutputPath, out.Nonce = file.Name(), hex.EncodeToString(nonce[:])
 	_ = file.Close()
 	return out
+}
+
+// A planner can retain a delivery under its source plan ID. This is not
+// an own-plan verification: even zero calls must be observed on the same
+// physical tree, clean tracked bytes and exact HEAD before and after.
+// Leave the legacy own-probe source check unchanged.
+func (o *pythonTargetObservation) currentCommit() (string, error) {
+	if o.countOnly {
+		plan := o.ctx.Mutable.ChangePlan()
+		if plan == nil || !o.delivery.snapshot.Valid() || o.physicalRoot == "" ||
+			repositoryReadPhysicalIdentity(o.ctx.RepoRoot) != o.physicalRoot ||
+			repositoryReadPhysicalIdentity(plan.WorktreePath) != o.physicalRoot {
+			return "", os.ErrInvalid
+		}
+	}
+	return o.delivery.currentCommit(o.ctx, o.countOnly || o.delivery.snapshot.SourcePlanID != o.receipt.PlanID)
 }
 
 func pythonTargetAddedLines(file types.PatchEffectFile, data []byte) ([]int, bool) {
@@ -190,9 +225,13 @@ func (o *pythonTargetObservation) finish(execution *types.VerificationProbeExecu
 	receipt := o.receipt
 	receipt.InvocationBindingSHA256 = types.VerificationProbeTargetInvocationSHA256(execution)
 	execution.TargetExecution = &receipt
+	o.readObservation(&receipt)
+}
+
+func (o *pythonTargetObservation) readObservation(receipt *types.VerificationProbeTargetExecutionReceipt) {
 	unknown := func(reason string) {
 		receipt.Status, receipt.ReasonCode = "unknown", reason
-		receipt.ManifestSHA256 = types.VerificationProbeTargetManifestSHA256(&receipt)
+		receipt.ManifestSHA256 = types.VerificationProbeTargetManifestSHA256(receipt)
 	}
 	if o.OutputPath == "" {
 		unknown(receipt.ReasonCode)
@@ -217,7 +256,7 @@ func (o *pythonTargetObservation) finish(execution *types.VerificationProbeExecu
 		unknown("target_plan_changed")
 		return
 	}
-	commit, err := o.delivery.currentCommit(o.ctx, o.delivery.snapshot.SourcePlanID != receipt.PlanID)
+	commit, err := o.currentCommit()
 	if err != nil || commit != receipt.SourceCommitSHA {
 		unknown("applied_source_changed")
 		return
@@ -252,7 +291,7 @@ func (o *pythonTargetObservation) finish(execution *types.VerificationProbeExecu
 		}
 	}
 	receipt.Targets, receipt.Status, receipt.ReasonCode = result.Targets, result.Status, result.ReasonCode
-	receipt.ManifestSHA256 = types.VerificationProbeTargetManifestSHA256(&receipt)
+	receipt.ManifestSHA256 = types.VerificationProbeTargetManifestSHA256(receipt)
 }
 
 func pythonTargetSHA(data []byte) string {

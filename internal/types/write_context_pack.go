@@ -2773,6 +2773,9 @@ func renderWriteBehaviorContractContext(c WriteBehaviorContract) string {
 	if c.CommandObservation != nil {
 		parts = append(parts, c.CommandObservation.Framing())
 	}
+	if c.IndependentFunctions != nil {
+		parts = append(parts, c.IndependentFunctions.Framing())
+	}
 	if c.Operator != "" {
 		parts = append(parts, "operator="+string(c.Operator))
 	}

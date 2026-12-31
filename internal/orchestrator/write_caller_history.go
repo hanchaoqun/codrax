@@ -78,6 +78,7 @@ func (o *Orchestrator) callerHistory(run *types.WriteWorkflowRun, plan *types.Ch
 	if !ok {
 		return history
 	}
+	history.Planner = run.PlannerCallerCounts
 	plans := map[string]*types.ChangePlan{plan.ID: plan}
 	for _, batch := range run.Batches {
 		for _, a := range batch.Attempts {

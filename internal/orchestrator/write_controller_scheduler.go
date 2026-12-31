@@ -1313,6 +1313,9 @@ func (o *Orchestrator) runControllerPlanBatch(batch *writeflow.WriteBatchPlan, s
 	if o == nil || o.busCtx == nil || o.busCtx.Mutable == nil {
 		return fmt.Errorf("write controller plan batch missing context")
 	}
+	mu := o.busCtx.Mutable
+	mu.SetPlannerCallerSource(mu.ChangePlan())
+	defer mu.SetPlannerCallerSource(nil)
 	resultScope := newControllerPlanResultScope(o.busCtx.Mutable, batch)
 	if batch != nil {
 		o.seedControllerBatchPlanningHint(*batch)
@@ -11199,6 +11202,7 @@ func (o *Orchestrator) publishWriteWorkflowCompletionResult(run types.WriteWorkf
 		if output := o.terminalProbeOutput(&run, isLangZh(o.busCtx.Language)); output != "" {
 			result = strings.TrimRight(result, "\n") + "\n\n" + output
 		}
+		terminal += o.terminalMissingContracts(&run, isLangZh(o.busCtx.Language))
 		result = strings.TrimRight(result, "\n") + terminal
 	}
 	o.setWriteWorkflowCompletionResult(run, result)

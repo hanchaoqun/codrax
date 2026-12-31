@@ -25,7 +25,7 @@ type nativeMethodAnchor struct {
 func nativeMethodNavigationAnchors(contracts []WriteBehaviorContract) []nativeMethodAnchor {
 	var anchors []nativeMethodAnchor
 	for _, c := range contracts {
-		if c.CommandObservation != nil {
+		if c.CommandObservation != nil || c.IndependentFunctions != nil {
 			continue
 		}
 		loc, ok := nativeMethodLocation(c.EvidenceRef)

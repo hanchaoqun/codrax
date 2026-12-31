@@ -72,6 +72,8 @@ type WriteWorkflowRun struct {
 	// NativeTestRegistrations is the controller-owned durable admission ledger;
 	// neither an imported plan nor a past test result can author it.
 	NativeTestRegistrations []NativeTestRegistrationRecord `json:"native_test_registrations,omitempty"`
+	// Unlike verification attempts, planning probes have no winning report.
+	PlannerCallerCounts []CallerProcessCount `json:"planner_caller_counts,omitempty"`
 }
 
 type WriteWorkflowRunStatus string
@@ -401,6 +403,7 @@ func NormalizeWriteWorkflowRun(in WriteWorkflowRun) WriteWorkflowRun {
 	in.ProgressLedger = normalizeWriteWorkflowProgress(in.ProgressLedger)
 	in.BehaviorContractTombstones = MergeWriteBehaviorContractTombstones(nil, in.BehaviorContractTombstones...)
 	in.NativeTestRegistrations = append([]NativeTestRegistrationRecord(nil), in.NativeTestRegistrations...)
+	in.PlannerCallerCounts = append([]CallerProcessCount(nil), in.PlannerCallerCounts...)
 	if in.Budget.MaxBatches < 0 {
 		in.Budget.MaxBatches = 0
 	}

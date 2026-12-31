@@ -3,6 +3,7 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -288,6 +289,9 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 	}
 	for i := range p.BehaviorContracts {
 		contract := &p.BehaviorContracts[i]
+		if contract.IndependentFunctions != nil && !contract.ValidIndependentFunctions() {
+			return errResult(t.Name(), fmt.Sprintf("emit_write_analysis rejected: behavior_contracts[%d].independent_functions: %s", i, types.WriteFunctionPairTeaching)), nil
+		}
 		// Source is a producer-owned authority, not an analyzer schema field.
 		contract.Source = "write_analyzer"
 		if !types.IsWriteBehaviorSourceOutline(*contract) {
@@ -302,6 +306,18 @@ func (t *EmitWriteAnalysis) Execute(ctx *types.BusContext, params json.RawMessag
 		contract.Source = types.WriteBehaviorContractSourcePlanningOnlyOutline
 	}
 	contracts := types.NormalizeWriteBehaviorContracts(p.BehaviorContracts, expectedOutcomes)
+	// An explicit structural pair cannot be discarded by duplicate-ID
+	// normalization or by the bounded contract roster.
+	ids := writeInvocationContractIndex(p.BehaviorContracts)
+	for _, c := range p.BehaviorContracts {
+		if c.IndependentFunctions == nil {
+			continue
+		}
+		id := strings.TrimSpace(c.ID)
+		if len(ids[id]) != 1 || !slices.ContainsFunc(contracts, func(kept types.WriteBehaviorContract) bool { return kept.ID == id && kept.IndependentFunctions != nil }) {
+			return errResult(t.Name(), fmt.Sprintf("emit_write_analysis rejected: independent_functions needs a unique ID retained within the %d contract budget", types.MaxWriteBehaviorContracts)), nil
+		}
+	}
 	// Normalization bounds historical contract rosters. Do not accept a
 	// partial invocation whose sibling channel would be silently discarded.
 	if len(invocations) != 0 || pending {
@@ -529,7 +545,12 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 						},
 						"expected": map[string]any{
 							"type":        "string",
-							"description": "For report-only channels use report_as in command_invocations instead of a behavior contract. A nonempty satisfies operand on a command remains unverified. For ordinary satisfies, describe the behavior. For comparisons supply the literal operand, not an explanation.",
+							"description": "For independent_functions use the empty string. For report-only channels use report_as in command_invocations instead of a behavior contract. A nonempty satisfies operand on a command remains unverified. For ordinary satisfies, describe the behavior. For comparisons supply the literal operand, not an explanation.",
+						},
+						"independent_functions": map[string]any{
+							"type": "object", "additionalProperties": false, "required": []string{"first", "second"},
+							"properties":  map[string]any{"first": map[string]any{"type": "string"}, "second": map[string]any{"type": "string"}},
+							"description": "Optional structural pair. Supply distinct bare function names; see required.",
 						},
 						"transition": map[string]any{
 							"type": "object",

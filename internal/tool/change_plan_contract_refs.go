@@ -127,6 +127,11 @@ func behaviorContractRefRejection(res types.WriteBehaviorContractResolution, all
 	switch status {
 	case types.WriteBehaviorContractIDActive:
 		if _, eligible := allowed[strings.TrimSpace(ref)]; !eligible {
+			for _, c := range res.Contracts {
+				if c.IndependentFunctions != nil && strings.TrimSpace(c.ID) == strings.TrimSpace(ref) {
+					return fmt.Sprintf("%s: %q is checked automatically against the delivered definitions. Remove the reference, keeping any separate runtime checks. Eligible IDs: %s.", field, ref, formatStringSet(allowed)), false
+				}
+			}
 			return fmt.Sprintf("%s: %q belongs to an independent command. Remove this reference; do not reproduce the command in a probe. Use only matching behavior IDs from %s. Omit observations with no matching behavior; keep direct in-process checks for changed targets.", field, ref, formatStringSet(allowed)), false
 		}
 		return "", false

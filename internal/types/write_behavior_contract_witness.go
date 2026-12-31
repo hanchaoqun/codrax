@@ -136,13 +136,16 @@ func singleWriteSourceSpan(ref string) (string, bool) {
 	return raw, true
 }
 
-const WriteBehaviorSourceOutlineTeaching = "A bare source outline (kind=file_layout with operator=satisfies or omitted) is planning context: set required=false. A source citation does not prove runtime behavior. For required runtime behavior, choose the matching runtime kind and an observable assertion; do not invent a required implementation spelling. For a required source-line check, use equals/not_equals/contains/not_contains with a concrete literal and one source location: evidence_ref names the exact file:line whose post-change text is compared to expected. Tests and callers explaining the requirement are supporting context, not that operand; do not substitute their lines or a list of locations. A pre-change reference is not proof of the new text. An explicitly required source value stays required and unverified if its line cannot be mapped unambiguously. If a source-layout outcome genuinely needs executed verification, describe its independently grounded comparator, transition observation, or typed placement instead of a bare satisfies outline."
+const WriteBehaviorSourceOutlineTeaching = WriteFunctionPairTeaching + " A bare source outline (kind=file_layout with operator=satisfies or omitted) is planning context: set required=false. A source citation does not prove runtime behavior. For required runtime behavior, choose the matching runtime kind and an observable assertion; do not invent a required implementation spelling. For a required source-line check, use equals/not_equals/contains/not_contains with a concrete literal and one source location: evidence_ref names the exact file:line whose post-change text is compared to expected. Tests and callers explaining the requirement are supporting context, not that operand; do not substitute their lines or a list of locations. A pre-change reference is not proof of the new text. An explicitly required source value stays required and unverified if its line cannot be mapped unambiguously. If a source-layout outcome genuinely needs executed verification, describe its independently grounded comparator, transition observation, or typed placement instead of a bare satisfies outline."
 
 // IsWriteBehaviorSourceOutline identifies the weak source-observable shape
 // only at the current analyzer admission seam. Persisted contracts and
 // executable witness checks keep their existing meaning. No expected value,
 // source text or user wording is interpreted as a requirement type.
 func IsWriteBehaviorSourceOutline(c WriteBehaviorContract) bool {
+	if c.IndependentFunctions != nil && c.ValidIndependentFunctions() {
+		return false
+	}
 	kind := WriteBehaviorContractKind(strings.ToLower(strings.TrimSpace(string(c.Kind))))
 	op := WriteBehaviorOperator(strings.ToLower(strings.TrimSpace(string(c.Operator))))
 	if !WriteBehaviorWitnessSatisfies(kind, WriteBehaviorWitnessSourceText) || (op != "" && op != WriteBehaviorOpSatisfies) ||
@@ -218,6 +221,12 @@ func VerificationConfidenceRecordWitnessKind(rec VerificationConfidenceRecord) (
 // predicate: a satisfied contract-lane record whose witness kind the
 // contract's kind admits, naming the contract by exact id.
 func VerificationConfidenceRecordCoversContract(rec VerificationConfidenceRecord, contract WriteBehaviorContract) bool {
+	if contract.IndependentFunctions != nil || rec.Source == relationWitnessSource {
+		return contract.ValidIndependentFunctions() && rec.Source == relationWitnessSource &&
+			rec.Category == "source_contract_refs" && rec.Status == "satisfied" && rec.WitnessKind == WriteBehaviorWitnessSourceText &&
+			len(rec.ContractRefs) == 1 && rec.ContractRefs[0] == contract.ID &&
+			rec.structuralContractDigest != "" && rec.structuralContractDigest == commandDigest(contract)
+	}
 	// Only the verified report projection carries this private contract stamp.
 	if contract.CommandObservation != nil {
 		return rec.Status == "satisfied" && rec.Category == "independent_command_observations" &&
@@ -259,7 +268,7 @@ func CoveredWriteBehaviorContractIDs(contracts []WriteBehaviorContract, records 
 	// the same ref. Its own observation remains valid in its own report, but
 	// the shared id alone cannot cover the independent command obligation.
 	for _, c := range contracts {
-		if c.CommandObservation != nil && IsHardRequiredWriteBehaviorContract(c) {
+		if (c.CommandObservation != nil || c.IndependentFunctions != nil) && IsHardRequiredWriteBehaviorContract(c) {
 			witnessed := false
 			for _, rec := range records {
 				if VerificationConfidenceRecordCoversContract(rec, c) {

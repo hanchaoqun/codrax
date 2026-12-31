@@ -170,7 +170,7 @@ func effectiveCumulativeBehaviorContractArtifacts(in []VerificationProofArtifact
 		contracts := ChangePlanVerificationBehaviorContracts(plan)
 		covered := func(ref string) bool {
 			for _, contract := range contracts {
-				if strings.TrimSpace(contract.ID) != strings.TrimSpace(ref) || IsPlanningOnlyWriteBehaviorContract(contract) {
+				if strings.TrimSpace(contract.ID) != strings.TrimSpace(ref) || contract.IndependentFunctions != nil || IsPlanningOnlyWriteBehaviorContract(contract) {
 					continue
 				}
 				for _, receiptContract := range witnessed {
