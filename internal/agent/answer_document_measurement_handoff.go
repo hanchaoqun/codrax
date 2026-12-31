@@ -127,27 +127,17 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 	}
 	previewCounts := runtimeMeasurementDistinctPreviewRowsTiered(choices, budgetKeys, admittedByPosition)
 	var b strings.Builder
-	accepted, automatic := acceptedNativeAnswerDisplay(ctx, view)
-	var request *types.RequestModel
-	if ctx.AnalysisIR != nil {
-		request = &ctx.AnalysisIR.RequestModel
-	} else if ctx.Mutable != nil {
-		request = ctx.Mutable.RequestModel()
-	}
-	if defaults := types.RuntimeNativeFactDisplaySelections(request, view.RuntimeMeasurementContract); len(defaults) > 0 {
+	h := currentNativeDisplayHandoff(ctx)
+	accepted, automatic := acceptedNativeAnswerDisplay(ctx, view, h)
+	if len(automatic) > 0 {
 		b.WriteString(types.RuntimeNativeFactDisplayTeaching + "\n")
-		if automatic == nil {
-			automatic = make(map[string]bool, len(defaults))
-		}
-		for _, r := range defaults {
-			id, kind := view.RuntimeMeasurementContract.OfferedSelector(r.ObservationID, r.View)
-			automatic[id+"\x00"+string(kind)] = true
-		}
 	}
 	b.WriteString(accepted)
 	b.WriteString("### 已核对的测量表 / Verified measurement tables\n\n")
 	if len(automatic) > 0 {
-		b.WriteString("- final_display=automatic: already included; do not copy its values into another table. Reserve optional tables for an independent comparison or new information. For different units or populations, use separate columns or label each row, even if counts coincide.\n")
+		b.WriteString("- final_display=automatic: scheduled within the document block limit; do not copy it. final_display=optional: preview only unless you select its exact runtime_measurement. Select required detail before referring to it; omit unrequested detail. For an independent comparison keep different units or populations separate.\n")
+	} else {
+		b.WriteString("- No automatic tables. Previews and investigation citations do not display rows to the user. Select the exact runtime_measurement before referring to a native table.\n")
 	}
 	var grouped bool
 	for _, table := range choices {
@@ -176,9 +166,13 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 	var rosterOrder []investigationOfferedView
 	groupReuse := map[investigationOfferedView]string{}
 	var investigated map[investigationOfferedView]bool
-	if ctx.Mutable != nil && (grouped || len(choices) > 1) {
-		h := ctx.Mutable.AcceptedInvestigationNativeFactHandoff()
+	var citations map[investigationOfferedView]map[int]bool
+	if h != nil {
 		if selected, ok := types.BindInvestigationNativeFactHandoff(h, view.RuntimeMeasurementContract); ok {
+			citations = nativeDisplayCitations(h, view.RuntimeMeasurementContract)
+			if len(citations) != 0 {
+				b.WriteString("- cited_rows = distinct investigation row addresses / retained rows of this view, not delivered rows or validation of the claim. support_refs are not row addresses.\n")
+			}
 			inspected := make(map[investigationOfferedView]bool, len(selected))
 			if grouped {
 				groupHandoff = h
@@ -299,8 +293,14 @@ func renderAnswerDocRuntimeMeasurementChoiceForms(ctx *types.AgentContext, publi
 		if investigated[investigationOfferedView{table.ObservationID, table.View}] {
 			sourceTitle += "; investigation_choice: use these columns and units for its cited rows"
 		}
-		if automatic[table.ObservationID+"\x00"+string(table.View)] {
+		selector := investigationOfferedView{table.ObservationID, table.View}
+		if automatic[selector] {
 			sourceTitle += "; final_display=automatic"
+		} else if len(automatic) != 0 {
+			sourceTitle += "; final_display=optional"
+		}
+		if n := len(citations[selector]); n != 0 {
+			sourceTitle += fmt.Sprintf("; cited_rows=%d/%d", n, len(table.Rows))
 		}
 		wasPreviewed := previewed[table.ObservationID]
 		count := previewCounts[i]

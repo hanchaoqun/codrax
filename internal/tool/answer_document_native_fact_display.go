@@ -60,23 +60,15 @@ func materializeNativeFactDisplay(doc *types.AnswerDocumentV2, ctx *types.BusCon
 		}
 	}
 	doc.Blocks = retained
-	var planned []types.AnswerRuntimeMeasurementReceipt
-	unavailable := 0
+	var handoff *types.InvestigationNativeFactHandoff
 	if ctx.Mutable != nil && contextFromBus(ctx).Err() == nil {
-		planned, unavailable = types.ResolveInvestigationNativeAnswerDisplay(ctx.Mutable.AcceptedInvestigationNativeFactHandoff(), rm, view.RuntimeMeasurementContract)
+		handoff = ctx.Mutable.AcceptedInvestigationNativeFactHandoff()
 	}
-	// §391 B1: an explorer-selected later witness of a typed table identity
-	// is displayed through the selector the request offered for it (the one
-	// the answer could position); witnesses of one identity then bind one
-	// table and display once (the covered check below).
+	planned, defaults, unavailable := types.ResolveRuntimeNativeFactDisplay(handoff, rm, view.RuntimeMeasurementContract)
 	plannedKeys := map[string]bool{}
-	offeredPlan := make([]types.AnswerRuntimeMeasurementReceipt, 0, len(planned))
 	for _, receipt := range planned {
-		receipt.ObservationID, receipt.View = view.RuntimeMeasurementContract.OfferedSelector(receipt.ObservationID, receipt.View)
 		plannedKeys[receipt.ObservationID+"\x00"+string(receipt.View)] = true
-		offeredPlan = append(offeredPlan, receipt)
 	}
-	planned = offeredPlan
 	const capNoticeEN = "Some native fact tables were omitted because the document reached its block limit."
 	const capNoticeZH = "报告达到区块上限，部分原生事实表未展示。"
 	doc.Caveats = slices.DeleteFunc(doc.Caveats, func(caveat string) bool {
@@ -85,7 +77,7 @@ func materializeNativeFactDisplay(doc *types.AnswerDocumentV2, ctx *types.BusCon
 	// Explicit handoff views take the available slots before automatic views.
 	// These refreshed tables must not make a model document fail the block cap.
 	truncated := false
-	for _, receipt := range append(planned, types.RuntimeNativeFactDisplaySelections(rm, view.RuntimeMeasurementContract)...) {
+	for _, receipt := range append(planned, defaults...) {
 		key := types.RuntimeMeasurementDisplayKey(receipt, view.RuntimeMeasurementContract)
 		if !types.BindRuntimeMeasurementReceipt(&receipt, view.RuntimeMeasurementContract) {
 			continue

@@ -1,5 +1,30 @@
 package types
 
+// ResolveRuntimeNativeFactDisplay is the shared, ordered presentation plan
+// for both the answer request and the document publisher. Only explicitly
+// selected views have layout intent (a complete supported surface can
+// position them). Defaults remain separate: only a complete table covers
+// them. Inspection, citation and prompt visibility select neither.
+func ResolveRuntimeNativeFactDisplay(h *InvestigationNativeFactHandoff, rm *RequestModel, c *RuntimeMeasurementContract) (explicit, defaults []AnswerRuntimeMeasurementReceipt, unavailable int) {
+	selected, unavailable := ResolveInvestigationNativeAnswerDisplay(h, rm, c)
+	// Resolve the original witness first. Only a verified twin can then
+	// use the offered selector. Never transfer authority by content alone.
+	seen := make(map[string]bool, len(selected))
+	for _, r := range selected {
+		offered, ok := c.OfferedReceipt(r)
+		if !ok {
+			unavailable++
+			continue
+		}
+		key := nativeAnswerDisplayKey(offered)
+		if !seen[key] {
+			seen[key] = true
+			explicit = append(explicit, offered)
+		}
+	}
+	return explicit, RuntimeNativeFactDisplaySelections(rm, c), unavailable
+}
+
 // RuntimeNativeFactDisplaySelections is a display default, not a hard gate.
 // A finite fact profile or required dimensions select this presentation domain; no labels,
 // request text, answer prose or inferred keyword relevance is inspected.
@@ -70,4 +95,4 @@ func RuntimeNativeFactDisplayDomain(rm *RequestModel) bool {
 	return requested
 }
 
-const RuntimeNativeFactDisplayTeaching = "Default native tables appear automatically with all retained rows, original values, intervals, unknowns and coverage limits. To position one, use its exact runtime_measurement table selector once. A native summary or edgeless fact diagram does not replace the default detail table. Do not infer names, units, states, time alignment or causes. A pure fact request does not require an additional business interpretation. Keep independently requested effect verdicts, business explanations, source-code and causal analysis in separate evidence-supported blocks."
+const RuntimeNativeFactDisplayTeaching = "Each final_display status applies only to its observation_id/view. A summary does not include a separate detail view. Do not promise an appendix or rows the answer does not deliver. Keep original units, unknowns and coverage limits. Do not infer names, states, time alignment or causes. A pure fact request needs no extra interpretation. Keep requested effects, business explanations, source-code and causal analysis in separate evidence-supported blocks."

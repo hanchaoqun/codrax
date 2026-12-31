@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -24,6 +25,28 @@ type nativeFactCoordinateRepairs struct {
 	Entries    []nativeFactCoordinateRepair `json:"entries"`
 	Omitted    int                          `json:"omitted"`
 	Unresolved int                          `json:"unresolved"`
+}
+
+// Only advise within the same namespace for an entire family:digest#fragment
+// coordinate. Preserve all other namespace segments, and never repair a
+// spelling by similarity, a partial hash or the contents of a support_ref.
+func nativeDigestCoordinate(id string) (namespace, tail string, ok bool) {
+	stem, fragment, found := strings.Cut(id, "#")
+	if !found || fragment == "" || strings.Contains(fragment, "#") {
+		return "", "", false
+	}
+	d := strings.LastIndexByte(stem, ':')
+	if d <= 0 || len(stem[d+1:]) != 64 {
+		return "", "", false
+	}
+	if _, err := hex.DecodeString(stem[d+1:]); err != nil {
+		return "", "", false
+	}
+	f := strings.LastIndexByte(stem[:d], ':')
+	if f <= 0 || f+1 == d {
+		return "", "", false
+	}
+	return stem[:f], id[d+1:], true
 }
 
 func nativeFactHandoffCoordinateRepairs(selected []types.AnswerRuntimeMeasurementReceipt, issues []nativeFactHandoffViolation, choices []types.AnswerRuntimeMeasurementReceipt) nativeFactCoordinateRepairs {
@@ -59,6 +82,19 @@ func nativeFactHandoffCoordinateRepairs(selected []types.AnswerRuntimeMeasuremen
 				if strings.HasSuffix(choice.ObservationID, ":"+submitted.ObservationID) {
 					entry.MatchKind = "exact_namespace_suffix"
 					entry.CurrentCandidates = append(entry.CurrentCandidates, choice)
+				}
+			}
+		}
+		if len(entry.CurrentCandidates) == 0 && issue.Code == "unknown_id" {
+			if ns, tail, ok := nativeDigestCoordinate(submitted.ObservationID); ok {
+				for _, choice := range choices {
+					if choice.View != submitted.View {
+						continue
+					}
+					if scope, key, valid := nativeDigestCoordinate(choice.ObservationID); valid && scope == ns && key == tail {
+						entry.MatchKind = "exact_digest_fragment_view"
+						entry.CurrentCandidates = append(entry.CurrentCandidates, choice)
+					}
 				}
 			}
 		}
