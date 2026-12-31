@@ -50,6 +50,13 @@ func buildIOInFlightOperationRollups(q Query, groups map[ioInFlightGroupKey]*ioI
 			counts.IssueOnly += c.IssueOnly
 			counts.CompleteOnly += c.CompleteOnly
 			counts.NeitherInside += c.NeitherInside
+			// Preserve the owner even when its operation falls below the
+			// detail cutoff. One extra entry marks an over-budget domain.
+			if (c.IssueOnly > 0 || c.CompleteOnly > 0 || c.NeitherInside > 0) && len(roll.BoundaryOperations) <= ioInFlightGroupLimit {
+				roll.BoundaryOperations = append(roll.BoundaryOperations, IOInFlightBoundaryOperation{
+					Operation: g.Operation, IssueOnly: c.IssueOnly, CompleteOnly: c.CompleteOnly, NeitherInside: c.NeitherInside,
+				})
+			}
 			for ts, d := range p.deltas {
 				if q.runCancel.tick() {
 					return false
@@ -62,6 +69,12 @@ func buildIOInFlightOperationRollups(q Query, groups map[ioInFlightGroupKey]*ioI
 		if !allKnown || roll.AcceptedPairCount == 0 {
 			continue
 		}
+		if len(roll.BoundaryOperations) > ioInFlightGroupLimit {
+			roll.BoundaryOperations = nil // do not name owners from an arbitrary subset
+		}
+		sort.Slice(roll.BoundaryOperations, func(i, j int) bool {
+			return roll.BoundaryOperations[i].Operation < roll.BoundaryOperations[j].Operation
+		})
 		var peak IOInFlightPeakComposition
 		if !finishIOInFlightGroup(q, &acc, *out.Window, &peak) {
 			return false

@@ -58,6 +58,9 @@ func TestHMC449FamilyWithoutRows(t *testing.T) {
 		"table":  strings.Join(sel[0].BoundTable.Notes, " "),
 		"prompt": prompt,
 	} {
+		if !strings.Contains(text, "窗前发起→窗内完成：WCHS×1；窗内发起→窗末或以后完成：RS×1、WCHS×1。") {
+			t.Errorf("%s: crossing directions do not identify their operations", surface)
+		}
 		if !strings.Contains(text, "单笔完整驻留最短见明细第1行，最长见明细第2行（1=WCHS、2=FS）") {
 			t.Errorf("%s: WCHS and FS full residence extrema lost their rows", surface)
 		}

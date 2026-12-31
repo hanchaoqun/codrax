@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/hanchaoqun/codrax/internal/types"
 )
@@ -206,7 +207,44 @@ func explorerNativeRowItemsWithScope(base map[string]json.RawMessage, rows []exp
 	// The exact per-row schema is an existing wire contract. Spend only
 	// bytes left over after its final notes on an optional teaching legend.
 	if teaching != nil && *teaching != "" {
-		*teaching += explorerGroupLegend(retained, visible, limit-len(encoded))
+		if legend := explorerGroupLegend(retained, visible, limit-len(encoded)); legend != "" {
+			*teaching += legend
+			quoted, _ := json.Marshal(legend)
+			limit -= len(quoted)
+		}
+	}
+	// Keep the ranges attached to their own selector. An unlabelled table
+	// still has addressable rows; neither query limits nor annotation counts
+	// describe that range. Drop the entire suggestion before any evidence.
+	for i, row := range retained {
+		hint := explorerRowPartitionHint(len(row.table.Rows))
+		if hint == "" || len(hint) > limit-len(encoded) {
+			continue
+		}
+		indices := branches[i]["properties"].(map[string]any)["row_indices"].(map[string]any)
+		indices["description"] = hint
+		if candidate := encode(branches); len(candidate) <= limit {
+			encoded = candidate
+		} else {
+			delete(indices, "description")
+		}
 	}
 	return encoded
+}
+
+func explorerRowPartitionHint(n int) string {
+	const width = types.MaxInvestigationNativeRowIndices
+	if n <= width || n > width*types.MaxInvestigationInterpretationUnits {
+		return ""
+	}
+	indices := make([]int, n)
+	for i := range indices {
+		indices[i] = i
+	}
+	var parts []string
+	for rows := range slices.Chunk(indices, width) {
+		list, _ := json.Marshal(rows)
+		parts = append(parts, string(list))
+	}
+	return "Cite only checked rows. For independent findings covering all retained rows, put each row_indices list in a separate interpretation_units entry: " + strings.Join(parts, "; ")
 }

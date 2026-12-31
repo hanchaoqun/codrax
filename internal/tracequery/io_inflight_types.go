@@ -124,6 +124,18 @@ type IOInFlightOperationRollup struct {
 	Values                *IOInFlightValues                `json:"values,omitempty"`
 	DepthDuration         *IntervalDepthDuration           `json:"depth_duration,omitempty"`
 	PeakComposition       *IOInFlightPeakComposition       `json:"peak_composition,omitempty"`
+	BoundaryOperations    []IOInFlightBoundaryOperation    `json:"boundary_operations,omitempty"`
+}
+
+// IOInFlightBoundaryOperation attributes the three cells with at least one
+// endpoint outside the half-open window to the rollup's native operations.
+// A present list is complete, even when detail groups have been omitted.
+// An absent list grants no ownership; counts remain on EndpointWindowCounts.
+type IOInFlightBoundaryOperation struct {
+	Operation     string `json:"operation"`
+	IssueOnly     int    `json:"issue_only,omitempty"`
+	CompleteOnly  int    `json:"complete_only,omitempty"`
+	NeitherInside int    `json:"neither_inside,omitempty"`
 }
 
 // Only time at the merged peak (depth >= 2), not all time with overlap.

@@ -248,6 +248,8 @@ func capabilityMetricDescriptors() []MetricCapability {
 			o("window_stats.io_inflight.operation_rollups.simultaneous_endpoints.first", "ts", "seconds", "earliest such instant on the trace axis, excluding clipping boundaries without actual events"),
 			o("window_stats.io_inflight.operation_rollups.simultaneous_endpoints.first", "issues completions", "requests", "separate counts at this instant, not an order or a pairing between these endpoints"),
 			o("window_stats.io_inflight.operation_rollups", "operation_count accepted_pair_count issue_count", "count", "mutually exclusive operations on one physical source, layer, endpoint family and identified device; totals are not extra members"),
+			o("window_stats.io_inflight.operation_rollups.boundary_operations", "operation", "identity", "native operation with a paired endpoint outside this window; complete set when present, not inferred from displayed groups"),
+			o("window_stats.io_inflight.operation_rollups.boundary_operations", "issue_only complete_only neither_inside", "requests", "issued inside and finished at or after end; issued earlier and finished inside; neither endpoint inside. Omitted cells in a listed operation are zero"),
 			o("window_stats.io_inflight.operation_rollups.values", "busy_ms", "ms", "nonempty duration on the merged request timeline, not a sum of group durations or hardware busy time"),
 			o("window_stats.io_inflight.operation_rollups.values", "request_ms", "request·ms", "integral of the number of requests on the merged timeline, not a device queue measure"),
 			o("window_stats.io_inflight.operation_rollups.values", "peak_requests mean_requests", "requests", "peak and time-weighted mean recomputed on the full merged timeline"),

@@ -149,7 +149,7 @@ func ioResidenceNote(r *tracequery.IOInFlightResidenceRange, count int) string {
 
 const ioEndpointTimeBoundary = "窗内深度段只用裁后端点。两端均在窗外时，跨全窗计满，仅触边计零。正时长配对按窗内实际发起与完成判同刻，同刻不证先后。"
 
-const ioDepthBoundary = ioEndpointTimeBoundary + "四格每笔配对只计一次。完整驻留未裁窗；先裁窗再算面积（逐笔累计）和并集（重叠只计一次）。零贡献仅指本组没有已配对请求在途。未证明 RQ 与 BIO 逐笔对应或彼此独立，不能断言同一物理 IO，不跨层合计。峰值不代表设备排队深度；不能据此判断设备排队与否、忙闲或线程等待。"
+const ioDepthBoundary = ioEndpointTimeBoundary + "四格每笔配对只计一次。完整驻留未裁窗；裁窗后并集用 ms（重叠只计一次），面积用请求·ms（逐笔累计），面积÷窗宽才是平均在途数。零贡献仅指本组没有已配对请求在途。未证明 RQ 与 BIO 逐笔对应或彼此独立，不能断言同一物理 IO，不跨层合计。峰值不代表设备排队深度；不能据此判断设备排队与否、忙闲或线程等待。"
 
 // Every retained full-window sweep is a witness, not just the first.
 // Both views share the original detail positions (at most eight), so even
@@ -288,7 +288,7 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 		}
 		if includeRollups && i >= len(stats.Groups) && ok {
 			roll := stats.OperationRollups[i-len(stats.Groups)]
-			note += ioMergedPeakNote(roll) + ioResidenceOwners(stats, roll)
+			note += ioMergedPeakNote(roll) + ioResidenceOwners(stats, roll) + account.boundaryOwners(roll)
 		}
 		// Only the distribution can present the partition in its own
 		// columns. The roster still requires the complete text below.
@@ -315,6 +315,50 @@ func ioInFlightRowMeasures(stats *tracequery.IOInFlightStats, includeRollups boo
 		}
 	}
 	return rows, sharedBytes, coreBytes
+}
+
+// Attribute only a complete allocation of the three non-interior cells.
+// The rollup is pre-limit: a matching visible group or member is neither
+// necessary nor sufficient. Neither-inside can also mean a touch, not a span.
+func (a ioInFlightEndpointAccount) boundaryOwners(g tracequery.IOInFlightOperationRollup) string {
+	if len(g.BoundaryOperations) == 0 || len(g.BoundaryOperations) > g.OperationCount || g.OperationCount < 2 ||
+		g.SourcePath == "" || g.Dev == "" || g.Dev == "unknown" || g.EndpointFamily == "" || g.Layer == "" {
+		return ""
+	}
+	left := [...]int{a.CompleteOnly, a.IssueOnly, a.NeitherInside}
+	var cells [3][]string
+	last := ""
+	for _, op := range g.BoundaryOperations {
+		name := op.Operation
+		if name <= last || name == "unknown" || sanitizeForBanner(name) != name || strings.ContainsAny(name, "、；：。×") ||
+			(op.IssueOnly == 0 && op.CompleteOnly == 0 && op.NeitherInside == 0) {
+			return ""
+		}
+		last = name
+		for i, n := range [...]int{op.CompleteOnly, op.IssueOnly, op.NeitherInside} {
+			if n < 0 || n > left[i] {
+				return ""
+			}
+			if n > 0 {
+				left[i] -= n
+				cells[i] = append(cells[i], name+"×"+strconv.Itoa(n))
+			}
+		}
+	}
+	var parts []string
+	for i, prefix := range [...]string{"窗前发起→窗内完成：", "窗内发起→窗末或以后完成：", "两端在窗外："} {
+		if left[i] != 0 {
+			return ""
+		}
+		if len(cells[i]) > 0 {
+			parts = append(parts, prefix+strings.Join(cells[i], "、"))
+		}
+	}
+	note := strings.Join(parts, "；") + "。"
+	if len(note) > 192 {
+		return "" // a partial label would misattribute the entire cell
+	}
+	return note
 }
 
 // The matcher keeps seconds as float64. Even equal decimal intervals
@@ -423,14 +467,14 @@ func ioInFlightRollupSummary(stats *tracequery.IOInFlightStats, g tracequery.IOI
 	// The balance already names all three populations. Repeating those
 	// counts can push the entire atomic subtotal out of the early preview.
 	counts := a.balanceNote()
-	if counts == "" {
-		counts = fmt.Sprintf("窗内发起 %d，其中获配 %d；相交配对 %d。", g.IssueCount, a.pairedStarts(), g.AcceptedPairCount)
+	if a.pairedStarts() == g.IssueCount {
+		counts = fmt.Sprintf("窗内发起 %d，获配 %d；相交配对 %d。", g.IssueCount, a.pairedStarts(), g.AcceptedPairCount)
 	}
-	return ioSubtotalScope(stats, g.Layer) + fmt.Sprintf("%s（仅该设备、该端点类型的 %d 种操作小计）：", ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, "合并"), g.OperationCount) +
+	return ioSubtotalScope(stats, g.Layer) + fmt.Sprintf("%s（%d 种操作小计）：", ioGroupAddress(g.Layer, g.EndpointFamily, g.Dev, "合并"), g.OperationCount) +
 		ioSweepNote(g.Values, g.DepthDuration, true) + ioMergedPeakNote(g) + ioResidenceOwners(stats, g) +
 		fmt.Sprintf("峰值 %s 请求，平均 %s 请求。", v[0], v[1]) + a.simultaneousNote(stats, g.SimultaneousEndpoints) + counts +
 		fmt.Sprintf("配对中窗内完成 %d。", a.pairedCompletions()) +
-		a.partitionNote() + ioResidenceNote(g.FullResidenceMs, g.AcceptedPairCount) + "不能据此判断设备排队。"
+		a.partitionNote() + a.boundaryOwners(g) + ioResidenceNote(g.FullResidenceMs, g.AcceptedPairCount) + "不能据此判断设备排队。"
 }
 
 // Both views use the same parent dimensions as the accepted-pair witnesses.
