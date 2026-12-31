@@ -46,7 +46,9 @@ func (o *Orchestrator) terminalMissingContracts(run *types.WriteWorkflowRun, zh 
 
 func renderMissingContracts(ledger types.VerificationProofLedger, plans map[string]*types.ChangePlan, zh bool) string {
 	seen := map[string]bool{}
-	targets := map[terminalCoverageTarget]bool{}
+	aliases := map[string]map[string]string{}
+	origins := map[terminalCoverageTarget][]string{}
+	var targets []terminalCoverageTarget
 	var behavior, symbols, files []string
 	for _, row := range ledger.Obligations {
 		if !verificationProofLedgerObligationNeedsFollowup(row.Status) {
@@ -58,14 +60,22 @@ func renderMissingContracts(ledger types.VerificationProofLedger, plans map[stri
 		}
 		if row.Kind == "changed_symbol" || row.Kind == "changed_file" {
 			target, ok := missingCoverageTarget(row, owner, plans[owner])
-			if !ok || targets[target] {
+			if !ok {
 				continue
 			}
-			targets[target] = true
-			if target.symbol != "" {
-				symbols = append(symbols, target.label(zh))
-			} else {
-				files = append(files, target.label(zh))
+			if target.symbol == "" {
+				if _, checked := aliases[owner]; !checked {
+					aliases[owner] = terminalDeliveryPaths(plans[owner], plans)
+				}
+				if source := aliases[owner][target.path]; source != "" {
+					target.owner = source
+				}
+			}
+			if origins[target] == nil {
+				targets = append(targets, target)
+			}
+			if !slices.Contains(origins[target], owner) {
+				origins[target] = append(origins[target], owner)
 			}
 			continue
 		}
@@ -95,7 +105,54 @@ func renderMissingContracts(ledger types.VerificationProofLedger, plans map[stri
 			behavior = append(behavior, label)
 		}
 	}
+	for _, target := range targets {
+		label := target.label(zh)
+		if target.symbol != "" {
+			symbols = append(symbols, label)
+			continue
+		}
+		if ids := origins[target]; len(ids) > 1 {
+			source := "follow-up checks"
+			if zh {
+				source = "多项追加验证"
+			}
+			if slices.Contains(ids, target.owner) {
+				source = "original and follow-up checks"
+				if zh {
+					source = "原验证与追加验证"
+				}
+			}
+			label = source + " · " + label
+		}
+		files = append(files, label)
+	}
 	return boundedTerminalDebt(zh, behavior, symbols, files)
+}
+
+// Presentation only: two selected plans may describe the same outstanding
+// path. Require the unique retained delivery to match the original applied
+// plan, including every patch field, not just its commit, pathname or ID.
+// Group before budgeting; never transfer evidence or mutate ledger rows.
+func terminalDeliveryPaths(p *types.ChangePlan, plans map[string]*types.ChangePlan) map[string]string {
+	if p == nil || p.Status != types.PlanStatusApplied || len(p.Changes) != 0 || p.WorktreePath == "" {
+		return nil
+	}
+	d, ok := types.ResolveVerificationDelivery(p)
+	if !ok || d.SourcePlanID == p.ID {
+		return nil
+	}
+	source := plans[d.SourcePlanID]
+	original, ok := verificationSourcePlanDelivery(source)
+	if !ok || source.WorktreePath != p.WorktreePath || !original.Equal(d) {
+		return nil
+	}
+	paths := map[string]string{}
+	for _, f := range d.PatchEffect.Files {
+		if slices.Contains(source.AppliedPaths, f.Path) && slices.Contains(p.TargetPaths, f.Path) {
+			paths[f.Path] = source.ID
+		}
+	}
+	return paths
 }
 
 // Keep the six-row budget across all lanes, reserving one row per outstanding
