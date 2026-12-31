@@ -83,22 +83,26 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 	ordinals := slices.Clone(p.shown)
 	slices.Sort(ordinals)
 	plan := set.rowCitationPlan()
+	// Once the compact index borrows rows from this request, every entry
+	// point into a local family needs the same disclosure and budget.
+	// Keep the expanded preview's original findings as the fallback.
+	var bundles [][]int
+	if len(facts) == 0 {
+		bundles = slices.Concat(plan.partitions, plan.sparse)
+	}
+	citesSubset := func(i int) bool {
+		return len(facts) == 0 && slices.ContainsFunc(plan.sparse, func(group []int) bool { return slices.Contains(group, i) })
+	}
 	omitted := p.totalBytes
 	for _, i := range ordinals {
 		omitted -= p.unitBytes[i]
 	}
 	var header string
-	type indexMode int
-	const (
-		standard indexMode = iota
-		reuseGroups
-		citedSubsets
-	)
-	try := func(mode indexMode, add ...int) {
-		if len(facts) == 0 && len(plan.partitions) > 0 {
+	try := func(reuseGroups bool, add ...int) {
+		if len(bundles) > 0 {
 			var linked []int
-			for _, i := range add {
-				linked = append(linked, plan.group(i)...)
+			for _, i := range slices.Concat(ordinals, add) {
+				linked = append(linked, linkedInvestigationUnits(i, bundles)...)
 			}
 			add = linked
 		}
@@ -113,16 +117,15 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 			return
 		}
 		var notice string
-		if len(next) < n {
-			notice = "\n" + investigationOmissionNotice("declared units", n, next, remaining)
-		}
-		if mode == citedSubsets {
+		if slices.ContainsFunc(next, citesSubset) {
 			// Publication of the whole table licenses a lookup, not a
 			// table-wide claim. Charge the scope warning and omission list
 			// to the existing header/disclosure allowance, never to prose.
-			notice += set.subsetNotice(next)
+			notice = set.subsetNotice(next, remaining)
+		} else if len(next) < n {
+			notice = "\n" + investigationOmissionNotice("declared units", n, next, remaining)
 		}
-		lead, body, ok := set.encodeRows(next, min(headerBudget, overhead-len(notice)), bodyBudget, mode == reuseGroups)
+		lead, body, ok := set.encodeRows(next, min(headerBudget, overhead-len(notice)), bodyBudget, reuseGroups)
 		if ok {
 			header, ordinals = lead, next
 			omitted = remaining
@@ -133,11 +136,11 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 	// Every proposal includes the denominator and keeps all earlier
 	// findings. No subset can stand in for the whole.
 	for _, group := range plan.proposals {
-		try(standard, group...)
+		try(false, group...)
 	}
 	if len(facts) == 0 {
 		for _, group := range plan.sparse {
-			try(citedSubsets, group...)
+			try(false, group...)
 		}
 		return header, p
 	}
@@ -146,7 +149,7 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 			if addressed != (len(unit.NativeRefs) > 0) || len(unit.Text) > bodyBudget {
 				continue
 			}
-			try(standard, i)
+			try(false, i)
 		}
 	}
 	// Only extend the successful selection. Favor new published rows over
@@ -154,7 +157,7 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 	// Stable ties and final output both follow original source order.
 	if len(set.units) == n && len(ordinals) < n {
 		for _, i := range set.additionalRowOrder(ordinals, bodyBudget) {
-			try(reuseGroups, i)
+			try(true, i)
 		}
 	}
 	// A successful extension can still leave only isolated summaries.
@@ -171,7 +174,7 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 	original, incumbent := p, header
 	header, ordinals, omitted = "", nil, p.totalBytes
 	for _, i := range set.additionalRowOrder(nil, bodyBudget) {
-		try(reuseGroups, i)
+		try(true, i)
 	}
 	candidate := set.coverage(ordinals)
 	if !candidate.improves(current) {
@@ -192,7 +195,7 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 
 // Keep separate rulers for co-cited rows. A second view's complete
 // population (or its later endpoint) says nothing about the first one's.
-func (set publishedInvestigationRows) subsetNotice(shown []int) string {
+func (set publishedInvestigationRows) subsetNotice(shown []int, omitted int) string {
 	var rows strings.Builder
 	var missing []int
 	for i, unit := range set.units {
@@ -204,7 +207,12 @@ func (set publishedInvestigationRows) subsetNotice(shown []int) string {
 			fmt.Fprintf(&rows, " %d.%d=%d/%d", i, j, len(ref.RowIndices), set.contexts[i][j].retainedRowCount)
 		}
 	}
-	return fmt.Sprintf("Cited/retained rows by unit.ref:%s; omitted indices %v. Check each operand in its own view. Other views cannot extend local scope.\n", rows.String(), missing)
+	notice := "\n"
+	if len(missing) > 0 {
+		notice += investigationOmissionStatus("declared units", len(set.units), shown, omitted) +
+			" Check original native_fact_handoff for omitted limitations.\n"
+	}
+	return notice + fmt.Sprintf("Cited/retained rows by unit.ref:%s; omitted indices %v. Each operand keeps its own view and local cutoff. Nested rows are not additive.\n", rows.String(), missing)
 }
 
 type investigationPublishedRow struct {
@@ -215,17 +223,17 @@ type investigationPublishedRow struct {
 type investigationCitationPlan struct {
 	partitions [][]int // exact disjoint covers, even if the view wasn't published
 	proposals  [][]int // requires complete publication
-	sparse     [][]int // distinct citations within a published view, not a partition
+	sparse     [][]int // disjoint or explicitly anchored local rows; not a partition
 }
 
-func (plan investigationCitationPlan) group(i int) []int {
+func linkedInvestigationUnits(i int, bundles [][]int) []int {
 	indices := []int{i}
 	for n := 0; n < len(indices); n++ {
-		for _, partition := range plan.partitions {
-			if !slices.Contains(partition, indices[n]) {
+		for _, bundle := range bundles {
+			if !slices.Contains(bundle, indices[n]) {
 				continue
 			}
-			for _, member := range partition {
+			for _, member := range bundle {
 				if !slices.Contains(indices, member) {
 					indices = append(indices, member)
 				}
@@ -240,7 +248,10 @@ func (plan investigationCitationPlan) group(i int) []int {
 // denominator from the largest citation or merge overlapping references.
 func (set publishedInvestigationRows) rowCitationPlan() investigationCitationPlan {
 	var plan investigationCitationPlan
-	type detail struct{ unit, width int }
+	type detail struct {
+		unit int
+		rows []int
+	}
 	type citationSet struct {
 		size        int
 		rows        map[int]bool
@@ -281,7 +292,7 @@ func (set publishedInvestigationRows) rowCitationPlan() investigationCitationPla
 			if len(ref.RowIndices) == p.size {
 				p.whole = append(p.whole, i)
 			} else {
-				p.parts = append(p.parts, detail{i, len(ref.RowIndices)})
+				p.parts = append(p.parts, detail{i, ref.RowIndices})
 			}
 			for _, r := range ref.RowIndices {
 				p.overlap = p.overlap || p.rows[r]
@@ -302,6 +313,39 @@ func (set publishedInvestigationRows) rowCitationPlan() investigationCitationPla
 		}
 		return false
 	}
+	// A finding can cite a local set alongside that same observation's
+	// complete summary, then discuss distinct subsets in separate units.
+	// The parent must itself cite every referenced row, not just as many
+	// rows as its children add up to. Within-reference uniqueness and range
+	// have already been checked, so equality with the union size proves
+	// containment. This never infers a whole table from a partial citation.
+	anchoredSubsets := func(p *citationSet) bool {
+		summary := byView[investigationOfferedView{p.source, types.RuntimeMeasurementSummary}]
+		if summary == nil || summary == p || summary.invalid || summary.unpublished {
+			return false
+		}
+		parent := false
+		children := make(map[int]bool)
+		for i, part := range p.parts {
+			if i > 0 && part.unit == p.parts[i-1].unit {
+				return false // aliases of one unit are not independent findings
+			}
+			if len(part.rows) == len(p.rows) {
+				if parent || !slices.Contains(summary.whole, part.unit) {
+					return false
+				}
+				parent = true
+				continue
+			}
+			for _, row := range part.rows {
+				if children[row] {
+					return false
+				}
+				children[row] = true
+			}
+		}
+		return parent && len(children) != 0
+	}
 	var result, fallback [][]int
 	for _, p := range order {
 		if p.invalid || len(p.units) < 2 {
@@ -311,7 +355,8 @@ func (set publishedInvestigationRows) rowCitationPlan() investigationCitationPla
 		// citations to this view together, including their other operands.
 		// Never promote a fragment of another table/partition via this one.
 		if len(p.rows) != p.size {
-			if !p.unpublished && !p.overlap && p.size <= types.MaxInvestigationNativeRowIndices &&
+			if !p.unpublished && p.size <= types.MaxInvestigationNativeRowIndices &&
+				(!p.overlap || anchoredSubsets(p)) &&
 				!slices.ContainsFunc(p.units, func(i int) bool { return fragmented(p, i) }) {
 				plan.sparse = append(plan.sparse, p.units)
 			}
@@ -342,7 +387,7 @@ func (set publishedInvestigationRows) rowCitationPlan() investigationCitationPla
 		// in this view (source order for ties). Never import one fragment
 		// of an oversized table through a second, smaller view.
 		if len(p.parts) > 1 && !slices.ContainsFunc(p.units, func(i int) bool { return partitioned[i] }) {
-			slices.SortStableFunc(p.parts, func(a, b detail) int { return b.width - a.width })
+			slices.SortStableFunc(p.parts, func(a, b detail) int { return len(b.rows) - len(a.rows) })
 			for _, part := range p.parts {
 				fallback = append(fallback, slices.Concat(p.whole, []int{part.unit}))
 			}

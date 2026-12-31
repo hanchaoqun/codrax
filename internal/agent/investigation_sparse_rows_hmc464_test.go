@@ -16,8 +16,9 @@ import (
 
 // Use only the public, accepted tool arguments from the sealed run. Never
 // check the operator's log or prose into the repository, or echo either.
-func TestHMC464PublicSparseRowDelivery(t *testing.T) {
-	path := os.Getenv("CODRAX_HMC464_PCAP_LOG")
+func sealedInvestigationArgs(t *testing.T, env, digest string) json.RawMessage {
+	t.Helper()
+	path := os.Getenv(env)
 	if path == "" {
 		t.Skip("requires sealed public completion")
 	}
@@ -28,7 +29,7 @@ func TestHMC464PublicSparseRowDelivery(t *testing.T) {
 	var raw []byte
 	for line := range bytes.Lines(log) {
 		if _, args, found := bytes.Cut(line, []byte(" tool=emit_investigation_complete params=")); found &&
-			fmt.Sprintf("%x", sha256.Sum256(args)) == "a96afe64f33d3e33b3b459cb876b1ab84d922f6f9b085518cc849cc056e2d9a8" {
+			fmt.Sprintf("%x", sha256.Sum256(args)) == digest {
 			raw = args
 			break
 		}
@@ -36,6 +37,11 @@ func TestHMC464PublicSparseRowDelivery(t *testing.T) {
 	if !json.Valid(raw) {
 		t.Fatal("missing original accepted tool arguments")
 	}
+	return bytes.Clone(raw)
+}
+
+func TestHMC464PublicSparseRowDelivery(t *testing.T) {
+	raw := sealedInvestigationArgs(t, "CODRAX_HMC464_PCAP_LOG", "a96afe64f33d3e33b3b459cb876b1ab84d922f6f9b085518cc849cc056e2d9a8")
 	ctx, _ := packetRowPartitionContext(t,
 		`{"source":"attached_trace","view":"packet_inventory","limit":16}`,
 		`{"source":"attached_trace","view":"packet_tcp_handshakes"}`,
