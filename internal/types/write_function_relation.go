@@ -25,6 +25,20 @@ func (p WriteFunctionPair) Framing() string {
 
 var functionIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z_0-9]{0,127}$`)
 
+// PythonFunctionSubject is a declaration selector for navigation only. An
+// exact call, structural relation or source-text assertion has its own scope.
+func (c WriteBehaviorContract) PythonFunctionSubject() (file, name string, ok bool) {
+	file, name, ok = strings.Cut(c.Subject, "::")
+	if !ok || c.Kind != WriteBehaviorObservable || c.ID == "" || !c.Required ||
+		IsPlanningOnlyWriteBehaviorContract(c) || c.Polarity == WriteBehaviorPolarityObserved ||
+		c.CommandObservation != nil || c.IndependentFunctions != nil || c.Placement != nil ||
+		c.Comparator != nil || c.Transition != nil || !functionIdentifier.MatchString(name) ||
+		!probeTargetRelativePath(file) || path.Ext(file) != ".py" || strings.ContainsAny(file, ":\\\x00\r\n\t") {
+		return "", "", false
+	}
+	return file, name, true
+}
+
 func (c WriteBehaviorContract) ValidIndependentFunctions() bool {
 	p := c.IndependentFunctions
 	return p != nil && p.First != p.Second && functionIdentifier.MatchString(p.First) && functionIdentifier.MatchString(p.Second) &&

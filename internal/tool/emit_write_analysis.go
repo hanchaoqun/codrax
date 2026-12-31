@@ -532,7 +532,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 						},
 						"subject": map[string]any{
 							"type":        "string",
-							"description": "Path, symbol, command, endpoint, or runtime surface this contract describes.",
+							"description": "Path, symbol, command, endpoint, or runtime surface this contract describes. For a general Python function behavior use repo/path.py::name. Keep a particular call and its input separate.",
 						},
 						"operator": map[string]any{
 							"type": "string",
@@ -645,7 +645,7 @@ func buildEmitWriteAnalysisSchema() map[string]any {
 						},
 						"evidence_ref": map[string]any{
 							"type":        "string",
-							"description": "For a literal source-line check, name the one source line whose text is compared to expected, not a supporting test or a list. For other observations, cite the supporting issue, log, or source location.",
+							"description": "For a literal source-line check, name the one source line whose text is compared to expected, not a supporting test or a list. For other observations, cite the supporting issue, log, or source location. For a new function cite relevant existing support, never guess its future lines or present a neighbor as its definition.",
 						},
 						"required": map[string]any{
 							"type":        "boolean",

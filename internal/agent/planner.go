@@ -10,6 +10,7 @@ import (
 	"github.com/hanchaoqun/codrax/internal/llm"
 	"github.com/hanchaoqun/codrax/internal/logging"
 	"github.com/hanchaoqun/codrax/internal/skill"
+	"github.com/hanchaoqun/codrax/internal/tool"
 	repomaptypes "github.com/hanchaoqun/codrax/internal/tool/repomap/types"
 	"github.com/hanchaoqun/codrax/internal/types"
 	"github.com/hanchaoqun/codrax/internal/writeflow"
@@ -462,6 +463,10 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 	// required.
 	generation := ctx.Mutable.ProjectBehaviorContractGeneration(nil, nil)
 	if len(generation.Contracts) > 0 || len(generation.Tombstones) > 0 {
+		definitions := tool.DeliveredWriteDefinitions(types.ToolBusContext(ctx, ctx.AgentName))
+		if len(definitions) > 0 {
+			b.WriteString("- Delivered definitions locate code only; they prove neither execution nor assertions. Keep contract IDs and original evidence unchanged.\n")
+		}
 		b.WriteString("- behavior contracts:\n")
 		for _, c := range generation.Contracts {
 			fmt.Fprintf(&b, "  - id=%s kind=%s operator=%s", c.ID, c.Kind, c.Operator)
@@ -500,7 +505,14 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 			if requirement := c.RequirementForDisplay(); requirement != "" {
 				b.WriteString(" " + requirement)
 			}
-			if c.EvidenceRef != "" {
+			if _, _, ok := c.PythonFunctionSubject(); ok {
+				if c.EvidenceRef != "" {
+					fmt.Fprintf(&b, " analysis_support=%s", c.EvidenceRef)
+				}
+				if loc := definitions[c.Subject]; loc != "" {
+					fmt.Fprintf(&b, " delivered_definition=%s", loc)
+				}
+			} else if c.EvidenceRef != "" {
 				fmt.Fprintf(&b, " evidence_ref=%s", c.EvidenceRef)
 			}
 			b.WriteByte('\n')

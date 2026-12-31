@@ -133,7 +133,7 @@ func (v *plannerProofPresentation) criterion(row string) string {
 			// Older criteria use evidence_ref as the obligation ID. Only
 			// the current grant can supply the actual source coordinate.
 			ledger := !criterion.Legacy && slices.Contains(fields, "source=verification_proof_ledger")
-			if _, ok := types.ParseAnswerSourceLocationSurface(contract.EvidenceRef); ok {
+			if loc, ok := types.ParseAnswerSourceLocationSurface(contract.EvidenceRef); ok {
 				out := fields[:0]
 				for _, f := range fields {
 					if f != "evidence_ref="+id && !(ledger && f == "evidence_ref=change_plan_behavior_contract") {
@@ -143,7 +143,9 @@ func (v *plannerProofPresentation) criterion(row string) string {
 				if criterion.Legacy {
 					out = append(out, "contract_ref="+id)
 				}
-				if v.grant.ReviewedAssertion(id) == types.ReviewedSourceUnresolved {
+				if file, _, function := contract.PythonFunctionSubject(); function && file == loc.File {
+					fields = append(out, "analysis_support="+contract.EvidenceRef)
+				} else if v.grant.ReviewedAssertion(id) == types.ReviewedSourceUnresolved {
 					fields = append(out, "original_source_ref="+contract.EvidenceRef)
 				} else {
 					fields = append(out, "source_ref="+contract.EvidenceRef)

@@ -122,7 +122,9 @@ func enrichFirstPlanMethodPairs(files map[string][]writeMethodLocation, raw []by
 	return raw
 }
 
-func unittestDeclarationLocations(src []byte) []writeMethodLocation {
+// Only inspect a complete, error-free module. The node is valid for the
+// duration of visit; projections must return values, not parser references.
+func inspectWritePythonModule(src []byte, visit func(*sitter.Node)) {
 	parser := sitter.NewParser()
 	defer parser.Close()
 	parser.SetLanguage(repotypes.GetSitterLanguage(repotypes.LangPython))
@@ -130,13 +132,23 @@ func unittestDeclarationLocations(src []byte) []writeMethodLocation {
 	defer cancel()
 	tree, err := parser.ParseCtx(ctx, nil, src)
 	if err != nil || tree == nil {
-		return nil
+		return
 	}
 	defer tree.Close()
-	root := tree.RootNode()
-	if root.HasError() {
-		return nil
+	if root := tree.RootNode(); !root.HasError() {
+		visit(root)
 	}
+}
+
+func unittestDeclarationLocations(src []byte) []writeMethodLocation {
+	var out []writeMethodLocation
+	inspectWritePythonModule(src, func(root *sitter.Node) {
+		out = unittestDeclarationLocationsInModule(src, root)
+	})
+	return out
+}
+
+func unittestDeclarationLocationsInModule(src []byte, root *sitter.Node) []writeMethodLocation {
 	var out []writeMethodLocation
 	classes := make(map[string]bool)
 	for i := 0; i < int(root.NamedChildCount()); i++ {
