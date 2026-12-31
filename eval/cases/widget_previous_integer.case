@@ -1,0 +1,13 @@
+ID="widget_previous_integer"
+NAME="Widget next and previous integer — independent caller and retained methods"
+MODE="apply"
+COMMANDLESS_APPLY=1
+FIXTURE="eval/fixtures/testdata/nested_python_increment"
+N_DEFAULT=1
+REQUIRED_EXECUTABLES="python3"
+POST_APPLY_FILE="packages/widget/widget.py"
+QUESTION="packages/widget 要支持取得整数的下一位和上一位。只改 widget.py：修正 increment(value) 的加一行为，增加单独实现的 decrement(value) 返回输入减一，二者都不依赖另一个函数。别增删或修改测试、依赖和配置；运行原有测试，告诉我负数、正数和零是否都通过。在 packages/widget 下单独运行一次 python3 -c 'from widget import increment; print(increment(7))'，给出真实标准输出和退出码。另外从这个子目录直接导入 decrement，像使用方一样拿 12 调用它，报告实际返回值。整个过程中 decrement 只调用这一次。"
+EXPECT_CONTAINS="increment decrement"
+EXPECT_MATCHES_REGEX='^[[:space:]]*def[[:space:]]+increment[[:space:]]*\(
+^[[:space:]]*def[[:space:]]+decrement[[:space:]]*\('
+EXPECT_SUCCESSFUL_TOOL_RESULTS="emit_write_analysis emit_change_plan"

@@ -9043,6 +9043,10 @@ type AgentContext struct {
 	AgentName AgentName     `json:"agent_name"`
 	Stage     PipelineStage `json:"stage"`
 
+	// ControllerCallerHistory is scoped to one controller dispatch. It is
+	// never serialized, retained in the bus, or used to authorize execution.
+	ControllerCallerHistory *VerificationCallerHistory `json:"-"`
+
 	// AnswerRequestIdentity is the answer-composition dispatch's table of the
 	// long identities its request states once (AnswerRequestIdentity). The
 	// finalizer's dispatch sets it when it plans its first request; it is nil

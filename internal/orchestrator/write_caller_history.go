@@ -8,6 +8,31 @@ import (
 	"github.com/hanchaoqun/codrax/internal/writeflow"
 )
 
+// A registration report intentionally contains no inherited probe commands.
+// Its absence of calls is not permission to repeat an earlier observation.
+// Only the active attempt's exact report may consume the delivery history.
+func (o *Orchestrator) controllerCallerHistory(mu *types.MutableState) *types.VerificationCallerHistory {
+	plan, report := mu.ChangePlan(), mu.ChangeReport()
+	if plan == nil || plan.WriteAnalysisIR == nil || report == nil {
+		return nil
+	}
+	if callers, _ := types.RequestedCallerObservations(plan.WriteAnalysisIR.Request); len(callers) == 0 {
+		return nil
+	}
+	run := mu.WriteWorkflowRun()
+	active, ok := activeWorkflowBatch(run)
+	d, valid := types.ResolveVerificationDelivery(plan)
+	if !ok || !valid || !d.Valid() || active.PlanID != "" && active.PlanID != plan.ID ||
+		!o.selectedReviewReport(active, plan.ID, activeBatchLatestVerifyStatus(run, active.ID), report) {
+		return &types.VerificationCallerHistory{Incomplete: true}
+	}
+	history := o.callerHistory(run, plan)
+	if d.SourcePlanID != plan.ID && len(history.Selected) == 0 {
+		history.Incomplete = true
+	}
+	return &history
+}
+
 // A follow-up may review the original producer's live grant once, never a
 // cache reconstructed from a persisted report. The intervening review is
 // not itself the owner, and a new verification must not inherit via a retry.

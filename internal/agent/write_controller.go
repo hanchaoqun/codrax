@@ -401,7 +401,7 @@ func renderWriteControllerArtifactSection(ctx *types.AgentContext) string {
 			b.WriteString("- verification_behavior_witness_boundary: counts include the active plan and retained verification contracts, excluding retired IDs; hard-required and soft-required are disjoint, and soft-required contracts remain required proof obligations, not optional guidance. Planning-only contracts are guidance, not required proof obligations. Covered counts use compatible typed witnesses for each class, not complete proof or workflow completion.\n")
 		}
 		b.WriteString("- verification_witness_boundary: behavior-contract witness coverage is not complete proof or workflow completion; placement, impact, execution and cumulative obligations remain separate. all_verified requires every applied batch to pass its latest verification and every required typed proof obligation to be closed; the current ratio or report passed alone is insufficient.\n")
-		b.WriteString(renderWriteControllerProofScope(ctx.Mutable.ChangePlan(), report))
+		b.WriteString(renderWriteControllerProofScope(ctx.Mutable.ChangePlan(), report, ctx.ControllerCallerHistory))
 		for i, cmd := range report.ExecutedCommands {
 			if i >= 8 {
 				fmt.Fprintf(&b, "- verification_command: ... +%d more\n", len(report.ExecutedCommands)-i)
@@ -470,22 +470,27 @@ func renderWriteControllerArtifactSection(ctx *types.AgentContext) string {
 	return strings.TrimSpace(b.String())
 }
 
-// This local projection deliberately reads no historical artifacts. It makes
-// unresolved typed facts visible independently of the context pack's 16-item
-// cap, without replacing the scheduler's cumulative completion authority.
-func renderWriteControllerProofScope(plan *types.ChangePlan, report *types.ChangeReport) string {
+// Contracts and assertions remain local to this report. Only caller counts
+// span attempts: the controller must not dispatch a second call just because
+// a later read-only registration contains no probe of its own.
+func renderWriteControllerProofScope(plan *types.ChangePlan, report *types.ChangeReport, history *types.VerificationCallerHistory) string {
 	const maxItems = 8
-	ledger := types.BuildVerificationProofLedger(plan, report, nil)
+	if history == nil {
+		history = &types.VerificationCallerHistory{Incomplete: true}
+	}
+	ledger := types.BuildVerificationProofLedgerWithCallers(plan, report, nil, *history)
 	type scopedItem struct {
 		axis string
 		item types.VerificationProofLedgerItem
 	}
 	var open []scopedItem
+	hasCaller := false
 	for _, group := range []struct {
 		axis  string
 		items []types.VerificationProofLedgerItem
 	}{{"obligation", ledger.Obligations}, {"capability", ledger.Capabilities}} {
 		for _, item := range group.items {
+			hasCaller = hasCaller || item.Kind == "caller_observation"
 			if item.Status == types.VerificationProofLedgerItemCovered || item.Status == types.VerificationProofLedgerItemAdvisory {
 				continue
 			}
@@ -495,7 +500,16 @@ func renderWriteControllerProofScope(plan *types.ChangePlan, report *types.Chang
 	var b strings.Builder
 	fmt.Fprintf(&b, "- verification_proof_scope: source=current_plan_report state=%s unresolved_items=%d displayed_items=%d scalar_truncation=ellipsis\n",
 		ledger.State, len(open), min(len(open), maxItems))
-	b.WriteString("- verification_proof_scope_boundary: this is only the current plan/report ledger projection, not the cumulative workflow verdict; zero local unresolved items do not establish that earlier batches or unavailable proof are resolved.\n")
+	b.WriteString("- verification_proof_scope_boundary: this is only the current plan/report ledger projection, not the cumulative workflow verdict; zero local unresolved items do not establish that earlier batches or unavailable proof are resolved.")
+	if hasCaller {
+		b.WriteString(" Only caller counts use delivery history; missing history does not authorize a repeat.")
+	}
+	b.WriteByte('\n')
+	for _, item := range ledger.Obligations {
+		if item.Kind == "caller_observation" && item.Status == types.VerificationProofLedgerItemCovered {
+			fmt.Fprintf(&b, "- caller_observed: delivery history %q; do not repeat this call. An observed return is not an assertion.\n", item.Detail)
+		}
+	}
 	for i, row := range open {
 		if i == maxItems {
 			fmt.Fprintf(&b, "- verification_proof_unresolved: ... +%d more current-plan/report item(s); omitted items are not resolved\n", len(open)-maxItems)

@@ -6802,6 +6802,9 @@ func (o *Orchestrator) dispatchStageCore(stage types.PipelineStage) (*agent.Stag
 	logging.Debug("[orchestrator] preflight: stage=%s agent=%s phase=build_agent_context start", stage, agentName)
 	stopLocal := o.startSchedulerLocalWork(stage, "build_agent_context")
 	agentCtx := ctxbuilder.BuildAgentContext(o.busCtx, agentName, stage)
+	if stage == types.StageWriteController {
+		agentCtx.ControllerCallerHistory = o.controllerCallerHistory(agentCtx.Mutable)
+	}
 	if stopLocal != nil {
 		stopLocal()
 	}
