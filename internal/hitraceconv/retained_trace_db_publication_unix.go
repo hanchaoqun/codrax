@@ -65,9 +65,10 @@ func validatePublishedConversionFilePlatform(
 func removePublishedConversionFilePlatform(
 	state *publishedConversionFilePlatformState,
 	leaf string,
-	file *os.File,
+	held **os.File,
 	kind sealedConversionPublicationKind,
 ) error {
+	file := *held
 	if file == nil {
 		return nil
 	}

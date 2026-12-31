@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"runtime"
 )
 
 // prepareExistingTraceDBFromView shares the sealed SQLite reader/exporter with
@@ -124,7 +125,13 @@ func prepareExistingTraceDBFromView(
 		return Result{}, err
 	}
 	progressFinished(opts, "existing_trace_db_export", "SQLite trace exported", source.DisplayPath(), output, start, ProgressStatusComplete)
-	if err := sealed.Validate(); err != nil {
+	// Windows transfers the sealed handle to the publication ledger on
+	// rename. POSIX publishes a separate generation and still owns the source.
+	if retainedPath != "" && runtime.GOOS == "windows" {
+		if err := ledger.validateSealedOwnedPath(ctx, target.finalBindingPath); err != nil {
+			return Result{}, err
+		}
+	} else if err := sealed.Validate(); err != nil {
 		return Result{}, err
 	}
 	if err := validateBoundary(); err != nil {

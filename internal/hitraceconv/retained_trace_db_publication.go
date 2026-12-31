@@ -314,7 +314,7 @@ func (publication *retainedTraceDBPublication) Remove() error {
 	if _, err := publication.validateLocked(); err != nil {
 		return err
 	}
-	if err := removePublishedConversionFilePlatform(&publication.platform, publication.leaf, publication.file, publication.kind); err != nil {
+	if err := removePublishedConversionFilePlatform(&publication.platform, publication.leaf, &publication.file, publication.kind); err != nil {
 		return fmt.Errorf("remove %s publication %s: %w", publication.kind.diagnosticName(), publication.bindingPath, err)
 	}
 	publication.removed = true
@@ -351,7 +351,7 @@ func abortRetainedTraceDBPublication(
 	if file == nil {
 		return traceDBJoinPreservingSingle(primary, closePublishedConversionFilePlatform(platform))
 	}
-	removeErr := removePublishedConversionFilePlatform(platform, leaf, file, kind)
+	removeErr := removePublishedConversionFilePlatform(platform, leaf, &file, kind)
 	closeErr := file.Close()
 	platformCloseErr := closePublishedConversionFilePlatform(platform)
 	return traceDBJoinPreservingSingle(primary, removeErr, closeErr, platformCloseErr)

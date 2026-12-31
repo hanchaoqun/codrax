@@ -25,6 +25,9 @@ func NewManagedOutputDirectory(anchor, fallback, pattern string) (*ManagedOutput
 	if err != nil {
 		return nil, err
 	}
+	if err := prepareManagedOutputGuard(&dir.platform); err != nil {
+		return nil, traceDBJoinPreservingSingle(err, dir.FinalizeCleanup())
+	}
 	return &ManagedOutputDirectory{dir: dir}, nil
 }
 
@@ -62,6 +65,10 @@ func (managed *ManagedOutputDirectory) CreateFile(name string) (*os.File, error)
 	}
 	if err := validatePrivateConversionDirSecurityPlatform(dir.path, dir.identity, &dir.platform); err != nil {
 		return nil, err
+	}
+	if dir.root == nil {
+		// Windows retains an NT directory handle instead of an os.Root.
+		return createExternalToolInputSnapshotFilePlatform(&dir.platform, name)
 	}
 	return dir.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 }

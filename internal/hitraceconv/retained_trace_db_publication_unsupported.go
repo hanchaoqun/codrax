@@ -22,7 +22,7 @@ func validatePublishedConversionFilePlatform(_ *publishedConversionFilePlatformS
 	return fmt.Errorf("%s publication is unsupported on this platform", kind.diagnosticName())
 }
 
-func removePublishedConversionFilePlatform(_ *publishedConversionFilePlatformState, _ string, _ *os.File, kind sealedConversionPublicationKind) error {
+func removePublishedConversionFilePlatform(_ *publishedConversionFilePlatformState, _ string, _ **os.File, kind sealedConversionPublicationKind) error {
 	return fmt.Errorf("%s publication is unsupported on this platform", kind.diagnosticName())
 }
 
