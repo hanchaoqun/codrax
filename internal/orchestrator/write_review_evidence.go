@@ -68,6 +68,52 @@ func (o *Orchestrator) selectedReviewReport(batch types.WriteWorkflowBatch, plan
 	return false
 }
 
+// A verify-only pass can either run the probe itself or review the exact
+// command in the selected source report. An earlier hit alone is never a
+// fallback for a fresh miss. Return an original report, not a rewritten
+// current command with its review marker erased.
+func (first originalReview) namedExecutionSource(current *types.ChangeReport, id string) *types.ChangeReport {
+	var cmd *types.ExecutedCommand
+	passes := 0
+	for _, result := range current.TestResults {
+		if result.Suite == "verification_probe/python" && result.AssertionID == id {
+			if !result.Passed {
+				return nil
+			}
+			passes++
+		}
+	}
+	for i := range current.ExecutedCommands {
+		c := &current.ExecutedCommands[i]
+		if c.ProbeExecution == nil || c.ProbeExecution.TargetExecution == nil ||
+			c.ProbeExecution.TargetExecution.ProbeID != id || c.Source == "verification_probe_main_snapshot_baseline" {
+			continue
+		}
+		if cmd != nil {
+			return nil
+		}
+		cmd = c
+	}
+	if cmd == nil || passes != 1 {
+		return nil
+	}
+	if cmd.ReviewedProbeReportID == "" {
+		return current
+	}
+	if first.report != nil && first.id == cmd.ReviewedProbeReportID {
+		for _, source := range first.report.ExecutedCommands {
+			if source.ProbeExecution == nil || source.ReviewedProbeReportID != "" {
+				continue
+			}
+			source.ReviewedProbeReportID = first.id
+			if reflect.DeepEqual(source, *cmd) {
+				return first.report
+			}
+		}
+	}
+	return nil
+}
+
 // Empty optional lists disappear on persistence, including expected_stdout
 // for an assertion-only probe. Compare copies so neither declaration changes.
 // Keep order, bytes and every other field (including future fields) exact.

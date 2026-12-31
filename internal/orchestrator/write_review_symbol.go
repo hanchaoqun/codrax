@@ -19,7 +19,7 @@ import (
 // another source, path, subject or diagnostic remains pending.
 func (o *Orchestrator) remainingReviewCriteria(run *types.WriteWorkflowRun, plan *types.ChangePlan, report *types.ChangeReport, next *writeflow.WriteBatchPlan) []string {
 	rows := next.SuccessCriteria
-	if plan.PatchEffect == nil || plan.PatchReview == nil || plan.PatchReview.HardBlock ||
+	if plan.PatchEffect == nil || plan.PatchReview == nil || plan.PatchReview.HardBlock || plan.PatchReview.Status == "failed" ||
 		plan.PatchReview.PlanID != plan.ID || plan.PatchReview.PatchEffectID != plan.PatchEffect.RecordID ||
 		plan.PatchReview.DiffFingerprint != plan.PatchEffect.DiffFingerprint ||
 		plan.ImpactAnalysis == nil || plan.ImpactAnalysis.PlanID != plan.ID ||
@@ -39,29 +39,34 @@ func (o *Orchestrator) remainingReviewCriteria(run *types.WriteWorkflowRun, plan
 		!slices.Equal(scope, planSourceRepairPaths(owner, 0)) {
 		return rows
 	}
-	// The search graph can predate the patch. Resolve names against the
-	// checked-out delivery, never a similarly named pre-edit declaration.
+	files := reviewSourceFiles(owner, scope)
+	return slices.DeleteFunc(slices.Clone(rows), func(row string) bool {
+		req := candidates[row]
+		return req.name != "" && reviewSymbolExecuted(owner, report, files, req.name, req.probe)
+	})
+}
+
+// The search graph can predate the patch. Resolve names against the
+// checked-out delivery, never a similarly named pre-edit declaration.
+func reviewSourceFiles(owner *types.ChangePlan, scope []string) []*repomap.FileInfo {
 	var entries []repomap.FileEntry
 	for _, path := range scope {
 		entry, ok := reviewSourceEntry(owner, path)
 		if !ok {
-			return rows
+			return nil
 		}
 		entries = append(entries, entry)
 	}
 	files := repomap.ParseFiles(entries, owner.WorktreePath)
 	if len(files) != len(entries) {
-		return rows
+		return nil
 	}
 	for _, file := range files {
 		if file == nil || file.Hash == "" || file.ParseTier > 1 || len(file.Symbols) == 0 {
-			return rows
+			return nil
 		}
 	}
-	return slices.DeleteFunc(slices.Clone(rows), func(row string) bool {
-		req := candidates[row]
-		return req.name != "" && reviewSymbolExecuted(owner, report, files, req.name, req.probe)
-	})
+	return files
 }
 
 type reviewSymbolRequest struct{ name, probe string }
@@ -130,7 +135,7 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 		len(plan.VerificationProbes) == 0 || plan.PatchEffect == nil {
 		return rows
 	}
-	if r := plan.PatchReview; r != nil && (r.HardBlock || r.PatchEffectID != plan.PatchEffect.RecordID ||
+	if r := plan.PatchReview; r != nil && (r.HardBlock || r.Status == "failed" || r.PatchEffectID != plan.PatchEffect.RecordID ||
 		r.PlanID != plan.ID || r.DiffFingerprint != plan.PatchEffect.DiffFingerprint) {
 		return rows
 	}
@@ -146,7 +151,14 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 	if owner == nil || owner.ID != plan.ID || !sameReviewDeclarations(owner, plan) {
 		return rows
 	}
-	paths := o.originalReviewPaths(run, owner, scope)
+	first := o.originalReviewTargets(run, owner, scope)
+	confidence := verificationConfidenceRepairQueueItems(plan, report)
+	// Whole-file misses can coexist with a named hit. Filter both historical
+	// rows and the refill source before reserving any authoring seats.
+	if plan.PatchReview != nil && plan.ImpactAnalysis != nil && plan.ImpactAnalysis.PlanID == plan.ID &&
+		plan.ImpactAnalysis.PatchEffectID == plan.PatchEffect.RecordID && len(missing) > 0 {
+		rows = first.remainingNamedRequests(plan, owner, report, scope, rows, missing, confidence)
+	}
 	// A synthetic review may have no equivalent source PatchReview. Never
 	// infer graph coverage from the provisional file request alone.
 	if len(covered) > 0 {
@@ -155,7 +167,7 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 			if executed[row] {
 				return true
 			}
-			ref := paths[row]
+			ref := first.rows[row]
 			return covered[ref] && !missing[ref] &&
 				reviewExecutedTarget(owner, report, ref, strings.TrimPrefix(ref, "path:"), "", "") != nil
 		})
@@ -172,7 +184,7 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 	exact := map[string]string{}
 	var order []string
 	pathRows := map[string]bool{}
-	for _, item := range verificationConfidenceRepairQueueItems(plan, report) {
+	for _, item := range confidence {
 		if item.Kind != "changed_symbol" || item.EvidenceRef != "verification_probe:probe_changed_symbol" ||
 			item.Code != "verification_probe_target_execution_unobserved" || !missing[item.Symbol] ||
 			declared[item.Symbol] != 1 || exact[item.Symbol] != "" {
@@ -187,7 +199,7 @@ func (o *Orchestrator) refillReviewTargets(run *types.WriteWorkflowRun, active t
 	aliases := reviewSymbolAliases(plan, scope, rows)
 	// Only the current verdict supplies the replacement criterion.
 	if len(pathRows) > 0 {
-		for row, prior := range paths {
+		for row, prior := range first.rows {
 			if exact[prior] != "" && !covered[prior] {
 				aliases[row] = reviewSymbolRequest{name: prior}
 			}
@@ -270,22 +282,27 @@ func reviewExecutionRefs(planID string, scope []string, ledger types.Verificatio
 	return missing, covered
 }
 
-// Only the selected source attempt identifies the original rows. A synthetic
-// plan loses execution authority for a hit, but retains a genuine miss.
-// Neither historical result can satisfy the current check.
-func (o *Orchestrator) originalReviewPaths(run *types.WriteWorkflowRun, owner *types.ChangePlan, scope []string) map[string]string {
+type originalReview struct {
+	id     string
+	report *types.ChangeReport
+	rows   map[string]string
+}
+
+// Only the selected source attempt identifies the original rows. Its
+// execution can be reviewed only by an identical, explicitly linked command.
+func (o *Orchestrator) originalReviewTargets(run *types.WriteWorkflowRun, owner *types.ChangePlan, scope []string) originalReview {
 	source := workflowReportOwningBatch(run, owner.ID)
-	if source == nil || source.ID == "" || source.ID == run.ActiveBatchID ||
+	if source == nil || source.ID == "" || source.ID == run.ActiveBatchID || source.Status != types.WriteWorkflowBatchComplete ||
 		workflowProgressReasonCount(run, source.ID, "cumulative_actual_diff_review_followup_requested") != 1 {
-		return nil
+		return originalReview{}
 	}
 	attempt, ok := selectedWorkflowReportAttempt(run, owner.ID)
 	if !ok || attempt.Kind != "verify" || attempt.Status != "passed" || !isExactReportRef(attempt.ReportID) || attempt.ReportID != source.VerifyRef {
-		return nil
+		return originalReview{}
 	}
 	first, _ := o.loadWorkflowAttemptReport(attempt)
 	if first == nil || !first.Passed || first.PlanID != owner.ID || !o.selectedReviewReport(*source, owner.ID, "passed", first) {
-		return nil
+		return originalReview{}
 	}
 	// Replay the exact producer row (including its ledger ID) separately
 	// from the authoritative source verdict.
@@ -297,17 +314,17 @@ func (o *Orchestrator) originalReviewPaths(run *types.WriteWorkflowRun, owner *t
 	refs := map[string]string{}
 	for _, item := range verificationProofLedgerRepairQueueItems(view, first) {
 		path, ok := strings.CutPrefix(item.Symbol, "path:")
-		if !ok || !slices.Contains(scope, path) || item.Kind != "changed_symbol" ||
+		if item.Symbol == "" || ok && !slices.Contains(scope, path) || item.Kind != "changed_symbol" ||
 			item.EvidenceRef != "verification_probe:probe_changed_symbol" {
 			continue
 		}
 		switch item.Code {
 		case "python_target_execution_unobserved":
-			if reviewExecutedTarget(owner, first, item.Symbol, path, "", "") == nil {
+			if ok && reviewExecutedTarget(owner, first, item.Symbol, path, "", "") == nil {
 				continue
 			}
 		case "verification_probe_target_execution_unobserved":
-			if !missing[item.Symbol] || covered[item.Symbol] {
+			if ok && (!missing[item.Symbol] || covered[item.Symbol]) {
 				continue
 			}
 		default:
@@ -315,36 +332,105 @@ func (o *Orchestrator) originalReviewPaths(run *types.WriteWorkflowRun, owner *t
 		}
 		refs[impactRepairSuccessCriteria([]impactRepairQueueItem{item})[0]] = item.Symbol
 	}
-	return refs
+	return originalReview{id: attempt.ReportID, report: first, rows: refs}
+}
+
+// Reconcile dispatch only, not the proof ledger. Match the declared name,
+// delivered definition, declaring probe and physical execution separately.
+// A file request and an assertion may legitimately remain beside a hit.
+func (first originalReview) remainingNamedRequests(plan, owner *types.ChangePlan, current *types.ChangeReport, scope, rows []string, missing map[string]bool, confidence []impactRepairQueueItem) []string {
+	var files []*repomap.FileInfo
+	hits := map[string]string{}
+	aliases := reviewSymbolAliases(plan, scope, rows)
+	for _, p := range owner.VerificationProbes {
+		for _, name := range p.ChangedSymbolRefs {
+			if strings.HasPrefix(name, "path:") {
+				continue
+			}
+			if files == nil {
+				files = reviewSourceFiles(owner, scope)
+				if len(files) == 0 {
+					return rows
+				}
+			}
+			file, sym := uniqueReviewSymbol(files, name)
+			if sym == nil || sym.Kind != "function" || p.ID == "" || uniqueAliasProbe(owner, sym) != p.ID {
+				continue
+			}
+			hash := reviewSourceDigest(owner, file.RelPath, file.Hash)
+			report := first.namedExecutionSource(current, p.ID)
+			if hash == "" || !types.NamedProbeFunctionExecuted(owner, report, file.RelPath, hash, name, sym.Line, sym.EndLine) {
+				continue
+			}
+			hits[name] = p.ID
+			delete(missing, name)
+			// A graph alias must agree with both the finding and target.
+			// A same-file sibling, short name or changed line is insufficient.
+			for _, f := range plan.PatchReview.Findings {
+				if f.Path != file.RelPath || f.Relation != "patch_hunk" || f.Strength != "precise" ||
+					declaredReviewFunction(f, file) != sym {
+					continue
+				}
+				j := pendingSymbolTarget(plan.ImpactAnalysis, plan.PatchReview, f, "impact_engine")
+				if j >= 0 && plan.ImpactAnalysis.VerificationTargets[j].ProbeID == "" {
+					pair := []impactRepairQueueItem{impactRepairQueueItemFromFinding(f), impactRepairQueueItemFromTarget(plan.ImpactAnalysis.VerificationTargets[j])}
+					for _, row := range impactRepairSuccessCriteria(pair) {
+						aliases[row] = reviewSymbolRequest{name: name, probe: p.ID}
+					}
+				}
+			}
+		}
+	}
+	if len(hits) == 0 {
+		return rows
+	}
+	for _, item := range confidence {
+		if item.Kind == "changed_symbol" && item.EvidenceRef == "verification_probe:probe_changed_symbol" &&
+			item.Code == "verification_probe_target_execution_unobserved" && hits[item.Symbol] != "" {
+			row := impactRepairSuccessCriteria([]impactRepairQueueItem{item})[0]
+			aliases[row] = reviewSymbolRequest{name: item.Symbol}
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row string) bool {
+		req := aliases[row]
+		probe := hits[req.name]
+		return hits[first.rows[row]] != "" || probe != "" && (req.probe == "" || req.probe == probe)
+	})
+}
+
+func uniqueReviewSymbol(files []*repomap.FileInfo, name string) (*repomap.FileInfo, *repomap.Symbol) {
+	var source *repomap.FileInfo
+	var match *repomap.Symbol
+	for _, file := range files {
+		for i := range file.Symbols {
+			sym := &file.Symbols[i]
+			if sym.Name == name {
+				if match != nil || file.Hash == "" || sym.File != file.RelPath || sym.Kind != "function" && sym.Kind != "method" {
+					return nil, nil
+				}
+				source, match = file, sym
+			}
+		}
+	}
+	return source, match
 }
 
 // A file-level pass or another callable in the same file cannot close a
 // named request. Require a unique declaration, unique referring probe and
 // execution of the changed code owner with exactly that declaration span.
 func reviewSymbolExecuted(owner *types.ChangePlan, report *types.ChangeReport, files []*repomap.FileInfo, name, probeID string) bool {
-	var match repomap.Symbol
-	var hash string
-	for _, file := range files {
-		for _, sym := range file.Symbols {
-			if sym.Name == name {
-				if match.Name != "" || sym.File != file.RelPath || sym.Kind != "function" && sym.Kind != "method" {
-					return false
-				}
-				match, hash = sym, file.Hash
-			}
-		}
-	}
-	if match.Name == "" || hash == "" {
+	file, match := uniqueReviewSymbol(files, name)
+	if match == nil {
 		return false
 	}
-	target := reviewExecutedTarget(owner, report, name, match.File, probeID, hash)
+	target := reviewExecutedTarget(owner, report, name, match.File, probeID, file.Hash)
 	if target == nil {
 		return false
 	}
 	for _, fn := range target.Owners {
 		if (fn.Kind == "function" || fn.Kind == "async_function") && fn.FirstLine == match.Line &&
-			fn.LastLine == match.EndLine && len(fn.ExecutedLines) > 0 {
-			return true
+			fn.LastLine == match.EndLine && (fn.ModuleFunction == "" || fn.ModuleFunction == name) {
+			return slices.ContainsFunc(fn.ExecutedLines, func(line int) bool { return slices.Contains(fn.ChangedLines, line) })
 		}
 	}
 	return false
