@@ -18,9 +18,10 @@ type VerificationCallerHistory struct {
 }
 
 type callerProcess struct {
-	call    VerificationCallerReceipt
-	binding string
-	proved  bool
+	call     VerificationCallerReceipt
+	binding  string
+	proved   bool
+	observed bool
 }
 
 type callerTally struct {
@@ -32,6 +33,11 @@ type callerTally struct {
 }
 
 func (t *callerTally) record(c VerificationCallerReceipt, id, binding string, proved bool) {
+	t.recordProcess(id, callerProcess{call: c, binding: binding, proved: proved})
+}
+
+func (t *callerTally) recordProcess(id string, process callerProcess) {
+	c, binding := process.call, process.binding
 	if id == "" || binding == "" || c.Count < 0 {
 		t.conflict = true
 		return
@@ -41,7 +47,8 @@ func (t *callerTally) record(c VerificationCallerReceipt, id, binding string, pr
 			t.conflict = true
 			return
 		}
-		proved = proved || prior.proved
+		process.proved = process.proved || prior.proved
+		process.observed = process.observed || prior.observed
 	} else {
 		if c.Count > math.MaxInt-t.count {
 			t.conflict = true
@@ -49,7 +56,31 @@ func (t *callerTally) record(c VerificationCallerReceipt, id, binding string, pr
 		}
 		t.count += c.Count
 	}
-	t.processes[id] = callerProcess{c, binding, proved}
+	t.processes[id] = process
+}
+
+// A retry may have returned the same value. Disclose it only when every
+// positive count is a separately resolved, successful direct invocation,
+// including an authoritative selection. Never turn this into a single call.
+func (t *callerTally) repeatedReturn() *int64 {
+	var value *int64
+	selected := false
+	for _, process := range t.processes {
+		c := process.call
+		if c.Count == 0 {
+			continue
+		}
+		if !process.observed || c.Count != 1 || !c.Matched || c.Value == nil || value != nil && *value != *c.Value {
+			return nil
+		}
+		v := *c.Value
+		value = &v
+		selected = selected || process.proved
+	}
+	if !selected {
+		return nil
+	}
+	return value
 }
 
 // Runner fallbacks can start a fresh process on the same delivery. They
@@ -98,7 +129,7 @@ func tallyCallerProcesses(d VerificationDeliverySnapshot, a VerificationProofArt
 			continue
 		}
 		var success probeTargetResolution
-		if selected && a.Report.Passed {
+		if a.Report.Passed {
 			success = resolveProbeTargets(a.Plan, p, a.Report)
 		}
 		for _, cmd := range a.Report.ExecutedCommands {
@@ -111,8 +142,13 @@ func tallyCallerProcesses(d VerificationDeliverySnapshot, a VerificationProofArt
 			observed := inspectProbeTargets(a.Plan, p, &one, true)
 			for _, c := range observed.calls {
 				if t := calls[c.Target]; t != nil {
-					proved := cmd.Source == "pre_suite_verification_probe" && success.executionID == observed.executionID
-					t.record(c, observed.executionID, e.TargetExecution.InvocationBindingSHA256, proved)
+					passed := cmd.Source == "pre_suite_verification_probe" && success.executionID == observed.executionID
+					t.recordProcess(observed.executionID, callerProcess{
+						call: c, binding: e.TargetExecution.InvocationBindingSHA256,
+						proved: selected && passed,
+						observed: passed && cmd.ReviewedProbeReportID == "" && d.Valid() && d.AppliedCommitSHA == e.TargetExecution.SourceCommitSHA &&
+							a.Report.Channel == ChangeReportChannelPostApplyVerify && a.Report.NormalizeVerificationStatus() == VerificationStatusPassed,
+					})
 				}
 			}
 		}
@@ -182,6 +218,9 @@ func callerObservationItems(plan *ChangePlan, artifacts []VerificationProofArtif
 		case t.count > 0:
 			row.ObservedCalls = t.count
 			row.Status, row.ReasonCode, row.Detail = VerificationProofLedgerItemUnverified, "caller_observation_ambiguous", fmt.Sprintf("%d function call(s) observed; exactly one successful direct call with the requested input and return was not established. Do not repeat automatically.", t.count)
+			if t.count > 1 {
+				row.RepeatedDirectReturn = t.repeatedReturn()
+			}
 			for id, process := range t.processes {
 				c := process.call
 				if t.count == 1 && process.proved && c.Count == 1 && c.Matched && c.Value != nil {
@@ -223,6 +262,12 @@ func renderCallerObservations(plan *ChangePlan, report *ChangeReport, history Ve
 				label = fmt.Sprintf("Observed %d function call(s); single direct call not verified", row.ObservedCalls)
 				if zh {
 					label = fmt.Sprintf("观测到函数调用 %d 次，不满足单次实测证明要求", row.ObservedCalls)
+				}
+				if v := row.RepeatedDirectReturn; v != nil {
+					label = fmt.Sprintf("Called %d times; all returned %d. The single-call requirement was not met.", row.ObservedCalls, *v)
+					if zh {
+						label = fmt.Sprintf("实际调用 %d 次，均返回 %d；不满足只调用一次的要求。", row.ObservedCalls, *v)
+					}
 				}
 			}
 			lines = append(lines, target+": "+label)

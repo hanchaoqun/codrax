@@ -121,6 +121,7 @@ type VerificationProofLedger struct {
 }
 
 type VerificationProofLedgerItem struct {
+	RepeatedDirectReturn    *int64                            `json:"repeated_direct_return,omitempty"` // Disclosure only, never a successful single-call witness.
 	ObservedCallsLowerBound int                               `json:"observed_calls_lower_bound,omitempty"`
 	ObservedCalls           int                               `json:"observed_calls,omitempty"`
 	ID                      string                            `json:"id,omitempty"`

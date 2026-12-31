@@ -7,6 +7,48 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+// A historical method is not a fresh run. Prefer the selected verification;
+// consult the original source only for an authorized probe-only follow-up.
+func (o *Orchestrator) terminalNativeMethods(run *types.WriteWorkflowRun, zh bool) string {
+	mu := o.busCtx.Mutable
+	p, r := mu.ChangePlan(), mu.ChangeReport()
+	if run == nil || run.RunID == "" || p == nil || r == nil || r.PlanID != p.ID ||
+		r.Channel != types.ChangeReportChannelPostApplyVerify || types.BehaviorContractVerificationStateConflict(p, r) {
+		return ""
+	}
+	if current := mu.WriteWorkflowRun(); current == nil || current.RunID != run.RunID {
+		return ""
+	}
+	batch, ok := activeWorkflowBatch(run)
+	if !ok && run.ActiveBatchID == "" && len(run.Batches) > 0 {
+		batch = run.Batches[len(run.Batches)-1]
+	}
+	if batch.Status != types.WriteWorkflowBatchComplete {
+		return ""
+	}
+	status := activeBatchLatestVerifyStatus(run, batch.ID)
+	if !o.selectedReviewReport(batch, p.ID, status, r) {
+		return ""
+	}
+	label := "Native test results"
+	if zh {
+		label = "项目测试结果"
+	}
+	rows := types.RenderNativeTestMethodResults(p, r, zh)
+	if rows == "" && types.IsPersistedProofProbeOnlyPlan(p) && len(r.ExistingTestExecutions) == 0 {
+		owner, first := o.terminalSourceReport(run, batch, p, r, status)
+		rows = types.RenderNativeTestMethodResults(owner, first, zh)
+		label = "Original verification · native test results"
+		if zh {
+			label = "原验证 · 项目测试结果"
+		}
+	}
+	if rows == "" {
+		return ""
+	}
+	return label + "\n\n" + rows
+}
+
 // The terminal may belong to a read-only plan with no probes at all.
 // Only its selected, clean delivery can point back to the original output.
 // Never look for a convenient successful attempt in the report directory.

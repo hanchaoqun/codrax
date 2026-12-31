@@ -11193,6 +11193,9 @@ func (o *Orchestrator) publishWriteWorkflowCompletionResult(run types.WriteWorkf
 	}
 	if terminal := renderWriteWorkflowTerminalStatus(run, o.busCtx.Language); terminal != "" {
 		plan := o.busCtx.Mutable.ChangePlan()
+		if methods := o.terminalNativeMethods(&run, isLangZh(o.busCtx.Language)); methods != "" {
+			result = strings.TrimRight(result, "\n") + "\n\n" + methods
+		}
 		if observed := types.RenderWorkflowCallerObservations(plan, o.busCtx.Mutable.ChangeReport(), o.callerHistory(&run, plan), isLangZh(o.busCtx.Language)); observed != "" {
 			result = strings.TrimRight(result, "\n") + "\n\n" + observed
 		}
