@@ -18,7 +18,7 @@ func (u packetDurationUnit) packetTCPThroughputPublication(r types.ObservationRe
 	elapsed := func(ticks uint64) string { return u.elapsed(ticks, p.TimeUnit == "nanoseconds") }
 	notes := []string{"来源：" + r.SourceRef.Path,
 		"从最早 TCP 数据包起分窗，边界包归下一窗，末窗到最后数据包为止。空窗仅指未见数据。",
-		"按接口、连接实例和方向跨窗识别首次与重复出现的序列位置。重复不证明重传或丢包，也不能判定对端是否已收到；抓包速率不代表交付、应用吞吐或链路容量。", packetRetentionScope}
+		"按接口、连接实例和方向跨窗识别首次与重复出现的序列位置。重复不证明重传或丢包，也不能判定对端是否已收到；抓包速率不代表交付、应用吞吐或链路容量。", packetRetentionScope, packetTimingScope}
 	summary := types.RuntimeMeasurementTable{
 		ObservationID: r.ID, View: types.RuntimeMeasurementSummary, DefaultPresentation: true, Label: "全件 TCP 数据量与分窗范围",
 		Columns: []string{"抓包总记录", "TCP 包", "有数据的 TCP 包", "负载 B", "其中重复 B", "其中首见 B", "首末数据间隔 " + u.label(), "标称窗宽 " + u.label(), "总窗数", "保留窗数", "省略窗数"},

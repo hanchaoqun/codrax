@@ -7,15 +7,42 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
-// All counts come from the full scan. An anchored offset-zero point is
-// either the first reverse packet or a later record, even on a clock tie.
 func packetTCPFirstBytePublication(r types.ObservationRecord, p pcapinput.TCPFirstByteResult) types.RuntimeMeasurementPublication {
 	return packetMillis.packetTCPFirstBytePublication(r, p)
 }
 
+// The scan counts nested populations before retaining members. Every
+// anchored stream start is itself reverse data, so both intervals exist
+// exactly on WithReverseStart. Equal packet IDs imply equal capture ticks;
+// for distinct IDs we need every later-start witness, not a sample.
+func packetFirstByteCoverage(p pcapinput.TCPFirstByteResult) string {
+	same := p.WithReverseStart - p.StartSeenLater
+	counts := fmt.Sprintf("全件可用开局 %d 组：两项间隔均有值 %d 组（同包 %d、异包 %d），仅首见间隔有值 %d 组，两项均缺 %d 组（其中未见发起首数据包 %d 组）。",
+		p.EligibleOpenings, p.WithReverseStart, same, p.StartSeenLater, p.WithFirstReverse-p.WithReverseStart,
+		p.EligibleOpenings-p.WithFirstReverse, p.EligibleOpenings-p.WithInitiatorData)
+	if p.WithReverseStart == 0 {
+		return counts + "无可比较的间隔。"
+	}
+	var later, tied uint64
+	for _, m := range p.Members {
+		first, start := m.FirstReverse, m.ReverseStreamStart
+		if first == nil || start == nil || first.FromInitiator == nil || start.FromInitiator == nil || start.Record <= first.Record {
+			continue
+		}
+		later++
+		if *first.FromInitiator == *start.FromInitiator {
+			tied++
+		}
+	}
+	if later != p.StartSeenLater {
+		return counts + fmt.Sprintf("异包明细仅保留 %d/%d 组，不能确定全件间隔相等的组数。", later, p.StartSeenLater)
+	}
+	return counts + fmt.Sprintf("仅在两项有值的组内比较：间隔相等 %d 组、不同 %d 组。", same+tied, later-tied)
+}
+
 func (u packetDurationUnit) packetTCPFirstBytePublication(r types.ObservationRecord, p pcapinput.TCPFirstByteResult) types.RuntimeMeasurementPublication {
 	notes := []string{"来源：" + r.SourceRef.Path,
-		"以可唯一归属的三次握手为单位，按包序观察到关闭包（含）或采集结束。只统计发起方首个数据包之后看到的反向数据和反向流起点（偏移 0）。先于发起方数据观察到的流起点不计入；未见不代表超时。",
+		"按唯一建连观察至关闭包（含）或采集结束。从发起首数据包起分别计至随后首个反向数据包和偏移 0 的反向流起点。起点若在发起前已见，不计起点间隔。未见不代表超时；等时不等于同包。" + packetFirstByteCoverage(p),
 		packetRetentionScope, packetTimingScope}
 	summary := types.RuntimeMeasurementTable{
 		ObservationID: r.ID, View: types.RuntimeMeasurementSummary, DefaultPresentation: true, Label: "TCP 建连后的数据首见统计",
@@ -29,7 +56,7 @@ func (u packetDurationUnit) packetTCPFirstBytePublication(r types.ObservationRec
 	}
 	members := types.RuntimeMeasurementTable{
 		ObservationID: r.ID, View: types.RuntimeMeasurementMembers, Label: "逐次建连的首个数据包与反向流起点",
-		Columns: []string{"SYN 包号", "SYN-ACK 包号", "第三包 ACK 包号", "关闭包号", "发起首包（偏移 B）", "发起前反向首包（偏移 B）", "发起后反向首包（偏移 B）", "首见间隔 " + u.label(), "反向流起点包（偏移 B）", "起点间隔 " + u.label()},
+		Columns: []string{"SYN 包号", "SYN-ACK 包号", "第三包 ACK 包号", "关闭包号", "发起首包（偏移 B）", "未见发起数据时的反向首包（偏移 B）", "发起后反向首包（偏移 B）", "首见间隔 " + u.label(), "反向流起点包（偏移 B）", "起点间隔 " + u.label()},
 		Notes:   append(notes, "按 SYN 包号排序，包号从 1 开始。括号内是数据在本方向流内的起始位置，不是包长，间隔从发起首数据包算起。— 表示未见或无可算间隔，0 是实测零。时间相同以包号区分。"),
 	}
 	for _, m := range p.Members {

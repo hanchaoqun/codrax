@@ -59,8 +59,8 @@ func (c runtimeMeasurementProducerContract) referenceUse() runtimeMeasurementRef
 // The producer owns both the interpretation limit and the row-address
 // requirement. A single observation can expose different counting units.
 func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (limit string, citeRows bool) {
-	const packetScope = " Query retention is not answer coverage. Unreported data may exist in the capture."
-	const packetTiming = " Record time differences neither imply missing packets nor locate delay on a link, intermediary, client, server, app or thread."
+	const packetScope = " Retained rows may omit records; answers may show fewer."
+	const packetTiming = " Record time differences neither imply missing packets nor locate delay at capture point, link, intermediary, client, server, app or thread. No basis for fixed delay or added app RTT."
 	switch u {
 	case runtimeMeasurementReferenceInventory:
 		switch view {
@@ -90,7 +90,7 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 			return "Retained in SYN packet order. Only SYN → third ACK spans all three packets." + packetTiming + packetScope, true
 		}
 	case runtimeMeasurementReferenceTCPThroughput:
-		const scope = " First-observed sequence positions are not delivered bytes. Repeats cannot establish or rule out peer receipt. Neither link capacity nor application throughput is measured."
+		const scope = " First-seen bytes are not deliveries. Repeats cannot prove or exclude peer receipt. No link capacity or app throughput." + packetTiming
 		switch view {
 		case RuntimeMeasurementSummary:
 			return "Full capture counts, not rates. Cite member rows for rates." + scope + packetScope, true
@@ -98,12 +98,12 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 			return "Three disjoint contributions per window. Use actual observed duration; missing rates are not zero." + scope + packetScope, true
 		}
 	case runtimeMeasurementReferenceTCPFirstByte:
-		const limit = " First reverse data after initiator data can differ from stream offset zero, even at equal times. No application response or timeout proof."
+		const limit = " Compare only rows with both intervals. First reverse data and offset zero can tie on different packets. No proof of app response or timeout."
 		switch view {
 		case RuntimeMeasurementSummary:
-			return "Full eligible openings, not the preview. Count only anchored reverse points; cite members for exceptions." + limit + packetTiming + packetScope, true
+			return "All eligible openings. Count anchored points only; cite members for exceptions." + limit + packetTiming + packetScope, true
 		case RuntimeMeasurementMembers:
-			return "Parenthesized byte offsets are positions, not lengths. A peer point before initiator data has no elapsed time; missing is not zero." + limit + packetTiming + packetScope, true
+			return "Offsets are positions, not lengths. No interval before initiator data. Missing is not zero." + limit + packetTiming + packetScope, true
 		}
 	case runtimeMeasurementReferenceTCPOverlaps:
 		const boundary = " Repeated positions do not establish sequence holes, equal content, retransmission or loss. Capture visibility neither proves nor rules out peer receipt."

@@ -22,7 +22,7 @@ import (
 // A complete file scan bounds the population, not the two later projections.
 // Keep this before member rows: even a fully retained query may clip in chat.
 const packetRetentionScope = "完整扫描按本视图条件统计。工具预览和答文可能只列出部分查询保留明细；视图未返回不代表原始抓包缺失。"
-const packetTimingScope = "抓包点的时间差不能归因于链路、中间设备、客户端或服务端，也不代表应用耗时或线程等待。"
+const packetTimingScope = "包间时差只说明何时看到包，不能归因于采集点自身、链路、中间设备、客户端或服务端。重复出现也不证明固定延迟，不代表应用耗时或线程等待，不能叠加到应用往返时间。"
 const packetPublicationLimit = 64 << 10
 
 func traceQueryPacketInventorySchema(schema string) string {
