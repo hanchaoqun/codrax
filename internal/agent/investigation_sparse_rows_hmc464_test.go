@@ -14,7 +14,7 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
-// Use only the public, accepted tool arguments from the sealed run. Never
+// Use only digest-pinned public tool arguments from the sealed run. Never
 // check the operator's log or prose into the repository, or echo either.
 func sealedInvestigationArgs(t *testing.T, env, digest string) json.RawMessage {
 	t.Helper()
@@ -35,7 +35,7 @@ func sealedInvestigationArgs(t *testing.T, env, digest string) json.RawMessage {
 		}
 	}
 	if !json.Valid(raw) {
-		t.Fatal("missing original accepted tool arguments")
+		t.Fatal("missing original tool arguments")
 	}
 	return bytes.Clone(raw)
 }

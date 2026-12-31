@@ -9,6 +9,68 @@ import (
 	"github.com/hanchaoqun/codrax/internal/types"
 )
 
+const missingMemberAppendPath = "/aggregate_facts/-"
+
+// Unmarshalling a null unit into a value struct yields the same zero
+// value as {}. Never offer a leaf edit unless the containing object is
+// present in the retained JSON, and every other obligation is intact.
+func (e managedDeliveryNativeHandoffError) findingEdits(params json.RawMessage) ([]string, bool) {
+	hasText := false
+	for _, v := range e.violations {
+		if v.Code == "invalid_unit_shape" && strings.HasSuffix(v.Field, ".text") {
+			hasText = true
+			break
+		}
+	}
+	if !hasText {
+		return nil, false
+	}
+	var input struct {
+		Handoff struct {
+			Units []*types.InvestigationInterpretationUnit `json:"interpretation_units"`
+		} `json:"native_fact_handoff"`
+	}
+	if len(e.rows.Entries) != 0 || json.Unmarshal(params, &input) != nil || len(input.Handoff.Units) > types.MaxInvestigationInterpretationUnits {
+		return nil, true
+	}
+	var fields []string
+	for i, u := range input.Handoff.Units {
+		if u == nil {
+			return nil, true
+		}
+		if u.MissingTextOnly() {
+			k := len(fields)
+			field := fmt.Sprintf("native_fact_handoff.interpretation_units[%d].text", i)
+			if k >= len(e.violations) || e.violations[k].Field != field {
+				return nil, true
+			}
+			fields = append(fields, completionPatchPath(field))
+		}
+	}
+	if len(fields) != len(e.violations) {
+		return nil, true
+	}
+	return fields, true
+}
+
+// A second, independent member obligation must not force a rewrite of
+// already valid findings. Offer one append slot on an existing native
+// array only. A full submission (including absence or a native roster)
+// remains available and every repair faces the original gates again.
+func retainMissingMemberDraft(ctx *types.BusContext, params json.RawMessage, h *types.InvestigationNativeFactHandoff) string {
+	if h == nil || len(h.InterpretationUnits) == 0 || ctx.PipelineStage != types.StageExplore || ctx.Mode.IsWrite() {
+		return ""
+	}
+	var input struct {
+		Facts []json.RawMessage `json:"aggregate_facts"`
+	}
+	if json.Unmarshal(params, &input) != nil || input.Facts == nil || len(input.Facts) >= types.MaxAnswerAggregateFacts {
+		return ""
+	}
+	ctx.Mutable.SetInvestigationCompletionDraft(params, []string{missingMemberAppendPath})
+	return " To keep the saved findings, submit repair_patch alone with key " + missingMemberAppendPath + " and one verified member_set object as its value."
+}
+
 // Apply a JSON-pointer replacement only to a field the last validation named.
 // The resulting full document passes through the ordinary completion gates.
 func applyInvestigationCompletionPatch(ctx *types.BusContext, params json.RawMessage) (json.RawMessage, error) {
@@ -28,6 +90,12 @@ func applyInvestigationCompletionPatch(ctx *types.BusContext, params json.RawMes
 	for field, value := range updates {
 		if !allowed[field] {
 			return nil, fmt.Errorf("repair_patch cannot edit %q; edit only %s", field, strings.Join(fields, ", "))
+		}
+		if field == missingMemberAppendPath {
+			var entry struct{ Kind string }
+			if json.Unmarshal(value, &entry) != nil || entry.Kind != string(types.AnswerAggregateMemberSet) {
+				return nil, fmt.Errorf("repair_patch %q: expected one member_set object", field)
+			}
 		}
 		// JSON null decodes to zero in a fresh []int. It is not row zero.
 		if strings.HasPrefix(field, "/native_fact_handoff/interpretation_units/") && strings.Contains(field, "/row_indices/") && string(value) == "null" {
@@ -60,6 +128,9 @@ func replaceCompletionField(document json.RawMessage, path []string, value json.
 		return json.Marshal(object)
 	}
 	var array []json.RawMessage
+	if len(path) == 1 && path[0] == "-" && json.Unmarshal(document, &array) == nil && array != nil {
+		return json.Marshal(append(array, value))
+	}
 	index, err := strconv.Atoi(path[0])
 	if err != nil || json.Unmarshal(document, &array) != nil || index < 0 || index >= len(array) {
 		return nil, fmt.Errorf("field's parent is unavailable")

@@ -13,6 +13,11 @@ import (
 
 func captureExplorerNativeReferenceItems(t *testing.T, ctx *types.AgentContext) json.RawMessage {
 	t.Helper()
+	return captureExplorerCompletionField(t, ctx, "properties", "native_fact_handoff", "properties", "interpretation_units", "items", "properties", "native_refs", "items")
+}
+
+func captureExplorerCompletionField(t *testing.T, ctx *types.AgentContext, path ...string) json.RawMessage {
+	t.Helper()
 	ctx.AgentName, ctx.Stage = types.AgentExplorer, types.StageExplore
 	reg := tool.NewRegistry()
 	tool.RegisterDefaults(reg)
@@ -29,7 +34,7 @@ func captureExplorerNativeReferenceItems(t *testing.T, ctx *types.AgentContext) 
 			continue
 		}
 		raw := schema.Parameters
-		for _, key := range []string{"properties", "native_fact_handoff", "properties", "interpretation_units", "items", "properties", "native_refs", "items"} {
+		for _, key := range path {
 			var level map[string]json.RawMessage
 			if json.Unmarshal(raw, &level) != nil || level[key] == nil {
 				t.Fatalf("missing %q in actual Explorer completion schema", key)

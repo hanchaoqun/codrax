@@ -168,8 +168,18 @@ func nativeMeasurementReviewPositions(p *completionNativeFactHandoff, rows types
 
 func (e managedDeliveryNativeHandoffError) hint() string {
 	var b strings.Builder
+	textFields := 0
 	for _, issue := range e.violations {
 		b.WriteString(issue.Field + ": " + issue.Code + ". ")
+		if issue.Code == "invalid_unit_shape" && strings.HasSuffix(issue.Field, ".text") {
+			textFields++
+		}
+	}
+	if textFields > 0 {
+		b.WriteString(types.InvestigationFindingTeaching + " ")
+		if textFields == len(e.violations) && len(e.rows.Entries) == 0 {
+			return b.String()
+		}
 	}
 	if len(e.rows.Entries) > 0 {
 		rows, _ := json.Marshal(e.rows)

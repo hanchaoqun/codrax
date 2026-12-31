@@ -121,11 +121,11 @@ func (t *EmitInvestigationComplete) Parameters() json.RawMessage {
 		"type": "object",
 		"description": "Submit reason, confidence and result_kind together, or submit repair_patch alone for a retained draft. The tool validates the complete submission after applying any repair.",
 		"properties": {
-			"repair_patch": {"type":"object","minProperties":1,"description":"Use alone after a field-level rejection. Keys are the exact JSON pointers listed by the rejection; values replace only those fields. Unchanged findings stay in the retained submission."},
+			"repair_patch": {"type":"object","minProperties":1,"description":"Use alone for a retained draft. Use only the exact JSON pointers offered by the repair. Each value replaces that field, or appends one entry for an explicit /- slot. Other fields are preserved."},
 			"missing_frame_measurement_sides": {"type":"array","maxItems":2,"items":{"type":"string","enum":["baseline","current"]},"description":"For the locked frame pair only, name each side that the native measurement producer confirmed unavailable and explain the verified gaps in absence_justification."},
 			"native_fact_handoff": {
 				"type":"object", "additionalProperties":false,
-				"description":"Optional separated handoff for native measurements. Select existing runtime_measurement observation_id/view pairs instead of restating their values. Put every independent diagnosis, hypothesis, negative finding, source explanation and scope caveat in interpretation_units or legacy interpretation; both stay advisory, never causal evidence. With this contract reason is lifecycle rationale only. After this completion is accepted and its references rebind to current sources, the separated interpretation alone owns the current analysis narrative; units take precedence over the legacy string, and reason stays in lifecycle audit. Interpretation truncation and native-view publication completeness are disclosed separately, never repaired by replaying reason. Other investigation notes are preserved. This does not waive any completion or evidence requirement.",
+				"description":"Optional separated handoff for native measurements. Put runtime_measurements inside native_fact_handoff. Select existing observation_id/view pairs instead of restating their values. Put every independent diagnosis, hypothesis, negative finding, source explanation and scope caveat in interpretation_units or legacy interpretation; both stay advisory, never causal evidence. With this contract reason is lifecycle rationale only. After this completion is accepted and its references rebind to current sources, the separated interpretation alone owns the current analysis narrative; units take precedence over the legacy string, and reason stays in lifecycle audit. Interpretation truncation and native-view publication completeness are disclosed separately, never repaired by replaying reason. Other investigation notes are preserved. This does not waive any completion or evidence requirement.",
 				"properties": {
 					"runtime_measurements":{"type":"array","minItems":1,"maxItems":__NATIVE_MEASUREMENTS_CAP__,"items":{"type":"object","properties":{"observation_id":{"type":"string"},"view":{"type":"string","enum":["summary","members","distribution","timeline"]}},"required":["observation_id","view"],"additionalProperties":false}},
 					"answer_display":{"type":"array","maxItems":16,"description":"Optional explicit final-display subset of runtime_measurements, only for requested native facts. The system rebinds and displays all retained rows and notes; inspected views are not automatically selected. No completeness, requested-dimension, source-code or causal authority is added.","items":{"type":"object","properties":{"observation_id":{"type":"string"},"view":{"type":"string","enum":["summary","members","distribution","timeline"]}},"required":["observation_id","view"],"additionalProperties":false}},
@@ -2723,12 +2723,12 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 	if nativeFactHandoffErr != nil {
 		repair := managedDeliveryNativeHandoffRepair(nativeFactHandoffErr)
 		if failure, ok := nativeFactHandoffErr.(managedDeliveryNativeHandoffError); ok && len(failure.choices) > 0 {
-			var fields []string
+			fields, findingRepair := failure.findingEdits(params)
 			if len(failure.rowUnits) > 0 {
 				for _, row := range failure.rows.IndexEdits(failure.rowUnits) {
 					fields = append(fields, fmt.Sprintf("/native_fact_handoff/interpretation_units/%d/native_refs/%d/row_indices/%d", row.UnitIndex, row.RefIndex, *row.RowPosition))
 				}
-			} else {
+			} else if !findingRepair {
 				for _, issue := range failure.violations {
 					fields = append(fields, completionPatchPath(issue.Field))
 				}
@@ -2753,6 +2753,10 @@ func (t *EmitInvestigationComplete) Execute(ctx *types.BusContext, params json.R
 		!completionFactsContainMemberSet(aggregateFacts) && len(measurementMemberSets) == 0 {
 		repair, summary := queuePrincipalMemberSetHandoffRepair(ctx, "has_per_member_table")
 		if !preCompleteDowngradeConverges(ctx, types.DowngradeLanePrincipalMemberSetHandoff) {
+			if hint := retainMissingMemberDraft(ctx, params, nativeFactHandoff); hint != "" {
+				repair.Hint += hint
+				summary += hint
+			}
 			if ctx != nil && ctx.Mutable != nil {
 				ctx.Mutable.EvidenceClosure().BumpPreCompleteDowngrades(1)
 			}

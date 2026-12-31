@@ -271,6 +271,30 @@ func newExplorerMeasurementPatch(ctx *types.BusContext, call llm.ToolCall, resul
 		patch.handoff == nil {
 		return nil
 	}
+	// Keep the original observations and the rejected draft in history:
+	// deciding the finding is model work, not a row lookup or an automatic
+	// conversion of boundaries into a diagnosis.
+	if !schemaRejection && !ctx.Mode.IsWrite() && issues[0].Code == "invalid_unit_shape" && repair.Metadata["native_row_repairs"] == "" {
+		draft, paths := ctx.Mutable.InvestigationCompletionDraft()
+		if len(paths) != len(issues) || !bytes.Equal(draft, call.Params) {
+			return nil
+		}
+		fields := make(map[string]any)
+		for i, path := range paths {
+			if !strings.HasPrefix(path, "/native_fact_handoff/interpretation_units/") || !strings.HasSuffix(path, "/text") || issues[i].Code != "invalid_unit_shape" {
+				return nil
+			}
+			fields[path] = map[string]any{"type": "string", "minLength": 1}
+		}
+		params, _ := json.Marshal(map[string]any{
+			"type": "object", "properties": fields, "required": paths, "additionalProperties": false,
+		})
+		return &explorerMeasurementPatch{
+			retainedFields: true, keepHistory: true,
+			schema:  llm.ToolSchema{Name: call.Name, Description: "Return only the missing findings keyed by the listed JSON pointers. The saved submission is rechecked.", Parameters: params},
+			message: llm.Message{Role: "user", Content: "Give one concise, evidence-based finding per missing text field. The existing boundaries, references and other fields are retained. Return no wrapper or legacy interpretation."},
+		}
+	}
 	const whole = "native_fact_handoff.runtime_measurements"
 	if !tool.UsesCompactNativeFactHandoff(ctx) && ctx.AnalysisIR != nil && !ctx.Mode.IsWrite() &&
 		frameAnalysisRequest(&ctx.AnalysisIR.RequestModel) && patch.handoff["measurement_refs"] == nil {
@@ -596,7 +620,7 @@ func projectExplorerNativeFactHandoffSchema(ctx *types.AgentContext, schemas []l
 			fields["interpretation"] = json.RawMessage(`{"type":"string","enum":[""],"description":"Only for tables alone with native_fact_restatement. Use interpretation_units for independent analysis."}`)
 			var units map[string]json.RawMessage
 			_ = json.Unmarshal(fields["interpretation_units"], &units)
-			units["description"], _ = json.Marshal("Hand off incremental findings only. One inference, conflict or unresolved link per unit. State decisive quantities once. Cite exact native_refs rows or support_refs and boundaries. Skip prose summaries of measured rows.")
+			units["description"], _ = json.Marshal(types.InvestigationFindingTeaching + " One inference, conflict or unresolved link per unit. State decisive quantities once. Cite exact native_refs rows or support_refs.")
 			fields["interpretation_units"], _ = json.Marshal(units)
 			if boundPair {
 				handoff["description"], _ = json.Marshal("Both exact frame windows are selected automatically. Omit runtime_measurements. Use native_refs for row-level support. Keep target costs separate from comparable changes.")

@@ -68,7 +68,11 @@ func completionNativeFactHandoffSelection(ctx *types.BusContext, p *completionNa
 	}
 	for i, unit := range p.InterpretationUnits {
 		if !unit.Valid() {
-			unitIssues = append(unitIssues, nativeFactHandoffViolation{fmt.Sprintf("native_fact_handoff.interpretation_units[%d]", i), "invalid_unit_shape"})
+			field := fmt.Sprintf("native_fact_handoff.interpretation_units[%d]", i)
+			if unit.MissingTextOnly() {
+				field += ".text"
+			}
+			unitIssues = append(unitIssues, nativeFactHandoffViolation{field, "invalid_unit_shape"})
 		}
 	}
 	h := &types.InvestigationNativeFactHandoff{RuntimeMeasurements: p.RuntimeMeasurements, AnswerDisplay: p.AnswerDisplay, Interpretation: interpretation, InterpretationRole: p.InterpretationRole, InterpretationUnits: p.InterpretationUnits}

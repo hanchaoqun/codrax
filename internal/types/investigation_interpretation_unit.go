@@ -15,10 +15,22 @@ type InvestigationInterpretationUnit struct {
 
 const InvestigationInterpretationFormTeaching = "Provide non-empty interpretation_units and omit interpretation, or provide legacy interpretation as a string; an empty string explicitly means no independent interpretation. Do not omit both."
 
-const InvestigationInterpretationUnitsTeaching = "One finding with its boundaries per object, shown or omitted whole. All units share a byte budget: write only new reasoning, not table values. Cite each compared group's own rows in native_refs when offered; support_refs are other locators, not proof. " + InvestigationInterpretationFormTeaching + " If both are supplied, units replace the audit-only legacy text; missing units keep the legacy path without retry. Both are advisory, not native facts or causal proof."
+const InvestigationFindingTeaching = "Each unit requires nonblank text: one new finding, not table values. Keep its boundaries and citations with it."
+
+const InvestigationInterpretationUnitsTeaching = InvestigationFindingTeaching + " Units share a byte budget; each is shown or omitted whole. Cite each compared group's own rows in native_refs when offered; support_refs are other locators, not proof. " + InvestigationInterpretationFormTeaching + " Units take precedence. In runtime-only answers based on direct query results, only current independent_analysis units can carry findings forward; legacy text stays audit-only. Neither is causal proof."
 
 func (u InvestigationInterpretationUnit) Valid() bool {
-	if strings.TrimSpace(u.Text) == "" || len(u.Boundaries) > 8 || len(u.SupportRefs) > 16 || len(u.NativeRefs) > MaxInvestigationNativeRowReferences {
+	return strings.TrimSpace(u.Text) != "" && u.validAttachments()
+}
+
+// MissingTextOnly is a structural repair, not evidence validation. The
+// native row binder still checks each address against the current selection.
+func (u InvestigationInterpretationUnit) MissingTextOnly() bool {
+	return strings.TrimSpace(u.Text) == "" && u.validAttachments()
+}
+
+func (u InvestigationInterpretationUnit) validAttachments() bool {
+	if len(u.Boundaries) > 8 || len(u.SupportRefs) > 16 || len(u.NativeRefs) > MaxInvestigationNativeRowReferences {
 		return false
 	}
 	valid := true
