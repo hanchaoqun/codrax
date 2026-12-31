@@ -72,18 +72,11 @@ func preparePythonTargetObservation(ctx *types.BusContext, probe types.Verificat
 		return out
 	}
 	out.receipt.SourceCommitSHA = commit
-	paths := append([]string(nil), plan.TargetPaths...)
 	var callers []types.CallerObservation
 	if plan.WriteAnalysisIR != nil {
 		callers, _ = types.RequestedCallerObservations(plan.WriteAnalysisIR.Request)
 	}
-	sort.Strings(paths)
-	seen := map[string]bool{}
-	for _, path := range paths {
-		if filepath.Ext(path) != ".py" || seen[path] {
-			continue
-		}
-		seen[path] = true
+	for _, path := range types.PythonProbeManifestPaths(plan.TargetPaths) {
 		if filepath.ToSlash(filepath.Clean(path)) != path || filepath.IsAbs(path) || path == ".." || strings.HasPrefix(path, "../") || len(out.Targets) >= 32 {
 			out.receipt.ReasonCode = "target_manifest_unsupported"
 			return out

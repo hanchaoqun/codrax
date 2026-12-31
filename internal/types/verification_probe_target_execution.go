@@ -130,9 +130,23 @@ func ResolveVerificationProbeTargetExecution(plan *ChangePlan, probe Verificatio
 type probeTargetResolution struct {
 	VerificationProbeTargetExecutionResolution
 	targetCount  int
+	mappedPaths  []string
 	functionHits []string
 	executionID  string
 	calls        []VerificationCallerReceipt
+}
+
+// PythonProbeManifestPaths is the ordered file set observed by every Python
+// process in this plan. It is independent of the individual probe's claims.
+func PythonProbeManifestPaths(targetPaths []string) []string {
+	var paths []string
+	for _, path := range targetPaths {
+		if filepath.Ext(path) == ".py" {
+			paths = append(paths, path)
+		}
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
 }
 
 // VerificationProbeProcessMatchesTargets checks execution identity only.
@@ -142,24 +156,34 @@ func VerificationProbeProcessMatchesTargets(plan *ChangePlan, probe Verification
 		return false
 	}
 	r := resolveProbeTargets(plan, probe, report)
-	if len(paths) != r.targetCount {
+	// Check the whole producer manifest before projecting a probe's subset.
+	// Even a non-cited file must have a complete, current mapping. A legacy
+	// plan without a path roster can only match the entire invocation.
+	manifest := PythonProbeManifestPaths(plan.TargetPaths)
+	if len(r.mappedPaths) != r.targetCount || len(paths) > r.targetCount {
 		return false
 	}
 	expected := slices.Clone(paths)
 	slices.Sort(expected)
-	if slices.Equal(expected, r.Paths) {
+	if len(plan.TargetPaths) == 0 {
+		manifest = expected
+	}
+	if !slices.Equal(manifest, r.mappedPaths) {
+		return false
+	}
+	if len(expected) == r.targetCount && slices.Equal(expected, r.Paths) {
 		return true
 	}
 	// A file hit cannot stand in for a named, missing or ambiguous symbol.
 	// Partial review requires an exact path-only declaration and a changed
 	// function line observed in every declared file, not just module import.
-	if len(expected) != len(probe.ChangedSymbolRefs) || !slices.Equal(expected, r.functionHits) {
+	if len(expected) != len(probe.ChangedSymbolRefs) {
 		return false
 	}
 	refs := slices.Clone(probe.ChangedSymbolRefs)
 	slices.Sort(refs)
 	for i, path := range expected {
-		if refs[i] != "path:"+path {
+		if refs[i] != "path:"+path || (i > 0 && path == expected[i-1]) || !slices.Contains(r.functionHits, path) {
 			return false
 		}
 	}
@@ -325,6 +349,9 @@ func inspectProbeTargets(plan *ChangePlan, probe VerificationProbe, report *Chan
 		if plan != nil && !probeTargetMatchesAddedLines(delivery.PatchEffect, path, changed) {
 			complete = false
 		}
+		if !countOnly && complete {
+			out.mappedPaths = append(out.mappedPaths, path)
+		}
 		if !countOnly && complete && allExecuted {
 			out.Paths = append(out.Paths, path)
 		}
@@ -335,7 +362,6 @@ func inspectProbeTargets(plan *ChangePlan, probe VerificationProbe, report *Chan
 			out.calls = append(out.calls, calls...)
 		}
 	}
-	sort.Strings(out.functionHits)
 	sort.Strings(out.Paths)
 	if len(out.Paths) > 0 {
 		out.ReasonCode = "python_changed_owners_executed"
