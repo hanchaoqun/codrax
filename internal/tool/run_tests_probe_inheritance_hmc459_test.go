@@ -46,6 +46,15 @@ func TestHMC459MultiFileReviewPublic(t *testing.T) {
 	owner.WriteAnalysisIR, follow.WriteAnalysisIR = ir, ir
 	retained := types.VerificationProbe{ID: "other", Language: "python", ChangedSymbolRefs: []string{"path:" + right}, Code: "from right_widget import previous\nresult = previous(-5)\n"}
 	owner.VerificationProbes = []types.VerificationProbe{retained}
+	verifyPartialProcessReview(t, ctx, owner, follow, retained, func(before *types.ChangeReport, x *types.VerificationProbeTargetExecutionReceipt) {
+		if !before.Passed || len(x.Targets) != 2 || !slices.Equal(types.ResolveVerificationProbeTargetExecution(owner, retained, before).Paths, []string{right}) {
+			t.Fatalf("invalid source: %s %+v", before.FailureSummary, x)
+		}
+	})
+}
+
+func verifyPartialProcessReview(t *testing.T, ctx *types.BusContext, owner, follow *types.ChangePlan, retained types.VerificationProbe, check func(*types.ChangeReport, *types.VerificationProbeTargetExecutionReceipt)) {
+	t.Helper()
 	d, ok := types.VerificationDeliverySnapshotFromAppliedPlan(owner)
 	if !ok {
 		t.Fatal("invalid applied fixture")
@@ -87,10 +96,7 @@ func TestHMC459MultiFileReviewPublic(t *testing.T) {
 	capture, grant := WithProbeReviewSource(context.Background())
 	before := verify("origin", owner, capture)
 	first := find(before, retained.ID)
-	x := first.ProbeExecution.TargetExecution
-	if !before.Passed || len(x.Targets) != 2 || !slices.Equal(types.ResolveVerificationProbeTargetExecution(owner, retained, before).Paths, []string{right}) {
-		t.Fatalf("invalid source: %s %+v", before.FailureSummary, x)
-	}
+	check(before, first.ProbeExecution.TargetExecution)
 	published, err := reportartifact.PublishSnapshot(t.TempDir(), before)
 	if err != nil {
 		t.Fatal(err)

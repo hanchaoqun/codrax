@@ -87,6 +87,8 @@ try:
             self.filename_cache = {}
             self.source_paths = set()
             self.targets = []
+            self.bindings = {}
+            self.module_functions = {}
             self.manifest = {}
             self.output = ""
             self.trace_hook = self.trace
@@ -103,6 +105,12 @@ try:
                 for item in self.manifest["targets"]:
                     self.targets.append(self.prepare_target(item))
                     self.source_paths.add(_cx_os.path.realpath(_cx_os.path.join(self.manifest["execution_root"], item["path"])))
+                # Only a unique lexical owner across the complete source
+                # manifest can disambiguate a bare changed-symbol reference.
+                # Never infer this identity from a probe's text or its result.
+                for name, owner in self.module_functions.items():
+                    if self.bindings.get(name) == 1 and "*" not in self.bindings:
+                        owner["module_function"] = name
                 self.thread_id = _cx_thread.get_ident()
                 _cx_sys.addaudithook(self.audit)
                 self.stopping = True
@@ -141,6 +149,17 @@ try:
             unsupported = []
 
             def visit(node, depth=0):
+                # Count competing bindings even on unchanged lines. Be
+                # conservative about shadowing, imports and destructuring.
+                binding = getattr(node, "name", None)
+                if isinstance(node, _cx_ast.alias):
+                    binding = node.asname or node.name.split(".")[0]
+                elif isinstance(node, _cx_ast.Name) and isinstance(node.ctx, (_cx_ast.Store, _cx_ast.Del)):
+                    binding = node.id
+                elif not binding:
+                    binding = getattr(node, "rest", None)
+                if isinstance(binding, str) and binding:
+                    self.bindings[binding] = self.bindings.get(binding, 0) + 1
                 if isinstance(node, (_cx_ast.FunctionDef, _cx_ast.AsyncFunctionDef, _cx_ast.ClassDef)):
                     end = getattr(node, "end_lineno", None)
                     if not end:
@@ -173,6 +192,8 @@ try:
                 if digest not in selected:
                     selected[digest] = {"code_sha256": digest, "kind": kind, "first_line": first, "last_line": last, "changed_lines": [], "executed_lines": []}
                     self.observed[digest] = set()
+                    if kind in ("function", "async_function") and depth == 1 and not node.decorator_list:
+                        self.module_functions[node.name] = selected[digest]
                     if kind == "function" and depth == 1 and item.get("callers"):
                         self.prepare_caller(item, node, tree, code, digest, selected[digest])
                 selected[digest]["changed_lines"].append(line)

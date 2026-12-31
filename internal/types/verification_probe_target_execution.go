@@ -42,13 +42,14 @@ type VerificationProbeTargetExecutionTarget struct {
 }
 
 type VerificationProbeTargetExecutionOwner struct {
-	Caller        *VerificationCallerReceipt `json:"caller,omitempty"`
-	CodeSHA256    string                     `json:"code_sha256"`
-	Kind          string                     `json:"kind"`
-	FirstLine     int                        `json:"first_line"`
-	LastLine      int                        `json:"last_line"`
-	ChangedLines  []int                      `json:"changed_lines,omitempty"`
-	ExecutedLines []int                      `json:"executed_lines,omitempty"`
+	ModuleFunction string                     `json:"module_function,omitempty"` // Unique module-level definition; dispatch only.
+	Caller         *VerificationCallerReceipt `json:"caller,omitempty"`
+	CodeSHA256     string                     `json:"code_sha256"`
+	Kind           string                     `json:"kind"`
+	FirstLine      int                        `json:"first_line"`
+	LastLine       int                        `json:"last_line"`
+	ChangedLines   []int                      `json:"changed_lines,omitempty"`
+	ExecutedLines  []int                      `json:"executed_lines,omitempty"`
 }
 
 // VerificationCallerReceipt is an observation, not an expected result or
@@ -132,6 +133,7 @@ type probeTargetResolution struct {
 	targetCount  int
 	mappedPaths  []string
 	functionHits []string
+	namedHits    map[string]string // name -> source path; empty means absent hit or ambiguous
 	executionID  string
 	calls        []VerificationCallerReceipt
 }
@@ -174,13 +176,25 @@ func VerificationProbeProcessMatchesTargets(plan *ChangePlan, probe Verification
 	if len(expected) == r.targetCount && slices.Equal(expected, r.Paths) {
 		return true
 	}
-	// A file hit cannot stand in for a named, missing or ambiguous symbol.
-	// Partial review requires an exact path-only declaration and a changed
-	// function line observed in every declared file, not just module import.
-	if len(expected) != len(probe.ChangedSymbolRefs) {
+	// Keep the exact path roster. Each additional bare symbol must resolve
+	// independently to a unique, hit function in that same roster. Archived
+	// receipts without names still support the path-only case.
+	var refs []string
+	seen := make(map[string]bool)
+	for _, ref := range probe.ChangedSymbolRefs {
+		if seen[ref] {
+			return false
+		}
+		seen[ref] = true
+		if strings.HasPrefix(ref, "path:") {
+			refs = append(refs, ref)
+		} else if path := r.namedHits[ref]; path == "" || !slices.Contains(expected, path) {
+			return false
+		}
+	}
+	if len(expected) != len(refs) {
 		return false
 	}
-	refs := slices.Clone(probe.ChangedSymbolRefs)
 	slices.Sort(refs)
 	for i, path := range expected {
 		if refs[i] != "path:"+path || (i > 0 && path == expected[i-1]) || !slices.Contains(r.functionHits, path) {
@@ -336,6 +350,16 @@ func inspectProbeTargets(plan *ChangePlan, probe VerificationProbe, report *Chan
 				if changed[line] == i+1 && (owner.Kind == "function" || owner.Kind == "async_function") {
 					hit = true
 					ownerHit = true
+				}
+			}
+			if name := owner.ModuleFunction; !countOnly && functionIdentifier.MatchString(name) {
+				if out.namedHits == nil {
+					out.namedHits = make(map[string]string)
+				}
+				if _, duplicate := out.namedHits[name]; duplicate || !ownerHit {
+					out.namedHits[name] = ""
+				} else {
+					out.namedHits[name] = path
 				}
 			}
 			if c := owner.Caller; c != nil && (countOnly || c.Count != 0) && owner.Kind == "function" && strings.HasPrefix(c.Target, path+"::") {
