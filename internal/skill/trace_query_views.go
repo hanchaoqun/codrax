@@ -45,14 +45,15 @@ var orderedViewTeachings = func() []TraceQueryViewTeaching {
 	for i, name := range tracequery.CapabilityViewNames() {
 		order[name] = i + 1
 	}
+	timing := tracequery.PacketTimingQueryParams()
 	rows := []TraceQueryViewTeaching{
-		{View: tracequery.ViewPacketDNS, When: tracequery.PacketDNSTeaching},
+		{View: tracequery.ViewPacketDNS, Params: timing, When: tracequery.PacketDNSTeaching},
 		{View: tracequery.ViewPacketFlows, Params: "`source`/`path`, optional `packet_target_ip` and preview `limit`", When: tracequery.PacketFlowsTeaching},
 		{View: tracequery.ViewPacketInventory, Params: "`source`/`path` and optional `limit`; no Trace time, line or thread filters", When: tracequery.PacketInventoryTeaching},
-		{View: tracequery.ViewPacketTCPHandshakes, Params: "`source`/`path` and optional preview `limit`; no target or Trace filters", When: tracequery.PacketTCPHandshakesTeaching},
-		{View: tracequery.ViewPacketTCPOverlaps, Params: "`source`/`path` and optional preview `limit`; no target or Trace filters", When: tracequery.PacketTCPOverlapsTeaching},
-		{View: tracequery.ViewPacketTCPFirstByte, Params: "`source`/`path` and optional preview `limit`; no target or Trace filters", When: tracequery.PacketTCPFirstByteTeaching},
-		{View: tracequery.ViewPacketTCPThroughput, Params: "`source`/`path` and optional preview `limit`; no target or Trace filters", When: tracequery.PacketTCPThroughputTeaching},
+		{View: tracequery.ViewPacketTCPHandshakes, Params: timing, When: tracequery.PacketTCPHandshakesTeaching},
+		{View: tracequery.ViewPacketTCPOverlaps, Params: timing, When: tracequery.PacketTCPOverlapsTeaching},
+		{View: tracequery.ViewPacketTCPFirstByte, Params: timing, When: tracequery.PacketTCPFirstByteTeaching},
+		{View: tracequery.ViewPacketTCPThroughput, Params: timing, When: tracequery.PacketTCPThroughputTeaching},
 		{View: "perf_sampling_tree", Params: "`time_start`/`time_end`, optional `pid`/`thread`; `sampling_depth`/`sampling_root`/`limit` control display only", When: tracequery.PerfSamplingTreeTeaching},
 		{View: tracequery.ViewMeasurements, Params: "`time_start`/`time_end`, optional `line_start`/`line_end` and `limit`; no owner selector", When: tracequery.MeasurementsTeaching},
 		{View: tracequery.ViewTransactionHandoffs, Params: "`time_start`/`time_end` and optional `pid`/`thread`/`target_scope`", When: tracequery.TransactionHandoffsTeaching},
@@ -170,6 +171,7 @@ var orderedViewTeachings = func() []TraceQueryViewTeaching {
 func RenderTraceQueryViewMatrix() string {
 	rows := TraceQueryViewTeachings()
 	var b strings.Builder
+	timingShown := false
 	for i, row := range rows {
 		if i > 0 {
 			if i == len(rows)-1 {
@@ -177,6 +179,18 @@ func RenderTraceQueryViewMatrix() string {
 			} else {
 				b.WriteString(", ")
 			}
+		}
+		// Each timing guide already names its view. Standalone rows carry
+		// the full contract; the explorer needs the shared parameters once.
+		if tracequery.IsPacketTimingView(row.View) {
+			if !timingShown {
+				b.WriteString("PCAP timing views with ")
+				b.WriteString(row.Params)
+				b.WriteByte(' ')
+				timingShown = true
+			}
+			b.WriteString(row.When)
+			continue
 		}
 		b.WriteString("`view=\"")
 		b.WriteString(row.View)

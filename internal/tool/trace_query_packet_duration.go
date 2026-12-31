@@ -20,8 +20,7 @@ func traceQueryPacketDurationUnit(p traceQueryParams) (packetDurationUnit, *type
 		return packetMillis, nil
 	}
 	var unit packetDurationUnit
-	switch tracequery.CanonicalViewName(p.View) {
-	case tracequery.ViewPacketDNS, tracequery.ViewPacketTCPHandshakes, tracequery.ViewPacketTCPOverlaps, tracequery.ViewPacketTCPFirstByte, tracequery.ViewPacketTCPThroughput:
+	if tracequery.IsPacketTimingView(p.View) {
 		if p.Comparison == nil && json.Unmarshal(p.PacketDurationUnit, &unit) == nil && (unit == packetMillis || unit == "us" || unit == "ns") {
 			return unit, nil
 		}
