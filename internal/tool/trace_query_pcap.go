@@ -65,6 +65,9 @@ func traceQueryPacketInventoryInput(raw json.RawMessage, p traceQueryParams) *ty
 	}
 	var unsupported []string
 	for key := range keys {
+		if key == "packet_duration_unit" {
+			continue // validated by traceQueryPacketDurationUnit before dispatch
+		}
 		if key == "packet_target_ip" && tracequery.CanonicalViewName(p.View) == tracequery.ViewPacketFlows {
 			continue
 		}
@@ -91,6 +94,9 @@ func traceQueryPacketInventoryInput(raw json.RawMessage, p traceQueryParams) *ty
 	if p.PacketTargetIP != nil {
 		retry += "; keep packet_target_ip unchanged"
 	}
+	if p.PacketDurationUnit != nil {
+		retry += "; keep packet_duration_unit unchanged"
+	}
 	r := traceQueryPacketSelectionRepair(strings.Join(reasons, " ") + " " + retry + ".")
 	r.Repair.Fields = fields
 	return &r
@@ -109,7 +115,7 @@ func traceQuerySourceIsPCAP(path string) bool {
 
 // A packet view never falls through to a record inventory. One validated
 // execution owns the payload, model preview and native tables for this call.
-func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path string, target *netip.Addr) (types.ToolResult, error) {
+func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path string, target *netip.Addr, unit packetDurationUnit) (types.ToolResult, error) {
 	physical, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return types.ToolResult{ToolName: t.Name(), Summary: err.Error(), Timestamp: time.Now()}, nil
@@ -157,7 +163,13 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 	default:
 		return traceQueryPacketSelectionRepair("No native publication for this packet view."), nil
 	}
-	scope := fmt.Sprintf("%s:%x", prefix, sha256.Sum256(append([]byte(query.SourceVersionToken()+"\x00"+strconv.Itoa(p.Limit.Int())+"\x00"), payload...)))
+	// Keep the native payload and default selector byte-identical. Two
+	// different presentations must not collide in the row-address ledger.
+	identity := query.SourceVersionToken() + "\x00" + strconv.Itoa(p.Limit.Int()) + "\x00"
+	if unit != packetMillis {
+		identity += "packet_duration_unit=" + string(unit) + "\x00"
+	}
+	scope := fmt.Sprintf("%s:%x", prefix, sha256.Sum256(append([]byte(identity), payload...)))
 	payloadRef := StoreBlobArtifact(ctxWorkDir(ctx), t.Name(), filename, string(payload))
 	if err := query.ValidateCurrentSource(); err != nil {
 		return types.ToolResult{ToolName: t.Name(), Summary: err.Error(), RawRef: payloadRef, Timestamp: time.Now()}, nil
@@ -206,20 +218,20 @@ func (t *TraceQuery) packetQuery(ctx *types.BusContext, p traceQueryParams, path
 		}
 		fmt.Fprintf(&text, "Full native payload: %s. Reuse packet_flows_observation %s selectors from this query; no copied rows are needed.\n", payloadRef, strings.Join(views, "/"))
 	case tracequery.ViewPacketDNS:
-		publication = packetDNSPublication(r, *query.Payload.PacketDNS)
+		publication = unit.packetDNSPublication(r, *query.Payload.PacketDNS)
 		writePacketMeasurementPreview(&text, view, publication)
 	case tracequery.ViewPacketTCPHandshakes:
-		publication = packetTCPHandshakesPublication(r, *query.Payload.PacketTCPHandshakes)
+		publication = unit.packetTCPHandshakesPublication(r, *query.Payload.PacketTCPHandshakes)
 		writePacketMeasurementPreview(&text, view, publication)
 	case tracequery.ViewPacketTCPFirstByte:
-		publication = packetTCPFirstBytePublication(r, *query.Payload.PacketTCPFirstByte)
+		publication = unit.packetTCPFirstBytePublication(r, *query.Payload.PacketTCPFirstByte)
 		writePacketMeasurementPreview(&text, view, publication)
 	case tracequery.ViewPacketTCPThroughput:
-		publication = packetTCPThroughputPublication(r, *query.Payload.PacketTCPThroughput)
+		publication = unit.packetTCPThroughputPublication(r, *query.Payload.PacketTCPThroughput)
 		writePacketMeasurementPreview(&text, view, publication)
 	case tracequery.ViewPacketTCPOverlaps:
 		tcp := query.Payload.PacketTCPOverlaps
-		publication = packetTCPOverlapsPublication(r, *tcp)
+		publication = unit.packetTCPOverlapsPublication(r, *tcp)
 		writePacketMeasurementPreview(&text, view, publication)
 		if tcp.Omitted > 0 && tcp.Shown < pcapinput.MaxLimit {
 			fmt.Fprintf(&text, "To inspect more overlaps use the same source and view with limit=%d. Never infer identities from omitted rows.\n", pcapinput.MaxLimit)
@@ -277,14 +289,6 @@ func writePacketMeasurementPreview(text *strings.Builder, view string, p types.R
 			}
 		}
 	}
-}
-
-// Convert capture ticks without rounding or a float64 precision loss.
-func packetElapsedMillis(ticks uint64, nanos bool) string {
-	if nanos {
-		return fmt.Sprintf("%d.%06d", ticks/1000000, ticks%1000000)
-	}
-	return fmt.Sprintf("%d.%03d", ticks/1000, ticks%1000)
 }
 
 func packetTimestamp(t *pcapinput.Timestamp) string {

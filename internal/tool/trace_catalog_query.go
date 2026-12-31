@@ -38,6 +38,9 @@ func traceCatalogQueryPlan(p traceQueryParams, raw json.RawMessage, artifactID s
 	if invalid != nil {
 		return tracecatalog.Plan{}, fmt.Errorf("%s", invalid.Summary)
 	}
+	if _, invalid := traceQueryPacketDurationUnit(p); invalid != nil {
+		return tracecatalog.Plan{}, fmt.Errorf("%s", invalid.Summary)
+	}
 	// Discovery and resume must reject unsupported selectors even when the
 	// plan covers all addresses. Check the original keys, including zeros.
 	if invalid := traceQueryPacketInventoryInput(raw, p); invalid != nil {

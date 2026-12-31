@@ -80,6 +80,7 @@ type traceQueryParams struct {
 	IncludeWindowStats   *FlexBool                     `json:"include_window_stats,omitempty"`
 	Limit                FlexInt                       `json:"limit,omitempty"`
 	PacketTargetIP       json.RawMessage               `json:"packet_target_ip,omitempty"`
+	PacketDurationUnit   json.RawMessage               `json:"packet_duration_unit,omitempty"`
 	BucketMs             FlexFloat                     `json:"bucket_ms,omitempty"`
 	CoreTopology         string                        `json:"core_topology,omitempty"`
 	TraceFlavor          string                        `json:"trace_flavor,omitempty"`
@@ -277,6 +278,7 @@ func (t *TraceQuery) Parameters() json.RawMessage {
     "core_topology": {"type":"string","description":"Optional CPU core class map for compute-supply evaluation, e.g. \"small=0-3,middle=4-7,big=8-11\" or \"little=0-3,big=4-7\". If omitted, classes are inferred from observed CPU frequency tiers when possible. On devices where each CPU cluster shares one frequency point, frequency-weighted results reuse a same-cluster sampled core's cpu_frequency timeline for cluster members without their own samples (each reuse is disclosed per row/caveat together with its membership source): an explicit map is the authoritative membership, and in its absence clusters are derived from identical cpu_frequency change-point timelines with downward core-number inheritance only (cores above the highest sampled core are never extrapolated), so pass the real topology whenever known — it always overrides the derivation."},
     "limit": {"type":"integer","description":"event_search inline row cap; default __EVENT_SEARCH_DEFAULT_LIMIT__. For view=window_sweep this is the hotspot top-K; default 8. PCAP previews: __PACKET_PREVIEW_LIMIT__."},
     "packet_target_ip": {"type":"string","description":"packet_flows only: one exact IPv4 or IPv6 address on either endpoint (no port, zone or CIDR). Omit for all records. Zero matches never selects other traffic."},
+    "packet_duration_unit": {"type":"string","enum":["ms","us","ns"],"description":"packet_dns and packet_tcp_* only. Select the requested table unit on the first query: us for microseconds (微秒), ns for nanoseconds, default ms. Changes all interval and offset times, not capture precision, byte offsets or rates. Use the returned native rows directly."},
     "bucket_ms": {"type":"number","description":"Bucket width in milliseconds, only for these views/faces. For perf_timeline: positive values take precedence over legacy min_duration_ms; otherwise use positive min_duration_ms, then default 1ms. The engine may increase the width to keep at most 200 buckets and reports requested_bucket_ms (resolved before that bound), bucket_width_source, and actual bucket_ms. Bucketing does not change sample membership, event-weight denominators, or the query window, and does not establish sampling frequency or execution duration. For view=window_sweep coverage: Default 100, clamped to 50..500. For window_stats.io_activity endpoint rates and scheduler_concurrency thread counts: default 100; positive values clamped to 1..60000; zero-contribution buckets and the actual short-tail width are retained, with display omissions reported. Scheduler bucket peaks are distinct from duration-weighted means/distributions; only confirmed closed intervals contribute, not unknown open tails. Other views do not consume this parameter. Accepts integers, floats, or duration strings such as \"100ms\"."}
   }
 }`
@@ -397,6 +399,10 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 	packetTarget, rejectTarget := traceQueryPacketTarget(p)
 	if rejectTarget != nil {
 		return *rejectTarget, nil
+	}
+	durationUnit, rejectUnit := traceQueryPacketDurationUnit(p)
+	if rejectUnit != nil {
+		return *rejectUnit, nil
 	}
 	if p.Comparison != nil {
 		view = "comparison"
@@ -582,7 +588,7 @@ func (t *TraceQuery) Execute(ctx *types.BusContext, params json.RawMessage) (out
 		if err := traceCatalogBindQuery(ctx, catalogTickets, p, path, material); err != nil {
 			return traceQueryPreparedMaterialFailure(path, p.View, err), nil
 		}
-		return t.packetQuery(ctx, p, path, packetTarget)
+		return t.packetQuery(ctx, p, path, packetTarget, durationUnit)
 	}
 	if traceQuerySourceIsPCAP(path) {
 		return traceQueryPacketSelectionRepair("This source is a packet capture. Retry with view=packet_dns for DNS pairs and timing, view=packet_tcp_handshakes for observed TCP three-way handshakes on Linux SLL2, view=packet_tcp_overlaps for TCP sequence overlaps on Linux SLL2, view=packet_tcp_first_byte for TCP initial data in each direction on Linux SLL2, view=packet_tcp_throughput for TCP data rates on Linux SLL2, view=packet_inventory for packet records or view=packet_flows for bidirectional endpoint groups (optional packet_target_ip). Use source/path and optional limit; scheduler Trace views and coordinates do not apply."), nil

@@ -90,7 +90,7 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 			return "Retained in SYN packet order. Only SYN → third ACK spans all three packets." + packetTiming + packetScope, true
 		}
 	case runtimeMeasurementReferenceTCPThroughput:
-		const scope = " First-observed sequence positions are not delivered bytes. Neither link capacity nor application throughput is measured."
+		const scope = " First-observed sequence positions are not delivered bytes. Repeats cannot establish or rule out peer receipt. Neither link capacity nor application throughput is measured."
 		switch view {
 		case RuntimeMeasurementSummary:
 			return "Full capture counts, not rates. Cite member rows for rates." + scope + packetScope, true
@@ -106,7 +106,7 @@ func (u runtimeMeasurementReferenceUse) policy(view RuntimeMeasurementView) (lim
 			return "Parenthesized byte offsets are positions, not lengths. A peer point before initiator data has no elapsed time; missing is not zero." + limit + packetTiming + packetScope, true
 		}
 	case runtimeMeasurementReferenceTCPOverlaps:
-		const boundary = " Repeated positions do not establish sequence holes, equal content, retransmission or loss."
+		const boundary = " Repeated positions do not establish sequence holes, equal content, retransmission or loss. Capture visibility neither proves nor rules out peer receipt."
 		switch view {
 		case RuntimeMeasurementSummary:
 			return "Candidates are a subset of overlapping packets. Keep packet and byte counts separate; cite members for examples." + boundary + packetScope, true
