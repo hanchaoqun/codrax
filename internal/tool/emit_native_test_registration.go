@@ -121,6 +121,9 @@ func emitNativeTestRegistration(ctx *types.BusContext, toolName string, p emitCh
 	}
 	sort.Slice(tests, func(i, j int) bool { return tests[i].Path < tests[j].Path })
 	if err := ctx.Mutable.InstallNativeTestRegistration(plan, grant.ID, tests); err != nil {
+		if _, repeated := err.(*types.RepeatedNativeAssertionError); repeated {
+			return reject("project_test_registration_already_covered", err.Error())
+		}
 		return reject("project_test_registration_not_current_or_delivered", err.Error())
 	}
 	return types.ToolResult{ToolName: toolName, Success: true, Timestamp: time.Now(), Summary: fmt.Sprintf(

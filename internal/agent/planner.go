@@ -906,7 +906,10 @@ func (e *plannerEvaluator) buildProofFollowupMaterializationSection(ctx *types.A
 	if proof.grant.AssertionRepairOnly() {
 		fmt.Fprintf(&b, "Changed targets already executed. Only existing-test registration is available. Read the entire current unittest file and receive it in a model turn. Emit project_test_observations using test_path and an offered assertion_ref or exact assertion_suite/assertion_id. Review all pending contract_refs for their original files: %s. Bind only directly tested inputs and results. No probes or dry runs. Verification runs the tests again; unsupported assertions stay unverified.\n", strings.Join(proof.grant.AssertionRepairRefs(), ", "))
 	} else if proof.grant != nil {
-		b.WriteString("This dispatch permits read-only existing-test registration: first read each entire existing Python unittest file and receive its contents in a model turn. For fresh_verification_evidence_required, prefer registration when a method directly checks the contract: emit `project_test_observations[]` with test_path, existing contract_refs, and an offered assertion_ref or the exact assertion_suite/assertion_id pair. It is not a test pass: verification must execute these exact tests again. No additional metadata fields are needed. Registration and probes are separate; do not combine these two plan shapes. Do not change contracts. Registration does not replace verification_probe_required. Only a matching independent receipt, not a test or probe, can establish independent_command_receipt_required.\n")
+		b.WriteString("This dispatch permits read-only existing-test registration: first read each entire existing Python unittest file and receive its contents in a model turn. For fresh_verification_evidence_required, register only a new method/contract pair directly checking the missing behavior: emit `project_test_observations[]` with test_path, existing contract_refs, and an offered assertion_ref or the exact assertion_suite/assertion_id pair. It is not a test pass: verification must execute these exact tests again. No additional metadata fields are needed. Registration and probes are separate; do not combine these two plan shapes. Do not change contracts. Registration does not replace verification_probe_required. Only a matching independent receipt, not a test or probe, can establish independent_command_receipt_required.\n")
+		if covered := proof.grant.ReviewedMethodCoverage(); covered != "" {
+			fmt.Fprintf(&b, "Already covered on this delivery [file, suite, method, contract], not registration candidates: %s. If execution is missing and no new method checks a missing behavior, emit only verification_probes for the outstanding targets. Do not replay observed calls or relabel unrelated assertions.\n", covered)
+		}
 	}
 	if !proof.grant.AssertionRepairOnly() {
 		if proof.reviewedAssertionsVisible() {
@@ -2126,7 +2129,7 @@ func (e *plannerEvaluator) Observe(ctx *types.AgentContext, obs LoopObservation)
 			hint += "Register only directly checked project_test_observations from an entire current test file already received. No probes or dry runs. Leave unsupported assertions unverified."
 		} else {
 			if registration {
-				hint += "For a directly checked contract, register `project_test_observations[]` only from an entire current test file already received. For target execution use a separate `verification_probes[]` plan; do not combine these routes. Neither replaces an independent command receipt. "
+				hint += "For a directly checked contract, register `project_test_observations[]` only for new method/contract pairs from an entire current test file already received. For target execution use a separate `verification_probes[]` plan; do not combine these routes. Neither replaces an independent command receipt. "
 			} else {
 				hint += "Bind at least one `verification_probes[]` entry to the typed proof criteria using current evidence. "
 			}

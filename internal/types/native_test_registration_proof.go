@@ -265,12 +265,28 @@ func NativeTestRegistrationContractRefs(plan *ChangePlan, report *ChangeReport, 
 // require both a contract witness and a unique physical assertion receipt,
 // including for contracts without a test-line citation.
 func NativeAssertionReviewRefs(plan *ChangePlan, report *ChangeReport) map[string]bool {
+	rows := nativeAssertionReviewCoverage(plan, report)
+	if rows == nil {
+		return nil
+	}
+	out := make(map[string]bool)
+	for _, row := range rows {
+		out[row.ref] = true
+	}
+	return out
+}
+
+// Project the same review join at two granularities. A contract may be
+// removed from the work queue without exhausting every method in its file.
+type nativeAssertionCoverage struct{ path, sha, suite, method, ref string }
+
+func nativeAssertionReviewCoverage(plan *ChangePlan, report *ChangeReport) []nativeAssertionCoverage {
 	if plan == nil || report == nil || plan.ID == "" || report.PlanID != plan.ID ||
 		!report.Passed || BehaviorContractVerificationStateConflict(plan, report) {
 		return nil
 	}
 	anchors := nativeMethodAnchors(plan, report)
-	bound := map[string]bool{}
+	var bound []nativeAssertionCoverage
 	for _, obs := range ChangePlanVerificationProjectTestObservations(plan) {
 		for ri, row := range report.TestResults {
 			if !row.Passed || row.AssertionID != obs.AssertionID || !nativeMethodSuiteMatches(plan, row.Suite, obs.AssertionSuite) {
@@ -283,7 +299,7 @@ func NativeAssertionReviewRefs(plan *ChangePlan, report *ChangeReport) map[strin
 				receipt, unique := nativeMethodAssertionReceipt(plan, report, obs, ci, ri)
 				if unique {
 					for _, ref := range methodBoundRefs(obs, anchors, receipt, row, cmd.InvocationID) {
-						bound[ref] = true
+						bound = append(bound, nativeAssertionCoverage{receipt.TestPath, receipt.TestFileSHA256, row.Suite, row.AssertionID, ref})
 					}
 				}
 			}
@@ -292,7 +308,7 @@ func NativeAssertionReviewRefs(plan *ChangePlan, report *ChangeReport) map[strin
 	if len(bound) == 0 {
 		return nil
 	}
-	out := map[string]bool{}
+	covered := map[string]bool{}
 	contracts := ChangePlanVerificationBehaviorContracts(plan)
 	for _, r := range EffectiveVerificationConfidence(plan, report) {
 		if r.Source != "project_test_observation" || r.Category != "project_test_contract_refs" ||
@@ -300,13 +316,13 @@ func NativeAssertionReviewRefs(plan *ChangePlan, report *ChangeReport) map[strin
 			continue
 		}
 		for _, c := range contracts {
-			if bound[c.ID] && c.CommandObservation == nil && !IsPlanningOnlyWriteBehaviorContract(c) &&
+			if c.CommandObservation == nil && !IsPlanningOnlyWriteBehaviorContract(c) &&
 				VerificationConfidenceRecordCoversContract(r, c) {
-				out[c.ID] = true
+				covered[c.ID] = true
 			}
 		}
 	}
-	return out
+	return slices.DeleteFunc(bound, func(r nativeAssertionCoverage) bool { return !covered[r.ref] })
 }
 
 func nativeMethodContractRefs(plan *ChangePlan, report *ChangeReport, observation ProjectTestObservation, commandIndex, resultIndex int, anchors map[string][]AnswerSourceLocationSurface) []string {

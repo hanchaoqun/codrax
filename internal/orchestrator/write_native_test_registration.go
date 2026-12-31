@@ -93,20 +93,32 @@ func (o *Orchestrator) prepareNativeTestRegistration(prior *types.ChangePlan) {
 	if mu.AuthorizeNativeTestRegistration(root, delivery, contracts, targets) != nil {
 		return
 	}
+	grant := mu.NativeTestRegistrationAuthorization()
+	if grant == nil {
+		return
+	}
 	report := mu.ChangeReport()
 	retry := prior == nil && report == nil
 	if retry {
 		prior, report = o.pendingRegistrationReview(delivery.SourcePlanID)
 	}
-	restrict := o.reviewExecutedAllTargets(prior, report, targets, retry)
-	if report == nil || report.PlanID != delivery.SourcePlanID || retry && !restrict {
+	owner := o.selectedRegistrationReview(prior, report, targets, retry)
+	restrict := owner != nil && o.reviewExecutedAllTargets(owner, prior, report, targets)
+	if owner != nil {
+		run := mu.WriteWorkflowRun()
+		active := writeflow.CurrentProofPlanningBatch(run, false)
+		if active != nil && active.ID == grant.BatchID {
+			if _, addressed := writeflow.AddressedProofSource(run, *active); addressed {
+				mu.InstallNativeRegistrationCoverage(grant.ID, owner, report)
+			}
+		}
+	}
+	if report == nil || report.PlanID != delivery.SourcePlanID || retry && owner == nil {
 		report = o.loadWriteFinalReportChangeReport(delivery.SourcePlanID)
 	}
-	if grant := mu.NativeTestRegistrationAuthorization(); grant != nil {
-		mu.InstallNativeTestRegistrationIdentity(grant.ID, report)
-		if restrict {
-			mu.RestrictToNativeAssertionRepair(grant.ID, prior, report)
-		}
+	mu.InstallNativeTestRegistrationIdentity(grant.ID, report)
+	if restrict {
+		mu.RestrictToNativeAssertionRepair(grant.ID, prior, report)
 	}
 }
 
@@ -136,19 +148,19 @@ func (o *Orchestrator) pendingRegistrationReview(sourceID string) (*types.Change
 // Only narrow the second, explicitly issued hop after a completed review.
 // A missing report, a stale reference or a real execution gap keeps the
 // normal probe and registration choices. The review is not a new verdict.
-func (o *Orchestrator) reviewExecutedAllTargets(plan *types.ChangePlan, report *types.ChangeReport, targets []string, retry bool) bool {
+func (o *Orchestrator) selectedRegistrationReview(plan *types.ChangePlan, report *types.ChangeReport, targets []string, retry bool) *types.ChangePlan {
 	run := o.busCtx.Mutable.WriteWorkflowRun()
 	active := writeflow.CurrentProofPlanningBatch(run, false)
 	if active == nil || len(active.DependsOn) != 1 || plan == nil || plan.PatchEffect == nil ||
-		report == nil || len(targets) == 0 || len(plan.VerificationProbes) == 0 ||
+		report == nil || len(targets) == 0 ||
 		!slices.Equal(targets, active.ExpectedPaths) || !slices.Equal(targets, planSourceRepairPaths(plan, 0)) {
-		return false
+		return nil
 	}
 	review := activeWorkflowBatchForUpdate(run, active.DependsOn[0])
 	if review == nil || review.PlanID != "" || review.ExecutionMode != types.WriteWorkflowBatchExecutionVerifyOnly ||
 		review.Status != types.WriteWorkflowBatchComplete || !slices.Equal(review.ExpectedPaths, targets) ||
 		len(review.Attempts) == 0 || review.Attempts[len(review.Attempts)-1].ReasonCode != "verification_proof_incomplete" {
-		return false
+		return nil
 	}
 	matches := tool.CurrentVerificationDeliveryMatches
 	if retry {
@@ -156,8 +168,16 @@ func (o *Orchestrator) reviewExecutedAllTargets(plan *types.ChangePlan, report *
 	}
 	owner := o.reviewBatchSourceOwnerWithDelivery(run, *review, plan, report, "unverified", matches)
 	if !sameReviewDeclarations(owner, plan) || owner.ID != plan.ID {
+		return nil
+	}
+	return owner
+}
+
+func (o *Orchestrator) reviewExecutedAllTargets(owner, plan *types.ChangePlan, report *types.ChangeReport, targets []string) bool {
+	if len(plan.VerificationProbes) == 0 {
 		return false
 	}
+	run := o.busCtx.Mutable.WriteWorkflowRun()
 	// A reviewed row alone is not an original execution. Rejoin it to
 	// the exact selected source attempt before restricting a later dispatch.
 	batch := workflowReportOwningBatch(run, owner.ID)

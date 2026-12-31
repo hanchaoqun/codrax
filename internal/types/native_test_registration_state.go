@@ -19,6 +19,7 @@ type NativeTestRegistrationAuthorization struct {
 	identitySnapshot                   string                     // bounded historical display only; never serialized
 	identityChoices                    []NativeTestIdentityChoice // dispatch-local selectors, not evidence
 	assertionRepairs                   []nativeAssertionRepair    // nonempty only on a proven assertion-only retry
+	covered                            []nativeAssertionCoverage  // this dispatch only; not transferable evidence
 	reviewHints                        []reviewedAssertionHint    // presentation only; never an execution or registration grant
 }
 
@@ -35,6 +36,7 @@ func cloneNativeRegistrationAuthorization(in *NativeTestRegistrationAuthorizatio
 	out.TargetPaths = append([]string(nil), in.TargetPaths...)
 	out.identityChoices = append([]NativeTestIdentityChoice(nil), in.identityChoices...)
 	out.assertionRepairs = append([]nativeAssertionRepair(nil), in.assertionRepairs...)
+	out.covered = append([]nativeAssertionCoverage(nil), in.covered...)
 	out.reviewHints = append([]reviewedAssertionHint(nil), in.reviewHints...)
 	return &out
 }
@@ -172,6 +174,9 @@ func (m *MutableState) InstallNativeTestRegistration(plan *ChangePlan, authoriza
 	current := m.nativeTestRegistrationAuthorization
 	if current == nil || current.ID != g.ID || current.contextDigest != m.nativeRegistrationContextDigestLocked() || generation != m.dispatchRepositoryFileReadGeneration {
 		return fmt.Errorf("registration context changed before publication")
+	}
+	if err := current.checkRegistrationDelta(candidate.ProjectTestObservations, tests); err != nil {
+		return err
 	}
 	for _, record := range m.writeWorkflowRun.NativeTestRegistrations {
 		if record.PlanID == plan.ID {

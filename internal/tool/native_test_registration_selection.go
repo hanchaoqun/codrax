@@ -98,6 +98,12 @@ func nativeTestRegistrationSelectionSchema(raw json.RawMessage, ctx *types.Agent
 		refs = append(refs, choice.Ref)
 	}
 	fields["assertion_ref"] = map[string]any{"type": "string", "enum": refs, "description": types.NativeTestRegistrationAssertionSelectionTeaching}
+	if g := ctx.Mutable.NativeTestRegistrationAuthorization(); g.ReviewedMethodCoverage() != "" {
+		if contracts, ok := fields["contract_refs"].(map[string]any); ok {
+			description, _ := contracts["description"].(string)
+			contracts["description"] = description + " Include only new, directly checked method/contract pairs. A different observation id does not add coverage."
+		}
+	}
 	items["required"] = []string{"id", "test_path", "contract_refs"}
 	items["anyOf"] = []any{
 		map[string]any{"required": []string{"assertion_ref"}},
