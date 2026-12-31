@@ -250,6 +250,7 @@ type WriteFinalReportInput struct {
 	// callers; a non-nil empty value explicitly discloses a publication gap.
 	ReportID       *string
 	ProofArtifacts []VerificationProofArtifact
+	CallerHistory  VerificationCallerHistory
 	Delivery       WriteFinalDeliverySummary
 	PlanPath       string
 	ReportPath     string
@@ -308,7 +309,7 @@ func BuildWriteFinalReport(input WriteFinalReportInput) WriteFinalReport {
 		out.SourceAuthority = writeFinalSourceAuthoritySummary(input.Plan, runContextPacks)
 	}
 	out.Proof = BuildCumulativeVerificationProofProfile(input.Plan, input.Report, input.ProofArtifacts)
-	out.ProofLedger = BuildVerificationProofLedger(input.Plan, input.Report, input.ProofArtifacts)
+	out.ProofLedger = BuildVerificationProofLedgerWithCallers(input.Plan, input.Report, input.ProofArtifacts, input.CallerHistory)
 	out.ReasoningGraph = normalizeWriteFinalReasoningGraphSummaryPtr(input.ReasoningGraph)
 	out.ResidualRisks = writeFinalResidualRisks(out)
 	if input.ReportID != nil && (strings.TrimSpace(*input.ReportID) == "" || input.Report == nil) {

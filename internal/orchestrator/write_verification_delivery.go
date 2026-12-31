@@ -1,8 +1,6 @@
 package orchestrator
 
 import (
-	"bytes"
-	"encoding/json"
 	"path/filepath"
 	"strings"
 
@@ -146,9 +144,7 @@ func (o *Orchestrator) verificationAppliedSources(run *types.WriteWorkflowRun, s
 // monotonic/location internals are not source identity and do not survive JSON;
 // every persisted identity, diff, line and timestamp value still participates.
 func verificationDeliveriesEqual(a, b types.VerificationDeliverySnapshot) bool {
-	left, leftErr := json.Marshal(a)
-	right, rightErr := json.Marshal(b)
-	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
+	return a.Equal(b)
 }
 
 func verificationSourcePlanDelivery(plan *types.ChangePlan) (types.VerificationDeliverySnapshot, bool) {

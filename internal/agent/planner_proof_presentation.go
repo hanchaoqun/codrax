@@ -14,6 +14,34 @@ type plannerProofPresentation struct {
 	grant *types.NativeTestRegistrationAuthorization
 }
 
+// nil preserves ordinary implementation planning. For an already-applied
+// delivery, the original request is history: only an addressed, outstanding
+// caller criterion needs a new invocation. An empty set asserts no success.
+func plannerMissingCallerTargets(ctx *types.AgentContext) map[string]bool {
+	run := ctx.Mutable.WriteWorkflowRun()
+	if run == nil {
+		return nil
+	}
+	proof := currentPlannerProofPresentation(ctx, run)
+	if proof == nil {
+		batch := currentWriteBatch(run)
+		if batch == nil || strings.TrimSpace(batch.Purpose) == "verification_proof_followup" ||
+			strings.TrimSpace(batch.Purpose) == "impact_and_verification_proof_followup" {
+			return map[string]bool{}
+		}
+		return nil
+	}
+	missing := map[string]bool{}
+	if !proof.grant.AssertionRepairOnly() {
+		for _, row := range proof.batch.SuccessCriteria {
+			if target, ok := types.ParseProofCallerCriterion(row); ok {
+				missing[target] = true
+			}
+		}
+	}
+	return missing
+}
+
 // A closed read budget does not change the proof routes. Recheck the
 // dispatch on each turn: the grant may have been revoked since the prompt.
 func plannerRegistrationAvailable(ctx *types.AgentContext) bool {

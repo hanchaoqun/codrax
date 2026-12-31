@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -557,8 +558,9 @@ func (o *Orchestrator) runWriteControllerWorkflow(stepsUsed *int) error {
 					reportPack := types.WriteContextPackFromChangeReport(report).
 						WithScope(run.ActiveBatchID, activeWorkflowRunSliceID(run, run.ActiveBatchID))
 					o.busCtx.Mutable.MergeWriteContextPack(reportPack)
-					outcome = reconcileProofFollowupVerifyOutcome(&run, o.busCtx.Mutable.ChangePlan(),
-						report, writeflow.ClassifyVerifyAttemptOutcome(report, innerErr))
+					verificationPlan := o.busCtx.Mutable.ChangePlan()
+					outcome = reconcileProofFollowupWithCallers(&run, verificationPlan,
+						report, writeflow.ClassifyVerifyAttemptOutcome(report, innerErr), o.callerHistory(&run, verificationPlan))
 					status := writeWorkflowVerifyAttemptStatus(report, innerErr)
 					reason := writeWorkflowVerifyAttemptReason(report, innerErr)
 					if outcome.Kind == writeflow.VerifyOutcomeVerificationIncomplete &&
@@ -3643,8 +3645,11 @@ func (o *Orchestrator) runControllerApplyPlanTransition(run *types.WriteWorkflow
 // source batch's execution receipts. Never install its verdict or suite.
 func (o *Orchestrator) verificationReviewContext(ctx context.Context, run *types.WriteWorkflowRun, plan *types.ChangePlan, previous *tool.ProbeReviewSource) context.Context {
 	active, ok := activeWorkflowBatch(run)
-	if plan == nil || plan.PatchEffect == nil || !ok || run.RunID == "" {
+	if plan == nil || !ok || run.RunID == "" {
 		return ctx
+	}
+	if plan.PatchEffect == nil {
+		return o.inheritedProbeContext(ctx, run, active, plan, previous)
 	}
 	if active.ExecutionMode != types.WriteWorkflowBatchExecutionVerifyOnly {
 		if active.PlanID == plan.ID && len(plan.VerificationProbes) > 0 {
@@ -3670,6 +3675,7 @@ func (o *Orchestrator) verificationReviewContext(ctx context.Context, run *types
 			// selected by a stale review, without changing the active batch.
 			applied := o.reviewBatchSourceOwner(run, *owner, plan, source, "passed")
 			if sameReviewDeclarations(applied, plan) {
+				o.probeReviewSource = previous.Inheritance()
 				ctx = previous.Review(ctx, run.RunID, owner.ID, attempt.ReportID, source)
 			}
 		}
@@ -4799,6 +4805,7 @@ func (o *Orchestrator) persistWriteFinalReportIfAuditable(run *types.WriteWorkfl
 		Report:            report,
 		ReportID:          &reportID,
 		ProofArtifacts:    o.writeFinalReportProofArtifacts(run, plan, report),
+		CallerHistory:     o.callerHistory(run, plan),
 		Delivery:          delivery,
 		PlanPath:          planPath,
 		ReportPath:        reportPath,
@@ -7043,12 +7050,14 @@ func (o *Orchestrator) enforceTerminalCumulativeProofAuthority(run *types.WriteW
 	}
 	plan := o.busCtx.Mutable.ChangePlan()
 	report := o.busCtx.Mutable.ChangeReport()
-	ledger := types.BuildVerificationProofLedger(plan, report, o.writeFinalReportProofArtifacts(run, plan, report))
+	ledger := types.BuildVerificationProofLedgerWithCallers(plan, report, o.writeFinalReportProofArtifacts(run, plan, report), o.callerHistory(run, plan))
 	ledger = types.NormalizeVerificationProofLedger(ledger)
 	// The ordinary finish/truth gates own a single current report. This seam
 	// only closes the cross-report overwrite gap where a later clean report
 	// masks an unresolved earlier proof obligation in the delivered chain.
-	if !ledger.Cumulative {
+	if !ledger.Cumulative && !slices.ContainsFunc(ledger.Obligations, func(item types.VerificationProofLedgerItem) bool {
+		return item.Kind == "caller_observation" && item.Status == types.VerificationProofLedgerItemUnverified
+	}) {
 		return
 	}
 	var fallback string
@@ -7110,7 +7119,7 @@ func (o *Orchestrator) resolveVerifiedProofFollowupDependencies(run *types.Write
 		strings.TrimSpace(report.PlanID) != strings.TrimSpace(plan.ID) {
 		return
 	}
-	ledger := types.NormalizeVerificationProofLedger(types.BuildVerificationProofLedger(plan, report, nil))
+	ledger := types.NormalizeVerificationProofLedger(types.BuildVerificationProofLedgerWithCallers(plan, report, nil, o.callerHistory(run, plan)))
 	if !proofFollowupPlannedProbesPassed(plan, report) ||
 		ledger.State != types.VerificationProofLedgerVerified || ledger.UncoveredCount != 0 ||
 		ledger.UnavailableCount != 0 || ledger.FailedCount != 0 ||
@@ -7972,6 +7981,11 @@ func activeBatchNeedsReplan(run *types.WriteWorkflowRun) (types.WriteWorkflowBat
 // whether the declared symbol/contract obligations actually closed.
 func reconcileProofFollowupVerifyOutcome(run *types.WriteWorkflowRun, plan *types.ChangePlan,
 	report *types.ChangeReport, outcome writeflow.VerifyAttemptOutcome) writeflow.VerifyAttemptOutcome {
+	return reconcileProofFollowupWithCallers(run, plan, report, outcome, types.VerificationCallerHistory{})
+}
+
+func reconcileProofFollowupWithCallers(run *types.WriteWorkflowRun, plan *types.ChangePlan,
+	report *types.ChangeReport, outcome writeflow.VerifyAttemptOutcome, history types.VerificationCallerHistory) writeflow.VerifyAttemptOutcome {
 	if run == nil || plan == nil || report == nil ||
 		outcome.Kind != writeflow.VerifyOutcomeReportPassed {
 		return outcome
@@ -7981,7 +7995,7 @@ func reconcileProofFollowupVerifyOutcome(run *types.WriteWorkflowRun, plan *type
 		!proofFollowupPurpose(batch.Purpose) {
 		return outcome
 	}
-	ledger := types.BuildVerificationProofLedger(plan, report, nil)
+	ledger := types.BuildVerificationProofLedgerWithCallers(plan, report, nil, history)
 	if proofFollowupPlannedProbesPassed(plan, report) &&
 		ledger.State == types.VerificationProofLedgerVerified &&
 		ledger.UncoveredCount == 0 &&
@@ -9404,7 +9418,7 @@ func verificationProofProbePlanningFollowupDecisionWithCapability(
 		return nil, false
 	}
 
-	ledger := types.BuildVerificationProofLedger(plan, report, nil)
+	ledger := types.BuildVerificationProofLedgerWithCallers(plan, report, nil, reviewer.callerHistory(run, plan))
 	lowConfidence := ledger.State == types.VerificationProofLedgerLowConfidence &&
 		ledger.FailedCount == 0 && ledger.CapabilityFailedCount == 0
 	probeComparatorNeedsRebinding := ledger.State == types.VerificationProofLedgerFailed &&
@@ -9427,6 +9441,13 @@ func verificationProofProbePlanningFollowupDecisionWithCapability(
 	// the cumulative batch also carried unrelated impact obligations.
 	criteria := make([]string, 0, len(active.SuccessCriteria))
 	for _, row := range active.SuccessCriteria {
+		// The queue predates the review. A newly observed call (even an
+		// ambiguous one) is not a request to invoke the function again.
+		if target, ok := types.ParseProofCallerCriterion(row); ok && slices.ContainsFunc(ledger.Obligations, func(item types.VerificationProofLedgerItem) bool {
+			return item.Kind == "caller_observation" && item.ID == "caller:"+target && item.Status != types.VerificationProofLedgerItemMissing
+		}) {
+			continue
+		}
 		for _, field := range strings.Fields(row) {
 			if field == "verification_probe_required=true" {
 				if proofCriterionNeedsAuthor(row, plan, report) {
@@ -11168,7 +11189,8 @@ func (o *Orchestrator) publishWriteWorkflowCompletionResult(run types.WriteWorkf
 		result = strings.TrimSpace(fallback)
 	}
 	if terminal := renderWriteWorkflowTerminalStatus(run, o.busCtx.Language); terminal != "" {
-		if observed := types.RenderCallerObservations(o.busCtx.Mutable.ChangePlan(), o.busCtx.Mutable.ChangeReport(), isLangZh(o.busCtx.Language)); observed != "" {
+		plan := o.busCtx.Mutable.ChangePlan()
+		if observed := types.RenderWorkflowCallerObservations(plan, o.busCtx.Mutable.ChangeReport(), o.callerHistory(&run, plan), isLangZh(o.busCtx.Language)); observed != "" {
 			result = strings.TrimRight(result, "\n") + "\n\n" + observed
 		}
 		if observed := types.RenderIndependentCommandResult(o.busCtx.Mutable.ChangePlan(), o.busCtx.Mutable.ChangeReport(), isLangZh(o.busCtx.Language)); observed != "" {

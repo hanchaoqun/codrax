@@ -2,14 +2,107 @@ package types
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 )
 
+// VerificationCallerHistory is separate from the winning reports used by
+// contract and test proofs. Earlier attempts can disprove "once"; only a
+// selected report may positively witness a successful observation.
+type VerificationCallerHistory struct {
+	Attempts   []VerificationProofArtifact
+	Selected   []VerificationProofArtifact
+	Incomplete bool
+}
+
+type callerProcess struct {
+	call    VerificationCallerReceipt
+	binding string
+	proved  bool
+}
+
+type callerTally struct {
+	processes map[string]callerProcess
+	expected  map[string]string
+	count     int
+	conflict  bool
+}
+
+func (t *callerTally) record(c VerificationCallerReceipt, id, binding string, proved bool) {
+	if id == "" || binding == "" || c.Count < 0 {
+		t.conflict = true
+		return
+	}
+	if prior, ok := t.processes[id]; ok {
+		if prior.binding != binding || !reflect.DeepEqual(prior.call, c) {
+			t.conflict = true
+			return
+		}
+		proved = proved || prior.proved
+	} else {
+		if c.Count > math.MaxInt-t.count {
+			t.conflict = true
+			return
+		}
+		t.count += c.Count
+	}
+	t.processes[id] = callerProcess{c, binding, proved}
+}
+
+// Count each physical invocation separately, even for a failed probe or a
+// repeated definition in a single report. Only the full unmodified report
+// can resolve a successful probe. Reviewed copies are not new processes.
+func tallyCallerProcesses(d VerificationDeliverySnapshot, a VerificationProofArtifact, selected bool, calls map[string]*callerTally) {
+	candidate, ok := ResolveVerificationDelivery(a.Plan)
+	if !ok || a.Report == nil || a.Report.PlanID != a.Plan.ID || !candidate.Equal(d) {
+		return
+	}
+	// Every started current-tree Python probe must have an explicit count,
+	// including a zero. A timeout or lost hook is not evidence of no calls.
+	// An inherited review may refer back to a process in the source report.
+	for _, cmd := range a.Report.ExecutedCommands {
+		e := cmd.ProbeExecution
+		if cmd.Source != "pre_suite_verification_probe" || cmd.Runner != "verification_probe" || cmd.Framework != "python" || e == nil {
+			continue
+		}
+		binding := VerificationProbeTargetInvocationSHA256(e)
+		for _, t := range calls {
+			if old, seen := t.expected[e.ExecutionID]; binding == "" || (seen && old != binding) {
+				t.conflict = true
+			}
+			t.expected[e.ExecutionID] = binding
+		}
+	}
+	for _, p := range ChangePlanVerificationProbes(a.Plan) {
+		if p.Language != "python" {
+			continue
+		}
+		var success probeTargetResolution
+		if selected && a.Report.Passed {
+			success = resolveProbeTargets(a.Plan, p, a.Report)
+		}
+		for _, cmd := range a.Report.ExecutedCommands {
+			e := cmd.ProbeExecution
+			if cmd.Source != "pre_suite_verification_probe" || e == nil || e.TargetExecution == nil || e.TargetExecution.ProbeID != p.ID {
+				continue
+			}
+			one := *a.Report
+			one.ExecutedCommands = []ExecutedCommand{cmd}
+			observed := inspectProbeTargets(a.Plan, p, &one, true)
+			for _, c := range observed.calls {
+				if t := calls[c.Target]; t != nil {
+					t.record(c, observed.executionID, e.TargetExecution.InvocationBindingSHA256, success.executionID == observed.executionID)
+				}
+			}
+		}
+	}
+}
+
 // A requested observation is independent of assertion quality. Only a
 // current delivery's actual process may discharge it, not a prediction,
 // registered test, printed constant, or a receipt from a different edit.
-func callerObservationItems(plan *ChangePlan, artifacts []VerificationProofArtifact) []VerificationProofLedgerItem {
+func callerObservationItems(plan *ChangePlan, artifacts []VerificationProofArtifact, history VerificationCallerHistory) []VerificationProofLedgerItem {
 	if plan == nil || plan.WriteAnalysisIR == nil {
 		return nil
 	}
@@ -21,32 +114,18 @@ func callerObservationItems(plan *ChangePlan, artifacts []VerificationProofArtif
 	if !ok {
 		return nil
 	}
-	type seenCall struct {
-		receipt  VerificationCallerReceipt
-		id       string
-		conflict bool
+	calls := map[string]*callerTally{}
+	for _, s := range selected {
+		calls[s.Target] = &callerTally{processes: make(map[string]callerProcess), expected: make(map[string]string)}
 	}
-	calls := map[string]seenCall{}
 	for _, a := range artifacts {
-		candidate, ok := ResolveVerificationDelivery(a.Plan)
-		if !ok || a.Report == nil || a.Report.PlanID != a.Plan.ID || !reflect.DeepEqual(candidate, delivery) {
-			continue
-		}
-		for _, p := range a.Plan.VerificationProbes {
-			r := resolveProbeTargets(a.Plan, p, a.Report)
-			for _, c := range r.calls {
-				previous, exists := calls[c.Target]
-				if exists {
-					// Reviewing the same immutable process does not call the function again.
-					if previous.id != r.executionID || !reflect.DeepEqual(previous.receipt, c) {
-						previous.conflict = true
-						calls[c.Target] = previous
-					}
-					continue
-				}
-				calls[c.Target] = seenCall{receipt: c, id: r.executionID}
-			}
-		}
+		tallyCallerProcesses(delivery, a, true, calls)
+	}
+	for _, a := range history.Selected {
+		tallyCallerProcesses(delivery, a, true, calls)
+	}
+	for _, a := range history.Attempts {
+		tallyCallerProcesses(delivery, a, false, calls)
 	}
 	var rows []VerificationProofLedgerItem
 	for _, s := range selected {
@@ -66,12 +145,24 @@ func callerObservationItems(plan *ChangePlan, artifacts []VerificationProofArtif
 			ReasonCode: "caller_observation_missing",
 			Detail:     "Directly import and call once in a Python probe; report the observed return. Do not invent an expected value.",
 		}
-		if found, ok := calls[s.Target]; ok {
-			c := found.receipt
-			row.Status, row.ReasonCode, row.Detail = VerificationProofLedgerItemUnverified, "caller_observation_ambiguous", "A call was observed but its input, count or return was not established. Do not repeat automatically."
-			if !found.conflict && found.id != "" && c.Count == 1 && c.Matched && c.Value != nil {
-				row.Status, row.ReasonCode, row.EvidenceRef = VerificationProofLedgerItemCovered, "caller_observed", found.id
-				row.Detail = fmt.Sprintf("%s = %d", s.Target, *c.Value)
+		t := calls[s.Target]
+		for id, binding := range t.expected {
+			if p, found := t.processes[id]; !found || p.binding != binding {
+				t.conflict = true
+			}
+		}
+		switch {
+		case history.Incomplete || t.conflict:
+			row.Status, row.ReasonCode, row.Detail = VerificationProofLedgerItemUnverified, "caller_history_incomplete", "Incomplete or conflicting execution receipts; do not repeat automatically."
+		case t.count > 0:
+			row.ObservedCalls = t.count
+			row.Status, row.ReasonCode, row.Detail = VerificationProofLedgerItemUnverified, "caller_observation_ambiguous", fmt.Sprintf("%d function call(s) observed; exactly one successful direct call with the requested input and return was not established. Do not repeat automatically.", t.count)
+			for id, process := range t.processes {
+				c := process.call
+				if t.count == 1 && process.proved && c.Count == 1 && c.Matched && c.Value != nil {
+					row.Status, row.ReasonCode, row.EvidenceRef = VerificationProofLedgerItemCovered, "caller_observed", id
+					row.Detail = fmt.Sprintf("%s = %d", s.Target, *c.Value)
+				}
 			}
 		}
 		rows = append(rows, row)
@@ -80,12 +171,36 @@ func callerObservationItems(plan *ChangePlan, artifacts []VerificationProofArtif
 }
 
 func RenderCallerObservations(plan *ChangePlan, report *ChangeReport, zh bool) string {
+	// Agent prompts only receive positive observations from this report;
+	// a stale or unbound process has no presentation authority.
+	return renderCallerObservations(plan, report, VerificationCallerHistory{}, zh, false)
+}
+
+func RenderWorkflowCallerObservations(plan *ChangePlan, report *ChangeReport, history VerificationCallerHistory, zh bool) string {
+	return renderCallerObservations(plan, report, history, zh, true)
+}
+
+func renderCallerObservations(plan *ChangePlan, report *ChangeReport, history VerificationCallerHistory, zh, workflow bool) string {
 	var lines []string
-	for _, row := range callerObservationItems(plan, []VerificationProofArtifact{{Plan: plan, Report: report}}) {
+	for _, row := range callerObservationItems(plan, []VerificationProofArtifact{{Plan: plan, Report: report}}, history) {
+		if workflow && row.Status == VerificationProofLedgerItemUnverified {
+			target := strings.TrimPrefix(row.ID, "caller:")
+			label := "Call count could not be verified"
+			if zh {
+				label = "调用次数无法核实"
+			}
+			if row.ObservedCalls > 0 {
+				label = fmt.Sprintf("Observed %d function call(s); single direct call not verified", row.ObservedCalls)
+				if zh {
+					label = fmt.Sprintf("观测到函数调用 %d 次，不满足单次实测证明要求", row.ObservedCalls)
+				}
+			}
+			lines = append(lines, target+": "+label)
+		}
 		if row.Status != VerificationProofLedgerItemCovered {
 			continue
 		}
-		label := "Observed return (one direct call, not an assertion): "
+		label := "Observed return (direct call in the supplied evidence, not an assertion): "
 		if zh {
 			label = "实测返回值（直接调用一次，不代表断言通过）："
 		}

@@ -1,6 +1,18 @@
 package types
 
-import "strings"
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+)
+
+// Equal compares every persisted field, ignoring only representation
+// details (empty optional slices, monotonic clocks) lost on restart.
+func (in VerificationDeliverySnapshot) Equal(other VerificationDeliverySnapshot) bool {
+	left, leftErr := json.Marshal(in)
+	right, rightErr := json.Marshal(other)
+	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
+}
 
 // VerificationDeliverySnapshot identifies retained applied bytes, not a test
 // execution or a new apply by the current plan. Only the controller authors it.

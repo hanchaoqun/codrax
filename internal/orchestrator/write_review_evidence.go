@@ -109,7 +109,8 @@ func (o *Orchestrator) cumulativeReviewWork(run *types.WriteWorkflowRun, view *t
 		if selected, _ := types.RequestedCallerObservations(source.WriteAnalysisIR.Request); len(selected) != 0 {
 			owner := o.reviewSourceOwner(run, source, report, "passed")
 			if owner != nil && owner.ID == source.ID && reflect.DeepEqual(owner.WriteAnalysisIR, source.WriteAnalysisIR) {
-				for _, item := range verificationProofLedgerRepairQueueItems(owner, report) {
+				ledger := types.BuildVerificationProofLedgerWithCallers(owner, report, nil, o.callerHistory(run, owner))
+				for _, item := range repairItemsForLedger(owner, ledger) {
 					if item.Kind == "caller_observation" && impactRepairQueueItemRequiresFollowup(item) && slices.Contains(view.TargetPaths, item.Path) {
 						items = append(items, item)
 					}

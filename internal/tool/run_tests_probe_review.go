@@ -4,16 +4,20 @@ import (
 	"context"
 	"os/exec"
 	"reflect"
+	"strings"
 	"sync/atomic"
 
 	"github.com/hanchaoqun/codrax/internal/types"
+	"github.com/hanchaoqun/codrax/internal/writeflow"
 )
 
 // ProbeReviewSource is a one-hop capability, not a persisted execution cache.
 // Only the run_tests producer can populate it. A report loaded from disk,
 // even one with internally consistent execution hashes, cannot create it.
 type ProbeReviewSource struct {
-	last atomic.Pointer[probeReviewBinding]
+	last        atomic.Pointer[probeReviewBinding]
+	inheritance atomic.Pointer[probeReviewBinding]
+	inherited   bool
 }
 
 type probeReviewBinding struct {
@@ -25,6 +29,7 @@ type probeReviewKey struct{}
 
 type probeReview struct {
 	binding  *probeReviewBinding
+	owner    *types.ChangePlan
 	reportID string
 	report   *types.ChangeReport
 	used     atomic.Bool
@@ -54,6 +59,7 @@ func recordProbeReviewSource(ctx *types.BusContext, report *types.ChangeReport) 
 		return
 	}
 	s.last.Store(nil)
+	s.inheritance.Store(nil)
 	plan, run := ctx.Mutable.ChangePlan(), ctx.Mutable.WriteWorkflowRun()
 	if ctx.Mode != types.ModeApply || ctx.PipelineStage != types.StageVerify || ctx.Context().Err() != nil ||
 		plan == nil || run == nil || run.RunID == "" || run.ActiveBatchID == "" || report == nil ||
@@ -62,16 +68,50 @@ func recordProbeReviewSource(ctx *types.BusContext, report *types.ChangeReport) 
 		report.WorktreeAudit == nil || report.WorktreeAudit.Status != types.VerificationWorktreeAuditClean {
 		return
 	}
-	s.last.Store(&probeReviewBinding{run.RunID, run.ActiveBatchID, probeReviewScope(ctx, plan), verificationProbeExecutionDigest(report)})
+	b := &probeReviewBinding{run.RunID, run.ActiveBatchID, probeReviewScope(ctx, plan), verificationProbeExecutionDigest(report)}
+	s.last.Store(b)
+	s.inheritance.Store(b)
 }
 
 func (s *ProbeReviewSource) Review(ctx context.Context, runID, batchID, reportID string, report *types.ChangeReport) context.Context {
+	if s == nil || s.inherited {
+		return ctx
+	}
+	return s.review(ctx, runID, batchID, reportID, nil, report)
+}
+
+// Inheritance transfers the producer's separate, single-use proof-only
+// capability. Neither a persisted report nor the intermediate verify-only
+// dispatch can mint it or pass it on again.
+func (s *ProbeReviewSource) Inheritance() *ProbeReviewSource {
+	if s == nil || s.inherited {
+		return nil
+	}
+	b := s.inheritance.Swap(nil)
+	if b == nil || b.scope == "" || b.report == "" {
+		return nil
+	}
+	child := &ProbeReviewSource{inherited: true}
+	child.last.Store(b)
+	return child
+}
+
+// ReviewInherited refers directly to the selected applied owner's report,
+// never to a subsequent review of it. Only inherited declarations qualify.
+func (s *ProbeReviewSource) ReviewInherited(ctx context.Context, runID, batchID, reportID string, owner *types.ChangePlan, report *types.ChangeReport) context.Context {
+	if s == nil || !s.inherited || owner == nil {
+		return ctx
+	}
+	return s.review(ctx, runID, batchID, reportID, owner, report)
+}
+
+func (s *ProbeReviewSource) review(ctx context.Context, runID, batchID, reportID string, owner *types.ChangePlan, report *types.ChangeReport) context.Context {
 	b := s.last.Swap(nil)
 	if b == nil || b.run != runID || b.batch != batchID || b.scope == "" || b.report == "" ||
 		reportID == "" || report == nil || b.report != verificationProbeExecutionDigest(report) {
 		return ctx
 	}
-	return context.WithValue(ctx, probeReviewKey{}, &probeReview{binding: b, reportID: reportID, report: report})
+	return context.WithValue(ctx, probeReviewKey{}, &probeReview{binding: b, owner: owner, reportID: reportID, report: report})
 }
 
 // Consume the grant once per dispatch, not once per probe or once per stage.
@@ -83,6 +123,67 @@ func claimProbeReview(ctx *types.BusContext, source string) *probeReview {
 	return r
 }
 
+// Bind the consuming batch to the exact physical source without transferring
+// execution ownership. The current plan owns all its own probes, even where
+// the ID, code or symbol happens to overlap an earlier declaration.
+func (r *probeReview) inheritedProbe(ctx *types.BusContext, plan *types.ChangePlan, probe types.VerificationProbe) (types.VerificationProbe, bool) {
+	var none types.VerificationProbe
+	run := ctx.Mutable.WriteWorkflowRun()
+	if run == nil || run.RunID != r.binding.run || run.ActiveBatchID == "" ||
+		!types.IsPersistedProofProbeOnlyPlan(plan) || plan.Status == types.PlanStatusRejected || plan.Status == types.PlanStatusMerged ||
+		plan.PatchEffect != nil || plan.WorktreePath == "" || plan.WorktreePath != r.owner.WorktreePath {
+		return none, false
+	}
+	var active, origin *types.WriteWorkflowBatch
+	for i := range run.Batches {
+		b := &run.Batches[i]
+		if b.ID == r.binding.batch {
+			if origin != nil || b.PlanID != r.owner.ID || b.VerifyRef != r.reportID {
+				return none, false
+			}
+			origin = b
+		}
+		if b.ID == run.ActiveBatchID {
+			if active != nil || b.PlanID != plan.ID {
+				return none, false
+			}
+			active = b
+		}
+	}
+	if active == nil || origin == nil || active.ExecutionMode != types.WriteWorkflowBatchExecutionVerifyOnly {
+		return none, false
+	}
+	source, issued := writeflow.ProofFollowupSource(run, *active)
+	old, valid := types.VerificationDeliverySnapshotFromAppliedPlan(r.owner)
+	now, ok := types.ResolveVerificationDelivery(plan)
+	if !issued || source != r.binding.batch || !valid || !ok || !now.Equal(old) {
+		return none, false
+	}
+	for _, p := range plan.VerificationProbes {
+		if strings.TrimSpace(p.ID) == probe.ID {
+			return none, false
+		}
+	}
+	// Compare the wire definition (empty optional slices disappear on disk),
+	// but resolve target evidence against the original declaration itself.
+	unique := func(list []types.VerificationProbe) (types.VerificationProbe, bool) {
+		var found types.VerificationProbe
+		for _, p := range list {
+			if strings.TrimSpace(p.ID) == probe.ID {
+				if found.ID != "" || verificationProbeExecutionDigest(p) != verificationProbeExecutionDigest(probe) {
+					return none, false
+				}
+				found = p
+			}
+		}
+		return found, found.ID != ""
+	}
+	if _, ok := unique(plan.CumulativeVerificationScope.VerificationProbes); !ok {
+		return none, false
+	}
+	return unique(r.owner.VerificationProbes)
+}
+
 // Review only a unique successful Python process with target execution.
 // Leave its original (possibly partial) owner receipt intact. A requested
 // regression check travels as an indivisible pair. No previous aggregate
@@ -91,12 +192,24 @@ func (r *probeReview) execution(ctx *types.BusContext, plan *types.ChangePlan, p
 	var empty verificationProbeRunResult
 	if r == nil || ctx.Mode != types.ModeApply || ctx.PipelineStage != types.StageVerify || ctx.Context().Err() != nil ||
 		source != "pre_suite_verification_probe" || probe.Language != "python" ||
-		r.binding.scope != probeReviewScope(ctx, plan) || r.binding.report != verificationProbeExecutionDigest(r.report) {
+		r.binding == nil || r.binding.report != verificationProbeExecutionDigest(r.report) {
+		return empty, false
+	}
+	owner := plan
+	if r.owner != nil {
+		var ok bool
+		probe, ok = r.inheritedProbe(ctx, plan, probe)
+		if !ok {
+			return empty, false
+		}
+		owner = r.owner
+	}
+	if r.binding.scope != probeReviewScope(ctx, owner) {
 		return empty, false
 	}
 	targets, families := recognizedChangedSourcePaths(types.ChangePlanVerificationTargetPaths(plan, ctx.Mutable.WriteWorkflowRun()))
 	paths := verificationProbeChangedTargetPaths(probe, targets, families)
-	if !types.VerificationProbeProcessMatchesTargets(plan, probe, r.report, paths) {
+	if !types.VerificationProbeProcessMatchesTargets(owner, probe, r.report, paths) {
 		return empty, false
 	}
 	var rows []types.TestResult
@@ -126,7 +239,7 @@ func (r *probeReview) execution(ctx *types.BusContext, plan *types.ChangePlan, p
 			return empty, false
 		}
 		if probe.ExpectsBaselineFailure {
-			old, ok := pairedBaseline(ctx, plan, probe, e, r.report)
+			old, ok := pairedBaseline(ctx, owner, probe, e, r.report)
 			if !ok {
 				return empty, false
 			}

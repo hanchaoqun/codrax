@@ -167,6 +167,12 @@ func VerificationProbeProcessMatchesTargets(plan *ChangePlan, probe Verification
 }
 
 func resolveProbeTargets(plan *ChangePlan, probe VerificationProbe, report *ChangeReport) probeTargetResolution {
+	return inspectProbeTargets(plan, probe, report, false)
+}
+
+// Only caller accounting may inspect a failed process. It can disprove
+// uniqueness, never discharge a target, comparison or success obligation.
+func inspectProbeTargets(plan *ChangePlan, probe VerificationProbe, report *ChangeReport, countOnly bool) probeTargetResolution {
 	var out probeTargetResolution
 	out.Applies = VerificationProbeUsesExecutionOnlyWitness(probe.Language)
 	if !out.Applies {
@@ -198,13 +204,13 @@ func resolveProbeTargets(plan *ChangePlan, probe VerificationProbe, report *Chan
 	passed := false
 	for _, result := range report.TestResults {
 		if result.Suite == "verification_probe/python" && result.AssertionID == probe.ID {
-			if !result.Passed {
+			if !result.Passed && !countOnly {
 				return out
 			}
 			passed = true
 		}
 	}
-	if !passed {
+	if !passed && !countOnly {
 		return out
 	}
 	definition := ""
@@ -232,7 +238,7 @@ func resolveProbeTargets(plan *ChangePlan, probe VerificationProbe, report *Chan
 		if matched != nil {
 			return out
 		} // ambiguous current invocation, not pool-first
-		if command.Outcome != ExecutedCommandOutcomeExecuted || command.ExitCode != 0 || verificationProbeExecutionIdentity(outer) == "" ||
+		if (!countOnly && (command.Outcome != ExecutedCommandOutcomeExecuted || command.ExitCode != 0)) || verificationProbeExecutionIdentity(outer) == "" ||
 			receipt.InvocationBindingSHA256 == "" || receipt.InvocationBindingSHA256 != VerificationProbeTargetInvocationSHA256(outer) ||
 			(definition != "" && definition != outer.DefinitionSHA256) || receipt.Version != VerificationProbeTargetExecutionReceiptVersion ||
 			receipt.Status != "complete" || receipt.PlanID != report.PlanID || receipt.ExecutionRoot == "" || !filepath.IsAbs(receipt.ExecutionRoot) ||
@@ -308,7 +314,7 @@ func resolveProbeTargets(plan *ChangePlan, probe VerificationProbe, report *Chan
 					ownerHit = true
 				}
 			}
-			if c := owner.Caller; c != nil && c.Count != 0 && owner.Kind == "function" && strings.HasPrefix(c.Target, path+"::") {
+			if c := owner.Caller; c != nil && (countOnly || c.Count != 0) && owner.Kind == "function" && strings.HasPrefix(c.Target, path+"::") {
 				call := *c
 				if !ownerHit {
 					call.Value = nil
@@ -319,10 +325,10 @@ func resolveProbeTargets(plan *ChangePlan, probe VerificationProbe, report *Chan
 		if plan != nil && !probeTargetMatchesAddedLines(delivery.PatchEffect, path, changed) {
 			complete = false
 		}
-		if complete && allExecuted {
+		if !countOnly && complete && allExecuted {
 			out.Paths = append(out.Paths, path)
 		}
-		if complete && hit {
+		if !countOnly && complete && hit {
 			out.functionHits = append(out.functionHits, path)
 		}
 		if complete {

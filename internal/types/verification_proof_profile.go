@@ -121,22 +121,23 @@ type VerificationProofLedger struct {
 }
 
 type VerificationProofLedgerItem struct {
-	ID           string                            `json:"id,omitempty"`
-	Kind         string                            `json:"kind,omitempty"`
-	Status       VerificationProofLedgerItemStatus `json:"status,omitempty"`
-	Source       string                            `json:"source,omitempty"`
-	PlanID       string                            `json:"plan_id,omitempty"`
-	ReportPlanID string                            `json:"report_plan_id,omitempty"`
-	Category     string                            `json:"category,omitempty"`
-	Severity     string                            `json:"severity,omitempty"`
-	ReasonCode   string                            `json:"reason_code,omitempty"`
-	Path         string                            `json:"path,omitempty"`
-	RelatedPath  string                            `json:"related_path,omitempty"`
-	Symbol       string                            `json:"symbol,omitempty"`
-	ContractRef  string                            `json:"contract_ref,omitempty"`
-	EvidenceRef  string                            `json:"evidence_ref,omitempty"`
-	Capability   VerificationCapability            `json:"capability,omitempty"`
-	Detail       string                            `json:"detail,omitempty"`
+	ObservedCalls int                               `json:"observed_calls,omitempty"`
+	ID            string                            `json:"id,omitempty"`
+	Kind          string                            `json:"kind,omitempty"`
+	Status        VerificationProofLedgerItemStatus `json:"status,omitempty"`
+	Source        string                            `json:"source,omitempty"`
+	PlanID        string                            `json:"plan_id,omitempty"`
+	ReportPlanID  string                            `json:"report_plan_id,omitempty"`
+	Category      string                            `json:"category,omitempty"`
+	Severity      string                            `json:"severity,omitempty"`
+	ReasonCode    string                            `json:"reason_code,omitempty"`
+	Path          string                            `json:"path,omitempty"`
+	RelatedPath   string                            `json:"related_path,omitempty"`
+	Symbol        string                            `json:"symbol,omitempty"`
+	ContractRef   string                            `json:"contract_ref,omitempty"`
+	EvidenceRef   string                            `json:"evidence_ref,omitempty"`
+	Capability    VerificationCapability            `json:"capability,omitempty"`
+	Detail        string                            `json:"detail,omitempty"`
 }
 
 // VerificationProofArtifact is one typed plan/report pair that may contribute
@@ -419,6 +420,10 @@ func BuildCumulativeVerificationProofProfile(primaryPlan *ChangePlan, primaryRep
 }
 
 func BuildVerificationProofLedger(primaryPlan *ChangePlan, primaryReport *ChangeReport, artifacts []VerificationProofArtifact) VerificationProofLedger {
+	return BuildVerificationProofLedgerWithCallers(primaryPlan, primaryReport, artifacts, VerificationCallerHistory{})
+}
+
+func BuildVerificationProofLedgerWithCallers(primaryPlan *ChangePlan, primaryReport *ChangeReport, artifacts []VerificationProofArtifact, history VerificationCallerHistory) VerificationProofLedger {
 	primaryReport = EffectiveVerificationProbeReport(primaryPlan, primaryReport)
 	artifacts = effectiveVerificationProofArtifacts(artifacts)
 	profile := BuildCumulativeVerificationProofProfile(primaryPlan, primaryReport, artifacts)
@@ -463,7 +468,7 @@ func BuildVerificationProofLedger(primaryPlan *ChangePlan, primaryReport *Change
 	// The ordinary ledger takes the latest report per plan. A call count
 	// must instead see distinct processes across same-plan attempts.
 	out.Obligations = append(out.Obligations, callerObservationItems(primaryPlan, append(
-		[]VerificationProofArtifact{{Plan: primaryPlan, Report: primaryReport}}, artifacts...))...)
+		[]VerificationProofArtifact{{Plan: primaryPlan, Report: primaryReport}}, artifacts...), history)...)
 	out.resolveHistoricalVerificationFailures(primaryPlan, primaryReport, unique)
 	out.resolveSuccessfulRunnerMissingEscalations(primaryReport)
 	out.resolveCumulativeChangedPathObligations(primaryPlan, primaryReport)

@@ -86,6 +86,15 @@ func TestHMC457DirectCallProof(t *testing.T) {
 					if !ok || !strings.Contains(strings.Join(active.SuccessCriteria, "\n"), "caller:value.py::previous(-5)") || !proofFollowupPurpose(active.Purpose) {
 						t.Fatalf("missing call in review: %v", active.SuccessCriteria)
 					}
+					matched := false
+					for _, criterion := range active.SuccessCriteria {
+						if target, valid := types.ParseProofCallerCriterion(criterion); valid && target == req.Constraints[0].Target {
+							matched = true
+						}
+					}
+					if !matched {
+						t.Fatalf("planner cannot recover caller criterion: %v", active.SuccessCriteria)
+					}
 					for _, item := range repairItemsForLedger(p, ledger) {
 						if item.Kind == row.Kind && impactRepairQueueItemRequiresFollowup(item) && item.Path == "value.py" {
 							return

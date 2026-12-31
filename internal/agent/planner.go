@@ -427,9 +427,15 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 	}
 	if len(ir.Request.Constraints) > 0 {
 		b.WriteString("- constraints:\n")
+		missingCallers := plannerMissingCallerTargets(ctx)
+		var retainedCallers []string
 		for _, c := range ir.Request.Constraints {
 			line := c.Kind
 			if c.Kind == "observe_call" {
+				if missingCallers != nil && !missingCallers[c.Target] {
+					retainedCallers = append(retainedCallers, c.Target)
+					continue
+				}
 				line = "Caller observation (not an assertion): use a separate authorized Python probe, directly import and call once at top level; store and print the returned value, never re-evaluate. Existing tests and independent commands are separate. Target"
 			}
 			if c.Target != "" {
@@ -439,6 +445,9 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 				line += " — " + c.Note
 			}
 			fmt.Fprintf(&b, "  - %s\n", line)
+		}
+		if len(retainedCallers) > 0 {
+			fmt.Fprintf(&b, "  - Do not replay %s. No new call requested in this batch. A missing assertion needs a witness, not another invocation; report only verified observations.\n", strings.Join(retainedCallers, "; "))
 		}
 	}
 	if len(ir.Request.ExpectedOutcomes) > 0 {
@@ -530,7 +539,7 @@ func (e *plannerEvaluator) buildTaskFramingSection(ctx *types.AgentContext) stri
 			}
 			if len(orderedRequired) > 0 {
 				b.WriteString("  - one exact project assertion or verification probe may reference multiple required ids only when it directly proves each one; partial mappings are legal but leave every omitted required id explicitly unverified.\n")
-				b.WriteString("  - For Python, map an exact caller example to the project method asserting that input and result, including parameterized cases. Include its specific contract id, not just the general rule. A plain Python probe shows execution only; retain a separately requested direct call.\n")
+				b.WriteString("  - For Python, map an exact caller example to the project method asserting that input and result, including parameterized cases. Include its specific contract id, not just the general rule. A plain Python probe shows execution only.\n")
 			}
 		}
 	}
