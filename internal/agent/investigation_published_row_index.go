@@ -42,10 +42,11 @@ func investigationPublishedRowIndex(h *types.InvestigationNativeFactHandoff, con
 type publishedInvestigationRows struct {
 	units    []types.InvestigationInterpretationUnit
 	contexts map[int][]investigationNativeReferenceContext
+	bounded  bool // request scope only; raw measurements do not acquire fact authority
 }
 
 func bindPublishedInvestigationRows(h *types.InvestigationNativeFactHandoff, contexts map[int][]investigationNativeReferenceContext, facts boundedInvestigationFactSources, twins map[string]string, published investigationViewPublications) publishedInvestigationRows {
-	set := publishedInvestigationRows{contexts: contexts}
+	set := publishedInvestigationRows{contexts: contexts, bounded: facts != nil && h.InterpretationRole == types.InvestigationIndependentAnalysis}
 	for i, unit := range h.InterpretationUnits {
 		if !unit.Valid() || facts.wholeViewOnly(unit) || len(contexts[i]) != len(unit.NativeRefs) {
 			return publishedInvestigationRows{}
@@ -107,10 +108,10 @@ func extendInvestigationPreview(p investigationInterpretationPreview, h *types.I
 			p.partial = len(next) < n
 		}
 	}
-	// Charge the complete partition together, retaining every already
-	// visible unit. An individual segment is not an all-rows citation.
-	for _, partition := range set.completeRowPartitions() {
-		try(false, partition...)
+	// Charge a table-wide citation and its parts together, retaining
+	// every already visible unit. No subset can stand in for the whole.
+	for _, group := range set.completeRowCitations() {
+		try(false, group...)
 	}
 	if len(facts) == 0 {
 		return header, p
@@ -169,35 +170,39 @@ type investigationPublishedRow struct {
 	index int
 }
 
-// Reuse the already supplied table only for a disjoint cover of its
-// retained rows. Never infer the denominator from the largest citation.
-// Preserve source order for ties and leave each unit's row order intact.
-func (set publishedInvestigationRows) completeRowPartitions() [][]int {
-	type partition struct {
-		size    int
-		rows    map[int]bool
-		units   []int
-		invalid bool
+// A small table can be cited whole with separate findings about subsets.
+// Oversized tables still need a disjoint partition. Never manufacture a
+// denominator from the largest citation or merge overlapping references.
+func (set publishedInvestigationRows) completeRowCitations() [][]int {
+	type citationSet struct {
+		size          int
+		rows          map[int]bool
+		units         []int
+		invalid       bool
+		whole, subset bool
 	}
-	byView := map[investigationOfferedView]*partition{}
-	var order []*partition
+	byView := map[investigationOfferedView]*citationSet{}
+	var order []*citationSet
 	for i, unit := range set.units {
 		for j, ref := range unit.NativeRefs {
 			c := set.contexts[i][j]
 			key := investigationOfferedView{ref.ObservationID, ref.View}
 			p := byView[key]
 			if p == nil {
-				p = &partition{size: c.retainedRowCount, rows: make(map[int]bool)}
+				p = &citationSet{size: c.retainedRowCount, rows: make(map[int]bool)}
 				byView[key] = p
 				order = append(order, p)
 			}
-			if !c.publishedInRequest || c.retainedRowCount != p.size || p.size <= types.MaxInvestigationNativeRowIndices {
+			if !c.publishedInRequest || c.retainedRowCount != p.size {
 				p.invalid = true
 				continue
 			}
 			p.units = append(p.units, i)
+			// Unit.Valid already checked uniqueness within each reference.
+			p.whole = p.whole || len(ref.RowIndices) == p.size
+			p.subset = p.subset || len(ref.RowIndices) < p.size
 			for _, r := range ref.RowIndices {
-				if r < 0 || r >= p.size || p.rows[r] {
+				if r < 0 || r >= p.size || p.size > types.MaxInvestigationNativeRowIndices && p.rows[r] {
 					p.invalid = true
 				}
 				p.rows[r] = true
@@ -206,7 +211,10 @@ func (set publishedInvestigationRows) completeRowPartitions() [][]int {
 	}
 	var result [][]int
 	for _, p := range order {
-		if !p.invalid && len(p.units) >= 2 && len(p.rows) == p.size {
+		if p.invalid || len(p.units) < 2 || len(p.rows) != p.size {
+			continue
+		}
+		if p.size > types.MaxInvestigationNativeRowIndices || p.whole && p.subset {
 			result = append(result, p.units)
 		}
 	}
@@ -329,13 +337,8 @@ func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, b
 		if !reused {
 			return "", "", false
 		}
-		const header = "## Independent Investigation Interpretation\n\nAdvisory [unit,refs,text,boundaries?,unverified support_refs?]. Refs [source,view,rows,group?] index supplied tables (zero-based); [] unaddressed. observation_ids="
-		entries := map[string]any{
-			"limits": investigationIndexLimits,
-			"units":  units,
-		}
 		ids, _ := json.Marshal(sources)
-		return investigationIndexPayload(header, ids, entries, headerBudget, bodyBudget)
+		return investigationIndexWithBodyLimits(ids, units, headerBudget, bodyBudget)
 	}
 	if len(sources) == 0 {
 		// Only share the schema, not the reference status: every entry
@@ -369,10 +372,22 @@ func (set publishedInvestigationRows) encodeRows(ordinals []int, headerBudget, b
 	if header, body, ok := investigationColumnarIndex(offered, ids, addresses, ordinals, headerBudget, bodyBudget); ok {
 		return header, body, true
 	}
-	return investigationSharedAddressIndex(offered, ids, addresses, ordinals, headerBudget, bodyBudget)
+	if header, body, ok := investigationSharedAddressIndex(offered, ids, addresses, ordinals, headerBudget, bodyBudget); ok || !set.bounded {
+		return header, body, ok
+	}
+	// The heading can fit the source dictionary but not both the dictionary
+	// and the limits. Move only the latter to the body, not a single byte of
+	// the findings to the heading. Keep all original row and group addresses.
+	return investigationIndexWithBodyLimits(ids, units, headerBudget, bodyBudget)
 }
 
 const investigationIndexHeading = "## Independent Investigation Interpretation\n\n"
+
+func investigationIndexWithBodyLimits(ids []byte, units [][]any, headerBudget, bodyBudget int) (string, string, bool) {
+	const header = investigationIndexHeading + "Advisory [unit,refs,text,boundaries?,unverified support_refs?]. Refs [source,view,rows,group?] index supplied tables (zero-based); [] unaddressed. observation_ids="
+	entries := map[string]any{"limits": investigationIndexLimits, "units": units}
+	return investigationIndexPayload(header, ids, entries, headerBudget, bodyBudget)
+}
 
 // This is optional guidance from the exact cited publications. It can
 // consume spare space only after the index fits. Never displace a finding,
