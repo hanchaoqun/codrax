@@ -3,7 +3,9 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,9 +17,16 @@ import (
 // Navigation only. A declaration isn't an executed method or evidence of
 // what its body proves. Don't mint assertion selectors from source names.
 type writeMethodLocation struct {
-	Class  string `json:"class"`
-	Method string `json:"method"`
-	Lines  [2]int `json:"lines"`
+	Class     string           `json:"class"`
+	Method    string           `json:"method"`
+	Lines     [2]int           `json:"lines"`
+	Candidate *writeMethodPair `json:"candidate,omitempty"`
+}
+
+// A proposed spelling, not a TestResult, assertion selector, or observed outcome.
+type writeMethodPair struct {
+	Suite string `json:"assertion_suite"`
+	ID    string `json:"assertion_id"`
 }
 
 // CurrentWriteMethodNavigation enriches just this turn's write schemas.
@@ -59,11 +68,58 @@ func CurrentWriteMethodNavigation(ctx *types.BusContext) string {
 	if len(files) == 0 {
 		return ""
 	}
+	const budget = 1536
 	raw, err := json.Marshal(files)
-	if err != nil || len(raw) > 1536 {
+	if err != nil || len(raw) > budget {
 		return ""
 	}
+	if ctx.PipelineStage == types.StagePlan && ctx.Mutable.ChangePlan() == nil &&
+		ctx.Mutable.ChangeReport() == nil && ctx.Mutable.NativeTestRegistrationAuthorization() == nil {
+		surface := BuildTestSurface(ctx.RepoRoot, activeSubRepoWalkRoot(ctx))
+		raw = enrichFirstPlanMethodPairs(files, raw, surface, budget)
+	}
 	return string(raw)
+}
+
+// Use the normal impact selector, not registration's unittest-only override.
+// Keep the complete location roster first and add only intact pairs that fit.
+func enrichFirstPlanMethodPairs(files map[string][]writeMethodLocation, raw []byte, surface types.TestSurface, budget int) []byte {
+	for _, file := range slices.Sorted(maps.Keys(files)) {
+		c := impactCandidateForRelatedPath(surface, file)
+		if c == nil || strings.Contains(c.WorkingDir, "::") {
+			continue
+		}
+		selector, ok := projectTestObservationCandidateSuite(*c, file)
+		if !ok || !types.ExistingTestExactFileSelector(c.Runner, c.Framework, c.WorkingDir, selector, file) {
+			continue
+		}
+		parts := strings.Split(strings.TrimSuffix(selector, ".py"), "/")
+		if slices.ContainsFunc(parts, func(part string) bool { return !isPythonIdentifier(part) }) {
+			continue
+		}
+		module := strings.Join(parts, ".")
+		prefix := ""
+		if c.WorkingDir != "." {
+			prefix = runnerResultScopeLabel(c.Runner, c.Framework, c.WorkingDir) + "::"
+		}
+		for i, method := range files[file] {
+			pair := writeMethodPair{Suite: prefix + module + "." + method.Class, ID: prefix + method.Method}
+			if _, rej := normalizeProjectTestAssertionIdentity(pair.Suite, "assertion_suite"); rej != "" {
+				continue
+			}
+			if _, rej := normalizeProjectTestAssertionIdentity(pair.ID, "assertion_id"); rej != "" {
+				continue
+			}
+			files[file][i].Candidate = &pair
+			next, err := json.Marshal(files)
+			if err != nil || len(next) > budget {
+				files[file][i].Candidate = nil
+				continue
+			}
+			raw = next
+		}
+	}
+	return raw
 }
 
 func unittestDeclarationLocations(src []byte) []writeMethodLocation {
