@@ -11,6 +11,22 @@ import (
 
 const missingMemberAppendPath = "/aggregate_facts/-"
 
+// A downgrade retains a complete draft with one append capability. Expose
+// exactly the same path in the next request; a complete resubmission
+// (including a native roster or absence) stays available independently.
+const MemberAppendTeaching = "To keep the saved findings, call emit_investigation_complete with repair_patch alone. Its only key is " + missingMemberAppendPath + ". The value is one member_set object with label and the complete verified members array, not an array of facts. The saved draft is rechecked. Otherwise submit a full replacement, including an absence justification if needed."
+
+func MemberAppendSlot(m *types.MutableState) string {
+	if m == nil {
+		return ""
+	}
+	draft, fields := m.InvestigationCompletionDraft()
+	if len(draft) > 0 && len(fields) == 1 && fields[0] == missingMemberAppendPath {
+		return fields[0]
+	}
+	return ""
+}
+
 // Unmarshalling a null unit into a value struct yields the same zero
 // value as {}. Never offer a leaf edit unless the containing object is
 // present in the retained JSON, and every other obligation is intact.
@@ -68,7 +84,7 @@ func retainMissingMemberDraft(ctx *types.BusContext, params json.RawMessage, h *
 		return ""
 	}
 	ctx.Mutable.SetInvestigationCompletionDraft(params, []string{missingMemberAppendPath})
-	return " To keep the saved findings, submit repair_patch alone with key " + missingMemberAppendPath + " and one verified member_set object as its value."
+	return " " + MemberAppendTeaching
 }
 
 // Apply a JSON-pointer replacement only to a field the last validation named.

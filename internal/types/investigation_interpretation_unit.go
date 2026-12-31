@@ -15,7 +15,7 @@ type InvestigationInterpretationUnit struct {
 
 const InvestigationInterpretationFormTeaching = "Provide non-empty interpretation_units and omit interpretation, or provide legacy interpretation as a string; an empty string explicitly means no independent interpretation. Do not omit both."
 
-const InvestigationFindingTeaching = "Each unit requires nonblank text: one new finding, not table values. Keep its boundaries and citations with it."
+const InvestigationFindingTeaching = "Hand off incremental findings only. Each unit requires nonblank text for one finding, with its boundaries and citations. Do not restate table values."
 
 const InvestigationInterpretationUnitsTeaching = InvestigationFindingTeaching + " Units share a byte budget; each is shown or omitted whole. Cite each compared group's own rows in native_refs when offered; support_refs are other locators, not proof. " + InvestigationInterpretationFormTeaching + " Units take precedence. In runtime-only answers based on direct query results, only current independent_analysis units can carry findings forward; legacy text stays audit-only. Neither is causal proof."
 

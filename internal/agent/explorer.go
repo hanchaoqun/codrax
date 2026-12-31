@@ -8618,10 +8618,14 @@ func (e *explorerEvaluator) postClosureRepairSignal(ctx *types.AgentContext, obs
 	e.midLoopClosureRepairSent = true
 	e.midLoopClosureRepairResultsLen = len(obs.AllToolResults)
 	e.midLoopClosureRepairClosureOnlySent = false
+	hint := renderClosureRepairHintWithToolSurface(repairs, e.closureRepairHintCompletionLandingOnly(ctx), obs)
+	if r := obs.LastToolResult.Repair; r != nil && r.Code == "principal_member_set_handoff" && ctx != nil && !ctx.Mode.IsWrite() && obs.ToolAvailable(explorerCompletionToolName) && len(repairs) == 1 && repairs[0].Origin == "emit_investigation_complete.principal_member_set_handoff" && tool.MemberAppendSlot(e.mutable) != "" {
+		hint = tool.MemberAppendTeaching
+	}
 	return LoopSignal{
 		HintRequested:  true,
 		HintKey:        "explorer.mid-loop.closure-repair",
-		Hint:           renderClosureRepairHintWithToolSurface(repairs, e.closureRepairHintCompletionLandingOnly(ctx), obs),
+		Hint:           hint,
 		Progress:       true,
 		BypassThrottle: true,
 		BypassBudget:   true,
