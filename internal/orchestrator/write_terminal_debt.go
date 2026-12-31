@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -45,14 +46,31 @@ func (o *Orchestrator) terminalMissingContracts(run *types.WriteWorkflowRun, zh 
 
 func renderMissingContracts(ledger types.VerificationProofLedger, plans map[string]*types.ChangePlan, zh bool) string {
 	seen := map[string]bool{}
-	var lines []string
+	targets := map[terminalCoverageTarget]bool{}
+	var behavior, symbols, files []string
 	for _, row := range ledger.Obligations {
-		if row.Kind != "behavior_contract" || row.ContractRef == "" || !verificationProofLedgerObligationNeedsFollowup(row.Status) {
+		if !verificationProofLedgerObligationNeedsFollowup(row.Status) {
 			continue
 		}
 		owner := row.PlanID
 		if owner == "" {
 			owner = row.ReportPlanID
+		}
+		if row.Kind == "changed_symbol" || row.Kind == "changed_file" {
+			target, ok := missingCoverageTarget(row, owner, plans[owner])
+			if !ok || targets[target] {
+				continue
+			}
+			targets[target] = true
+			if target.symbol != "" {
+				symbols = append(symbols, target.label(zh))
+			} else {
+				files = append(files, target.label(zh))
+			}
+			continue
+		}
+		if row.Kind != "behavior_contract" || row.ContractRef == "" {
+			continue
 		}
 		for _, c := range types.ChangePlanVerificationBehaviorContracts(plans[owner]) {
 			if c.ID != row.ContractRef || !c.Required || types.IsPlanningOnlyWriteBehaviorContract(c) || c.Polarity == types.WriteBehaviorPolarityObserved {
@@ -74,25 +92,132 @@ func renderMissingContracts(ledger types.VerificationProofLedger, plans map[stri
 				continue
 			}
 			seen[key] = true
-			if len(lines) < 6 {
-				if rs := []rune(label); len(rs) > 200 {
-					label = string(rs[:200]) + "…"
-				}
-				lines = append(lines, "    "+strconv.Quote(label))
-			}
+			behavior = append(behavior, label)
 		}
 	}
-	if len(lines) == 0 {
+	return boundedTerminalDebt(zh, behavior, symbols, files)
+}
+
+// Keep the six-row budget across all lanes, reserving one row per outstanding
+// kind. Never let several copies of a finding crowd out another kind of debt.
+func boundedTerminalDebt(zh bool, groups ...[]string) string {
+	total, reserve := 0, 0
+	for _, group := range groups {
+		total += len(group)
+		if len(group) != 0 {
+			reserve++
+		}
+	}
+	if total == 0 {
 		return ""
+	}
+	var lines []string
+	for _, group := range groups {
+		if len(group) == 0 {
+			continue
+		}
+		reserve--
+		for _, label := range group {
+			if len(lines) >= 6-reserve {
+				break
+			}
+			if rs := []rune(label); len(rs) > 200 {
+				label = string(rs[:200]) + "…"
+			}
+			lines = append(lines, "    "+strconv.Quote(label))
+		}
 	}
 	heading := "Still unverified (requirements, not results; plan summaries are not evidence)"
 	if zh {
 		heading = "尚未证实的要求（不是实测结论，计划摘要不作证据）"
 	}
-	if len(seen) > len(lines) {
-		lines = append(lines, "    … +"+strconv.Itoa(len(seen)-len(lines)))
+	if total > len(lines) {
+		lines = append(lines, "    … +"+strconv.Itoa(total-len(lines)))
 	}
 	return "\n" + heading + "\n\n" + strings.Join(lines, "\n") + "\n"
+}
+
+// Preserve the exact identity until after deduplication. A graph finding and
+// a patch review may point to the same declaration, but a targeted execution
+// receipt and file-level verification answer different questions.
+type terminalCoverageTarget struct {
+	owner, path, line, symbol string
+	execution                 bool
+}
+
+func missingCoverageTarget(row types.VerificationProofLedgerItem, owner string, plan *types.ChangePlan) (terminalCoverageTarget, bool) {
+	t := terminalCoverageTarget{owner: owner, path: row.Path, symbol: row.Symbol}
+	if owner == "" || plan == nil || plan.ID != owner {
+		return t, false
+	}
+	if row.Kind == "changed_symbol" {
+		if path, ok := strings.CutPrefix(t.symbol, "path:"); ok {
+			if path == "" || t.path != "" && t.path != path {
+				return t, false
+			}
+			t.path, t.symbol = path, ""
+		} else if t.symbol == "" {
+			return t, false
+		}
+		t.execution = row.ReasonCode == "verification_probe_target_execution_unobserved"
+	} else if t.path == "" || t.symbol != "" {
+		return t, false
+	}
+	if t.path != "" {
+		if !slices.Contains(plan.AppliedPaths, t.path) && !slices.Contains(types.ChangePlanVerificationTargetPaths(plan, nil), t.path) {
+			return t, false
+		}
+		if line, ok := strings.CutPrefix(row.EvidenceRef, t.path+":"); ok && t.symbol != "" {
+			if n, err := strconv.Atoi(line); err == nil && n > 0 && strconv.Itoa(n) == line {
+				t.line = ":" + line
+			}
+		}
+	}
+	return t, true
+}
+
+func (t terminalCoverageTarget) label(zh bool) string {
+	if t.symbol == "" {
+		if zh {
+			if t.execution {
+				return "文件内变更代码的执行覆盖：" + t.path
+			}
+			return "变更文件的验证覆盖：" + t.path
+		}
+		if t.execution {
+			return "Execution coverage of changed code in file: " + t.path
+		}
+		return "Verification coverage of changed file: " + t.path
+	}
+	// Decode only canonical repomap IDs; named probe refs are already labels.
+	name := t.symbol
+	if parts := strings.Split(name, "::"); len(parts) == 5 && parts[0] != "" && parts[3] != "" {
+		if n, err := strconv.Atoi(parts[4]); err == nil && n >= 0 && strconv.Itoa(n) == parts[4] {
+			name = parts[3]
+			if parts[2] != "" {
+				name = parts[2] + "." + name
+			}
+			if t.path == "" && parts[1] != "" {
+				name = parts[1] + "." + name
+			}
+			if t.line == "" {
+				name += "/" + parts[4]
+			}
+		}
+	}
+	if t.path != "" {
+		name = t.path + t.line + " · " + name
+	}
+	if zh {
+		if t.execution {
+			return "变更符号的执行覆盖：" + name
+		}
+		return "变更符号的验证覆盖：" + name
+	}
+	if t.execution {
+		return "Execution coverage of changed symbol: " + name
+	}
+	return "Verification coverage of changed symbol: " + name
 }
 
 func missingContractLabel(c types.WriteBehaviorContract, zh bool) string {
