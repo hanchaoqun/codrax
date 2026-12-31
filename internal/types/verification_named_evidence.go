@@ -186,16 +186,20 @@ func reviewedNamedHits(a, source VerificationProofArtifact, orig map[string]name
 		if _, inherited := InheritedVerificationProbe(a.Plan, source.Plan, hit.probe); declared != 1 || !inherited {
 			continue
 		}
-		cmd, ok := uniqueNamedCommand(a.Report, hit.probe.ID)
-		if !ok || cmd.ReviewedProbeReportID != originalID {
-			continue
-		}
-		cmd.ReviewedProbeReportID = ""
-		if reflect.DeepEqual(cmd, hit.command) {
+		if reviewedCommandMatches(a.Report, hit.probe.ID, originalID, hit.command) {
 			hits[name] = hit
 		}
 	}
 	return hits
+}
+
+func reviewedCommandMatches(report *ChangeReport, id, originalID string, original ExecutedCommand) bool {
+	cmd, ok := uniqueNamedCommand(report, id)
+	if !ok || originalID == "" || cmd.ReviewedProbeReportID != originalID {
+		return false
+	}
+	cmd.ReviewedProbeReportID = ""
+	return reflect.DeepEqual(cmd, original)
 }
 
 // Resolve the execution rows in place on the derived ledger only. Never

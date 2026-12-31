@@ -152,6 +152,7 @@ type VerificationProofArtifact struct {
 	// ExecutedAliases is a transient, workflow-checked symbol → path
 	// projection. Never rewrite the selected report before verifying its ID.
 	ExecutedAliases map[string]string `json:"-"`
+	joined          *joinedProbeExecution
 }
 
 func BuildVerificationProofProfile(plan *ChangePlan, report *ChangeReport) VerificationProofProfile {
@@ -339,6 +340,10 @@ func removeVerificationProofReason(reasons []string, remove string) []string {
 // sibling batch in the same workflow. It never reads logs, issue prose, model
 // rationale, or user text.
 func BuildCumulativeVerificationProofProfile(primaryPlan *ChangePlan, primaryReport *ChangeReport, artifacts []VerificationProofArtifact) VerificationProofProfile {
+	return cumulativeProofProfile(primaryPlan, primaryReport, artifacts, selectedJoinedExecution(primaryPlan, primaryReport, verificationProofUniqueArtifacts(primaryPlan, primaryReport, artifacts)))
+}
+
+func cumulativeProofProfile(primaryPlan *ChangePlan, primaryReport *ChangeReport, artifacts []VerificationProofArtifact, joined *joinedProbeExecution) VerificationProofProfile {
 	primaryReport = EffectiveVerificationProbeReport(primaryPlan, primaryReport)
 	artifacts = effectiveVerificationProofArtifacts(artifacts)
 	unique := effectiveCumulativeNativeRegistrationArtifacts(primaryPlan, verificationProofUniqueArtifacts(primaryPlan, primaryReport, artifacts))
@@ -346,7 +351,7 @@ func BuildCumulativeVerificationProofProfile(primaryPlan *ChangePlan, primaryRep
 	if (primaryPlan != nil || primaryReport != nil) && len(unique) > 0 {
 		primaryPlan = unique[0].Plan
 	}
-	base := cumulativeBehaviorContractDebtProfile(BuildVerificationProofProfile(primaryPlan, primaryReport), unique)
+	base := cumulativeBehaviorContractDebtProfile(BuildVerificationProofProfile(joined.profilePlan(primaryPlan), primaryReport), unique)
 	if len(unique) <= 1 {
 		return base
 	}
@@ -365,6 +370,7 @@ func BuildCumulativeVerificationProofProfile(primaryPlan *ChangePlan, primaryRep
 	out.RunnerEvidence = VerificationProofRunnerNone
 	var confidence []VerificationConfidenceRecord
 	var confidenceReasonCodes []string
+	resolved, blocked := false, false
 	for _, artifact := range unique {
 		if artifact.Report == nil {
 			continue
@@ -382,8 +388,16 @@ func BuildCumulativeVerificationProofProfile(primaryPlan *ChangePlan, primaryRep
 		out.SourceStaticPaths += profile.SourceStaticPaths
 		out.SyntaxOnlyPaths += profile.SyntaxOnlyPaths
 		out.RunnerEvidence = mergeVerificationProofRunnerEvidence(out.RunnerEvidence, profile.RunnerEvidence)
-		confidence = append(confidence,
-			verificationConfidenceRecordsForPlanRequiredDomain(artifact.Plan, artifact.Report.VerificationConfidence)...)
+		for _, rec := range verificationConfidenceRecordsForPlanRequiredDomain(artifact.Plan, artifact.Report.VerificationConfidence) {
+			if joined != nil && rec.ReasonCode == "verification_probe_target_execution_unobserved" {
+				if joined.covers(artifact.Report.PlanID, rec) {
+					resolved = true
+					continue
+				}
+				blocked = true
+			}
+			confidence = append(confidence, rec)
+		}
 		confidenceReasonCodes = append(confidenceReasonCodes, profile.ConfidenceReasonCodes...)
 	}
 	if out.ContributingReports == 0 {
@@ -393,6 +407,9 @@ func BuildCumulativeVerificationProofProfile(primaryPlan *ChangePlan, primaryRep
 		return base
 	}
 	out.Cumulative = true
+	if resolved && !blocked {
+		out.ReasonCodes = removeVerificationProofReason(out.ReasonCodes, "verification_probe_target_execution_unobserved")
+	}
 	out.ConfidenceReasonCodes = append(out.ConfidenceReasonCodes, confidenceReasonCodes...)
 	out.ReasonCodes = cumulativeVerificationProofReasonCodes(out.ReasonCodes, confidence)
 	missingBehaviorContracts := missingCumulativeRequiredWriteBehaviorContractObservationIDs(unique)
@@ -431,9 +448,10 @@ func BuildVerificationProofLedger(primaryPlan *ChangePlan, primaryReport *Change
 func BuildVerificationProofLedgerWithCallers(primaryPlan *ChangePlan, primaryReport *ChangeReport, artifacts []VerificationProofArtifact, history VerificationCallerHistory) VerificationProofLedger {
 	// Compare the exact original, before any read-only confidence projection.
 	selected := verificationProofUniqueArtifacts(primaryPlan, primaryReport, artifacts)
+	joined := selectedJoinedExecution(primaryPlan, primaryReport, selected)
 	primaryReport = EffectiveVerificationProbeReport(primaryPlan, primaryReport)
 	artifacts = effectiveVerificationProofArtifacts(artifacts)
-	profile := BuildCumulativeVerificationProofProfile(primaryPlan, primaryReport, artifacts)
+	profile := cumulativeProofProfile(primaryPlan, primaryReport, artifacts, joined)
 	out := VerificationProofLedger{
 		ProfileStatus:      profile.Status,
 		VerificationStatus: profile.VerificationStatus,
@@ -480,6 +498,10 @@ func BuildVerificationProofLedgerWithCallers(primaryPlan *ChangePlan, primaryRep
 	out.resolveSuccessfulRunnerMissingEscalations(primaryReport)
 	out.resolveCumulativeChangedPathObligations(primaryPlan, primaryReport)
 	out.resolveNamedExecutions(selected)
+	if joined != nil {
+		d, _ := ResolveVerificationDelivery(primaryPlan)
+		out.resolveJoinedExecution(joined, primaryPlan.ID, d.SourcePlanID)
+	}
 	// Probe disposition depends on the final exact obligation state. Resolve
 	// controller-bound cumulative paths first; otherwise a retained path can
 	// block advisory disposition and then close too late in this same pass.
@@ -1470,7 +1492,7 @@ func resolveVerificationProofLedgerObligations(in []VerificationProofLedgerItem)
 		if item.Kind == "behavior_contract" && item.ContractRef != "" {
 			coveredContracts[item.ContractRef] = true
 		}
-		if item.Kind == "changed_symbol" && item.Symbol != "" && item.ReasonCode != namedExecution {
+		if item.Kind == "changed_symbol" && item.Symbol != "" && item.ReasonCode != namedExecution && item.ReasonCode != joinedExecution {
 			coveredSymbols[item.Symbol] = true
 		}
 	}

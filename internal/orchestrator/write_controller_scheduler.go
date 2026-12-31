@@ -559,8 +559,10 @@ func (o *Orchestrator) runWriteControllerWorkflow(stepsUsed *int) error {
 						WithScope(run.ActiveBatchID, activeWorkflowRunSliceID(run, run.ActiveBatchID))
 					o.busCtx.Mutable.MergeWriteContextPack(reportPack)
 					verificationPlan := o.busCtx.Mutable.ChangePlan()
-					outcome = reconcileProofFollowupWithCallers(&run, verificationPlan,
-						report, writeflow.ClassifyVerifyAttemptOutcome(report, innerErr), o.callerHistory(&run, verificationPlan))
+					outcome = writeflow.ClassifyVerifyAttemptOutcome(report, innerErr)
+					if outcome.Kind == writeflow.VerifyOutcomeReportPassed {
+						outcome = reconcileProofFollowupWithCallers(&run, verificationPlan, report, outcome, o.callerHistory(&run, verificationPlan), o.currentJoinedProof(&run, verificationPlan, report)...)
+					}
 					status := writeWorkflowVerifyAttemptStatus(report, innerErr)
 					reason := writeWorkflowVerifyAttemptReason(report, innerErr)
 					if outcome.Kind == writeflow.VerifyOutcomeVerificationIncomplete &&
@@ -6977,7 +6979,15 @@ func (o *Orchestrator) controllerTruthLedgerDecision(decision writeflow.WriteWor
 	}
 	plan := o.busCtx.Mutable.ChangePlan()
 	report := o.busCtx.Mutable.ChangeReport()
-	view := writeflow.DeriveWorkflowExecutionViewWithReport(o.busCtx.Mode, *run, plan, report)
+	var evidence []types.VerificationProofArtifact
+	var history types.VerificationCallerHistory
+	if types.IsPersistedProofProbeOnlyPlan(plan) && activeBatchProofFollowupPurpose(run) {
+		items := o.writeFinalReportProofArtifacts(run, plan, report)
+		if projected, joined := types.JoinedExecutionPlan(plan, report, items); joined {
+			plan, evidence, history = projected, items, o.callerHistory(run, plan)
+		}
+	}
+	view := writeflow.DeriveWorkflowExecutionViewWithProof(o.busCtx.Mode, *run, plan, report, evidence, history)
 	ledger := truthledger.Project(truthledger.ProjectInput{
 		View:   view,
 		Plan:   plan,
@@ -7126,7 +7136,11 @@ func (o *Orchestrator) resolveVerifiedProofFollowupDependencies(run *types.Write
 		strings.TrimSpace(report.PlanID) != strings.TrimSpace(plan.ID) {
 		return
 	}
-	ledger := types.NormalizeVerificationProofLedger(types.BuildVerificationProofLedgerWithCallers(plan, report, nil, o.callerHistory(run, plan)))
+	var evidence []types.VerificationProofArtifact
+	if types.IsPersistedProofProbeOnlyPlan(plan) {
+		evidence = o.writeFinalReportProofArtifacts(run, plan, report)
+	}
+	ledger := types.NormalizeVerificationProofLedger(types.BuildVerificationProofLedgerWithCallers(plan, report, evidence, o.callerHistory(run, plan)))
 	if !proofFollowupPlannedProbesPassed(plan, report) ||
 		ledger.State != types.VerificationProofLedgerVerified || ledger.UncoveredCount != 0 ||
 		ledger.UnavailableCount != 0 || ledger.FailedCount != 0 ||
@@ -7992,7 +8006,7 @@ func reconcileProofFollowupVerifyOutcome(run *types.WriteWorkflowRun, plan *type
 }
 
 func reconcileProofFollowupWithCallers(run *types.WriteWorkflowRun, plan *types.ChangePlan,
-	report *types.ChangeReport, outcome writeflow.VerifyAttemptOutcome, history types.VerificationCallerHistory) writeflow.VerifyAttemptOutcome {
+	report *types.ChangeReport, outcome writeflow.VerifyAttemptOutcome, history types.VerificationCallerHistory, evidence ...types.VerificationProofArtifact) writeflow.VerifyAttemptOutcome {
 	if run == nil || plan == nil || report == nil ||
 		outcome.Kind != writeflow.VerifyOutcomeReportPassed {
 		return outcome
@@ -8002,7 +8016,7 @@ func reconcileProofFollowupWithCallers(run *types.WriteWorkflowRun, plan *types.
 		!proofFollowupPurpose(batch.Purpose) {
 		return outcome
 	}
-	ledger := types.BuildVerificationProofLedgerWithCallers(plan, report, nil, history)
+	ledger := types.BuildVerificationProofLedgerWithCallers(plan, report, evidence, history)
 	if proofFollowupPlannedProbesPassed(plan, report) &&
 		ledger.State == types.VerificationProofLedgerVerified &&
 		ledger.UncoveredCount == 0 &&

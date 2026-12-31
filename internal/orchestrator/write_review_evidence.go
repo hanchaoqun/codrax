@@ -34,6 +34,10 @@ func (o *Orchestrator) reviewBatchSourceOwnerWithDelivery(run *types.WriteWorkfl
 	if !o.selectedReviewReport(batch, source.ID, status, report) {
 		return nil
 	}
+	return o.liveReviewOwner(run, source, matches)
+}
+
+func (o *Orchestrator) liveReviewOwner(run *types.WriteWorkflowRun, source *types.ChangePlan, matches func(*types.BusContext, string, types.VerificationDeliverySnapshot) bool) *types.ChangePlan {
 	d, ok := types.ResolveVerificationDelivery(source)
 	ids := o.writeFinalReportAppliedPlanIDs(run)
 	root := verificationPhysicalRoot(o.busCtx.WorktreePath)

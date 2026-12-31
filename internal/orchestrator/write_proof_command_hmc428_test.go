@@ -63,60 +63,7 @@ func TestHMC428ProbeOnlyCommand(t *testing.T) {
 				AssertionSuite: "test_value.ValueTest", AssertionID: "test_increment", ContractRefs: []string{"increment-result"}}}
 			p.VerificationProbes = []types.VerificationProbe{{ID: "caller", Language: "python", WorkingDir: ".",
 				Code: "from value import increment\nassert callable(increment)\n", ContractRefs: []string{"increment-result"}, ChangedSymbolRefs: tc.refs}}
-			f.ir.Request.BehaviorContracts = p.BehaviorContracts
-			mu.SetWriteAnalysisIR(f.ir)
-			if tc.name != "path" {
-				files := repomap.ParseFiles([]repomap.FileEntry{{RelPath: "value.py", AbsPath: filepath.Join(ctx.RepoRoot, "value.py"), Language: repomap.LangPython}}, ctx.RepoRoot)
-				mu.SetSearchGraph(repomap.BuildGraph(ctx.RepoRoot, files))
-			}
-			stampChangePlanImpactObligations(p, o.writeImpactGraphProvider())
-			r := writeflow.ReviewAppliedPatchSemantic(writeflow.SemanticPatchReviewInput{
-				Plan: p, ImpactAnalysis: p.ImpactAnalysis, ImpactObligations: p.ImpactObligations,
-				ActiveSlice: types.ChangePlanSlice{ID: "slice-1", Paths: []string{"value.py"}},
-			})
-			p.PatchReview = &r
-			mu.SetChangePlan(p)
-			if err := types.WritePlanToFile(p, f.sourceRef); err != nil {
-				t.Fatal(err)
-			}
-			mu.ResetChangeReport()
-			o.reportDir = filepath.Dir(f.sourceRef)
-			run := &types.WriteWorkflowRun{RunID: "probe-command", Status: types.WriteWorkflowRunInProgress, ActiveBatchID: "source", Batches: []types.WriteWorkflowBatch{{
-				ID: "source", PlanID: p.ID, Status: types.WriteWorkflowBatchVerifying, ApplyRef: f.head,
-				Attempts: []types.WriteWorkflowAttempt{{Kind: "apply", Status: "applied", PlanID: p.ID, ArtifactRef: f.head}},
-			}}}
-			identity := o.currentWriteWorkflowRepoIdentity(o.currentWriteWorkflowGoalHashSource())
-			run.Identity = &identity
-			o.writeWorkflowRunStore = repl.NewWriteWorkflowRunStore(o.ensureChangeReportDir())
-			if _, err := o.writeWorkflowRunStore.Save(run); err != nil {
-				t.Fatal(err)
-			}
-			mu.SetWriteWorkflowRun(run)
-			calls := 0
-			o.agents, o.skills, _ = buildRegistries(map[types.AgentName]func(*types.AgentContext, *skill.Config) (*agent.StageOutput, error){
-				types.AgentWriteController: func(*types.AgentContext, *skill.Config) (*agent.StageOutput, error) {
-					calls++
-					if calls > 12 {
-						t.Fatal("controller did not converge")
-					}
-					action := writeflow.ActionFinish
-					if calls == 1 {
-						action = writeflow.ActionVerifyBatch
-					}
-					res := controllerRegistrationTool(t, ctx, (&tool.EmitWriteWorkflowDecision{}).Execute, map[string]any{"action": action})
-					return &agent.StageOutput{ToolResults: []types.ToolResult{res}}, nil
-				},
-			})
-			o.readExplorationRunner = readExplorationRunnerFunc(func(o *Orchestrator) (int, error) {
-				controllerRegistrationTool(t, ctx, (&tool.ReadFile{}).Execute, map[string]any{"path": "value.py"})
-				controllerRegistrationTool(t, ctx, (&tool.EmitEvidence{}).Execute, map[string]any{"items": []map[string]any{{
-					"kind": "direct", "subject": "increment", "source": "value.py", "line_start": 1, "line_end": 2,
-					"summary": "increment returns the next integer", "anchor_kind": "definition", "anchor_symbol": "increment",
-					"snippet": "def increment(value):\n    return value + 1",
-				}}})
-				o.projectWriteExplorationHandoffFromTurnA()
-				return 2, nil
-			})
+			run := prepareProofCommand(t, f, tc.name != "path")
 			var original *types.IndependentExecutionReceipt
 			var terminal *types.ChangeReport
 			o.controllerWriteStageFn = func(stage types.PipelineStage, steps *int) (*agent.StageOutput, error) {
@@ -219,6 +166,68 @@ func TestHMC428ProbeOnlyCommand(t *testing.T) {
 			}
 		})
 	}
+}
+
+func prepareProofCommand(t *testing.T, f controllerRegistrationFixture, graph bool) *types.WriteWorkflowRun {
+	t.Helper()
+	o, p := f.o, f.source
+	ctx := o.busCtx
+	mu := ctx.Mutable
+	f.ir.Request.BehaviorContracts = p.BehaviorContracts
+	mu.SetWriteAnalysisIR(f.ir)
+	if graph {
+		files := repomap.ParseFiles([]repomap.FileEntry{{RelPath: "value.py", AbsPath: filepath.Join(ctx.RepoRoot, "value.py"), Language: repomap.LangPython}}, ctx.RepoRoot)
+		mu.SetSearchGraph(repomap.BuildGraph(ctx.RepoRoot, files))
+	}
+	stampChangePlanImpactObligations(p, o.writeImpactGraphProvider())
+	r := writeflow.ReviewAppliedPatchSemantic(writeflow.SemanticPatchReviewInput{
+		Plan: p, ImpactAnalysis: p.ImpactAnalysis, ImpactObligations: p.ImpactObligations,
+		ActiveSlice: types.ChangePlanSlice{ID: "slice-1", Paths: []string{"value.py"}},
+	})
+	p.PatchReview = &r
+	mu.SetChangePlan(p)
+	if err := types.WritePlanToFile(p, f.sourceRef); err != nil {
+		t.Fatal(err)
+	}
+	mu.ResetChangeReport()
+	o.reportDir = filepath.Dir(f.sourceRef)
+	run := &types.WriteWorkflowRun{RunID: "probe-command", Status: types.WriteWorkflowRunInProgress, ActiveBatchID: "source", Batches: []types.WriteWorkflowBatch{{
+		ID: "source", PlanID: p.ID, Status: types.WriteWorkflowBatchVerifying, ApplyRef: f.head,
+		Attempts: []types.WriteWorkflowAttempt{{Kind: "apply", Status: "applied", PlanID: p.ID, ArtifactRef: f.head}},
+	}}}
+	identity := o.currentWriteWorkflowRepoIdentity(o.currentWriteWorkflowGoalHashSource())
+	run.Identity = &identity
+	o.writeWorkflowRunStore = repl.NewWriteWorkflowRunStore(o.ensureChangeReportDir())
+	if _, err := o.writeWorkflowRunStore.Save(run); err != nil {
+		t.Fatal(err)
+	}
+	mu.SetWriteWorkflowRun(run)
+	calls := 0
+	o.agents, o.skills, _ = buildRegistries(map[types.AgentName]func(*types.AgentContext, *skill.Config) (*agent.StageOutput, error){
+		types.AgentWriteController: func(*types.AgentContext, *skill.Config) (*agent.StageOutput, error) {
+			calls++
+			if calls > 12 {
+				t.Fatal("controller did not converge")
+			}
+			action := writeflow.ActionFinish
+			if calls == 1 {
+				action = writeflow.ActionVerifyBatch
+			}
+			res := controllerRegistrationTool(t, ctx, (&tool.EmitWriteWorkflowDecision{}).Execute, map[string]any{"action": action})
+			return &agent.StageOutput{ToolResults: []types.ToolResult{res}}, nil
+		},
+	})
+	o.readExplorationRunner = readExplorationRunnerFunc(func(o *Orchestrator) (int, error) {
+		controllerRegistrationTool(t, ctx, (&tool.ReadFile{}).Execute, map[string]any{"path": "value.py"})
+		controllerRegistrationTool(t, ctx, (&tool.EmitEvidence{}).Execute, map[string]any{"items": []map[string]any{{
+			"kind": "direct", "subject": "increment", "source": "value.py", "line_start": 1, "line_end": 2,
+			"summary": "increment returns the next integer", "anchor_kind": "definition", "anchor_symbol": "increment",
+			"snippet": "def increment(value):\n    return value + 1",
+		}}})
+		o.projectWriteExplorationHandoffFromTurnA()
+		return 2, nil
+	})
+	return run
 }
 
 func checkProbeReplays428(t *testing.T, o *Orchestrator, run *types.WriteWorkflowRun, plan *types.ChangePlan, report *types.ChangeReport, sourceID string) {

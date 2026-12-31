@@ -3,8 +3,10 @@ package orchestrator
 import (
 	"slices"
 
+	"github.com/hanchaoqun/codrax/internal/tool"
 	"github.com/hanchaoqun/codrax/internal/tool/repomap"
 	"github.com/hanchaoqun/codrax/internal/types"
+	"github.com/hanchaoqun/codrax/internal/writeflow"
 )
 
 func passedSymbolReport(plan *types.ChangePlan, report *types.ChangeReport) bool {
@@ -24,7 +26,38 @@ func (o *Orchestrator) projectProbeSymbolExecution(run *types.WriteWorkflowRun, 
 		return
 	}
 	// The latest selected proof must still be authoritative on this worktree.
-	applied := o.reviewSourceOwner(run, plan, report, "passed")
+	status := "passed"
+	if attempt, ok := selectedWorkflowReportAttempt(run, plan.ID); ok && attempt.Status == "unverified" && attempt.ReasonCode == "verification_proof_incomplete" {
+		status = attempt.Status
+	}
+	applied := o.reviewSourceOwner(run, plan, report, status)
+	o.projectSelectedExecutions(run, plan, report, artifacts, applied)
+}
+
+// During verification there is no persisted selection for this attempt yet.
+// Only use the current runner's receipt here, not a prior successful retry.
+func (o *Orchestrator) currentJoinedProof(run *types.WriteWorkflowRun, plan *types.ChangePlan, report *types.ChangeReport) []types.VerificationProofArtifact {
+	active, ok := activeWorkflowBatch(run)
+	if !ok || !types.IsPersistedProofProbeOnlyPlan(plan) || active.Status != types.WriteWorkflowBatchVerifying || active.ExecutionMode != types.WriteWorkflowBatchExecutionVerifyOnly || active.PlanID != plan.ID || !passedSymbolReport(plan, report) {
+		return nil
+	}
+	applied := o.liveReviewOwner(run, plan, tool.CurrentVerificationDeliveryMatches)
+	if applied == nil {
+		return nil
+	}
+	a, ok := selectedWorkflowReportAttempt(run, applied.ID)
+	if !ok {
+		return nil
+	}
+	original, _ := o.loadWorkflowAttemptReport(a)
+	arts := []types.VerificationProofArtifact{{Plan: applied, Report: original}}
+	if !o.projectSelectedExecutions(run, plan, report, arts, applied) {
+		return nil
+	}
+	return arts
+}
+
+func (o *Orchestrator) projectSelectedExecutions(run *types.WriteWorkflowRun, plan *types.ChangePlan, report *types.ChangeReport, artifacts []types.VerificationProofArtifact, applied *types.ChangePlan) (joined bool) {
 	if applied == nil {
 		return
 	}
@@ -55,6 +88,10 @@ func (o *Orchestrator) projectProbeSymbolExecution(run *types.WriteWorkflowRun, 
 		impact.PatchEffectID != owner.PatchEffect.RecordID || review.PatchEffectID != owner.PatchEffect.RecordID || review.DiffFingerprint != owner.PatchEffect.DiffFingerprint {
 		return
 	}
+	active, _ := activeWorkflowBatch(run)
+	if id, ok := writeflow.AddressedProofSource(run, active); ok && id == batch.ID {
+		joined = source.BindJoinedProbeExecution(plan, report, func(path, sha string) bool { return sha != "" && reviewSourceDigest(owner, path, sha) == sha })
+	}
 
 	// Both producers must identify a single matching row. Preserve the
 	// original warning and all unrelated findings on the historical plan.
@@ -77,6 +114,12 @@ func (o *Orchestrator) projectProbeSymbolExecution(run *types.WriteWorkflowRun, 
 			files[f.Path], targets[f.Path] = reviewExecutionFile(plan, report, f.Path)
 		}
 		fn := reviewProofFunction(plan, report, f, files[f.Path], targets[f.Path])
+		if fn == nil && joined {
+			fn = reviewProofFunction(owner, source.Report, f, files[f.Path], nil)
+			if fn != nil && !source.JoinedSourceFunction(f.Path, fn.Name) {
+				continue
+			}
+		}
 		if fn == nil {
 			continue
 		}
@@ -94,6 +137,7 @@ func (o *Orchestrator) projectProbeSymbolExecution(run *types.WriteWorkflowRun, 
 	projected.ImpactAnalysis, projected.PatchReview = &a, &r
 	source.Plan = &projected
 	source.ExecutedAliases = aliases
+	return
 }
 
 func reviewProofFunction(plan *types.ChangePlan, report *types.ChangeReport, f types.PatchReviewFinding, file *repomap.FileInfo, whole *types.VerificationProbeTargetExecutionTarget) *repomap.Symbol {

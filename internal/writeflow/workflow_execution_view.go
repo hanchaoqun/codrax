@@ -202,6 +202,12 @@ func DeriveWorkflowExecutionView(mode types.PipelineMode, run types.WriteWorkflo
 }
 
 func DeriveWorkflowExecutionViewWithReport(mode types.PipelineMode, run types.WriteWorkflowRun, plan *types.ChangePlan, report *types.ChangeReport) WorkflowExecutionView {
+	return DeriveWorkflowExecutionViewWithProof(mode, run, plan, report, nil, types.VerificationCallerHistory{})
+}
+
+// Retain the active attempt's authority. For a controller-selected follow-up
+// the profile and obligations must describe the same execution generation.
+func DeriveWorkflowExecutionViewWithProof(mode types.PipelineMode, run types.WriteWorkflowRun, plan *types.ChangePlan, report *types.ChangeReport, artifacts []types.VerificationProofArtifact, history types.VerificationCallerHistory) WorkflowExecutionView {
 	view := DeriveWorkflowExecutionView(mode, run, plan)
 	if report == nil || !workflowExecutionReportChannelAuthoritative(report) {
 		return view
@@ -215,8 +221,13 @@ func DeriveWorkflowExecutionViewWithReport(mode types.PipelineMode, run types.Wr
 	if !workflowExecutionReportMatchesPlan(activePlan, report) {
 		return view
 	}
-	profile := types.BuildVerificationProofProfile(activePlan, report)
-	ledger := types.BuildVerificationProofLedger(activePlan, report, nil)
+	var profile types.VerificationProofProfile
+	if len(artifacts) > 0 {
+		profile = types.BuildCumulativeVerificationProofProfile(activePlan, report, artifacts)
+	} else {
+		profile = types.BuildVerificationProofProfile(activePlan, report)
+	}
+	ledger := types.BuildVerificationProofLedgerWithCallers(activePlan, report, artifacts, history)
 	view.Proof = loopkernel.DeriveProofCoverageAuthorityFromArtifacts(latestAttemptOfKind(batch, "verify"), &profile, &ledger)
 	view.RuntimeUnits = DeriveRuntimeUnitViews(mode, run, plan, report)
 	if active, ok := ActiveRuntimeUnitView(mode, run, plan, report); ok {
